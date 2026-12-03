@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/provemap-engine", "crates/provemap", "crates/provemap-eval"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/wotjr1649/provemap"
+publish = false
+
+# Pin policy and table: docs/changes/0001-poc/plan.md ("Dependency pins"); chosen versions are in its status.md.
+[workspace.dependencies]
+provemap-engine = { path = "crates/provemap-engine" }
+
+tree-sitter = "=0.27.2"
+tree-sitter-rust = { git = "https://github.com/wotjr1649/tree-sitter-rust", rev = "49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6" }
+tree-sitter-typescript = { git = "https://github.com/wotjr1649/tree-sitter-typescript", rev = "c37edc69610d304fb2a11005ca9c4e52ad1f4863" }
+tree-sitter-mssql = { git = "https://github.com/wotjr1649/tree-sitter-mssql", rev = "7e3202b53790e41c3d46a8a7643cd1f809f3afb8" }
+tree-check = { git = "https://github.com/wotjr1649/tree-sitter-mssql", rev = "7e3202b53790e41c3d46a8a7643cd1f809f3afb8" }
+comrak = { version = "=1.2.0", default-features = false }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+rmcp = { version = "=3.12.0", features = ["server", "macros", "transport-io"] }
+tokio = { version = "^1.54.1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
+schemars = { version = "^1.2.3", features = ["derive"] }
+notify = "=9.0.0"
+blake3 = "^1.8.8"
+oxc_resolver = "=11.24.3"
+ignore = "=0.4.35"
+fs4 = { version = "=1.1.0", features = ["sync"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+clap = { version = "=4.6.10", features = ["derive"] }
+anyhow = "=1.0.105"
+thiserror = "=2.0.21"
+rayon = "=1.12.0"

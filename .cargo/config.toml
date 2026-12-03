@@ -1,0 +1,3 @@
+# Link the C runtime statically on MSVC, so provemap.exe needs no Visual C++ runtime (spec A11).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
