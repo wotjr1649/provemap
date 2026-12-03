@@ -1,0 +1,131 @@
+# 0001-poc — Plan
+
+Status: **approved** (revision 6, 2026-12-03; see status.md for the approval record). Implements [spec.md](spec.md).
+
+## Execution
+
+- The lead agent builds and runs the checks; a separate read-only reviewer agent checks each pull request against the
+  spec and these records. The reviewer's report is posted verbatim as a pull-request comment headed "Reviewer report", naming the
+  head commit SHA it reviewed and listing each finding and its resolution; a pull request is mergeable only when the
+  latest such comment, posted from the owner's account that agents use, ends with "0 open findings" and names the
+  current head SHA.
+- Git: one branch per step, named `poc/pNN-<topic>`, pull request into `main`, merge commit.
+- **Merge path.** Until branch protection is enabled (status O-2), every merge needs the owner's approval, recorded as a
+  pull-request comment quoting the owner's words and date (status.md picks it up in the next pull request). After O-2, D-010 applies, except for pull requests that touch the
+  protected paths of D-023, which always need the owner's approval.
+- **Plan notes.** Choices this plan delegates to the builder (exact versions within the pin policy, the documented
+  fallbacks) are recorded as dated entries in the status Log. Anything else that changes this plan is an
+  owner-approved revision.
+- Every step ends with its checks green and `status.md` updated (step, commit, proof, next action). A failing gate
+  stops the step; the design is revised, not the gate.
+
+## Steps
+
+| Step | Delivers | Proof |
+|---|---|---|
+| P0 | Cargo workspace: `crates/provemap-engine` (library) and `crates/provemap` (binary) — the product crates — and `crates/provemap-eval` (development binary). Pins below; `Cargo.lock`; `.cargo/config.toml` (`+crt-static` for MSVC); `clippy.toml` with `disallowed-types`/`disallowed-methods` for `std::net` and `tokio::net`; `deny.toml` (below); CI workflow (below). The kind table for oracle edges (spec) as a reviewed data file. Smoke tests with fixtures under each crate's `tests/fixtures/`: one file per language through the pinned grammars; comrak byte positions on multibyte text, CRLF, lists and block quotes; `tree_check::dynamic_sql` on a literal `EXEC`. | `ci` green; git revisions equal the recorded SHAs. |
+| P1 | Storage: schema, `db_epoch`, engine-id directory, identity, write and read protocols, `min_version`/`wait_ms`, writer lease, canonical dump. | A4 (a) and (c) with in-process readers. |
+| P2 | Confined filesystem module, discovery, hashing, watcher, debounce and periodic sweep; full and incremental indexing with a toy extractor (one definition per line `def NAME`, one reference per `use NAME`); differential harness and invalidator mutation test. **Latency spike:** save-to-commit p95 with the toy extractor on the development machine, on a 5,000-file synthetic tree; above 500 ms stops the plan for a design revision. | A10 confinement tests; `fresh_paths`; A2 harness green on the toy extractor; spike result in status. |
+| P3 | `eval/corpora.toml` and fetcher; Rust extractor and binder; SCIP-to-golden converter; Rust goldens. Edit-fan-out and commit time for a definition named `new` recorded in status. | A1 on the development part and A2 for Rust; A5. |
+| P4 | TypeScript/TSX extractor, `oxc_resolver` over the index, binder; LSP-to-golden converter; TypeScript goldens. | A1 on the development part and A2 for TypeScript. |
+| P5 | T-SQL extractor and binder, `tree-check` dynamic SQL; the .NET catalog runner; T-SQL goldens. | A1 on the development part and A6; A2 for T-SQL. |
+| P6 | TypeScript → T-SQL edges; labelled set committed and reviewed before the extractor code. | A7. |
+| P7 | Markdown extractor, slugger, document rules 1–3, `drift`; labelled sets, drift sets and the GitHub-rendered heading golden committed and reviewed before the extractor code. | A8; A2 for Markdown. |
+| P8 | MCP server (rmcp): four tools, envelope, escaping, limits; Claude Code plugin (`plugin/` with `.claude-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json`; `scripts/stage-plugin.ps1` copies the release `provemap.exe` to the ignored `plugin/bin/`); `host-config codex`. | A9; A4 (b) with two `serve` processes; A10 escaping, limits and reader writes. |
+| P9 | Held-out goldens and evaluation; latency harness with its variants; the full 1,000-seed differential run (one corpus per language, at most 2,000 files each; expect an overnight run); held-out evaluation; storage stress on a synthetic 1M-edge graph (report only, for D-011); evaluation report. | A3; A2 full; A1 on the held-out part; report. |
+| P10 | Third-party notices (`cargo-about`, pinned), single-binary and `dumpbin` check, runtime no-socket test. | A11; A10 network. |
+| P11 | *(after the owner reports the Windows update, D-008)* MXC harness: CodeGraph v1.6.x on the A5 scenario and the latency corpus; rust-analyzer SCIP on corpora that have dependencies, build scripts or proc macros. | Comparison report; MXC probe output. |
+
+## Dependency pins
+
+**Pin policy:** at P0, take the newest version published at least 7 days earlier, record it in the status Log, and
+commit `Cargo.lock`. Upgrades come in their own pull requests under the same policy. Checked on 2026-12-03:
+
+| Crate | Pin (expected at P0) | Features | License |
+|---|---|---|---|
+| tree-sitter | `=0.27.2` | default | MIT |
+| tree-sitter-rust | git `https://github.com/wotjr1649/tree-sitter-rust`, `rev = "49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6"` (tag `v1.0.0`) | — | MIT |
+| tree-sitter-typescript | git `https://github.com/wotjr1649/tree-sitter-typescript`, `rev = "c37edc69610d304fb2a11005ca9c4e52ad1f4863"` (tag `v3.1.0`) | — | MIT |
+| tree-sitter-mssql, tree-check | git `https://github.com/wotjr1649/tree-sitter-mssql`, `rev = "7e3202b53790e41c3d46a8a7643cd1f809f3afb8"` (tag `v2.9.0`) | — | MIT |
+| comrak | `=1.2.0` | `default-features = false` | BSD-2-Clause |
+| rusqlite | `=0.43.0` | `bundled` | MIT |
+| rmcp | `=3.12.0` | `server`, `macros`, `transport-io` | Apache-2.0 |
+| tokio | `^1.54.1` | `rt-multi-thread`, `macros`, `io-std`, `io-util`, `sync`, `time` | MIT |
+| schemars | `^1.2` | `derive` | MIT |
+| notify | `=9.0.0` | default | CC0-1.0 |
+| blake3 | `^1.8` | default | CC0-1.0 OR Apache-2.0 (OR Apache-2.0 WITH LLVM-exception) |
+| oxc_resolver | `=11.24.3` | default | MIT |
+| ignore | `=0.4.35` | default | MIT OR Unlicense |
+| fs4 | newest ≥ 7 days old at P0 (one sharing the chosen windows-sys line if possible) | `sync` | MIT OR Apache-2.0 |
+| windows-sys | newest ≥ 7 days old at P0 (0.61.x expected until 2026-12-07) | `Win32_Foundation`, `Win32_Storage_FileSystem`, `Win32_System_IO` | MIT OR Apache-2.0 |
+| serde, serde_json, clap, anyhow, thiserror, rayon | exact versions under the policy, recorded at P0 | `derive` where needed | MIT OR Apache-2.0 |
+
+All MSRVs are at most 1.95; the toolchain is pinned to 1.100.0. The three grammar crates and SQLite build C code with
+MSVC. Fallbacks the builder may take, with a status note: if `tree-check` does not resolve as a git dependency, vendor
+its module with attribution; if a feature name differs from this table, use the crate's equivalent.
+
+## deny.toml
+
+- `[licenses]`: the A11 allow-list; any other licence fails and becomes an owner question, never a silent addition.
+- `[sources]`: `unknown-registry = "deny"`, `unknown-git = "deny"`, `allow-git` = the three grammar URLs above.
+- `[bans]`: the network client crates of architecture §10, applied to the product crates by running
+  `cargo deny --workspace --exclude provemap-eval check bans`; `multiple-versions = "warn"` (two `windows-sys` lines
+  are expected).
+
+## CI
+
+- One required job, `ci`, on `windows-2025`: checkout with `persist-credentials: false`; the pinned toolchain; fmt;
+  clippy (`-D warnings`); tests; `cargo deny` (installed with `cargo install --locked --version …`); a check that
+  `cargo metadata` git revisions equal the recorded SHAs; golden comparisons and the 50-seed differential test once
+  those steps exist; the `dumpbin` check inside an MSVC developer environment once P10 exists. Every build uses
+  `--locked`.
+- Workflows use actions pinned by commit SHA, `permissions: contents: read`, and never `pull_request_target` or
+  `workflow_run` with a pull-request checkout.
+- Corpora in CI: fetched by the same fetcher as on the development machine — GitHub archive of the pinned commit,
+  stripped recursively, then checked against the tree digest recorded in `eval/corpora.toml` (BLAKE3 over the sorted
+  list of relative paths and file hashes, so archive byte changes do not matter) — into the runner's
+  temporary directory; a hash mismatch fails the job.
+- Informational job: `ubuntu-24.04` build and unit tests, to keep the code portable.
+- Golden regeneration runs on the development machine (LocalDB is not on hosted runners). Committing goldens is a
+  normal pull request, so CI runs on it. No workflow opens pull requests.
+
+## Inputs
+
+- `eval/corpora.toml` is the allow-list. Each entry: repository URL, commit, tree digest, optional `alt_commit` with its
+  tree digest (for the differential branch switch), licence, held-out flag, executes-code flags (build
+  scripts, proc macros, install scripts, CLR, triggers), files stripped, reviewer and review date. A corpus is
+  *trusted* only when listed with a review that checked those flags. Changes to this file always need the owner's
+  approval (D-023).
+- Corpora are fetched by commit as archives into `%LOCALAPPDATA%\provemap-eval\corpora\`, outside the repository, so
+  their instruction files never load into agent sessions. The fetcher removes, at any depth, `.cargo/`, `rust-toolchain*`, `.npmrc`,
+  `.yarnrc*`, `NuGet.config`, `Directory.Build.*`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` and `.mcp.json`.
+  Synthetic fixtures, labelled sets, drift sets and the heading golden are committed under `eval/fixtures/`, whose
+  bytes `.gitattributes` keeps unchanged.
+- TypeScript corpora install with `npm ci --ignore-scripts` only from a reviewed lockfile whose entries are registry
+  tarballs with integrity hashes; git and URL specifiers are rejected.
+- Rust oracle corpora have no non-standard-library dependencies, build scripts or proc macros; T-SQL corpora pass the
+  deployment rules of the spec.
+- Candidate corpora (licences checked when listed): small dependency-free Rust crates; the TypeScript compiler's test
+  baselines; Microsoft SQL Server sample creation scripts; the node-mssql test suite; synthetic Markdown sets and this
+  repository's documents.
+- Oracle tools on the development machine: rust-analyzer (release tag recorded), TypeScript 7 `tsc --lsp --stdio`,
+  SQL Server Express LocalDB with the .NET runner.
+
+## Risks
+
+| Risk | Response |
+|---|---|
+| rmcp, comrak, oxc_resolver and rusqlite release often and break APIs | 7-day pin policy, exact pins, committed lockfile, upgrades in their own pull requests. |
+| A grammar tag is moved | Dependencies use `rev` SHAs; CI checks them; the owner may add tag protection to the grammar repositories (status O-3). |
+| `tree-check` may not resolve as a git dependency | Checked in P0; fallback recorded above. |
+| Windows file events drop or arrive late | Events are hints; the periodic sweep and hashes decide (A2, A3). |
+| A common name (`new`, `get`) invalidates many sites | P3 measurement and A3 fan-out variant; narrow by name plus kind if needed, proven by A2. |
+| Recursive SQLite queries are slow on large graphs | Depth limit 3; P9 stress test; D-011 revisit condition. |
+| Rust results only cover macro-free code | Stated in A1; `macro_unexpanded` share reported on real repositories. |
+| Shared-runner timing noise | A3 runs on the development machine only. |
+| Unexpected transitive licence | `cargo deny` fails; owner question. |
+
+## Proof kept
+
+Evaluation reports, goldens with SHA-256, and CI run links per step in `status.md`. Local scratch goes to the ignored
+`.scratch/`.

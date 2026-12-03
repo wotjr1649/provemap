@@ -1,0 +1,61 @@
+# 0001-poc — Intent
+
+Status: **approved** (revision 6, 2026-12-03; see status.md for the approval record)
+
+## Goal
+
+Prove that a local Rust engine can give AI coding agents a graph of code and Markdown documents that is **correct
+before complete**, **verifiable** (every answer names the graph version it read) and **current within about a second
+of a file save** on Windows, for Rust, TypeScript/TSX, T-SQL and Markdown, including TypeScript → T-SQL and
+Markdown → code relations, served to Claude Code and Codex over MCP.
+
+## Why
+
+Existing tools (CodeGraph, Graphify; see the [research note](../../research/2026-12-03-landscape.md)) answer from
+heuristic name matching, cannot say which graph version an answer came from, and either measure or show drift between
+incremental updates and full rebuilds. Neither connects developer documents to code deterministically, and neither
+treats T-SQL as a first-class language. provemap's value depends on doing exactly these things, so the proof of
+concept must measure them before anything else is built.
+
+## Users and impact
+
+- The owner's own work with Claude Code and Codex on Rust, TypeScript, T-SQL and Markdown repositories on Windows.
+- Agents use fewer file reads and greps for structural questions, and can list documents that point at files,
+  headings or symbols that no longer exist (the `drift` tool).
+- No change to other repositories. The owner's grammar repositories are consumed by pinned git tags, unmodified.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| R1 | Correct relations first: `resolved` only when proven; otherwise `candidate` or `unresolved` with a reason. |
+| R2 | Freshness: file save to first correct answer measured as p50/p95 on Windows; target about 1 s for a single-file edit. |
+| R3 | Verifiability: answers name the `graph_version` they read; relations and version commit in one transaction; snapshot reads during writes. |
+| R4 | Incremental equals full rebuild, checked by a differential test in CI. |
+| R5 | Agent usability: at most four read-only MCP tools, token-budgeted output, hooks for Claude Code and Codex. |
+| R6 | Windows-native single binary, local only, no telemetry, no Node or Python runtime. |
+| R7 | Languages: Rust, TypeScript/TSX, T-SQL, Markdown; TypeScript → T-SQL and Markdown → code relations. |
+| R8 | Safety: read-only MCP, path confinement, bounded parsing, repository text treated as untrusted data. |
+| R9 | Maintainability: small codebase, deterministic output, accuracy measured against oracles. |
+
+## Decisions this change relies on
+
+Owner decisions: D-001 to D-010. Design decisions to be approved with this intent: D-011 to D-024
+(see [docs/decisions.md](../../decisions.md)).
+
+## Limits
+
+- Not a type checker: method calls on values stay `candidate` unless a rule proves the receiver.
+- No LLM, embeddings, visualisation, framework routes, synthesized callback edges or cross-repository graphs.
+- Markdown covers links, anchors, paths and symbol mentions; code-to-document citations, decision-record links and
+  fenced examples are deferred.
+- Windows is the only supported platform; Linux and macOS only need to compile.
+- Rust resolution is measured on code without build scripts or proc macros; method calls stay `candidate`.
+- TypeScript → T-SQL resolves only `mssql` and `tedious` calls whose receiver is proven inside the file.
+- No releases or registry publishing in this change.
+- The CodeGraph comparison and oracle runs on untrusted Rust code wait for MXC (D-008, plan step P11).
+
+## Done when
+
+All acceptance criteria in [spec.md](spec.md) pass on Windows with recorded evidence, and the owner accepts the
+evaluation report.

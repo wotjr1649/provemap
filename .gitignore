@@ -1,0 +1,28 @@
+# Rust
+target/
+
+# Evaluation output
+/eval/out/
+
+# Staged plugin binary (built, never committed)
+/plugin/bin/
+
+# Scratch
+.scratch/
+*.log
+# .NET oracle runner build output
+/eval/oracles/**/bin/
+/eval/oracles/**/obj/
+# Local secrets and machine files that must never be committed
+.env
+.env.*
+*.pem
+*.pfx
+*.key
+*.db
+*.db-wal
+*.db-shm
+*.mdf
+*.ldf
+.vs/
+.claude/settings.local.json

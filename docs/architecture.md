@@ -1,0 +1,310 @@
+# Architecture
+
+This document owns provemap's components and contracts. The approved proof-of-concept records in
+[docs/changes/0001-poc](changes/0001-poc/) cite it; a behaviour change updates it in the same pull request.
+
+## 1. Overview
+
+```text
+file save ─► watcher (hint) ─► stat sweep + BLAKE3 ─► parse (bounded) ─► extract facts ─► resolve ─► commit
+                                                                                              │
+                                     one SQLite write transaction: facts + edges + graph_version+1
+                                                                                              │
+MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► query ─► answer {version, pending, ...}
+```
+
+## 2. Process model
+
+- One executable, `provemap.exe`, with subcommands:
+  - `serve [--root <dir>]`: MCP server on stdio.
+  - `index [--root <dir>] [--full]`: build or update the graph and exit.
+  - `status [--root <dir>]`: print the status object as JSON.
+  - `hook <event> [--root <dir>]`: host hook entry points (§9).
+  - `host-config codex`: print the Codex configuration snippet (never writes host files).
+- A development-only binary, `provemap-eval`, runs oracle comparisons, the differential test and latency
+  measurements. It is not shipped and is not a product crate.
+- **Root resolution:** `--root` if given (it need not contain `.git`); otherwise the nearest ancestor of the working
+  directory that contains `.git` (a directory, or a file for worktrees), and without one provemap refuses to start.
+  Hooks without `--root` use the `cwd` field of their stdin JSON the same way. Claude Code passes
+  `--root ${CLAUDE_PROJECT_DIR}` to both `serve` and `hook`. A root that is a drive root or the user's profile
+  directory is always refused.
+- **Data directory:** `%LOCALAPPDATA%\provemap\repos\<repo-id>\<engine-id>\` holds `graph.db` (with its WAL files)
+  and `writer.lock`. `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
+  Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version and every extractor and resolver
+  version. Processes of the same build share one graph per root; different builds never rebuild each other's graph.
+  Separate worktrees are separate roots.
+- **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
+  meaningful only within one `db_epoch`.
+- **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
+  the writer and runs the watcher and indexer. Other processes open the database read-only and retry the lease every
+  2 s. The OS releases the lock when the writer exits; there are no stale lock files and no named pipes.
+- **`index` with a live writer:** `index` waits up to 10 s for the lease, then exits with code 3 and prints the
+  writer's status.
+- **First run:** with no graph yet, the writer starts a full build; until the first commit, tools answer with
+  `graph_version: 0` and `index_state: "building"`.
+
+## 3. Pipeline
+
+1. **Discover:** walk the root honouring the root's `.gitignore` files and `.git/info/exclude` (crate `ignore` with
+   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `target`, `node_modules`,
+   `bin`, `obj`, `dist`, `build`). Skip nested git repositories and worktrees inside the root, files above the size
+   cap, binary files (a NUL byte in the first 8 KiB), and cloud placeholders (decided from the enumeration attributes
+   `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
+   `.gitignore` triggers a full sweep.
+   - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
+     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json` and the files their `extends` reach inside
+     the root, `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
+   - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
+     skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
+2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
+   Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter, then BLAKE3; the sweep after a `HEAD` change hashes every file. The
+   content hash is the truth.
+3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX and T-SQL; comrak for Markdown.
+4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
+   a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
+   found outside error ranges, identically in full and incremental builds.
+5. **Resolve** with the rules in §7, deterministically: candidates are ordered by `(path, start byte)` and nothing
+   depends on insertion order or timing.
+6. **Commit** in one write transaction (§5).
+
+### Confined filesystem access
+
+Every filesystem access — discovery, reads, hashing, `.git/HEAD` and `gitdir:`, ignore files, answer-time re-hashing —
+goes through one confined module that applies §10. Resolution never touches the disk: TypeScript module resolution
+runs `oxc_resolver` over a custom `FileSystem` backed by the `files` table (paths inside the root only; packages under
+`node_modules` resolve to `external`), and Markdown path rules are lookups in `files`. Absolute, UNC and device
+specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as `outside_root`. The one exception
+is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
+value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
+`commondir` files.
+
+### Identity
+
+- A **symbol key** is `(path, kind, qualified name, ordinal)`, where ordinal numbers definitions that share path, kind
+  and qualified name in source order. Spans, signatures, visibility and attributes are not identity. A key is valid
+  for the `(db_epoch, graph_version)` that returned it; reordering same-named definitions changes ordinals.
+- Each symbol stores its **name span** (the identifier token) and its **item span**. Oracle comparisons use name spans.
+- A **reference site** is `(path, start byte, end byte, site kind)`. Edges join a site to symbol keys, so replacing one
+  file's facts never orphans edges from other files.
+
+### Invalidation
+
+On a commit the set of reference sites to re-resolve is the union of:
+
+1. all sites in changed, added or deleted files;
+2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
+   key that was added or removed, or whose visibility, kind, attributes or `cfg` conditions changed;
+3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
+   transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
+4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
+   their `extends` reach; `package.json`);
+5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
+   `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
+   anchor set changed, and `path:line` sites into a file whose line count changed;
+6. sites whose edge or candidate set targets a symbol key defined in a changed file.
+
+The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the
+test fails, the rule is widened, never the test.
+
+## 4. Change detection
+
+- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only, and events for
+  ignored paths are dropped before they arm the timer.
+- Debounce: commit after 300 ms without new events, and at most 1,000 ms after the first pending event.
+- A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
+  changes. The periodic sweep bounds staleness when the watcher misses an event.
+- `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)
+  and stored with each version.
+
+## 5. Storage and versions
+
+SQLite (rusqlite, bundled) in WAL mode. Logical tables:
+
+| Table | Holds |
+|---|---|
+| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD` |
+| `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
+| `files` | path, language, encoding, size, mtime, BLAKE3, parse status, error ranges |
+| `symbols` | symbol key, name span, item span, signature, visibility, attributes |
+| `sites` | reference sites with looked-up name, qualifier and site kind |
+| `edges` | site → symbol key(s) with kind, status, reason, decider |
+| `anchors` | Markdown heading anchors and explicit ids |
+| `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
+
+- **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
+  `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
+- **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
+  read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
+  short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
+- **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
+  `wait_ms`. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
+  for) and, while any differs from the index or the version is below
+  `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers with `reached:
+  true|false`.
+- **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
+  those whose content differs from the index plus the writer's `queue`; `unchecked` lists contributing files skipped
+  by the limits. A file the watcher has not reported is caught by the next periodic sweep.
+- **Derived cache:** the database is rebuildable from the files. A different engine id uses a different directory
+  (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`.
+
+## 6. Edge model
+
+- **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
+  not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
+  `ambiguous_name` and the count.
+- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `md.link`. Precision is
+  reported per decider.
+- **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
+  `ambiguous_name`, `ambiguous_schema`, `no_such_target`, `external`, `dynamic_arg`, `dynamic_sql_literal`,
+  `dynamic_sql_variable`, `macro_unexpanded`, `cfg_unknown`, `short_name`, `missing_file`, `missing_anchor`,
+  `case_mismatch`, `outside_root`, `line_out_of_range`, `unsupported_encoding`.
+- **Kinds:** `imports`, `calls`, `references`, `type_ref`, `implements`, `extends`; T-SQL `proc_call`, `table_read`,
+  `table_write` (compared with the catalog together as `table_use`), `view_use`, `function_call`; documents
+  `doc_link`, `doc_file`, `doc_symbol`. Containment is a symbol attribute (parent key), not an edge.
+
+## 7. Language rules
+
+- **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
+  and type paths resolve. Method calls on values need type inference and are `candidate` (`receiver_unknown`). Sites
+  inside macro invocations or under proc-macro attributes get `macro_unexpanded`; items under `cfg` conditions that
+  provemap cannot evaluate get `cfg_unknown`.
+- **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
+  the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
+  Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are
+  `candidate`.
+- **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
+  sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
+  variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)
+  when several schemas define them; names qualified with another database or server are `unresolved` (`external`).
+  Literal dynamic SQL (`EXEC('…')`, `sp_executesql N'…'`) is parsed through `tree-check::dynamic_sql` with its offset
+  map and yields `candidate` edges (`dynamic_sql_literal`); SQL that concatenates any non-literal piece is `unresolved`
+  (`dynamic_sql_variable`).
+- **TypeScript → T-SQL** (decider `ts.sql`, kinds `proc_call`, `table_read`, `table_write`): a receiver is *proven*
+  when the call's receiver chain starts at an identifier bound in the same file to an `import` or `require` of the
+  `mssql` or `tedious` package (a bare specifier that matches no file in the root and no tsconfig `paths` entry), or to a `const` initialised by `new` or by a call on a proven receiver (for example
+  `const pool = new sql.ConnectionPool(cfg)`, `const req = pool.request()`), and every method in the chain is a known builder method
+  (`request`, `input`, `output`, `execute`, `query`, `batch`, `bulk`; tedious `Request` with `callProcedure` or
+  `execSql`). `resolved` needs a proven receiver, a literal procedure name or SQL text that parses without errors, and
+  a target defined in the indexed T-SQL. Receivers imported from another module are `candidate` (`receiver_unknown`).
+  Prisma raw queries, `knex.raw` and `sequelize.query` yield at most `candidate` (`receiver_unknown`) in the proof of
+  concept. Template
+  interpolations in identifier positions give `unresolved` (`dynamic_arg`).
+- **Markdown** (comrak, byte source positions): (1) document links with an optional `#anchor`, resolved against the
+  linking document's directory and the target's heading anchors and explicit ids; (2) repository paths and
+  `path:line` in links, or in inline code that contains `/` and starts with an existing top-level entry of the root
+  (a bare file name in inline code counts only when that file exists next to the document or at the root);
+  (3) inline-code symbol mentions. A *mention* is an inline-code span of one of these shapes whose condition holds when
+  it is resolved:
+  - a Rust path containing `::` whose first segment is `crate`, `self`, `super` or a crate or module defined in the
+    root;
+  - `<source path>#<Name>` where the path has an indexed source extension;
+  - a T-SQL `schema.object` whose schema is `dbo` or is created in the indexed T-SQL;
+  - `name()` when at least one indexed symbol has that name.
+
+  A mention whose target is one symbol is `resolved` only for a Rust path whose first segment names a crate defined
+  in the root (a first segment that is only a module name gives at most `candidate` with `short_name`), `<source path>#<Name>`, or `schema.object`; Rust paths starting with `crate`, `self` or `super` (no
+  document-to-crate context is defined) and `name()` are at most `candidate` (`short_name`), because a unique name is
+  not a proof. Several targets give `candidate` (`ambiguous_name`); more than
+  10 targets is `unresolved` with `ambiguous_name` (§6), and `drift` does not list it. A mention of the first three
+  shapes with no target is `unresolved`: `missing_file` when the source path does not exist, otherwise
+  `no_such_target`. Conditions are checked at resolve time: extraction records every inline-code span of these shapes,
+  and every span containing `/` or a file extension, as a site, so later file, module, schema or symbol changes
+  re-resolve it (rules 2 and 5). A span whose condition fails produces no edge and is never reported by `drift`; so
+  when the whole module, schema or every symbol of a name disappears, mentions of it go silent — a documented limit.
+  A span of a mention shape is decided only as a mention; rule (2) covers the remaining path-like spans. Other inline
+  code (commands, external paths such as `std::fs`, bare words), plain prose, code blocks, HTML and external URLs are
+  never interpreted. Heading anchors come from an in-house GitHub-compatible slugger pinned by a golden corpus of
+  synthetic headings rendered by GitHub, including Korean. Code comments citing documents, decision-record
+  `Supersedes:` lines and fenced examples are deferred (feature ledger).
+
+## 8. MCP surface
+
+- rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. Four tools, all read-only: each carries
+  `readOnlyHint: true`, readers cannot write (§5), and the server has no write path.
+- **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
+  `graph_version`, `index_state` (`ready` or `building`), `reached` (when `fresh_paths` or `min_version` was given),
+  `pending` (`{count, files[]}`), `unchecked` (`{count, files[]}`), `skipped` (`{count, files[]}` with reasons:
+  size, binary, placeholder, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
+  `db_epoch` and `graph_version`; a cursor from another version is rejected with an error).
+- Common optional inputs: `fresh_paths` (at most 16 paths), `min_version` (with `db_epoch`), `wait_ms` (0–2,000,
+  default 0), `cursor`.
+- **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
+  or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
+  heading text and paths only — not file bodies. Ranking, then `(path, start byte)`: exact qualified name, exact name,
+  prefix, trigram. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
+  start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
+  from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
+- **`relations`**: input `target` (symbol key, qualified name, path, `path#anchor` or `path:line`), `direction`
+  (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
+  `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
+  ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
+- **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
+  (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
+- **`status`**: version, `index_state`, git `HEAD`, file and edge counts by language and status, pending files,
+  skipped files by reason, parse errors, last sweep age, writer state, component versions.
+- Server instructions stay under 4,096 characters and state facts only.
+
+## 9. Hooks
+
+- Claude Code: the plugin's `hooks/hooks.json` runs `${CLAUDE_PLUGIN_ROOT}/bin/provemap.exe hook <event> --root
+  ${CLAUDE_PROJECT_DIR}` in exec form. Codex: `hooks.json` entries printed by `provemap host-config codex`, trusted
+  by the user through `/hooks`.
+- `SessionStart` and `UserPromptSubmit` print one line from a fixed template filled only with integers and fixed words
+  — graph version, index state, writer-pending count and which tool answers structural questions. No
+  repository-derived text appears in hook output. The hook reads only `meta` and `queue` counts, within §10 limits.
+- A `PostToolUse` edit hook is deferred: the watcher, the periodic sweep and `fresh_paths` cover read-your-writes.
+
+## 10. Safety and limits
+
+- **Path confinement** (the confined module of §3): reject UNC, device and reserved forms by syntax before any open;
+  open with `FILE_FLAG_OPEN_REPARSE_POINT`, check the attributes and reparse tag, then check that the final path from
+  the handle (`GetFinalPathNameByHandleW`) is inside the root; refuse symbolic-link and mount-point reparse points, UNC and
+  device paths (`\\?\` forms of local paths are normalised first), alternate data streams, path components ending in
+  a dot or space, and reserved device names (stem before the first dot, case-insensitive: `CON`, `PRN`, `AUX`, `NUL`,
+  `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`, `CONIN$`, `CONOUT$`); compare component-wise and
+  case-insensitively after resolving 8.3 names.
+- **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
+  error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
+  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
+  instructions written in plain language; results frame repository text as data with its path and span, and server
+  instructions say so.
+- **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
+  `disallowed-types`/`disallowed-methods` forbid `std::net` and `tokio::net`, `deny.toml` bans network client crates
+  for them (`reqwest`, `hyper`, `h2`, `ureq`, `attohttpc`, `minreq`, `isahc`, `curl`, `native-tls`, `rustls`,
+  `tungstenite`, `quinn`), and a runtime test checks that a `serve` process running the whole tool suite owns no TCP
+  or UDP endpoint.
+
+| Limit | Value |
+|---|---|
+| File size | 4 MiB; larger files are listed as skipped |
+| Parsing | size cap above; parse on worker threads with 16 MiB stacks; tree walks are iterative. A 10 s wall-clock safety timeout marks a file `parse_timeout` and is reported; corpora used in tests must contain none |
+| Worker threads | min(logical cores − 1, 8), at least 1 |
+| Answer-time re-hash | at most 64 files and 32 MiB per answer; the rest go to `unchecked` |
+| Token estimate | characters ÷ 4, rounded up, over the text mirror |
+| `explore` and `relations` budget | default 4,000, maximum 16,000 estimated tokens; `truncated` is set when cut |
+| Page sizes | `explore` 20 items; `relations` and `drift` default 50, maximum 200 |
+| `relations` depth | at most 3 |
+| `wait_ms` / `fresh_paths` | at most 2,000 ms / 16 paths |
+| Hook | at most 1,000 characters and 100 ms p95 |
+| Names shorter than 3 characters | exact and prefix match on a B-tree index over names (trigram search needs 3) |
+
+## 11. Verification
+
+- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges), `symbols`,
+  `sites`, `edges` (with status, reason, decider and candidate sets) and `anchors`. Two graphs are equal when their
+  dumps are byte-identical.
+- **Differential test:** seeded edit scripts of 1–20 operations; after every operation the incremental graph's dump
+  must equal a fresh full build's dump. Operations: add, remove, rename or reorder definitions (including same-named
+  ones); change an import, a `use … as` alias or a re-export target; add or remove `cfg` and attributes; edit
+  `macro_rules!`; move, delete or case-only rename a file; add or break a document link, heading or `path:line`; edit
+  a resolution input or a file its `extends` reaches; edit a `.gitignore`; switch the working tree to the corpus's second pinned commit (`alt_commit` in `eval/corpora.toml`); and raw byte edits that may break parsing.
+- **Invalidator mutation test:** with any one invalidation rule disabled, at least one seed of the differential test
+  must fail; otherwise the operations do not exercise that rule.
+- **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
+
+## 12. Not in the proof of concept
+
+Type-aware method resolution, synthesized callback or event edges, framework routes, cross-module receiver flow for
+TypeScript → T-SQL, Markdown rules for code-to-doc citations, decision-record links and fenced examples, embeddings,
+LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, Linux and macOS as supported
+platforms (they must still compile), and any network service.
