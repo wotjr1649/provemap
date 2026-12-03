@@ -1,0 +1,199 @@
+# Kind table for oracle edges: docs/changes/0001-poc/spec.md, "Oracle contract" ("Kind of an oracle edge").
+# Fixed in P0; a change needs the owner's approval (AGENTS.md, D-023).
+#
+# Node types and field names are those of the pinned grammars' node-types.json:
+#   tree-sitter-rust        49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6 (tag v1.0.0): src/node-types.json
+#   tree-sitter-typescript  c37edc69610d304fb2a11005ca9c4e52ad1f4863 (tag v3.1.0): typescript/src/node-types.json
+#                           and tsx/src/node-types.json (the [typescript] table serves both grammars)
+#
+# Classifying a Rust or TypeScript/TSX oracle site:
+# 1. The site node is the deepest named node whose byte span equals the site. The site is covered when the node's
+#    type is in `sites`; otherwise it is not covered.
+# 2. The first rule that matches gives the kind; when none matches, the kind is `default`.
+# A rule matches when the site node's type is in its `site` list (any covered type when absent) and every given test
+# holds:
+#   path       the site node's parents, nearest first, start with these steps; "type.field" is a parent of that
+#              type holding the child in that field, "type" is a parent of that type holding it anywhere
+#   has_field  the node of the last `path` step has this field
+#   within     some ancestor has this type
+# Rust rules with `method_call = true` are method calls: kept out of recall and coverage and reported separately
+# (spec A1). Every other Rust `calls` rule is a path-qualified call.
+
+[rust]
+sites = ["identifier", "type_identifier", "field_identifier", "shorthand_field_identifier"]
+default = "references"
+
+[[rust.rules]]
+kind = "imports"
+within = "use_declaration"
+
+[[rust.rules]]
+kind = "imports"
+within = "extern_crate_declaration"
+
+# The trait of `impl Trait for Type`; its type arguments are type positions.
+[[rust.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["impl_item.trait"]
+
+[[rust.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["scoped_type_identifier.name", "impl_item.trait"]
+
+[[rust.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["generic_type.type", "impl_item.trait"]
+
+[[rust.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["scoped_type_identifier.name", "generic_type.type", "impl_item.trait"]
+
+# Call position: the callee name, bare or as the last segment of a path, with or without a turbofish.
+[[rust.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["call_expression.function"]
+
+[[rust.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["scoped_identifier.name", "call_expression.function"]
+
+[[rust.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["generic_function.function", "call_expression.function"]
+
+[[rust.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["scoped_identifier.name", "generic_function.function", "call_expression.function"]
+
+[[rust.rules]]
+kind = "calls"
+site = ["field_identifier"]
+path = ["field_expression.field", "call_expression.function"]
+method_call = true
+
+[[rust.rules]]
+kind = "calls"
+site = ["field_identifier"]
+path = ["field_expression.field", "generic_function.function", "call_expression.function"]
+method_call = true
+
+# Every other type identifier is in a type position (types, bounds, struct literals and patterns).
+[[rust.rules]]
+kind = "type_ref"
+site = ["type_identifier"]
+
+[typescript]
+sites = ["identifier", "type_identifier", "property_identifier", "private_property_identifier", "shorthand_property_identifier"]
+default = "references"
+
+[[typescript.rules]]
+kind = "imports"
+within = "import_statement"
+
+# Re-exports: `export { name } from "..."`.
+[[typescript.rules]]
+kind = "imports"
+site = ["identifier"]
+path = ["export_specifier.name", "export_clause", "export_statement"]
+has_field = "source"
+
+# `implements` clauses; their type arguments are type positions.
+[[typescript.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["implements_clause"]
+
+[[typescript.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["nested_type_identifier.name", "implements_clause"]
+
+[[typescript.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["generic_type.name", "implements_clause"]
+
+[[typescript.rules]]
+kind = "implements"
+site = ["type_identifier"]
+path = ["nested_type_identifier.name", "generic_type.name", "implements_clause"]
+
+# Class `extends`: the base class name, bare or as the last member of a qualified name.
+[[typescript.rules]]
+kind = "extends"
+site = ["identifier"]
+path = ["extends_clause.value"]
+
+[[typescript.rules]]
+kind = "extends"
+site = ["property_identifier"]
+path = ["member_expression.property", "extends_clause.value"]
+
+# Interface `extends`.
+[[typescript.rules]]
+kind = "extends"
+site = ["type_identifier"]
+path = ["extends_type_clause.type"]
+
+[[typescript.rules]]
+kind = "extends"
+site = ["type_identifier"]
+path = ["nested_type_identifier.name", "extends_type_clause.type"]
+
+[[typescript.rules]]
+kind = "extends"
+site = ["type_identifier"]
+path = ["generic_type.name", "extends_type_clause.type"]
+
+[[typescript.rules]]
+kind = "extends"
+site = ["type_identifier"]
+path = ["nested_type_identifier.name", "generic_type.name", "extends_type_clause.type"]
+
+# Call position, including `new`: the callee name, bare or as the accessed member.
+[[typescript.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["call_expression.function"]
+
+[[typescript.rules]]
+kind = "calls"
+site = ["property_identifier", "private_property_identifier"]
+path = ["member_expression.property", "call_expression.function"]
+
+[[typescript.rules]]
+kind = "calls"
+site = ["identifier"]
+path = ["new_expression.constructor"]
+
+[[typescript.rules]]
+kind = "calls"
+site = ["property_identifier", "private_property_identifier"]
+path = ["member_expression.property", "new_expression.constructor"]
+
+# Every other type identifier is in a type position.
+[[typescript.rules]]
+kind = "type_ref"
+site = ["type_identifier"]
+
+# T-SQL oracle edges take their kind from the referenced object's sys.objects.type (trimmed), not from a node type
+# (spec, "Oracle contract"); provemap's table_read and table_write are compared together as table_use.
+[tsql.object_types]
+P = "proc_call"
+PC = "proc_call"
+FN = "function_call"
+IF = "function_call"
+TF = "function_call"
+FS = "function_call"
+FT = "function_call"
+AF = "function_call"
+U = "table_use"
+V = "view_use"
