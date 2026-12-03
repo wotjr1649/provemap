@@ -4,20 +4,36 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Design approved (revision 6); build not started |
+| Stage | Build in progress (P0) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted |
-| Current step | — |
+| Current step | P0 — PR #3, awaiting the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | Start plan step P0 on branch `poc/p00-workspace` from `main`; its merge needs the owner's approval (O-2 not yet done) |
+| Next action | After PR #3 merges: apply the fork-approval level the owner chose (`all_external_contributors`; it changes the current `first_time_contributors`); the next status update records the owner's merge approval (quoted, with date and merge commit) and that level with its read-back; then P1. Separately, the owner allowed the Rust 1.100.1 update (Log, 2026-12-04): proposed as its own pull request. |
 
 ## Open items
 
 | ID | Item | Owner | Unblocks |
 |---|---|---|---|
 | O-1 | Windows update for MXC (D-008). When the owner says it is done: check `cmd /c ver` against the MXC requirement, then P11 starts by writing the probe procedure from the MXC documentation. Record the owner's message in the Log. | owner | P11 |
-| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized) | D-010 merges |
+| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 except the fork-approval level, applied after PR #3 merges (Log) | D-010 merges |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
+
+## Proof
+
+### P0
+
+- Local, at commit `50efe4f` (the code; later P0 commits change only this file), Windows 11 x64 development machine,
+  rustc and cargo 1.100.0, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: `cargo fmt --all --check` pass;
+  `cargo clippy --workspace --all-targets --locked -- -D warnings` pass; `cargo test --workspace --locked` pass
+  (3 smoke tests); `cargo deny check licenses sources` "licenses ok, sources ok";
+  `cargo deny --workspace --exclude provemap-eval check bans` "bans ok"; `scripts/check-git-revs.ps1` pass;
+  `git diff --exit-code Cargo.lock` clean. A throwaway crate under `.scratch/` using `std::net::TcpStream::connect`
+  and `std::net::UdpSocket::bind` fails clippy (`disallowed_types`, `disallowed_methods`).
+- `eval/kinds.toml`: every node type and field it names exists in the pinned grammars' `node-types.json`
+  (rust, typescript and tsx), and each path step's child type is allowed in that field (30 rules).
+- CI on `50efe4f`: [run 47227666910](https://github.com/wotjr1649/provemap/actions/runs/47227666910) — `ci` (windows-2025) success, `linux`
+  (ubuntu-24.04) success.
 
 ## Audit history
 
@@ -38,3 +54,69 @@ Working handoff. Update it whenever work stops.
   repository `wotjr1649/provemap` (Apache-2.0); no CI, branch protection or other settings exist yet.
 - 2026-12-03 — Owner, in chat, chose "에이전트 적용 허용 (추천)" (allow the agent to apply the O-2 settings after
   P0's first CI run) and agreed that this record is merged right away.
+- 2026-12-04 — Owner decision (session instructions): the `curl.exe` built into Windows may be run, by its full path,
+  only for GET requests to `https://crates.io/api/v1/` without `-L`, for publication dates; its Tools-table row in
+  `docs/development.md` was committed on `poc/p00-workspace` before the first call. Version used: curl 8.21.0
+  (Windows; libcurl 8.21.0, Schannel). Requests sent a generic User-Agent, about one per second.
+- 2026-12-04 — P0 versions (newest non-yanked, non-pre-release version whose crates.io `created_at` is at least
+  7 × 24 hours before the check at 2026-12-03 23:06 UTC): tree-sitter `=0.27.2`, comrak `=1.2.0`, rusqlite
+  `=0.43.0`, rmcp `=3.12.0`, tokio `^1.54.1`, schemars `^1.2.3`, notify `=9.0.0`, blake3 `^1.8.8`, oxc_resolver
+  `=11.24.3`, ignore `=0.4.35`, fs4 `=1.1.0` (depends on windows-sys `^0.61`), windows-sys `=0.61.2`, serde
+  `=1.0.229`, serde_json `=1.0.154`, clap `=4.6.10`, anyhow `=1.0.105`, thiserror `=2.0.21`, rayon `=1.12.0`. All equal
+  the expected pins. The grammar crates use the recorded revs (tags rust v1.0.0, typescript v3.1.0, mssql v2.9.0);
+  `tree-check` resolved as a git dependency, so no vendoring; no feature-name fallback was needed.
+- 2026-12-04 — `Cargo.lock`: created with `cargo generate-lockfile`; transitive packages newer than 7 days held back
+  with `cargo update -p <name>@<version> --precise <older>`: anstream 1.0.1→1.0.0, anstyle 1.0.15→1.0.14,
+  anstyle-parse 1.0.1→1.0.0, anstyle-query 1.1.6→1.1.5, anstyle-wincon 3.0.12→3.0.11 (dropping windows-sys and
+  windows-link 0.101.0), arrayvec 0.7.9→0.7.8, blake3 1.8.9→1.8.8, cc 1.12.0→1.11.3, colorchoice 1.0.6→1.0.5,
+  find-msvc-tools 0.1.16→0.1.15, jiff 1.1.0→1.0.3 (with jiff-static), jiff-core 1.1.0→1.0.2, rmcp-macros
+  3.12.1→3.12.0, sha2 0.11.3→0.11.1. Result: 208 packages, none yanked; the list with publication dates is in PR #3.
+- 2026-12-04 — Owner decision (AskUserQuestion), quoted: "0.2.19 예외 허용 (추천)" (allow the 0.2.19 exception):
+  pin-project-lite 0.2.19, published 2026-12-02, is the one exception to the 7-day rule. tokio 1.54.1 requires
+  `^0.2.11`, and 0.2.11–0.2.18 are yanked for a soundness bug fixed in 0.2.19. Static check: its `src/lib.rs` (its only
+  compiled file; no build script) is identical to tag `v0.2.19` of `taiki-e/pin-project-lite`, and the change from
+  0.2.18 is the documented `macro_rules` fix.
+- 2026-12-04 — Tools and actions: rustc and cargo 1.100.0; cargo-deny 0.22.1 (published 2026-11-24; 0.22.2 and 0.22.3
+  were too new), installed with `cargo install --locked --version 0.22.1 cargo-deny`; `actions/checkout` v7.0.1
+  (published 2026-07-20; a lightweight tag) at commit `3d3c42e5aac5ba805825da76410c181273ba90b1`. The first CI run
+  showed that the runners' rustup reads `rust-toolchain.toml` (1.100.0 installed and active on windows-2025 and
+  ubuntu-24.04), so the workflow needed no change.
+- 2026-12-04 — Readings of the session instructions used in P0: curl sends a generic User-Agent at about one request
+  per second, and "published at least 7 days before today" means `created_at` at least 7 × 24 hours before the
+  current UTC time; "newest" skips yanked and pre-release versions; `^` entries stay caret requirements with the
+  lower bound raised to the chosen version, while fs4, windows-sys and the "exact versions under the policy" use `=`;
+  a semver-incompatible result or one conflicting with a decision would have been an owner question (none occurred);
+  row P0's "Pins below; `Cargo.lock`" means the whole pin table is declared in `[workspace.dependencies]` and depended
+  on now by the crate that will use it; the 7-day rule covers transitive packages; the workflow also runs on pushes
+  to `main`; only GitHub's own `actions/*` actions, at their newest release published at least 7 days earlier; O-2
+  fields it does not mention stay off or unset; O-2 names no fork-approval level, so the owner was asked.
+- 2026-12-04 — Builder choices (plan notes): smoke tests and fixtures live in `crates/provemap-engine`, the crate that
+  depends on the parsers; windows-sys is a `cfg(windows)` dependency; the clippy `tokio::net` entries use
+  `allow-invalid` because tokio's `net` feature is off and the engine does not depend on tokio; the informational
+  Linux job runs all tests; the required check is bound to the GitHub Actions app. In `eval/kinds.toml`: covered Rust
+  sites are `identifier`, `type_identifier`, `field_identifier` and `shorthand_field_identifier`, covered
+  TypeScript/TSX sites `identifier`, `type_identifier`, `property_identifier`, `private_property_identifier` and
+  `shorthand_property_identifier`; every Rust call that is not a method call counts as path-qualified; macro names and
+  JSX element names fall under `references`; `new X()` is `calls`; `export { x } from "…"` is `imports`; T-SQL kinds
+  map from `sys.objects.type`. Cargo 1.100's `cargo::unused_dependencies` lint warns about pinned crates not used
+  yet; it does not fail any check.
+- 2026-12-04 — O-2 applied after the `ci` check ran on PR #3 ([run 47227666910](https://github.com/wotjr1649/provemap/actions/runs/47227666910)). Changed:
+  merge commits only (squash and rebase merges off); branch protection on `main` requiring the `ci` check (GitHub
+  Actions app, `app_id` 15368; branches need not be up to date), enforced for administrators, force pushes and
+  deletion off, and no required reviews, linear history, conversation resolution, signatures, push restrictions or
+  lock; private vulnerability reporting on. Already as O-2 lists, unchanged: read-only default workflow token
+  (`default_workflow_permissions: read`, `can_approve_pull_request_reviews: false`), secret scanning with push
+  protection. Read back at 2026-12-03 23:37 UTC: `allow_merge_commit: true`, `allow_squash_merge: false`,
+  `allow_rebase_merge: false`, `secret_scanning: enabled`, `secret_scanning_push_protection: enabled`; protection
+  `required_status_checks: {strict: false, contexts: ["ci"], checks: [{context: "ci", app_id: 15368}]}`,
+  `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false`, required reviews, restrictions,
+  linear history, conversation resolution, signatures, lock and block creations all off; workflow token `read`;
+  fork approval `first_time_contributors`; private vulnerability reporting `enabled: true`.
+- 2026-12-04 — Owner's answer on the fork-workflow approval level (AskUserQuestion; O-2 names no level), quoted:
+  "모든 외부 기여자 승인 (추천)" (require approval for all external contributors). Setting: Actions approval for fork
+  pull-request workflows (`fork-pr-contributor-approval`) = `all_external_contributors`, replacing
+  `first_time_contributors`. It is applied after PR #3 merges, once this record is on `main`.
+- 2026-12-04 — Owner, in chat, quoted: "rust가 새로운 버전이 나왔는데 업데이트 하고 진행해도 좋다." (the update to the new
+  Rust release may be made). The new release is 1.100.1 (rustup, built 2026-11-25). Not done in P0: plan.md pins the
+  toolchain to 1.100.0, a change to it is an approved-record revision, and upgrades go in their own pull requests;
+  proposed as a separate pull request after P0.
