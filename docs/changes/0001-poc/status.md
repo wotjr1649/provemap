@@ -23,7 +23,7 @@ Working handoff. Update it whenever work stops.
 
 ### P0
 
-- Local, at commit `50efe4f` (the code; later P0 commits change only this file), Windows 11 x64 development machine,
+- Local, at commit `465fd12` (the code after review 1; later P0 commits change only this file), Windows 11 x64 development machine,
   rustc and cargo 1.100.0, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: `cargo fmt --all --check` pass;
   `cargo clippy --workspace --all-targets --locked -- -D warnings` pass; `cargo test --workspace --locked` pass
   (3 smoke tests); `cargo deny check licenses sources` "licenses ok, sources ok";
@@ -31,9 +31,10 @@ Working handoff. Update it whenever work stops.
   `git diff --exit-code Cargo.lock` clean. A throwaway crate under `.scratch/` using `std::net::TcpStream::connect`
   and `std::net::UdpSocket::bind` fails clippy (`disallowed_types`, `disallowed_methods`).
 - `eval/kinds.toml`: every node type and field it names exists in the pinned grammars' `node-types.json`
-  (rust, typescript and tsx), and each path step's child type is allowed in that field (30 rules).
+  (rust, typescript and tsx), and each path step's child type is allowed in that field (31 rules).
 - CI on `50efe4f`: [run 47227666910](https://github.com/wotjr1649/provemap/actions/runs/47227666910) — `ci` (windows-2025) success, `linux`
-  (ubuntu-24.04) success.
+  (ubuntu-24.04) success. Latest green run before this status commit, on `1f24f72`:
+  [run 47229259035](https://github.com/wotjr1649/provemap/actions/runs/47229259035) — `ci` success, `linux` success.
 
 ## Audit history
 
@@ -120,3 +121,7 @@ Working handoff. Update it whenever work stops.
   Rust release may be made). The new release is 1.100.1 (rustup, built 2026-11-25). Not done in P0: plan.md pins the
   toolchain to 1.100.0, a change to it is an approved-record revision, and upgrades go in their own pull requests;
   proposed as a separate pull request after P0.
+- 2026-12-04 — Review 1 of PR #3 at `1f24f72` by an independent read-only reviewer agent (report posted verbatim as a
+  pull-request comment): 1 minor finding — TypeScript `import X = A.B` parses as `import_alias`, outside
+  `import_statement`, so its sites fell through to `references`. Fixed in `465fd12` with an `imports` rule
+  `within = "import_alias"` (checked against the typescript and tsx `node-types.json`).
