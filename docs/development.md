@@ -52,6 +52,7 @@ the change's `status.md`):
 | TypeScript 7 `tsc` | npm `typescript` at a pinned version, `--ignore-scripts` | TypeScript oracle |
 | .NET SDK, SQL Server Express LocalDB, the runner in `eval/oracles/` | official installers; NuGet lock file | T-SQL oracle |
 | `dumpbin` | MSVC developer environment | binary dependency check |
+| `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
 Tools not in this table are not run (AGENTS.md). Tools installed with `cargo install` or npm follow the same 7-day
 version rule as dependencies.
