@@ -16,7 +16,7 @@ Working handoff. Update it whenever work stops.
 | ID | Item | Owner | Unblocks |
 |---|---|---|---|
 | O-1 | Windows update for MXC (D-008). When the owner says it is done: check `cmd /c ver` against the MXC requirement, then P11 starts by writing the probe procedure from the MXC documentation. Record the owner's message in the Log. | owner | P11 |
-| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. Settings need the owner's approval; record it in the Log. | owner | D-010 merges |
+| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized) | D-010 merges |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
 
 ## Audit history
@@ -36,3 +36,5 @@ Working handoff. Update it whenever work stops.
   [docs/research/2026-12-03-landscape.md](../../research/2026-12-03-landscape.md).
 - 2026-12-03 — Design approved (revision 6). These records were pushed as the first commit on `main` of the new public
   repository `wotjr1649/provemap` (Apache-2.0); no CI, branch protection or other settings exist yet.
+- 2026-12-03 — Owner, in chat, chose "에이전트 적용 허용 (추천)" (allow the agent to apply the O-2 settings after
+  P0's first CI run) and agreed that this record is merged right away.
