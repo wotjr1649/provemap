@@ -98,6 +98,11 @@ default = "references"
 kind = "imports"
 within = "import_statement"
 
+# `import X = A.B` aliases, also after `export`.
+[[typescript.rules]]
+kind = "imports"
+within = "import_alias"
+
 # Re-exports: `export { name } from "..."`.
 [[typescript.rules]]
 kind = "imports"
