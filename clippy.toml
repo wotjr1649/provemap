@@ -1,0 +1,32 @@
+# No networking in provemap's code (docs/architecture.md §10). The tokio entries allow invalid paths because
+# tokio's `net` feature is off and the engine crate does not depend on tokio; an entry starts to apply once its path exists.
+disallowed-types = [
+    { path = "std::net::TcpListener", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::TcpStream", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::UdpSocket", reason = "the product makes no network calls (architecture §10)" },
+    { path = "tokio::net::TcpListener", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpSocket", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpStream", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UdpSocket", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UnixDatagram", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UnixListener", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UnixSocket", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UnixStream", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::windows::named_pipe::ClientOptions", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::windows::named_pipe::ServerOptions", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::windows::named_pipe::NamedPipeClient", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::windows::named_pipe::NamedPipeServer", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+]
+disallowed-methods = [
+    { path = "std::net::TcpListener::bind", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::TcpStream::connect", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::TcpStream::connect_timeout", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::UdpSocket::bind", reason = "the product makes no network calls (architecture §10)" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the product makes no network calls (architecture §10)" },
+    { path = "tokio::net::lookup_host", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpListener::bind", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpSocket::new_v4", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpSocket::new_v6", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::TcpStream::connect", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+    { path = "tokio::net::UdpSocket::bind", reason = "the product makes no network calls (architecture §10)", allow-invalid = true },
+]
