@@ -1,0 +1,90 @@
+# Development
+
+How changes are built, reviewed and merged, and how evaluation corpora and oracles are run.
+[AGENTS.md](../AGENTS.md) takes precedence.
+
+## Commands
+
+Once the Cargo workspace exists (crates `provemap-engine`, `provemap` and the development tool `provemap-eval`), run
+from the repository root on Windows before pushing:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check licenses sources
+cargo deny --workspace --exclude provemap-eval check bans
+```
+
+The last command applies the network-crate bans to the product crates only.
+
+## Changes
+
+- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says when
+  they are approved and how they are used.
+- One branch per task and a pull request into `main`. For a task that belongs to a change, its `status.md` is updated in
+  the same pull request with the step, proof and next action.
+- A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
+
+## Review and merge
+
+1. A read-only reviewer agent that did not write the change checks the pull request against AGENTS.md and, when it
+   belongs to a change, that change's records.
+2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
+   `Reviewer report`, naming the head commit SHA it
+   reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
+   do not count.
+3. The pull request is ready when the latest `Reviewer report` names the current head SHA and ends with
+   `0 open findings`. Whether an agent may merge it is decided by AGENTS.md.
+4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
+   the diff for secrets and host paths with a search that prints only file and line, never the matched text.
+
+## Tools
+
+Tools agents may run besides provemap's own code, with where their version is recorded (in the golden file headers or
+the change's `status.md`):
+
+| Tool | Source | Use |
+|---|---|---|
+| Rust toolchain from `rust-toolchain.toml`, MSVC build tools, git, gh | official installers | build, test, repository work |
+| `cargo-deny`, `cargo-about` | `cargo install --locked --version <pinned>` | licence and notices checks |
+| rust-analyzer | official GitHub release, pinned tag | Rust oracle |
+| TypeScript 7 `tsc` | npm `typescript` at a pinned version, `--ignore-scripts` | TypeScript oracle |
+| .NET SDK, SQL Server Express LocalDB, the runner in `eval/oracles/` | official installers; NuGet lock file | T-SQL oracle |
+| `dumpbin` | MSVC developer environment | binary dependency check |
+
+Tools not in this table are not run (AGENTS.md). Tools installed with `cargo install` or npm follow the same 7-day
+version rule as dependencies.
+
+## CI
+
+- The required job `ci` runs on `windows-2025` with the commands above and the golden comparisons.
+- Workflows pin actions by commit SHA, use `permissions: contents: read`, check out with `persist-credentials: false`,
+  never use `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
+- CI never runs oracles; it compares against committed golden files.
+
+## Corpora and oracles
+
+- `eval/corpora.toml` lists every corpus: repository URL, commit, tree digest (BLAKE3 over the sorted relative paths
+  and file hashes after stripping), optional second commit and digest, licence, held-out flag, what it would execute
+  (build scripts, proc macros, install scripts, CLR, triggers), files stripped, reviewer and review date. Only corpora
+  listed in `eval/corpora.toml` on `main`, with an entry merged under the owner's approval, are used.
+- A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry.
+- Corpora are fetched by commit as archives (by the fetch step in `eval/` once it exists, otherwise by hand following
+  this list) — on the development machine into
+  `%LOCALAPPDATA%\provemap-eval\corpora\`, in CI into the runner's temporary directory, never inside the repository —
+  stripped, and checked against their tree digest. The fetcher removes, at any depth, `.cargo/`, `rust-toolchain*`,
+  `.npmrc`, `.yarnrc*`, `NuGet.config`, `Directory.Build.*`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` and
+  `.mcp.json`.
+- Held-out corpora are never fetched, run or compared without the owner's approval. Each is evaluated once; a failed
+  run uses it up, and a retry needs new held-out corpora chosen by the owner.
+- Labelled sets are written before the code they judge and checked by a separate read-only reviewer.
+- rust-analyzer runs only on corpora with no non-standard-library dependencies, build scripts or proc macros, offline
+  with an empty `CARGO_HOME`.
+- TypeScript corpora install only with `npm ci --ignore-scripts` from a reviewed lockfile of registry tarballs with
+  integrity hashes; git and URL specifiers are rejected.
+- T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
+  deployed only if every statement in it is `CREATE` or `ALTER` of a schema, type, table, view, function, procedure,
+  index, sequence or synonym, a DML trigger on a table, or a `SET` option; this is decided by the oracle runner, never
+  by whether provemap parses the batch. A corpus with more than 10% skipped batches is not used.
+- Oracle outputs are committed as golden files with tool versions and SHA-256 sums.
