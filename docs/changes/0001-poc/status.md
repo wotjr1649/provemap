@@ -74,34 +74,43 @@ Working handoff. Update it whenever work stops.
 
 ### P2a
 
-- Local, at commit `93733b1`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `355fe56`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo test --workspace --locked` (new: `confine` 6, `index` 3, `differential` 2 passed; `store` 16 and `smoke` 3
+  `cargo test --workspace --locked` (new: `confine` 6, `index` 5, `differential` 2 passed; `store` 16 and `smoke` 3
   still pass) and both `cargo deny` commands pass; `Cargo.lock` unchanged.
 - A2 harness on the toy extractor (`a2_incremental_equals_full_on_50_seeds`): 50 seeds, 541 operations; after every
-  operation the incremental dump equals a fresh full build's dump. Operations run: add 76 (`def` and `use` lines),
-  remove 59, rename 42, reorder 46, write 46, delete 46, case-rename 45, move 36, raw bytes 39, re-encode 29,
-  `.gitignore` rewrite 44 (33 drew nothing to do). The dumps showed `resolved`, `candidate`, `unresolved` with
-  `no_such_target` and with `ambiguous_name`, and UTF-8, UTF-8 with BOM, UTF-16LE and unsupported encodings.
+  operation the incremental dump equals a fresh full build's dump. Operations run: add 77 (`def` and `use` lines),
+  remove 74, rename 26, reorder 40, write 40, delete 24, case-rename 33, move 30, raw bytes 41, re-encode 48,
+  `.gitignore` rewrite 38, `.GitIgnore` written and reported in that case 24, nested repository added or removed 28
+  (18 drew nothing to do). The dumps showed `resolved`, `candidate`, `unresolved` with `no_such_target` and with
+  `ambiguous_name`, and UTF-8, UTF-8 with BOM, UTF-16LE and unsupported encodings; the test asserts this coverage.
 - Invalidator mutation test (`invalidator_mutations_are_caught`): rule 1 off → seed 0 fails (the commit is refused:
-  a site without an edge); rule 2 off → seed 0 fails at operation 4 (dumps differ); rule 6 off → no seed fails. Rule 6
+  a site without an edge); rule 2 off → seed 0 fails at operation 9 (dumps differ); rule 6 off → no seed fails. Rule 6
   cannot fail with the toy language, where a site resolves by name alone, so any change of a target key adds or removes
   a key with that name (rule 2); the test asserts that and Rust exercises rule 6 from P3. Rules 3–5 need imports,
   resolution inputs and file paths and come with the language extractors.
-- Harness sensitivity at `93733b1` (source change applied alone, A2 run, source restored): an update that does not sweep
-  after a `.gitignore` edit fails A2 at seed 0; a binary check that never fires passes A2, as expected, because full and
-  incremental builds apply it alike (`a_full_build_applies_every_discovery_rule` checks it).
-- A10 for the P2 callers (`tests/confine.rs`, Windows): symbolic links to a file and a directory, junctions inside and
-  outside the root, names ending in a dot or space, `CON.toy`, `COM¹.toy`, `nul`, an alternate data stream,
-  `..`, UNC, `\\?\UNC`, `\\.\`, `\\?\GLOBALROOT` and pipe paths, and absolute paths outside the root are refused by the
-  confined read, absent from discovery (reported as skipped), never indexed by updates and reported as skipped by
-  `fresh_paths`; `\\?\` forms of local paths, other case and backslashes resolve to the same file; 8.3 aliases (in TEMP,
-  where 8.3 names exist) resolve to long names for the read, updates and `fresh_paths`. Cloud placeholders are decided
-  from directory-entry attributes before any open (`attribute_refusal`); a test with real placeholders needs a cloud
-  folder and runs on the development machine with the later A10 work.
-- `fresh_paths` (`fresh_paths_wait_for_the_index_and_report_what_they_skip`): an up-to-date path answers at once; a
-  saved, unindexed change is pending (`reached: false` after 50 ms) and is answered with `reached: true` once the writer
-  commits it; ignored, binary, too-large and `..` paths are reported as skipped; more than 16 paths is an error.
+- Harness sensitivity (source change applied alone, test run, source restored): at `93733b1`, an update that does not
+  sweep after a `.gitignore` edit fails A2 at seed 0; a binary check that never fires passes A2, as expected, because
+  full and incremental builds apply it alike (`a_full_build_applies_every_discovery_rule` checks it). At `355fe56`,
+  each review-1 fix undone alone fails a test: no directory check above a read → `the_confined_read_refuses_every_hostile_path`;
+  the old sweep trigger (exact `.gitignore`, root `.git` only) → A2; no case-folded expectation for absent paths →
+  `a_deleted_file_named_in_another_case`; no re-read of hard-link siblings → `hard_links_stay_equal_to_a_full_build`.
+- A10 for the P2 callers (`tests/confine.rs`, Windows): symbolic links to a file and a directory, a directory link to
+  a UNC target, junctions inside and outside the root, names ending in a dot or space, `CON.toy`, `COM¹.toy`, `nul`,
+  an alternate data stream, `..`, UNC, `\\?\UNC`, `\\.\`, `\\?\GLOBALROOT` and pipe paths, and absolute paths outside
+  the root are refused by the confined read, absent from discovery (reported as skipped), never indexed by updates and
+  reported as skipped by `fresh_paths`; every directory below the root on a path is checked by its own directory entry
+  before anything below it is touched; `\\?\` forms of local paths, other case and backslashes resolve to the same
+  file; 8.3 aliases (in TEMP, where 8.3 names exist) resolve to long names for the read, updates and `fresh_paths`.
+  Cloud placeholders are decided from directory-entry attributes before any open (`attribute_refusal`); a test with
+  real placeholders needs a cloud folder and runs on the development machine with the later A10 work.
+- `fresh_paths` (`fresh_paths_wait_for_the_index_and_report_what_they_skip`, `a_deleted_file_named_in_another_case`):
+  an up-to-date path answers at once; a saved, unindexed change is pending (`reached: false` after 50 ms) and is
+  answered with `reached: true` once the writer commits it; a deleted file named in another case is pending while
+  the index holds it; ignored, binary, too-large and `..` paths are reported as skipped; more than 16 paths is an
+  error.
+- Hard links (`hard_links_stay_equal_to_a_full_build`, Windows): a file with two names changed through one, by an
+  update naming only that one and by a sweep, equals a full build.
 
 ## Audit history
 
@@ -257,3 +266,13 @@ Working handoff. Update it whenever work stops.
   reached through a link is refused as `reparse_point` even when the link leads outside the root. (5) An update naming a
   directory, a path with indexed files below it, a `.gitignore` or anything under `.git` runs a full stat sweep. (6) On
   Windows an update removes an indexed path that differs from the file's canonical path only in case.
+- 2026-12-04 — PR #6 review 1 (head `6d1efb3`, posted on the pull request) found 4 open findings: a directory link
+  above a path was followed (a link to a UNC target reached the network); `update` missed the sweep for nested `.git`
+  paths, other spellings of `.gitignore` and 8.3 aliases; `fresh_paths` matched an absent path case-sensitively; a
+  file with two hard links went stale. Fixed in `355fe56`: the confined module checks each directory below the root by
+  its directory entry before touching anything below it (`read`, `exists`, `is_dir`, and `Rules::admit` as the walk
+  does); `update` sweeps when any component folds to `.git` or the last one folds to `.gitignore` after 8.3
+  resolution, or when a name with `~` no longer resolves; `fresh_paths` also expects every indexed spelling of an
+  absent path to be gone, and `update` removes them; a file with several hard links has its other in-root names read
+  too (`FindFirstFileNameW`; a name outside the root is not watched — `shortcut:` comment). Regression tests and two
+  differential operations (nested repository, `.GitIgnore`) were added.
