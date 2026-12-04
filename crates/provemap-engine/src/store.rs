@@ -84,6 +84,17 @@ fn db_path(dir: &Path) -> PathBuf {
     dir.join("graph.db")
 }
 
+/// Empties a database in place: forget every schema object, then `VACUUM` writes a fresh, empty file through the WAL.
+/// Only the schema page is read, so damage elsewhere does not stop it, and unlike deleting it succeeds while readers
+/// hold the file open (Windows refuses to delete such a file).
+fn reset_db(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "writable_schema", true)?;
+    let cleared = conn.execute_batch("DELETE FROM sqlite_schema");
+    conn.pragma_update(None, "writable_schema", false)?;
+    cleared?;
+    Ok(conn.execute_batch("VACUUM")?)
+}
+
 /// Deletes graph.db and its WAL files; a missing file is fine.
 fn delete_db(dir: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
@@ -168,7 +179,13 @@ impl Writer {
         };
         let conn = match Self::open_db(dir) {
             Err(e) if is_corrupt(&e) => {
-                delete_db(dir)?;
+                let raw = Connection::open(db_path(dir))?;
+                raw.busy_timeout(BUSY)?;
+                // Deleting is the fallback for a file SQLite cannot even reset (a damaged header).
+                if reset_db(&raw).is_err() {
+                    drop(raw);
+                    delete_db(dir)?;
+                }
                 Self::open_db(dir)?
             }
             other => other?,
@@ -215,13 +232,12 @@ impl Writer {
         Ok(conn)
     }
 
-    /// Deletes a damaged database and starts an empty one with a new `db_epoch`, keeping the lease.
-    pub fn rebuild(self) -> Result<Writer> {
-        let Writer { conn, dir, _lease } = self;
-        drop(conn);
-        delete_db(&dir)?;
-        let conn = Self::open_db(&dir)?;
-        Ok(Writer { conn, dir, _lease })
+    /// Empties a damaged database in place and starts it again with a new `db_epoch`, keeping the lease. On error
+    /// the writer keeps its old connection and may try again.
+    pub fn rebuild(&mut self) -> Result<()> {
+        reset_db(&self.conn)?;
+        self.conn = Self::open_db(&self.dir)?;
+        Ok(())
     }
 
     pub fn db_epoch(&self) -> Result<String> {

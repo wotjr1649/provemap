@@ -667,8 +667,9 @@ fn damage_past_the_first_pages_is_found_and_rebuilt() {
     assert_eq!(w.graph_version().unwrap(), 0);
 
     // a writer that meets damage later rebuilds in place, keeping the lease
+    let mut w = w;
     let epoch = w.db_epoch().unwrap();
-    let w = w.rebuild().unwrap();
+    w.rebuild().unwrap();
     assert_ne!(w.db_epoch().unwrap(), epoch);
     assert!(Writer::open(&d).unwrap().is_none());
     assert!(store::is_corrupt(&store::StoreError::Corrupt("x".into())));
@@ -688,4 +689,51 @@ fn a_corrupt_database_is_rebuilt_with_a_new_db_epoch() {
     let w = Writer::open(&d).unwrap().unwrap();
     assert_ne!(w.db_epoch().unwrap(), epoch);
     assert_eq!(w.graph_version().unwrap(), 0);
+}
+
+#[test]
+fn a_damaged_database_is_reset_while_readers_hold_it_open() {
+    let d = dir("reset_with_readers");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let epoch = w.db_epoch().unwrap();
+    for _ in 0..20 {
+        commit_version(&mut w);
+    }
+    let (page, size) = Reader::open(&d)
+        .unwrap()
+        .read(|c| {
+            let page: i64 = c.query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'symbols'",
+                [],
+                |r| r.get(0),
+            )?;
+            let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            Ok((page as usize, size as usize))
+        })
+        .unwrap()
+        .value;
+    drop(w);
+    let mut bytes = std::fs::read(d.join("graph.db")).unwrap();
+    bytes[(page - 1) * size..page * size].fill(0x5a);
+    std::fs::write(d.join("graph.db"), bytes).unwrap();
+
+    // a reader holds the file open (on Windows this blocks deleting it)
+    let mut r = Reader::open(&d).unwrap();
+    assert_eq!(r.read(|_| Ok(())).unwrap().db_epoch, epoch);
+    let mut w = Writer::open(&d).unwrap().expect("reset in place");
+    let fresh = w.db_epoch().unwrap();
+    assert_ne!(fresh, epoch);
+    let a = r.read(facts_version).unwrap();
+    assert_eq!(
+        (a.db_epoch, a.graph_version, a.value),
+        (fresh.clone(), 0, 0)
+    );
+    commit_version(&mut w);
+    assert_eq!(r.read(facts_version).unwrap().value, 1);
+
+    // and again through rebuild, with the reader still open
+    w.rebuild().unwrap();
+    let a = r.read(facts_version).unwrap();
+    assert_ne!(a.db_epoch, fresh);
+    assert_eq!((a.graph_version, a.value), (0, 0));
 }
