@@ -1,0 +1,476 @@
+//! Full and incremental indexing (docs/architecture.md §3): read each changed file once, extract, replace its facts,
+//! re-resolve the invalidated sites and commit one version.
+
+use crate::confine::{ReadError, Refusal, Root};
+use crate::discover::{Admission, Rules, discover};
+use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
+use crate::store::{self, StoredFile, Writer};
+use rusqlite::Connection;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A language's extractor and resolver.
+pub trait Extractor {
+    /// The language of a path, or `None` for a file indexed as a path only.
+    fn language(&self, path: &str) -> Option<&'static str>;
+    /// Definitions and reference sites: a pure function of the language and the text.
+    fn extract(&self, language: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
+    /// The edge of one site, from the graph as it is inside the write transaction.
+    fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
+}
+
+/// A stored reference site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteRow {
+    pub key: SiteKey,
+    pub name: String,
+    pub qualifier: Option<String>,
+}
+
+/// The invalidation rules of architecture §3 that the indexer applies, each switchable for the invalidator mutation
+/// test. Rules 3–5 need imports, resolution inputs and file paths, which come with the language extractors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Invalidation {
+    /// Rule 1: all sites in changed, added or deleted files.
+    pub changed_files: bool,
+    /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
+    /// removed, or whose visibility, kind or attributes changed.
+    pub names: bool,
+    /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
+    pub targets: bool,
+}
+
+impl Default for Invalidation {
+    fn default() -> Self {
+        Invalidation {
+            changed_files: true,
+            names: true,
+            targets: true,
+        }
+    }
+}
+
+/// What one sweep or update did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The committed version, if anything changed.
+    pub version: Option<u64>,
+    /// Files replaced or removed.
+    pub changed: Vec<String>,
+    /// Paths refused or skipped, with the reason.
+    pub skipped: Vec<(String, String)>,
+}
+
+/// A path's content as discovery and the confined read decide it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Read once; `rel` in the read is the canonical path.
+    Present(crate::confine::FileRead),
+    /// Missing or a directory.
+    Absent,
+    /// Excluded by a built-in name, a nested repository or an ignore file.
+    Ignored,
+    /// Refused or skipped, with the reason; never indexed.
+    Skipped(&'static str),
+}
+
+/// Text after decoding (architecture §3: UTF-8 with an optional BOM, UTF-16 with a BOM, nothing else).
+pub enum Decoded {
+    Text {
+        text: String,
+        encoding: &'static str,
+    },
+    Unsupported,
+}
+
+pub fn decode(bytes: &[u8]) -> Decoded {
+    let utf16 = |rest: &[u8], le: bool, encoding| {
+        let (units, tail) = rest.as_chunks::<2>();
+        if !tail.is_empty() {
+            return Decoded::Unsupported;
+        }
+        let units = units.iter().map(|&c| {
+            if le {
+                u16::from_le_bytes(c)
+            } else {
+                u16::from_be_bytes(c)
+            }
+        });
+        match char::decode_utf16(units).collect::<Result<String, _>>() {
+            Ok(text) => Decoded::Text { text, encoding },
+            Err(_) => Decoded::Unsupported,
+        }
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        return match std::str::from_utf8(rest) {
+            Ok(t) => Decoded::Text {
+                text: t.to_string(),
+                encoding: "utf-8-bom",
+            },
+            Err(_) => Decoded::Unsupported,
+        };
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        return utf16(rest, true, "utf-16le");
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        return utf16(rest, false, "utf-16be");
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(t) => Decoded::Text {
+            text: t.to_string(),
+            encoding: "utf-8",
+        },
+        Err(_) => Decoded::Unsupported,
+    }
+}
+
+/// A NUL byte in the first 8 KiB, unless the file starts with a UTF-16 byte order mark.
+fn is_binary(bytes: &[u8]) -> bool {
+    !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
+        && bytes[..bytes.len().min(8192)].contains(&0)
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Discovery's decision for one path, then one confined read.
+pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Result<Look, std::io::Error> {
+    match rules.admit(rel) {
+        Admission::Admitted => {}
+        Admission::Ignored => return Ok(Look::Ignored),
+        Admission::Skipped(r) => return Ok(Look::Skipped(r.as_str())),
+    }
+    match root.read(rel) {
+        Ok(f) => {
+            if f.rel != rel {
+                match rules.admit(&f.rel) {
+                    Admission::Admitted => {}
+                    Admission::Ignored => return Ok(Look::Ignored),
+                    Admission::Skipped(r) => return Ok(Look::Skipped(r.as_str())),
+                }
+            }
+            if is_binary(&f.bytes) {
+                Ok(Look::Skipped("binary"))
+            } else {
+                Ok(Look::Present(f))
+            }
+        }
+        Err(ReadError::Refused(Refusal::Missing | Refusal::NotAFile)) => Ok(Look::Absent),
+        Err(ReadError::Refused(r)) => Ok(Look::Skipped(r.as_str())),
+        Err(ReadError::Io(e)) => Err(e),
+    }
+}
+
+/// The single writer's indexer for one root.
+pub struct Indexer<E: Extractor> {
+    root: Root,
+    writer: Writer,
+    extractor: E,
+    pub invalidation: Invalidation,
+}
+
+type Changes = BTreeMap<String, Option<FileFacts>>;
+
+impl<E: Extractor> Indexer<E> {
+    pub fn new(root: Root, writer: Writer, extractor: E) -> Self {
+        Indexer {
+            root,
+            writer,
+            extractor,
+            invalidation: Invalidation::default(),
+        }
+    }
+
+    pub fn root(&self) -> &Root {
+        &self.root
+    }
+
+    pub fn writer(&mut self) -> &mut Writer {
+        &mut self.writer
+    }
+
+    /// A full stat sweep: files whose size or modification time differ from the index are read and hashed, files no
+    /// longer discovered are removed. On an empty graph this is the full build.
+    pub fn sweep(&mut self) -> store::Result<Report> {
+        let stored = self.writer.files()?;
+        let (entries, walk_skipped) = discover(&self.root)?;
+        let mut skipped: Vec<(String, String)> = walk_skipped
+            .into_iter()
+            .map(|(p, r)| (p, r.as_str().to_string()))
+            .collect();
+        let mut changes = Changes::new();
+        let mut seen = BTreeSet::new();
+        let mut rules = Rules::new(&self.root);
+        for entry in &entries {
+            seen.insert(entry.rel.clone());
+            match stored.get(&entry.rel) {
+                Some(s) if s.size == entry.size && s.mtime_ns == entry.mtime_ns => {}
+                _ => self.consider(&mut rules, &entry.rel, &stored, &mut changes, &mut skipped)?,
+            }
+        }
+        for rel in stored.keys().filter(|r| !seen.contains(*r)) {
+            changes.entry(rel.clone()).or_insert(None);
+        }
+        self.apply(changes, skipped)
+    }
+
+    /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
+    /// below it, or an ignore file turns into a sweep.
+    pub fn update(&mut self, paths: &[String]) -> store::Result<Report> {
+        let stored = self.writer.files()?;
+        let mut rels = Vec::new();
+        let mut skipped = Vec::new();
+        for p in paths {
+            match self.root.to_rel(p) {
+                Ok(rel) => rels.push(rel),
+                Err(r) => skipped.push((p.clone(), r.as_str().to_string())),
+            }
+        }
+        let sweep = rels.iter().any(|rel| {
+            rel.rsplit('/').next() == Some(".gitignore")
+                || rel == ".git"
+                || rel.starts_with(".git/")
+                || self.root.is_dir(rel).unwrap_or(false)
+                || stored
+                    .range(format!("{rel}/")..)
+                    .next()
+                    .is_some_and(|(k, _)| k.starts_with(&format!("{rel}/")))
+        });
+        if sweep {
+            let mut report = self.sweep()?;
+            report.skipped.extend(skipped);
+            return Ok(report);
+        }
+        let mut changes = Changes::new();
+        let mut rules = Rules::new(&self.root);
+        for rel in &rels {
+            self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
+        }
+        self.apply(changes, skipped)
+    }
+
+    fn consider(
+        &self,
+        rules: &mut Rules<'_>,
+        rel: &str,
+        stored: &BTreeMap<String, StoredFile>,
+        changes: &mut Changes,
+        skipped: &mut Vec<(String, String)>,
+    ) -> store::Result<()> {
+        let remove = |path: &str, changes: &mut Changes| {
+            if stored.contains_key(path) {
+                changes.entry(path.to_string()).or_insert(None);
+            }
+        };
+        match look(&self.root, rules, rel)? {
+            Look::Present(f) => {
+                if f.rel != rel {
+                    remove(rel, changes);
+                }
+                if cfg!(windows) {
+                    // the file system ignores case: an indexed path differing only in case is the same file
+                    let folded = crate::confine::fold_case(&f.rel);
+                    for other in stored
+                        .keys()
+                        .filter(|k| **k != f.rel && crate::confine::fold_case(k) == folded)
+                    {
+                        remove(other, changes);
+                    }
+                }
+                let h = hash(&f.bytes);
+                if stored.get(&f.rel).is_some_and(|s| s.hash == h) {
+                    return Ok(());
+                }
+                let facts = self.facts(f, h);
+                changes.insert(facts.file.path.clone(), Some(facts));
+            }
+            Look::Absent | Look::Ignored => remove(rel, changes),
+            Look::Skipped(reason) => {
+                skipped.push((rel.to_string(), reason.to_string()));
+                remove(rel, changes);
+            }
+        }
+        Ok(())
+    }
+
+    fn facts(&self, f: crate::confine::FileRead, hash: String) -> FileFacts {
+        let language = self.extractor.language(&f.rel);
+        let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
+            Decoded::Text { text, encoding } => {
+                let (symbols, sites) = language
+                    .map(|l| self.extractor.extract(l, &text))
+                    .unwrap_or_default();
+                (encoding, "ok", symbols, sites)
+            }
+            Decoded::Unsupported => ("unknown", "unsupported_encoding", vec![], vec![]),
+        };
+        FileFacts {
+            file: FileRecord {
+                path: f.rel,
+                language: language.map(str::to_string),
+                encoding: encoding.to_string(),
+                size: f.size,
+                mtime_ns: f.mtime_ns,
+                hash,
+                parse_status: parse_status.to_string(),
+                error_ranges: vec![],
+            },
+            symbols,
+            sites,
+            anchors: vec![],
+        }
+    }
+
+    fn apply(
+        &mut self,
+        changes: Changes,
+        mut skipped: Vec<(String, String)>,
+    ) -> store::Result<Report> {
+        skipped.sort();
+        skipped.dedup();
+        if changes.is_empty() {
+            return Ok(Report {
+                version: None,
+                changed: vec![],
+                skipped,
+            });
+        }
+        let rules = self.invalidation;
+        let paths: Vec<String> = changes.keys().cloned().collect();
+        let mut tx = self.writer.begin()?;
+        let before = symbol_rows(tx.conn(), &paths)?;
+        for (path, change) in &changes {
+            match change {
+                Some(facts) => tx.replace_file(facts)?,
+                None => tx.remove_file(path)?,
+            }
+        }
+        let after = symbol_rows(tx.conn(), &paths)?;
+        let mut names = BTreeSet::new();
+        for (key, row) in before.iter().chain(after.iter()) {
+            if before.get(key) != after.get(key) {
+                names.insert(row.0.clone());
+            }
+        }
+        let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
+        let conn = tx.conn();
+        if rules.changed_files {
+            for p in &paths {
+                load_sites(
+                    conn,
+                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1",
+                    [p],
+                    &mut sites,
+                )?;
+            }
+        }
+        if rules.names && !names.is_empty() {
+            for n in &names {
+                load_sites(
+                    conn,
+                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE name = ?1",
+                    [n],
+                    &mut sites,
+                )?;
+            }
+            let mut all = BTreeMap::new();
+            load_sites(
+                conn,
+                "SELECT path, start, end, kind, name, qualifier FROM sites WHERE qualifier IS NOT NULL",
+                [],
+                &mut all,
+            )?;
+            for (k, s) in all {
+                let q = s.qualifier.as_deref().unwrap_or("");
+                if q.split([':', '.']).any(|seg| names.contains(seg)) {
+                    sites.insert(k, s);
+                }
+            }
+        }
+        if rules.targets {
+            for p in &paths {
+                load_sites(
+                    conn,
+                    "SELECT DISTINCT s.path, s.start, s.end, s.kind, s.name, s.qualifier FROM edge_targets t JOIN sites s
+                     ON s.path = t.site_path AND s.start = t.site_start AND s.end = t.site_end AND s.kind = t.site_kind
+                     WHERE t.path = ?1",
+                    [p],
+                    &mut sites,
+                )?;
+            }
+        }
+        let mut edges = Vec::with_capacity(sites.len());
+        for site in sites.values() {
+            edges.push(self.extractor.resolve(tx.conn(), site)?);
+        }
+        for edge in &edges {
+            tx.set_edge(edge)?;
+        }
+        let version = tx.commit()?;
+        Ok(Report {
+            version: Some(version),
+            changed: paths,
+            skipped,
+        })
+    }
+}
+
+type SymbolRow = (String, Option<String>, String);
+
+/// Symbol keys of the given files, with what rule 2 compares: name, visibility and attributes.
+fn symbol_rows(
+    conn: &Connection,
+    paths: &[String],
+) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
+    let mut out = BTreeMap::new();
+    let mut stmt =
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes FROM symbols WHERE path = ?1")?;
+    for p in paths {
+        let rows = stmt.query_map([p], |r| {
+            Ok((
+                SymbolKey {
+                    path: r.get(0)?,
+                    kind: r.get(1)?,
+                    qualified_name: r.get(2)?,
+                    ordinal: r.get(3)?,
+                },
+                (r.get(4)?, r.get(5)?, r.get(6)?),
+            ))
+        })?;
+        for row in rows {
+            let (k, v) = row?;
+            out.insert(k, v);
+        }
+    }
+    Ok(out)
+}
+
+fn load_sites<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    into: &mut BTreeMap<SiteKey, SiteRow>,
+) -> store::Result<()> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, |r| {
+        let key = SiteKey {
+            path: r.get(0)?,
+            span: Span {
+                start: r.get(1)?,
+                end: r.get(2)?,
+            },
+            kind: r.get(3)?,
+        };
+        Ok(SiteRow {
+            key,
+            name: r.get(4)?,
+            qualifier: r.get(5)?,
+        })
+    })?;
+    for row in rows {
+        let row = row?;
+        into.insert(row.key.clone(), row);
+    }
+    Ok(())
+}

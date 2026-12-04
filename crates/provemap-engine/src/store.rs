@@ -4,7 +4,7 @@
 use crate::data_dir::{COMPONENTS, Lease};
 use crate::model::{Edge, FileFacts, Span};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const WAL_CHECKPOINT_BYTES: u64 = 64 << 20;
 /// The longest a reader waits for `min_version` (architecture §10).
 pub const MAX_WAIT: Duration = Duration::from_millis(2000);
-const POLL: Duration = Duration::from_millis(10);
+pub(crate) const POLL: Duration = Duration::from_millis(10);
 const BUSY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
@@ -272,6 +272,24 @@ impl Writer {
         Ok(read_version(&self.conn)?.0)
     }
 
+    /// The indexed files with their hash, size and modification time.
+    pub fn files(&self) -> Result<BTreeMap<String, StoredFile>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, hash, size, mtime_ns FROM files")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                StoredFile {
+                    hash: r.get(1)?,
+                    size: r.get::<_, i64>(2)? as u64,
+                    mtime_ns: r.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn graph_version(&self) -> Result<u64> {
         Ok(read_version(&self.conn)?.1)
     }
@@ -310,7 +328,8 @@ pub struct WriteTxn<'a> {
 }
 
 impl WriteTxn<'_> {
-    fn conn(&self) -> &Connection {
+    /// The transaction's connection, for reads; writes go through the methods below.
+    pub fn conn(&self) -> &Connection {
         &self.writer.conn
     }
 
@@ -575,6 +594,14 @@ fn check_span(span: Span) -> Result<()> {
         return Err(invalid(format!("span {span:?} ends before it starts")));
     }
     Ok(())
+}
+
+/// A row of `files` as the sweep compares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredFile {
+    pub hash: String,
+    pub size: u64,
+    pub mtime_ns: i64,
 }
 
 /// `min_version` is meaningful only within its `db_epoch`.

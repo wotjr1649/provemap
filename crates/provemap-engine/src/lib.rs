@@ -1,6 +1,11 @@
 //! The provemap engine: discovery, parsing, extraction, resolution and storage of the code and docs graph
 //! (docs/architecture.md).
 
+pub mod confine;
 pub mod data_dir;
+pub mod discover;
+pub mod fresh;
+pub mod index;
 pub mod model;
 pub mod store;
+pub mod toy;

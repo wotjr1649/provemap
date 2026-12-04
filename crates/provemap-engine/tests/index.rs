@@ -1,0 +1,263 @@
+//! Full and incremental indexing with the toy extractor (plan step P2), and `fresh_paths`.
+
+mod common;
+
+use common::{dump, full_dump, indexer, put, tmp};
+use provemap_engine::confine::Root;
+use provemap_engine::fresh::read_fresh;
+use provemap_engine::store::Reader;
+use std::time::Duration;
+
+fn files_of(dump: &str) -> Vec<String> {
+    dump.lines()
+        .filter(|l| l.starts_with("file\t"))
+        .map(|l| serde_json::from_str::<String>(l.split('\t').nth(1).unwrap()).unwrap())
+        .collect()
+}
+
+fn edge_of<'a>(dump: &'a str, path: &str, start: u32) -> &'a str {
+    let prefix = format!("edge\t\"{path}\"\t{start}..");
+    dump.lines()
+        .find(|l| l.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no edge at {path}:{start}\n{dump}"))
+}
+
+/// A tree that exercises every discovery rule.
+fn sample(root: &std::path::Path) {
+    put(root, ".gitignore", "ignored.toy\nlogs/\n");
+    put(root, "a.toy", "def f\nuse g\n");
+    put(root, "b.toy", "def g\nuse f\nuse missing\n");
+    put(root, "sub/c.toy", "def f\n");
+    put(root, "ignored.toy", "def hidden\n");
+    put(root, "logs/x.toy", "def hidden\n");
+    put(root, "target/t.toy", "def hidden\n");
+    put(root, "node_modules/n.toy", "def hidden\n");
+    put(root, "Build/x.toy", "def hidden\n");
+    put(root, "nested/n.toy", "def hidden\n");
+    std::fs::create_dir_all(root.join("nested/.git")).unwrap();
+    put(root, "bin.dat", b"\x00\x01binary");
+    put(root, "big.toy", vec![b'x'; (4 << 20) + 1]);
+    let mut utf16 = vec![0xff, 0xfe];
+    utf16.extend("def u\n".encode_utf16().flat_map(u16::to_le_bytes));
+    put(root, "utf16.toy", utf16);
+    put(root, "bom.toy", b"\xef\xbb\xbfdef bom\n");
+    put(root, "latin1.toy", b"def caf\xe9\n");
+    put(root, "notes.txt", "def notatoy\n");
+}
+
+#[test]
+fn a_full_build_applies_every_discovery_rule() {
+    let base = tmp("full_rules");
+    let (root, data) = (base.join("root"), base.join("data"));
+    sample(&root);
+    let mut ix = indexer(&root, &data);
+    let report = ix.sweep().unwrap();
+    assert_eq!(report.version, Some(1));
+    for (path, reason) in [("big.toy", "too_large"), ("bin.dat", "binary")] {
+        assert!(
+            report
+                .skipped
+                .contains(&(path.to_string(), reason.to_string())),
+            "{:?}",
+            report.skipped
+        );
+    }
+    drop(ix);
+    let d = dump(&data);
+    assert_eq!(
+        files_of(&d),
+        [
+            ".gitignore",
+            "a.toy",
+            "b.toy",
+            "bom.toy",
+            "latin1.toy",
+            "notes.txt",
+            "sub/c.toy",
+            "utf16.toy"
+        ],
+        "{d}"
+    );
+    // a.toy "use g" → the one g
+    assert!(
+        edge_of(&d, "a.toy", 10).contains("\"resolved\"\tnull\t\"toy.name\""),
+        "{d}"
+    );
+    // b.toy "use f" → two candidates, "use missing" → no_such_target
+    let f = edge_of(&d, "b.toy", 10);
+    assert!(
+        f.contains("\"candidate\"") && f.contains("\"a.toy\"") && f.contains("\"sub/c.toy\""),
+        "{f}"
+    );
+    assert!(
+        edge_of(&d, "b.toy", 16).contains("\"unresolved\"\t\"no_such_target\""),
+        "{d}"
+    );
+    // encodings: spans are in the BOM-less UTF-8 text
+    assert!(
+        d.contains("file\t\"utf16.toy\"") && d.contains("\"utf-16le\""),
+        "{d}"
+    );
+    assert!(
+        d.contains("symbol\t\"utf16.toy\"\t\"toy_def\"\t\"u\"\t0\t\"u\"\t4..5"),
+        "{d}"
+    );
+    assert!(
+        d.contains("symbol\t\"bom.toy\"\t\"toy_def\"\t\"bom\"\t0\t\"bom\"\t4..7"),
+        "{d}"
+    );
+    assert!(
+        d.contains("\"latin1.toy\"") && d.contains("\"unsupported_encoding\""),
+        "{d}"
+    );
+    assert!(
+        !d.contains("notatoy"),
+        "a .txt file is indexed as a path only"
+    );
+}
+
+#[test]
+fn updates_by_path_equal_a_full_build() {
+    let base = tmp("update_equals_full");
+    let (root, data) = (base.join("root"), base.join("data"));
+    sample(&root);
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let mut step = 0;
+    let mut check = |ix: &mut provemap_engine::index::Indexer<provemap_engine::toy::Toy>,
+                     paths: &[&str]| {
+        let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+        ix.update(&paths).unwrap();
+        step += 1;
+        assert_eq!(
+            dump(&data),
+            full_dump(&root, &base.join(format!("full{step}"))),
+            "after step {step}: {paths:?}"
+        );
+    };
+    // removing a definition re-resolves a site in another file (rule 2)
+    put(&root, "sub/c.toy", "// nothing\n");
+    check(&mut ix, &["sub/c.toy"]);
+    assert!(edge_of(&dump(&data), "b.toy", 10).contains("\"resolved\""));
+    // a case-only rename, with both names reported
+    std::fs::rename(root.join("a.toy"), root.join("A.toy")).unwrap();
+    check(&mut ix, &["a.toy", "A.toy"]);
+    assert!(files_of(&dump(&data)).contains(&"A.toy".to_string()));
+    // a case-only rename with only the old name reported (Windows folds case)
+    std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
+    let names: &[&str] = if cfg!(windows) {
+        &["A.toy"]
+    } else {
+        &["A.toy", "a.toy"]
+    };
+    check(&mut ix, names);
+    // deleting a directory, reported by its name
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    check(&mut ix, &["sub"]);
+    // an ignore-file edit sweeps: ignored.toy appears
+    put(&root, ".gitignore", "logs/\n");
+    check(&mut ix, &[".gitignore"]);
+    assert!(files_of(&dump(&data)).contains(&"ignored.toy".to_string()));
+    // absolute paths, and an unchanged file commits nothing
+    let abs = Root::new(&root)
+        .unwrap()
+        .path()
+        .join("b.toy")
+        .to_string_lossy()
+        .into_owned();
+    let v = ix.writer().graph_version().unwrap();
+    assert_eq!(ix.update(&[abs]).unwrap().version, None);
+    assert_eq!(ix.writer().graph_version().unwrap(), v);
+}
+
+#[test]
+fn fresh_paths_wait_for_the_index_and_report_what_they_skip() {
+    let base = tmp("fresh");
+    let (root, data) = (base.join("root"), base.join("data"));
+    sample(&root);
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let r = Root::new(&root).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let paths = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    // up to date: answers at once
+    let (a, f) = read_fresh(
+        &mut reader,
+        &r,
+        &paths(&["b.toy"]),
+        None,
+        Duration::from_millis(500),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!((a.reached, f.pending.len()), (Some(true), 0));
+
+    // a saved but unindexed change: pending until the writer commits it
+    put(&root, "b.toy", "def g2\n");
+    let (a, f) = read_fresh(
+        &mut reader,
+        &r,
+        &paths(&["b.toy"]),
+        None,
+        Duration::from_millis(50),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        (a.reached, f.pending),
+        (Some(false), vec!["b.toy".to_string()])
+    );
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        ix.update(&["b.toy".to_string()]).unwrap();
+        ix
+    });
+    let (a, f) = read_fresh(
+        &mut reader,
+        &r,
+        &paths(&["b.toy"]),
+        None,
+        Duration::from_secs(2),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!((a.reached, f.pending.len()), (Some(true), 0));
+    let _ix = writer.join().unwrap();
+
+    // ignored and skipped paths are reported and never waited for; a deleted file must leave the index
+    let (a, f) = read_fresh(
+        &mut reader,
+        &r,
+        &paths(&[
+            "ignored.toy",
+            "bin.dat",
+            "big.toy",
+            "x/../a.toy",
+            "never-existed.toy",
+        ]),
+        None,
+        Duration::from_secs(2),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(a.reached, Some(true));
+    let reasons: Vec<&str> = f.skipped.iter().map(|(_, r)| r.as_str()).collect();
+    assert_eq!(
+        reasons,
+        ["ignored", "binary", "too_large", "syntax"],
+        "{f:?}"
+    );
+
+    assert!(
+        read_fresh(
+            &mut reader,
+            &r,
+            &vec!["a.toy".to_string(); 17],
+            None,
+            Duration::ZERO,
+            |_| Ok(())
+        )
+        .is_err()
+    );
+}
