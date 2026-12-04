@@ -5,6 +5,7 @@ use crate::confine::{Root, fold_case};
 use crate::discover::{Admission, Rules};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -83,8 +84,9 @@ impl Pending {
 /// Decides what an event path asks for. Paths discovery ignores are dropped here, before they arm the timer, except
 /// those that change the rules: ignore files, nested repositories, the root's `.git/info/exclude` and `HEAD`.
 ///
-/// `modified` is true for a modification event: on a directory it only says that an entry inside changed, which has
-/// its own event, so it is dropped (a created, removed or renamed directory is kept: its contents have no events).
+/// `modified` is true for a content or metadata modification (not a rename): on a directory it only says that an entry
+/// inside changed, which has its own event, so it is dropped (a created, removed or renamed directory is kept: its
+/// contents have no events).
 pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool) -> Option<Signal> {
     // a name that is not UTF-8, the root itself or a path the confined module refuses: a sweep decides
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
@@ -144,9 +146,6 @@ pub fn run<E: Extractor>(
 ) -> store::Result<()> {
     let root = Root::new(ix.root().path())?;
     let mut rules = Rules::new(&root);
-    // a HEAD that differs from the one stored with the last version (changed while provemap was stopped) is a change
-    let mut head = ix.head();
-    let mut rehash_owed = ix.writer().head()? != head;
     let mut last_sweep = Instant::now();
     let mut pending = Pending::default();
     let mut startup = true;
@@ -161,7 +160,13 @@ pub fn run<E: Extractor>(
                 .min(now + STOP_POLL);
             match events.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Ok(event)) if !event.need_rescan() => {
-                    let modified = matches!(event.kind, EventKind::Modify(_));
+                    // a content or metadata change, not a rename
+                    let modified = matches!(
+                        event.kind,
+                        EventKind::Modify(
+                            ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)
+                        )
+                    );
                     for p in &event.paths {
                         if let Some(signal) = classify(&root, &mut rules, p, modified) {
                             pending.add(signal, Instant::now());
@@ -178,37 +183,32 @@ pub fn run<E: Extractor>(
         }
         let now = Instant::now();
         let mut paths = Vec::new();
+        let mut due = sweep;
         if pending.due(timing).is_some_and(|d| d <= now) {
+            due = true;
+            // a HEAD signal only arms the timer: HEAD is compared before every commit below
             let work = std::mem::take(&mut pending);
-            if work.head {
-                let h = ix.head();
-                if h != head {
-                    head = h;
-                    rehash_owed = true;
-                }
-            }
-            sweep |= work.sweep || rehash_owed;
+            sweep |= work.sweep;
             paths = work.paths.into_iter().collect();
         } else if pending.is_empty() && now >= last_sweep + timing.sweep_every {
-            sweep = true;
+            (due, sweep) = (true, true);
         }
-        if !sweep && paths.is_empty() {
+        if !due {
             continue;
         }
-        let result = if sweep {
+        // a HEAD that differs from the one of the last sweep that hashed every file (changed while stopped, or its event
+        // lost in an overflow, or a rehash that failed) owes a rehash: a stat sweep cannot see what a checkout left
+        // with old stats
+        let rehash = ix.writer().head()? != ix.head();
+        let result = if sweep || rehash {
             last_sweep = now;
-            // the rehash stays owed until one succeeds; a stat sweep cannot see what a checkout left with old stats
-            if rehash_owed { ix.rehash() } else { ix.sweep() }
+            if rehash { ix.rehash() } else { ix.sweep() }
         } else {
             ix.update(&paths)
         };
         rules = Rules::new(&root);
         match result {
-            Ok(_) => {
-                if sweep {
-                    rehash_owed = false;
-                }
-            }
+            Ok(_) => {}
             // shortcut: a file another process holds without sharing fails the whole update or sweep; the next
             // periodic sweep retries it (and an owed rehash). Report such files as skipped if that delays other
             // changes in practice.

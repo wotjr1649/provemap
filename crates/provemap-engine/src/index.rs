@@ -242,7 +242,10 @@ impl<E: Extractor> Indexer<E> {
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
         }
-        self.apply(changes, skipped)
+        // a version records the HEAD of the last sweep that hashed every file (a rehash, or the first full build), so a
+        // HEAD that differs from it still owes a rehash
+        let head = (hash_every || stored.is_empty()).then(|| self.head());
+        self.apply(changes, skipped, head)
     }
 
     /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
@@ -306,7 +309,7 @@ impl<E: Extractor> Indexer<E> {
         for rel in &linked {
             self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
         }
-        self.apply(changes, skipped)
+        self.apply(changes, skipped, None)
     }
 
     fn consider(
@@ -412,12 +415,16 @@ impl<E: Extractor> Indexer<E> {
         &mut self,
         changes: Changes,
         mut skipped: Vec<(String, String)>,
+        head: Option<Option<String>>,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
-        let head = self.head();
-        // a version records the HEAD it was built from, so a HEAD change alone also commits
-        if changes.is_empty() && self.writer.head()? == head {
+        // a new HEAD to record commits even without a file change
+        let new_head = match &head {
+            Some(h) => self.writer.head()? != *h,
+            None => false,
+        };
+        if changes.is_empty() && !new_head {
             return Ok(Report {
                 version: None,
                 changed: vec![],
@@ -427,7 +434,9 @@ impl<E: Extractor> Indexer<E> {
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
-        tx.set_head(head.as_deref())?;
+        if let Some(h) = &head {
+            tx.set_head(h.as_deref())?;
+        }
         let before = symbol_rows(tx.conn(), &paths)?;
         for (path, change) in &changes {
             match change {

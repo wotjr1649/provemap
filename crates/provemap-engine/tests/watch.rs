@@ -120,7 +120,7 @@ fn wait_built(data: &Path) {
 fn the_watcher_alone_keeps_the_graph_equal_to_a_full_build() {
     let base = tmp("watch_live");
     let (root, data) = (base.join("root"), base.join("data"));
-    put(&root, ".gitignore", "logs/\n");
+    put(&root, ".gitignore", "logs/\n*.bak\n");
     put(&root, "a.toy", "def x\nuse y\n");
     put(&root, "b.toy", "def y\nuse x\n");
     put(&root, "sub/c.toy", "def z\nuse x\n");
@@ -155,6 +155,13 @@ fn the_watcher_alone_keeps_the_graph_equal_to_a_full_build() {
     });
     step("ignored write", &|| {
         put(&root, "logs/l.toy", "def ignored\n")
+    });
+    step("ignored directory write", &|| {
+        put(&root, "pkg.bak/p.toy", "def p\n")
+    });
+    // the new name of a renamed directory is kept (review 2 of PR #7)
+    step("directory rename out of an ignored name", &|| {
+        std::fs::rename(root.join("pkg.bak"), root.join("pkg")).unwrap()
     });
     step(".gitignore edit", &|| put(&root, ".gitignore", "a.toy\n"));
     step("delete", &|| {
@@ -229,6 +236,16 @@ fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
         .unwrap()
         .value;
     assert_eq!(head, "ref: refs/heads/topic");
+
+    // a HEAD change whose own event was lost in an overflow (review 2 of PR #7)
+    rewrite_keeping_stats(&root.join("a.toy"), "def w\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/other\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    ))
+    .unwrap();
+    let took = wait_for(&data, &full("f2b"), Duration::from_millis(1500));
+    eprintln!("HEAD change behind an overflow: {took:?}");
 
     // no event at all: the periodic sweep brings the change in
     put(&root, "d.toy", "use z\n");
