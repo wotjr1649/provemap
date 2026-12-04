@@ -1,6 +1,6 @@
 # 0001-poc — Plan
 
-Status: **approved** (revision 6, 2026-12-03; see status.md for the approval record). Implements [spec.md](spec.md).
+Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes only the toolchain pin; see status.md for the approval records). Implements [spec.md](spec.md).
 
 ## Execution
 
@@ -60,7 +60,7 @@ commit `Cargo.lock`. Upgrades come in their own pull requests under the same pol
 | windows-sys | newest ≥ 7 days old at P0 (0.61.x expected until 2026-12-07) | `Win32_Foundation`, `Win32_Storage_FileSystem`, `Win32_System_IO` | MIT OR Apache-2.0 |
 | serde, serde_json, clap, anyhow, thiserror, rayon | exact versions under the policy, recorded at P0 | `derive` where needed | MIT OR Apache-2.0 |
 
-All MSRVs are at most 1.95; the toolchain is pinned to 1.100.0. The three grammar crates and SQLite build C code with
+All MSRVs are at most 1.95; the toolchain is pinned to 1.100.1. The three grammar crates and SQLite build C code with
 MSVC. Fallbacks the builder may take, with a status note: if `tree-check` does not resolve as a git dependency, vendor
 its module with attribution; if a feature name differs from this table, use the crate's equivalent.
 
