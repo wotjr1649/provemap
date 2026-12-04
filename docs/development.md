@@ -80,7 +80,10 @@ version rule as dependencies.
   in any letter case, `.cargo/`, `rust-toolchain*`,
   `.npmrc`, `.yarnrc*`, `NuGet.config`, `Directory.Build.*`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` and
   `.mcp.json`. It writes only regular files: links are skipped and reported, and a path the confined module refuses or
-  two paths that differ only in case fail the fetch. It fetches a held-out corpus only with `--held-out-approved`.
+  two paths that differ only in case fail the fetch. It fetches a held-out corpus only with `--held-out-approved`, and
+  `fetch-candidate` refuses a listed repository (by any of its GitHub names), a GitHub fork of one, and any listed
+  commit; a copy outside GitHub's fork network at another commit cannot be recognised, so candidates are checked
+  against the list by hand too.
 - Held-out corpora are never fetched, run or compared without the owner's approval. Each is evaluated once; a failed
   run uses it up, and a retry needs new held-out corpora chosen by the owner.
 - Labelled sets are written before the code they judge and checked by a separate read-only reviewer.

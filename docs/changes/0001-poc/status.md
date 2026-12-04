@@ -182,7 +182,7 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `decca2a`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo test --workspace --locked` (new: `provemap-eval` 7 passed) and both `cargo deny` commands pass.
+  `cargo test --workspace --locked` (new: `provemap-eval` 8 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
   `Rust-Toolchain.toml`, `NuGet.Config`, a nested `AGENTS.md` and `.Claude/` in any letter case; a symbolic link is
   skipped and reported; `..`, a reserved device name (`con.rs`), an alternate data stream, a trailing dot, an entry
@@ -193,7 +193,8 @@ Working handoff. Update it whenever work stops.
   in a later batch change neither that set nor their own chosen flags; a listed repository is found in any letter case
   and with `.git`. Live: `fetch-candidate` for the held-out `pinecrew/tini`, and for `dguo/strsim-rs` (the former name
   that redirects to `rapidfuzz/strsim-rs`), and for the fork `claudiouzelac/rust-algorithms` at the listed commit of
-  `rust-rust-algorithms`, is refused before anything is fetched. Each of these checks fails with its fix undone (no
+  `rust-rust-algorithms` and at its own head `d8ab73b` (refused through its fork source `EbTech/rust-algorithms`), is
+  refused before anything is fetched. Each of these checks fails with its fix undone (no
   entry, directory or path limit; later batches in the hash rule or in its check; case-sensitive lookup; no commit
   match).
 - `eval/corpora.toml`: 18 Rust corpora (Log, 2026-12-04), each fetched with `fetch-candidate` at its pinned commit
@@ -457,3 +458,7 @@ Working handoff. Update it whenever work stops.
   resolved; 2 open, fixed in `decca2a`. (3) The entry limit did not bound the directories an entry's path creates; the
   fetcher now also stops after 20,000 new directories or at a path longer than 1,024 bytes. (6) A fork or mirror
   serves a listed commit under another name; `fetch-candidate` now also refuses any listed `commit` or `alt_commit`.
+- 2026-12-04 — PR #8 review 3 (head `1b5e7d1`, posted on the pull request): review 2's findings resolved; 1 open,
+  fixed in `FIXSHA`: a GitHub fork of a listed repository at an unlisted commit passed `fetch-candidate`; it now also
+  refuses a repository whose fork parent or fork-network root is listed. development.md says that a copy outside
+  GitHub's fork network at another commit cannot be recognised.

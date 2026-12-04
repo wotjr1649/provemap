@@ -110,9 +110,12 @@ fn main() -> Result<()> {
             commit,
             paths,
         } => {
-            // a listed corpus, or a fork or mirror at a listed commit, is fetched by id, so the held-out guard applies
+            // a listed corpus, a GitHub fork of one, or any copy at a listed commit is fetched by id, so the held-out
+            // guard applies
             let list = corpora::load(&paths.corpora)?;
-            for url in [repository.clone(), fetch::canonical(&repository)?] {
+            let mut urls = vec![repository.clone()];
+            urls.extend(fetch::github_names(&repository)?);
+            for url in urls {
                 if let Some(c) = corpora::listed(&list, &url, &commit) {
                     bail!("{url} is listed as {}: fetch it by id", c.id);
                 }

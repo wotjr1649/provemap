@@ -79,15 +79,16 @@ pub fn owner_repo(url: &str) -> Result<(&str, &str)> {
     Ok((owner, repo))
 }
 
-/// The repository's current canonical URL on GitHub (renamed or transferred repositories redirect).
-pub fn canonical(repository: &str) -> Result<String> {
+/// The repository's names on GitHub: its canonical name (renamed or transferred repositories redirect) and, for a
+/// fork, its parent and the root of its fork network, as URLs.
+pub fn github_names(repository: &str) -> Result<Vec<String>> {
     let (owner, repo) = owner_repo(repository)?;
     let out = Command::new("gh")
         .args([
             "api",
             &format!("repos/{owner}/{repo}"),
             "--jq",
-            ".full_name",
+            ".full_name, .parent.full_name, .source.full_name",
         ])
         .output()
         .context("running gh")?;
@@ -97,10 +98,17 @@ pub fn canonical(repository: &str) -> Result<String> {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    Ok(format!(
-        "https://github.com/{}",
-        String::from_utf8(out.stdout)?.trim()
-    ))
+    Ok(name_urls(&String::from_utf8(out.stdout)?))
+}
+
+/// URLs of the `owner/name` lines that `gh --jq` printed (`null` for a repository that is not a fork).
+fn name_urls(lines: &str) -> Vec<String> {
+    lines
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "null")
+        .map(|l| format!("https://github.com/{l}"))
+        .collect()
 }
 
 /// Fetches `commit` of `repository` into `dir`, or checks the tree already there.
@@ -454,6 +462,19 @@ mod tests {
                 .to_string();
             assert!(e.contains(why), "{e}");
         }
+    }
+
+    #[test]
+    fn a_fork_reports_its_parent_and_source() {
+        assert_eq!(
+            name_urls("me/fork\nmid/fork\nroot/repo\n"),
+            [
+                "https://github.com/me/fork",
+                "https://github.com/mid/fork",
+                "https://github.com/root/repo"
+            ]
+        );
+        assert_eq!(name_urls("o/r\nnull\nnull\n"), ["https://github.com/o/r"]);
     }
 
     #[test]
