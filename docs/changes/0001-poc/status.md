@@ -38,7 +38,7 @@ Working handoff. Update it whenever work stops.
 
 ### Toolchain 1.100.1
 
-- Local, at commit `39bc174`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
+- Local, at commit `3da1fdf`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
   1.100.1, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: the five development.md commands,
   `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
 - CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
@@ -76,7 +76,7 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `355fe56`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo test --workspace --locked` (new: `confine` 6, `index` 5, `differential` 2 passed; `store` 16 and `smoke` 3
+  `cargo test --workspace --locked` (new: `confine` 6, `index` 6, `differential` 2 passed; `store` 16 and `smoke` 3
   still pass) and both `cargo deny` commands pass; `Cargo.lock` unchanged.
 - A2 harness on the toy extractor (`a2_incremental_equals_full_on_50_seeds`): 50 seeds, 541 operations; after every
   operation the incremental dump equals a fresh full build's dump. Operations run: add 77 (`def` and `use` lines),
@@ -94,7 +94,9 @@ Working handoff. Update it whenever work stops.
   full and incremental builds apply it alike (`a_full_build_applies_every_discovery_rule` checks it). At `355fe56`,
   each review-1 fix undone alone fails a test: no directory check above a read → `the_confined_read_refuses_every_hostile_path`;
   the old sweep trigger (exact `.gitignore`, root `.git` only) → A2; no case-folded expectation for absent paths →
-  `a_deleted_file_named_in_another_case`; no re-read of hard-link siblings → `hard_links_stay_equal_to_a_full_build`.
+  `a_deleted_file_named_in_another_case`; no re-read of hard-link siblings → `hard_links_stay_equal_to_a_full_build`. At `3da1fdf`, each review-2 fix
+  undone alone fails `spellings_and_ignored_links_stay_equal_to_a_full_build`: no stored-spelling lookup in `look` (the
+  `fresh_paths` check), a case-sensitive check for indexed files below a path, no siblings for an ignored name.
 - A10 for the P2 callers (`tests/confine.rs`, Windows): symbolic links to a file and a directory, a directory link to
   a UNC target, junctions inside and outside the root, names ending in a dot or space, `CON.toy`, `COM¹.toy`, `nul`,
   an alternate data stream, `..`, UNC, `\\?\UNC`, `\\.\`, `\\?\GLOBALROOT` and pipe paths, and absolute paths outside
@@ -109,8 +111,10 @@ Working handoff. Update it whenever work stops.
   answered with `reached: true` once the writer commits it; a deleted file named in another case is pending while
   the index holds it; ignored, binary, too-large and `..` paths are reported as skipped; more than 16 paths is an
   error.
-- Hard links (`hard_links_stay_equal_to_a_full_build`, Windows): a file with two names changed through one, by an
-  update naming only that one and by a sweep, equals a full build.
+- Hard links and spellings (`hard_links_stay_equal_to_a_full_build`, `spellings_and_ignored_links_stay_equal_to_a_full_build`,
+  Windows): a file with two names changed through one, by an update naming only that one and by a sweep; a name whose
+  ignore pattern matches only another case; case-only renames there and back; a deleted directory named in another
+  case; a hard link in an ignored directory changed through that name — each update equals a full build.
 
 ## Audit history
 
@@ -276,3 +280,14 @@ Working handoff. Update it whenever work stops.
   absent path to be gone, and `update` removes them; a file with several hard links has its other in-root names read
   too (`FindFirstFileNameW`; a name outside the root is not watched — `shortcut:` comment). Regression tests and two
   differential operations (nested repository, `.GitIgnore`) were added.
+- 2026-12-04 — PR #6 review 2 (head `b99e1f2`, posted on the pull request) resolved review 1's findings 1–3 and left 3
+  open: hard-link siblings were not read when the changed name is ignored; the removal of other spellings could drop an
+  admitted file when the caller's spelling matched an ignore pattern only in its case (a regression of `355fe56`); a
+  deleted directory named in another case left its files. Fixed in `3da1fdf`: the confined module looks up the name
+  each directory stores (`disk_rel`, from the directory entries, nothing behind a link touched), and `look` and
+  `update` decide on it, as the walk does; the check for indexed files below a path compares case-folded keys on
+  Windows; an ignored name's admitted hard-link siblings are read. Reading (7), recorded in architecture §3 step 2 in
+  this pull request: a change made only through a hard-link name that no event or walk reaches (outside the root, or
+  ignored while provemap is stopped) is found only when an admitted name's size or mtime changes or by a sweep that
+  hashes every file — the `(size, mtime)` prefilter cannot see it. Ignore patterns match case-sensitively, as the
+  `ignore` crate does by default (Git on Windows usually sets `core.ignorecase`); full and incremental builds agree.
