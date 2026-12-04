@@ -145,7 +145,7 @@ pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         implements: None,
         prebind: false,
         deep: HashSet::new(),
-        file_mods: 0,
+        file_mods: vec![],
     };
     let root = tree.root_node();
     if is_crate_root(path) {
@@ -407,8 +407,8 @@ struct Ex<'a> {
     prebind: bool,
     /// Qualified names of the `macro_items` symbols code past the depth bound added.
     deep: HashSet<String>,
-    /// `mod x;` declarations walked so far.
-    file_mods: u32,
+    /// Qualified names of the `mod x;` declarations walked so far.
+    file_mods: Vec<String>,
 }
 
 impl<'a> Ex<'a> {
@@ -849,8 +849,9 @@ impl<'a> Ex<'a> {
             "macro_definition" => {
                 if let Some(name) = n.child_by_field_name("name") {
                     let id = self.ident(name);
-                    // which `mod x;` declarations it comes before decides the files it is in textual scope in
-                    let after = Some(self.file_mods.to_string());
+                    // which `mod x;` declarations it comes after decides the files it is in textual scope in; their
+                    // qualified names, so that reordering them changes this row (rule 2), as a count would not
+                    let after = Some(self.file_mods.join(" "));
                     self.add_symbol(kind::MACRO, &id, span(name), n, after, None);
                 }
             }
@@ -2130,7 +2131,14 @@ impl<'a> Ex<'a> {
         let Some(body) = n.child_by_field_name("body") else {
             let files = self.module_files(&id, path_attr.as_deref());
             self.add_symbol(kind::MOD, &id, span(name), n, Some(files), vis);
-            self.file_mods += 1;
+            self.file_mods.push(
+                self.modules
+                    .iter()
+                    .chain([&id])
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("::"),
+            );
             return;
         };
         let idx = self.add_symbol(kind::MOD, &id, span(name), n, None, vis);

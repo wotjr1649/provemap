@@ -1232,9 +1232,12 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
                 format!("move {} to another impl in {f}", it.name),
             )
         }
-        // a macro_rules! pair before a crate root's first `mod x;` (one in the module, one in a function body) and a use
-        // in that module's file; then the pair swapped, which changes only whether the use sees one definition or two
-        // (no symbol row changes: rule 6 alone re-resolves the use)
+        // macro_rules! probe_order between a crate root's first two `mod x;` declarations whose files exist (a pair: one in
+        // the module, one in a function body), ten more in function bodies at the end of the root, and a use in each
+        // of the two modules' files. Then either the pair swapped, which changes only whether the second use sees one
+        // definition or two (no symbol row changes: rule 6 alone re-resolves it), or the two declarations swapped
+        // around the pair, which changes which use sees a definition at all; one that sees none has twelve candidates,
+        // stored with a count and no targets, which rule 6 cannot reach
         21 => {
             let Some(r) = ["src/lib.rs", "src/main.rs"]
                 .into_iter()
@@ -1245,53 +1248,84 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
             let text = text_of(r);
             let def = "macro_rules! probe_order { () => {} }\n";
             let scoped = "fn probe_order_scope() { macro_rules! probe_order { () => {} } }\n";
-            let swapped = |a: &str, b: &str| -> Option<String> {
-                let i = text.find(&format!("{a}{b}"))?;
-                Some(format!(
-                    "{}{b}{a}{}",
-                    &text[..i],
-                    &text[i + a.len() + b.len()..]
-                ))
-            };
-            if let Some(t) = swapped(def, scoped).or_else(|| swapped(scoped, def)) {
-                return labelled(write(r, t), format!("swap the probe_order macros in {r}"));
-            }
-            // the first `mod x;` whose file exists
+            // whole `mod x;` lines whose files exist: start, end and the file
             let dir = r.rsplit_once('/').map_or("", |(d, _)| d);
-            for at in line_starts(&text) {
-                let line = text[at..].lines().next().unwrap_or("");
-                let Some(m) = line
-                    .trim_start_matches("pub ")
-                    .strip_prefix("mod ")
-                    .and_then(|m| m.strip_suffix(';'))
-                else {
-                    continue;
+            let decls: Vec<(usize, usize, String)> = line_starts(&text)
+                .into_iter()
+                .filter_map(|at| {
+                    let end = at + text[at..].find('\n')? + 1;
+                    let m = text[at..end]
+                        .trim_end()
+                        .trim_start_matches("pub ")
+                        .strip_prefix("mod ")?
+                        .strip_suffix(';')?;
+                    let child = [format!("{dir}/{m}.rs"), format!("{dir}/{m}/mod.rs")]
+                        .into_iter()
+                        .find(|p| tree.contains_key(p))?;
+                    Some((at, end, child))
+                })
+                .collect();
+            if let Some(i) = text.find(def) {
+                if rng.below(2) == 0 {
+                    let swapped = |a: &str, b: &str| -> Option<String> {
+                        let i = text.find(&format!("{a}{b}"))?;
+                        Some(format!(
+                            "{}{b}{a}{}",
+                            &text[..i],
+                            &text[i + a.len() + b.len()..]
+                        ))
+                    };
+                    return match swapped(def, scoped).or_else(|| swapped(scoped, def)) {
+                        Some(t) => {
+                            labelled(write(r, t), format!("swap the probe_order macros in {r}"))
+                        }
+                        None => nothing(),
+                    };
+                }
+                let (Some(x), Some(y)) = (
+                    decls.iter().rfind(|d| d.1 <= i),
+                    decls.iter().find(|d| d.0 > i),
+                ) else {
+                    return nothing();
                 };
-                let Some(child) = [format!("{dir}/{m}.rs"), format!("{dir}/{m}/mod.rs")]
-                    .into_iter()
-                    .find(|p| tree.contains_key(p))
-                else {
-                    continue;
-                };
-                let pair = if rng.below(2) == 0 {
-                    format!("{def}{scoped}")
-                } else {
-                    format!("{scoped}{def}")
-                };
-                put(
-                    root,
-                    r,
-                    format!("{}{pair}{}", &text[..at], &text[at..]).as_bytes(),
-                )?;
-                let mut c = tree[&child].clone();
-                c.extend_from_slice(b"\nfn probe_order_use() { probe_order!(); }\n");
-                put(root, &child, &c)?;
-                return Ok((
-                    format!("macros probe_order before mod {m} in {r}, used in {child}"),
-                    vec![r.to_string(), child],
-                ));
+                let t = format!(
+                    "{}{}{}{}{}",
+                    &text[..x.0],
+                    &text[y.0..y.1],
+                    &text[x.1..y.0],
+                    &text[x.0..x.1],
+                    &text[y.1..]
+                );
+                return labelled(
+                    write(r, t),
+                    format!("swap mod declarations around the probe_order macros in {r}"),
+                );
             }
-            nothing()
+            let [(_, end, first), (_, _, second), ..] = decls.as_slice() else {
+                return nothing();
+            };
+            let pair = if rng.below(2) == 0 {
+                format!("{def}{scoped}")
+            } else {
+                format!("{scoped}{def}")
+            };
+            let ten: String = (0..10)
+                .map(|i| format!("fn probe_order_scope{i}() {{ macro_rules! probe_order {{ () => {{}} }} }}\n"))
+                .collect();
+            let tail = if text.ends_with('\n') { "" } else { "\n" };
+            let t = format!("{}{pair}{}{tail}{ten}", &text[..*end], &text[*end..]);
+            put(root, r, t.as_bytes())?;
+            for child in [first, second] {
+                let mut c = tree[child].clone();
+                c.extend_from_slice(b"\nfn probe_order_use() { probe_order!(); }\n");
+                put(root, child, &c)?;
+            }
+            Ok((
+                format!(
+                    "macros probe_order in {r} between the declarations of {first} and {second}, used in both"
+                ),
+                vec![r.to_string(), first.clone(), second.clone()],
+            ))
         }
         // raw bytes that may break parsing
         _ => {

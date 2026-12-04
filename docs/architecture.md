@@ -100,7 +100,9 @@ On a commit the set of reference sites to re-resolve is the union of:
    key that was added or removed, or whose visibility, kind, attributes, signature, `cfg` conditions or parent changed
    (the kind, qualified name and ordinal of its containing item: an impl item's key is named by its self type, so moving
    it to another impl block of that type, inherent or of another trait, changes only its parent; a Rust use binding's
-   signature is its target path, so a re-pointed `use` or re-export counts);
+   signature is its target path, so a re-pointed `use` or re-export counts; a Rust `macro_rules!` definition's signature
+   lists the `mod x;` declarations before it in its file, by qualified name, so moving it past one, or reordering them
+   around it, changes it);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
    item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one
@@ -115,9 +117,10 @@ On a commit the set of reference sites to re-resolve is the union of:
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
    removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
-6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust this also covers a
-   `macro_rules!` definition's order among definitions of its name between two `mod x;` declarations, which no symbol
-   row holds).
+6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
+   definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
+   only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
+   stores the pick, in the changed file; an edge stored with a count and no targets never depends on this rule).
 
 The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the
 test fails, the rule is widened, never the test.

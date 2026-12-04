@@ -263,7 +263,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, at commit `7438b3a` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
-  every dump equal to a full build (74.2 s). `--mutation --seeds 100` (87.8 s): each rule disabled fails a seed — rule 1
+  every dump equal to a full build (81.7 s). `--mutation --seeds 100` (119.1 s): each rule disabled fails a seed — rule 1
   seed 0 op 0, rule 2 seed 0 op 16, rule 3 seed 28 op 17, rule 4 seed 3 op 6, rule 5 seed 4 op 3, rule 6 seed 0 op 12.
 - Fan-out and commit time of a definition named `new` (`edit-cost-rust rust-crawdad --name new --reps 7`, release,
   rust-crawdad `45218a6`, 2,152 sites, full build about 108 ms; median [range]):
@@ -278,7 +278,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Measured by the implementing subagent on the working tree of `937036c`; the lead did not rerun it. After review 1 the
   site counts are unchanged; the subagent's rerun gave slower times on a loaded machine (71/77 ms and 20/25 ms medians).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace
-  --locked` pass (tests/rust.rs 54). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
+  --locked` pass (tests/rust.rs 57). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
 - CI: the `ci` job runs the same 50 seeds and the mutation test on rust-crawdad fetched into the runner's temporary
   directory (run linked from the pull request).
 
@@ -639,3 +639,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   scenario left a wrong `resolved` edge) and 1 docs finding. Fixed in `7438b3a`: rule 2 also compares a symbol's
   parent (architecture §3), with regression tests that failed first; the generator now meets the shape (the eb3717f
   engine fails seeds 0, 8, 29, 35 and 37) and a rule-6-only macro-order shape.
+- 2026-12-05 — PR #11 review 3 (head `81c0125`, posted on the pull request): review 2's findings resolved; 1 blocking
+  finding (reordering `mod x;` declarations around a `macro_rules!` changed its textual scope unseen; rule 6 cannot
+  reach an `ambiguous_name` edge stored with a count and no targets). Fixed in `FIXSHA`: a macro's signature lists the
+  qualified names of the `mod x;` declarations before it (architecture §3 rules 2 and 6), with regression tests that
+  failed first; op 21 now swaps declarations around a 12-definition macro (the 81c0125 engine fails seeds 0, 5, 9, 29
+  and 32).
