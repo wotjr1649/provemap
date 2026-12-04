@@ -231,8 +231,8 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `732a6a5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 37 passed, including both A5
-  cases, the regression tests of reviews 1–4, a deep-file test and a Rust update-equals-full test; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
+  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 41 passed, including both A5
+  cases, the regression tests of reviews 1–5, a deep-file test and Rust update-equals-full tests; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
 - A5 (`crates/provemap-engine/tests/rust.rs`): two functions `f` in modules `a` and `b`; a file switches
   `use a::f as g` to `use b::f as g`, saves, then deletes the call, once with the import and call in one file and
   once with the import re-exported from another module. After each save the old edge is gone, the new edge points at
@@ -579,3 +579,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   tests that failed first. Fixing the last one exposed that a changed Rust glob or `mod` declaration was invisible to
   rules 1, 2 and 6; until P3d implements rules 3 and 5, such a change re-resolves every site (architecture §3). Calls
   recall 0.9354 → 0.8878 (bounded inherent impls such as `impl<T: Ord> Node<T>` are no longer proofs).
+- 2026-12-04 — PR #10 review 5 (head `66441b3`, posted on the pull request): review 4's findings resolved; 4 new
+  blocking findings (shorthand field patterns past the depth bound; the implicit `Sized` bound of impl parameters;
+  incremental ≠ full through renamed imports and aliases, and when an item-level macro is added) and 1 minor (linear
+  scans), fixed in `FIXSHA` with regression tests that failed first. A new `Extractor::reaches_every_site` hook lets
+  Rust re-resolve every site for changes that reach sites by names they do not write, until P3d implements rules 3–5
+  (architecture §3). A1 unchanged.

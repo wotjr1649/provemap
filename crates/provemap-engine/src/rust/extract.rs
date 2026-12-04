@@ -4,6 +4,7 @@
 
 use super::{Qual, is_crate_root, kind, module_prefix};
 use crate::model::{EdgeKind, Site, Span, Symbol};
+use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         callee: None,
         implements: None,
         prebind: false,
+        deep: HashSet::new(),
     };
     let root = tree.root_node();
     if is_crate_root(path) {
@@ -400,6 +402,8 @@ struct Ex<'a> {
     implements: Option<usize>,
     /// Binding a block's use declarations before any is walked: bindings and globs only, no sites or symbols.
     prebind: bool,
+    /// Qualified names of the `macro_items` symbols code past the depth bound added.
+    deep: HashSet<String>,
 }
 
 impl<'a> Ex<'a> {
@@ -513,7 +517,7 @@ impl<'a> Ex<'a> {
                         .filter(|(m, at, ids)| {
                             // code past the depth bound may bind anywhere in the scope
                             (m == DEEP || (after(*at) && *at < site))
-                                && ids.iter().any(|i| i == name)
+                                && ids.binary_search_by(|i| i.as_str().cmp(name)).is_ok()
                         })
                         .map(|m| m.0.clone()),
                 );
@@ -522,7 +526,9 @@ impl<'a> Ex<'a> {
             out.extend(
                 s.macros
                     .iter()
-                    .filter(|(m, _, ids)| m != DEEP || ids.iter().any(|i| i == name))
+                    .filter(|(m, _, ids)| {
+                        m != DEEP || ids.binary_search_by(|i| i.as_str().cmp(name)).is_ok()
+                    })
                     .map(|m| m.0.clone()),
             );
             match s.barrier {
@@ -584,8 +590,12 @@ impl<'a> Ex<'a> {
         let mut c = n.walk();
         loop {
             let x = c.node();
-            if matches!(x.kind(), "identifier" | "type_identifier") {
+            // every node that may bind or name: identifiers of each kind (shorthand fields, raw identifiers),
+            // and metavariables
+            if x.kind().ends_with("identifier") {
                 ids.push(self.ident(x));
+            } else if x.kind() == "metavariable" {
+                ids.push(self.text(x).trim_start_matches('$').to_string());
             }
             if c.goto_first_child() {
                 continue;
@@ -610,11 +620,7 @@ impl<'a> Ex<'a> {
             q.extend(self.modules.iter().cloned());
             q.push(id.clone());
             let qualified_name = q.join("::");
-            if self
-                .symbols
-                .iter()
-                .any(|s| s.kind == kind::MACRO_ITEMS && s.qualified_name == qualified_name)
-            {
+            if !self.deep.insert(qualified_name.clone()) {
                 continue;
             }
             self.symbols.push(Symbol {
@@ -1316,11 +1322,14 @@ impl<'a> Ex<'a> {
             for tt in named(m).into_iter().filter(|c| c.kind() == "token_tree") {
                 flatten(tt, &mut toks);
             }
-            let ids = toks
+            let mut ids: Vec<String> = toks
                 .iter()
                 .filter(|t| t.kind() == "identifier")
                 .map(|t| self.ident(*t))
                 .collect();
+            // sorted: `block_macros` searches them
+            ids.sort();
+            ids.dedup();
             if let Some(s) = self.scopes.last_mut() {
                 s.macros.push((
                     text.trim_start_matches("r#").to_string(),
@@ -2074,12 +2083,21 @@ impl<'a> Ex<'a> {
         if bounded || named(n).iter().any(|c| c.kind() == "where_clause") {
             return "<..>".into();
         }
+        // `?`: every type parameter is relaxed by `?Sized`, so the impl also covers unsized arguments
+        let unsized_ok = n
+            .child_by_field_name("type_parameters")
+            .map(named)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.kind() == "type_parameter")
+            .all(|p| p.child_by_field_name("bounds").is_some_and(relaxes_sized));
+        let q = if unsized_ok { "?" } else { "" };
         let Some(args) = n
             .child_by_field_name("type")
             .filter(|t| t.kind() == "generic_type")
             .and_then(|t| t.child_by_field_name("type_arguments"))
         else {
-            return "<0>".into();
+            return format!("<0{q}>");
         };
         let mut seen = vec![];
         for a in named(args) {
@@ -2093,7 +2111,7 @@ impl<'a> Ex<'a> {
                 _ => return "<..>".into(),
             }
         }
-        format!("<{}>", seen.len())
+        format!("<{}{q}>", seen.len())
     }
 
     fn module(&mut self, n: Node, path_attr: Option<String>) {
@@ -2379,17 +2397,40 @@ fn struct_form(n: Node) -> &'static str {
 /// `<n>` for a type that declares n type or const parameters (none for zero): which instantiations an inherent impl
 /// covers depends on it, so it is part of the type's signature.
 fn generic_count(n: Node) -> String {
-    let count = n
-        .child_by_field_name("type_parameters")
+    let params = n.child_by_field_name("type_parameters");
+    let count = params
         .map(named)
         .unwrap_or_default()
         .iter()
         .filter(|p| matches!(p.kind(), "type_parameter" | "const_parameter"))
         .count();
-    if count == 0 {
-        String::new()
-    } else {
-        format!("<{count}>")
+    // `?`: a parameter may be unsized, which an impl that does not relax it too leaves out
+    let unsized_ok = params.is_some_and(relaxes_sized)
+        || named(n)
+            .into_iter()
+            .any(|c| c.kind() == "where_clause" && relaxes_sized(c));
+    match (count, unsized_ok) {
+        (0, _) => String::new(),
+        (c, false) => format!("<{c}>"),
+        (c, true) => format!("<{c}?>"),
+    }
+}
+
+/// Whether a node has a `?Sized` bound in it.
+fn relaxes_sized(n: Node) -> bool {
+    let mut c = n.walk();
+    loop {
+        if c.node().kind() == "removed_trait_bound" {
+            return true;
+        }
+        if c.goto_first_child() {
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() || c.node() == n {
+                return false;
+            }
+        }
     }
 }
 

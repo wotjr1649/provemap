@@ -98,9 +98,12 @@ On a commit the set of reference sites to re-resolve is the union of:
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
    key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
-   use binding's signature is its target path, so a re-pointed `use` or re-export counts); when such a symbol is a Rust
-   glob import (`*`) or a `mod` declaration, every site is re-resolved (until rules 3 and 5 track export bindings and
-   module files);
+   use binding's signature is its target path, so a re-pointed `use` or re-export counts); and every site of the language when
+   its extractor says the change reaches sites by names they do not write (`Extractor::reaches_every_site`). For Rust,
+   until rules 3–5 are implemented, that covers a `.rs` or `Cargo.toml` file added or removed; a changed glob, `mod`,
+   crate root, package, workspace or dependency; an item-level macro marker; a struct, enum or union whose form or
+   generic parameters changed; and any changed name that a `use`, type alias, generic bound, impl or field type writes
+   under a different name of its own;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
@@ -182,8 +185,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   with the trait items, a trait's value item reached through a type path is `candidate` (`ambiguous_name`), and an
   associated type is the trait's declaration. An inherent impl covers every instantiation only when its self type's
   arguments are distinct own parameters matching the type's parameter count, its own type parameters have no bounds
-  other than `?Sized` and lifetimes, and it has no `where` clause; struct, union and enum signatures end with `<n>`, the
-  number of type and const parameters (omitted for none). `pub(in path)` is visible inside that path only; a visibility path that
+  other than `?Sized` and lifetimes, and it has no `where` clause; when the type relaxes a parameter with `?Sized`
+  (`<n?>`), the impl must relax all of its own (`<k?>`). Struct, union and enum signatures end with `<n>`, the number
+  of type and const parameters (omitted for none), and with `?` when one may be unsized. `pub(in path)` is visible inside that path only; a visibility path that
   does not resolve to an ancestor module leaves the site unproven.
   - Sites inside macro invocations or under proc-macro attributes get `macro_unexpanded`. A bare `m!` resolves to the
     `macro_rules` textually in scope, only when no other definition or `use` of the name may apply; a lookup that
@@ -219,8 +223,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `::` is written as `::`), followed by `.tag:value` context: inline-module scope, receiver type, field chain, impl
     self type and trait, macro and `cfg` flags, the statement macros of the blocks the first segment's lookup passes
     and those between a local binding and the site whose tokens name it, and the pattern reading.
-  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols, but the identifiers written
-    there mark the enclosing scope with a pseudo statement macro and the module with one `macro_items` symbol per name,
+  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols, but the identifiers of every
+    kind written there, shorthand field patterns and metavariables included, mark the enclosing scope with a pseudo statement macro and the module with one `macro_items` symbol per name,
     signature `deep`, so lookups of those names through them are not `resolved`), paths longer than 32
     segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,

@@ -1235,6 +1235,37 @@ fn bounded_inherent_impls_are_not_proofs() {
     g.resolves((LIB, "::^h /*3*/"), (LIB, "pub fn ^h"));
 }
 
+/// Finding 32: a type parameter declared `?Sized` on the type but not on the impl restricts the impl to sized
+/// arguments: the impl does not cover every instantiation.
+#[test]
+fn implicitly_sized_impls_are_not_proofs() {
+    let src = "pub struct Un<T: ?Sized>(pub Box<T>);\n\
+        impl<T> Un<T> { pub fn h() -> i32 { 1 } }\n\
+        pub trait Th { fn h() -> String; }\n\
+        impl Th for Un<str> { fn h() -> String { String::new() } }\n\
+        pub fn k() -> String { Un::<str>::h /*1*/() }\n\
+        pub struct W<T>(pub Box<T>) where T: ?Sized;\n\
+        impl<T> W<T> { pub fn w() -> i32 { 1 } }\n\
+        pub trait Tw { fn w() -> String; }\n\
+        impl Tw for W<str> { fn w() -> String { String::new() } }\n\
+        pub fn m() -> String { W::<str>::w /*2*/() }\n\
+        pub struct V<T: ?Sized>(pub Box<T>);\n\
+        impl<T: ?Sized> V<T> { pub fn v() -> i32 { 1 } }\n\
+        pub fn o() -> i32 { V::<str>::v /*3*/() }\n";
+    let g = Graph::new("rust_review5_f32", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "::^h /*1*/"), (LIB, "pub fn ^h() -> i32"));
+    g.not_resolved_to((LIB, "::^w /*2*/"), (LIB, "pub fn ^w() -> i32"));
+    g.resolves((LIB, "::^v /*3*/"), (LIB, "pub fn ^v"));
+    // the reviewer's input
+    let src = "pub struct Foo<T: ?Sized>(pub Box<T>);\n\
+        impl<T> Foo<T> { pub fn f() -> i32 { 1 } }\n\
+        pub trait Tf { fn f() -> String; }\n\
+        impl Tf for Foo<str> { fn f() -> String { String::new() } }\n\
+        pub fn n() -> String { Foo::<str>::f() }\n";
+    let g = Graph::new("rust_review5_f32_reviewer", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "::^f()"), (LIB, "pub fn ^f() -> i32"));
+}
+
 /// Finding 28: code past the depth bound may bind names that shadow shallower sites: those sites are not proven.
 #[test]
 fn code_past_the_depth_bound_proves_nothing_it_may_shadow() {
@@ -1254,6 +1285,40 @@ fn code_past_the_depth_bound_proves_nothing_it_may_shadow() {
     let g = Graph::new("rust_review4_f28", &[(LIB, &src)]);
     g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let ^x = \"a\""));
     g.not_resolved_to((LIB, "^f /*2*/"), (LIB, "pub fn ^f() -> i32"));
+    // finding 31, the reviewer's inputs: a shorthand field pattern past the bound, in a let and in a match arm
+    let src = format!(
+        "pub struct S {{ pub x: i32 }}\n\
+        pub fn p(s: S) -> i32 {{ let x = \"a\"; let _ = x; let {}S {{ x }}{} = s; x /*1*/ }}\n\
+        pub fn q(s: S) -> i32 {{ let x = \"a\"; let _ = x; match s {{ {}S {{ x }}{} => x /*2*/ }} }}\n",
+        "(".repeat(n),
+        ")".repeat(n),
+        "(".repeat(n),
+        ")".repeat(n)
+    );
+    let g = Graph::new("rust_review5_f31_reviewer", &[(LIB, &src)]);
+    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "{ let ^x = \"a\"; let _ = x; let"));
+    g.not_resolved_to(
+        (LIB, "^x /*2*/"),
+        (LIB, "{ let ^x = \"a\"; let _ = x; match"),
+    );
+}
+
+/// Finding 31: past the depth bound, every identifier-like node may bind or name: shorthand field patterns too.
+#[test]
+fn shorthand_fields_past_the_depth_bound_prove_nothing() {
+    let n = 200;
+    let src = format!(
+        "pub struct Q {{ pub x: &'static str, pub y: &'static str }}\n\
+        pub fn p() -> &'static str {{ let x = \"a\"; let {}Q {{ x, .. }}{} = Q {{ x: \"s\", y: \"t\" }}; x /*1*/ }}\n\
+        pub fn r(q: Q) -> &'static str {{ let y = \"a\"; if let {}Q {{ y, .. }}{} = q {{ y /*2*/ }} else {{ y /*3*/ }} }}\n",
+        "(".repeat(n),
+        ")".repeat(n),
+        "(".repeat(n),
+        ")".repeat(n)
+    );
+    let g = Graph::new("rust_review5_f31", &[(LIB, &src)]);
+    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let ^x = \"a\""));
+    g.not_resolved_to((LIB, "^y /*2*/"), (LIB, "let ^y = \"a\""));
 }
 
 /// Finding 29: an item or binding under an unknown cfg does not decide whether an identifier pattern binds.
@@ -1273,22 +1338,29 @@ fn conditional_items_do_not_decide_identifier_patterns() {
     g.not_resolved_to((LIB, "&^zero /*2*/"), (LIB, "{ ^zero =>"));
 }
 
-/// Finding 30: resolution inputs that live in another file (a type's generic parameters, code past the depth bound,
-/// a cfg condition on a glob) re-resolve the sites that depend on them: an update equals a full rebuild.
+/// Findings 30, 33 and 34 and the audit of review 5: every resolution input that lives in another file re-resolves the
+/// sites that depend on it, also when they reach it under another name: an update equals a full rebuild after each
+/// step.
 #[test]
 fn rust_updates_equal_full_builds() {
     let base = tmp("rust_review4_f30");
     let (root, data) = (base.join("root"), base.join("data"));
-    put(
-        &root,
-        "Cargo.toml",
-        "[package]\nname = \"g\"\nedition = \"2021\"\n",
-    );
-    put(
-        &root,
-        "src/lib.rs",
-        "pub mod a;\npub mod b;\npub mod c;\npub mod d;\npub mod e;\npub mod m;\n",
-    );
+    let cargo = |edition: &str| format!("[package]\nname = \"g\"\nedition = \"{edition}\"\n");
+    let lib = |macro_first: bool, cfg_d: bool| {
+        let mac = "macro_rules! mm { () => { 1 } }\n";
+        format!(
+            "{}pub mod a;\npub mod b;\npub mod c;\n{}pub mod d;\npub mod e;\npub mod m;\npub mod n;\npub mod p;\npub mod t;\npub mod u;\npub mod v;\n{}pub mod r;\n",
+            if macro_first { mac } else { "" },
+            if cfg_d {
+                "#[cfg(feature = \"x\")]\n"
+            } else {
+                ""
+            },
+            if macro_first { "" } else { mac },
+        )
+    };
+    put(&root, "Cargo.toml", cargo("2021"));
+    put(&root, "src/lib.rs", lib(true, false));
     put(&root, "src/a.rs", "pub struct Foo(pub i32);\n");
     put(
         &root,
@@ -1311,24 +1383,102 @@ fn rust_updates_equal_full_builds() {
         "src/c.rs",
         "use crate::a::Foo;\nuse crate::m::*;\npub fn g() -> i32 { Foo::f() + k() }\npub fn j() -> i32 { h() }\n",
     );
+    // n1–n3: a type reached through a renamed import and a type alias
+    put(
+        &root,
+        "src/n.rs",
+        "use crate::a::Foo as F;\nuse crate::m::k as kk;\npub type A = crate::a::Foo;\n\
+         pub fn n1() -> i32 { F::f() }\npub fn n2() -> i32 { A::f() }\npub fn n3() -> i32 { F(1).0 }\npub fn n4() -> i32 { kk() }\n",
+    );
+    // a field's type through an alias, and a generic bound's trait through a re-export
+    put(
+        &root,
+        "src/t.rs",
+        "pub type Q = crate::u::R;\npub use crate::u::Tr;\n",
+    );
+    put(
+        &root,
+        "src/u.rs",
+        "pub trait Tr { fn f() -> i32 { 1 } }\npub struct R { pub z: i32 }\n",
+    );
+    put(
+        &root,
+        "src/v.rs",
+        "pub trait Tr { fn f() -> i32 { 2 } }\npub struct S { pub z: i32 }\n",
+    );
+    put(
+        &root,
+        "src/p.rs",
+        "pub struct P { pub q: crate::t::Q }\npub fn w(p: P) -> i32 { p.q.z }\npub fn y<T: crate::t::Tr>() -> i32 { T::f() }\n",
+    );
+    // a macro in textual scope from the parent file, and a path whose start depends on the edition
+    put(
+        &root,
+        "src/r.rs",
+        "use d::k;\npub fn r1() -> i32 { mm!() + k() }\n",
+    );
     let mut ix = rust_indexer(&root, &data);
     ix.sweep().unwrap();
     assert_eq!(dump(&data), rust_full_dump(&root, &base.join("full0")));
-    let steps = [
-        ("src/a.rs", "pub struct Foo<T = i32>(pub T);\n".to_string()),
-        ("src/a.rs", "pub struct Foo(pub i32);\n".to_string()),
-        ("src/m.rs", format!("pub use crate::d::*;\npub use crate::e::{}h{};\n", "{".repeat(200), "}".repeat(200))),
-        ("src/m.rs", "pub use crate::d::*;\n".to_string()),
-        ("src/m.rs", "pub use crate::e::*;\n".to_string()),
-        ("src/m.rs", "#[cfg(feature = \"x\")]\npub use crate::d::*;\n".to_string()),
-        ("src/m.rs", "pub use crate::d::*;\n".to_string()),
+    let deep = format!(
+        "pub use crate::d::*;\npub use crate::e::{}h, k{};\n",
+        "{".repeat(200),
+        "}".repeat(200)
+    );
+    let steps: Vec<(&str, Option<String>)> = vec![
+        // 0–1: the generic parameter count (finding 30; n1, n2)
+        ("src/a.rs", Some("pub struct Foo<T = i32>(pub T);\n".into())),
+        ("src/a.rs", Some("pub struct Foo(pub i32);\n".into())),
+        // 2–3: code past the depth bound, also reached through a renamed import
+        ("src/m.rs", Some(deep)),
+        ("src/m.rs", Some("pub use crate::d::*;\n".into())),
+        // 4–6: globs re-pointed and put under a cfg
+        ("src/m.rs", Some("pub use crate::e::*;\n".into())),
         (
-            "src/lib.rs",
-            "pub mod a;\npub mod b;\npub mod c;\n#[cfg(feature = \"x\")]\npub mod d;\npub mod e;\npub mod m;\n".to_string(),
+            "src/m.rs",
+            Some("#[cfg(feature = \"x\")]\npub use crate::d::*;\n".into()),
         ),
+        ("src/m.rs", Some("pub use crate::d::*;\n".into())),
+        // 7–8: a module declaration under a cfg
+        ("src/lib.rs", Some(lib(true, true))),
+        ("src/lib.rs", Some(lib(true, false))),
+        // 9–10: the struct form (n3)
+        ("src/a.rs", Some("pub struct Foo { pub x: i32 }\n".into())),
+        ("src/a.rs", Some("pub struct Foo(pub i32);\n".into())),
+        // 11–12: the type removed, reached through a renamed import and an alias
+        ("src/a.rs", Some("pub struct Bar(pub i32);\n".into())),
+        ("src/a.rs", Some("pub struct Foo(pub i32);\n".into())),
+        // 13–14: an item-level macro (finding 34)
+        (
+            "src/m.rs",
+            Some("pub use crate::d::*;\nsome_items!();\n".into()),
+        ),
+        ("src/m.rs", Some("pub use crate::d::*;\n".into())),
+        // 15: a field's type through an alias
+        (
+            "src/t.rs",
+            Some("pub type Q = crate::v::S;\npub use crate::u::Tr;\n".into()),
+        ),
+        // 16: a generic bound's trait through a re-export
+        (
+            "src/t.rs",
+            Some("pub type Q = crate::v::S;\npub use crate::v::Tr;\n".into()),
+        ),
+        // 17–18: a macro moved after, then before, the module declaration it is in textual scope for
+        ("src/lib.rs", Some(lib(false, false))),
+        ("src/lib.rs", Some(lib(true, false))),
+        // 19–20: the edition
+        ("Cargo.toml", Some(cargo("2015"))),
+        ("Cargo.toml", Some(cargo("2021"))),
+        // 21–22: a second file for a module, added and removed
+        ("src/a/mod.rs", Some("pub struct Foo(pub i32);\n".into())),
+        ("src/a/mod.rs", None),
     ];
     for (i, (path, text)) in steps.iter().enumerate() {
-        put(&root, path, text);
+        match text {
+            Some(text) => put(&root, path, text),
+            None => std::fs::remove_file(root.join(path)).unwrap(),
+        }
         ix.update(&[path.to_string()]).unwrap();
         assert_eq!(
             dump(&data),
@@ -1351,4 +1501,113 @@ fn conditional_imports_and_modules_do_not_decide_identifier_patterns() {
     g.not_resolved_to((LIB, "&^zero /*1*/"), (LIB, "{ ^zero => &zero /*1*/"));
     g.not_resolved((LIB, "&^one /*2*/"));
     g.not_resolved((LIB, "&^two /*3*/"));
+}
+
+/// Index the files, then apply each step (a path and its new text, or none to delete it) and compare the update with
+/// a full rebuild.
+fn update_equals_full(name: &str, files: &[(&str, &str)], steps: &[(&str, Option<&str>)]) {
+    let base = tmp(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"g\"\nedition = \"2021\"\n",
+    );
+    for (path, text) in files {
+        put(&root, path, text);
+    }
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), rust_full_dump(&root, &base.join("full0")));
+    for (i, (path, text)) in steps.iter().enumerate() {
+        match text {
+            Some(text) => put(&root, path, text),
+            None => std::fs::remove_file(root.join(path)).unwrap(),
+        }
+        ix.update(&[path.to_string()]).unwrap();
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{}", i + 1))),
+            "{name} step {i}"
+        );
+    }
+}
+
+/// Finding 33, the reviewer's inputs n1–n3: a type reached through a renamed import or a type alias.
+#[test]
+fn types_reached_under_other_names_update_like_full_builds() {
+    let lib = "pub mod a;\npub mod b;\npub mod c;\n";
+    let impl_f = "impl crate::a::Foo { pub fn f() -> i32 { 1 } }\n";
+    let generic = [("src/a.rs", Some("pub struct Foo<T = i32>(pub T);\n"))];
+    update_equals_full(
+        "rust_review5_n1",
+        &[
+            ("src/lib.rs", lib),
+            ("src/a.rs", "pub struct Foo(pub i32);\n"),
+            ("src/b.rs", impl_f),
+            (
+                "src/c.rs",
+                "use crate::a::Foo as Bar;\npub fn g() -> i32 { Bar::f() }\n",
+            ),
+        ],
+        &generic,
+    );
+    update_equals_full(
+        "rust_review5_n2",
+        &[
+            ("src/lib.rs", lib),
+            ("src/a.rs", "pub struct Foo(pub i32);\n"),
+            ("src/b.rs", impl_f),
+            (
+                "src/c.rs",
+                "pub type B = crate::a::Foo;\npub fn g() -> i32 { B::f() }\n",
+            ),
+        ],
+        &generic,
+    );
+    update_equals_full(
+        "rust_review5_n3",
+        &[
+            ("src/lib.rs", "pub mod a;\npub mod c;\n"),
+            ("src/a.rs", "pub struct S { pub x: i32 }\n"),
+            (
+                "src/c.rs",
+                "use crate::a::S as T;\npub fn g() -> T { T(1) }\n",
+            ),
+        ],
+        &[("src/a.rs", Some("pub struct S(pub i32);\n"))],
+    );
+}
+
+/// Finding 34, the reviewer's inputs: an item-level macro or attribute macro added to a module that a glob reaches.
+#[test]
+fn item_macros_update_like_full_builds() {
+    let files = [
+        ("src/lib.rs", "pub mod c;\npub mod d;\npub mod m;\n"),
+        ("src/d.rs", "pub fn bar() -> i32 { 1 }\n"),
+        ("src/m.rs", "pub use crate::d::*;\n"),
+        (
+            "src/c.rs",
+            "use crate::m::*;\npub fn h() -> i32 { bar() }\npub fn g() -> i32 { crate::m::bar() }\n",
+        ),
+    ];
+    update_equals_full(
+        "rust_review5_f34_macro",
+        &files,
+        &[
+            ("src/m.rs", Some("make!();\npub use crate::d::*;\n")),
+            ("src/m.rs", Some("pub use crate::d::*;\n")),
+        ],
+    );
+    update_equals_full(
+        "rust_review5_f34_attr",
+        &files,
+        &[
+            (
+                "src/m.rs",
+                Some("#[my_attr]\npub fn zz() {}\npub use crate::d::*;\n"),
+            ),
+            ("src/m.rs", Some("pub use crate::d::*;\n")),
+        ],
+    );
 }

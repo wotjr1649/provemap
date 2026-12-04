@@ -9,7 +9,7 @@ mod cargo;
 mod extract;
 mod resolve;
 
-use crate::index::{Extractor, SiteRow};
+use crate::index::{Extractor, SiteRow, SymbolChange};
 use crate::model::{Edge, Site, Symbol};
 use crate::store;
 use rusqlite::Connection;
@@ -37,6 +37,60 @@ impl Extractor for Rust {
 
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         resolve::resolve(conn, site)
+    }
+
+    /// Changes that reach sites by no name the sites write. shortcut: these re-resolve every site; tracking export
+    /// bindings and module files (rules 3–5) would narrow them.
+    /// - A Rust or Cargo file added or removed: module files and crate roots (rule 5).
+    /// - A glob import, `mod` declaration, crate root, package, workspace or dependency: what a module sees, its
+    ///   cfg and file, the edition and extern crates.
+    /// - An item-level macro or proc-macro attribute (`macro_items` other than `deep`): any name of its module.
+    /// - A struct, enum or union whose form or parameters changed: which impls cover it, whether it is a value.
+    /// - A name that a use, type alias, generic bound, impl or field type writes, under another name of its own: sites
+    ///   may reach the changed symbol through that symbol, by a name rule 2 does not see.
+    fn reaches_every_site(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+    ) -> store::Result<bool> {
+        if files.iter().any(|f| self.language(f).is_some()) {
+            return Ok(true);
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for c in changed {
+            let Some(row) = c.after.or(c.before) else {
+                continue;
+            };
+            let k = c.key.kind.as_str();
+            if row.0 == "*"
+                || matches!(
+                    k,
+                    kind::MOD | kind::CRATE | kind::PACKAGE | kind::WORKSPACE | kind::DEPENDENCY
+                )
+                || (k == kind::MACRO_ITEMS && row.3.as_deref() != Some(extract::DEEP_SIG))
+                || (matches!(k, kind::STRUCT | kind::ENUM | kind::UNION)
+                    && c.before.is_some()
+                    && c.after.is_some())
+            {
+                return Ok(true);
+            }
+            names.insert(row.0.as_str());
+        }
+        let mut stmt = conn.prepare_cached(
+            "SELECT name, signature FROM symbols WHERE kind IN ('use', 'type', 'generic', 'impl', 'field') AND signature IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let (own, sig): (String, String) = (r.get(0)?, r.get(1)?);
+            if sig
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|w| w != own && names.contains(w))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

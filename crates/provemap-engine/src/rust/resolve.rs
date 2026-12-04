@@ -1294,9 +1294,14 @@ impl R<'_> {
             if self_ty.defs != [Def::Sym(t.clone())] {
                 continue;
             }
+            // complete: as many parameters as the type declares, and `?Sized` on each when the type has one
             let partial = match args.as_deref() {
                 None => false,
-                Some(k) => k.parse::<u32>().ok() != Some(generic_count(t)),
+                Some(k) => {
+                    let (count, relaxed) = generic_count(t);
+                    let (k, q) = k.strip_suffix('?').map_or((k, false), |k| (k, true));
+                    k.parse::<u32>().ok() != Some(count) || (relaxed && !q)
+                }
             };
             let tr = match tr {
                 Some(p) => Some(self.path(&m, &split(&p), Ns::Type, &Qual::default())?),
@@ -1695,13 +1700,19 @@ fn lexical(path: &str) -> (Qual, Vec<String>) {
     (q, segs)
 }
 
-/// The type and const parameters a type declares, from the `<n>` its signature ends with.
-fn generic_count(t: &Sym) -> u32 {
-    t.signature
+/// The type and const parameters a type declares, from the `<n>` its signature ends with, and whether one may be
+/// unsized (`<n?>`).
+fn generic_count(t: &Sym) -> (u32, bool) {
+    let Some(n) = t
+        .signature
         .as_deref()
         .and_then(|s| s.split_once('<'))
-        .and_then(|(_, n)| n.trim_end_matches('>').parse().ok())
-        .unwrap_or(0)
+        .map(|(_, n)| n.trim_end_matches('>'))
+    else {
+        return (0, false);
+    };
+    let (n, relaxed) = n.strip_suffix('?').map_or((n, false), |n| (n, true));
+    (n.parse().unwrap_or(0), relaxed)
 }
 
 /// Two readings of one path (as under an unknown edition): one answer when they agree, else both, not proven.

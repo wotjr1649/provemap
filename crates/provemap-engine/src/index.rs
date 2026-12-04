@@ -17,6 +17,23 @@ pub trait Extractor {
     fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
+    /// Whether a commit re-resolves every site: the changed symbol keys, and the files added or removed, reach sites
+    /// rules 1, 2 and 6 do not find. The graph is as it is inside the write transaction, after the change.
+    fn reaches_every_site(
+        &self,
+        _conn: &Connection,
+        _changed: &[SymbolChange],
+        _files: &[String],
+    ) -> store::Result<bool> {
+        Ok(false)
+    }
+}
+
+/// A symbol key that was added (no `before`), removed (no `after`) or changed, with what rule 2 compares.
+pub struct SymbolChange<'a> {
+    pub key: &'a SymbolKey,
+    pub before: Option<&'a SymbolRow>,
+    pub after: Option<&'a SymbolRow>,
 }
 
 /// A stored reference site.
@@ -35,7 +52,8 @@ pub struct Invalidation {
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
     /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
-    /// target path, so a re-pointed re-export counts); every site when such a symbol is a glob import (`*`) or a module.
+    /// target path, so a re-pointed re-export counts); every site when the extractor says the change reaches sites no rule
+    /// finds (`Extractor::reaches_every_site`).
     pub names: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
@@ -441,6 +459,18 @@ impl<E: Extractor> Indexer<E> {
             tx.set_head(h.as_deref())?;
         }
         let before = symbol_rows(tx.conn(), &paths)?;
+        // files added or removed
+        let mut files = vec![];
+        for (path, change) in &changes {
+            let known: bool = tx.conn().query_row(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
+                [path],
+                |r| r.get(0),
+            )?;
+            if change.is_none() || !known {
+                files.push(path.clone());
+            }
+        }
         for (path, change) in &changes {
             match change {
                 Some(facts) => tx.replace_file(facts)?,
@@ -449,16 +479,24 @@ impl<E: Extractor> Indexer<E> {
         }
         let after = symbol_rows(tx.conn(), &paths)?;
         let mut names = BTreeSet::new();
-        // a changed glob import (`*`) may change any name its module sees, through any chain of globs, and a changed
-        // module declaration (its cfg, path or file) the context of every item in its files: until rules 3 and 5 track
-        // export bindings and module files, every site is re-resolved
-        let mut every = false;
-        for (key, row) in before.iter().chain(after.iter()) {
-            if before.get(key) != after.get(key) {
-                names.insert(row.0.clone());
-                every |= row.0 == "*" || key.kind == "mod";
+        let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
+        let mut changed = vec![];
+        for key in keys {
+            let (b, a) = (before.get(key), after.get(key));
+            if b != a {
+                names.extend(b.into_iter().chain(a).map(|r| r.0.clone()));
+                changed.push(SymbolChange {
+                    key,
+                    before: b,
+                    after: a,
+                });
             }
         }
+        let every = rules.names
+            && (!changed.is_empty() || !files.is_empty())
+            && self
+                .extractor
+                .reaches_every_site(tx.conn(), &changed, &files)?;
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         let conn = tx.conn();
         if rules.changed_files {
@@ -529,7 +567,8 @@ impl<E: Extractor> Indexer<E> {
     }
 }
 
-type SymbolRow = (String, Option<String>, String, Option<String>);
+/// What rule 2 compares of a symbol key: name, visibility, attributes and signature.
+pub type SymbolRow = (String, Option<String>, String, Option<String>);
 
 /// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
