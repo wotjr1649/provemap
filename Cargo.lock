@@ -1165,8 +1165,11 @@ dependencies = [
  "provemap-engine",
  "serde",
  "serde_json",
+ "sha2",
  "tar",
  "toml",
+ "tree-sitter",
+ "tree-sitter-rust",
 ]
 
 [[package]]

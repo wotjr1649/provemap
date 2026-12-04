@@ -3,6 +3,9 @@
 
 mod corpora;
 mod fetch;
+mod golden;
+mod kinds;
+mod scip;
 
 use std::path::{Path, PathBuf};
 
@@ -39,6 +42,27 @@ enum Command {
         repository: String,
         /// Full commit SHA.
         commit: String,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Write the Rust goldens of fetched development corpora with `rust-analyzer scip` (spec, "Oracle contract") and
+    /// refresh eval/goldens/SHA256SUMS.
+    GoldenRust {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// The rust-analyzer binary of the version docs/development.md records.
+        #[arg(long)]
+        rust_analyzer: PathBuf,
+        /// The rustup toolchain whose standard library sources the oracle reads, e.g. 1.100.1-x86_64-pc-windows-msvc.
+        #[arg(long)]
+        toolchain: String,
+        /// The generation date written to the header (YYYY-MM-DD).
+        #[arg(long)]
+        generated: String,
+        #[arg(long, default_value = "eval/goldens")]
+        goldens: PathBuf,
+        #[arg(long, default_value = "eval/kinds.toml")]
+        kinds: PathBuf,
         #[command(flatten)]
         paths: Paths,
     },
@@ -134,6 +158,59 @@ fn main() -> Result<()> {
             println!("tree_digest = {:?}", tree.digest);
             println!("stripped = {:?}", tree.stripped);
             println!("links skipped = {:?}", tree.links);
+        }
+        Command::GoldenRust {
+            ids,
+            rust_analyzer,
+            toolchain,
+            generated,
+            goldens,
+            kinds,
+            paths,
+        } => {
+            let list = corpora::load(&paths.corpora)?;
+            let table = kinds::load(&kinds)?;
+            let dest = paths.dest()?;
+            for id in &ids {
+                let c = list
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .with_context(|| format!("{id} is not listed"))?;
+                if c.held_out {
+                    bail!("{id} is held out: its golden is generated only at P9 (spec A1)");
+                }
+                if c.language != "rust" {
+                    bail!("{id} is not a Rust corpus");
+                }
+                // re-hashes a fetched tree, or fetches it
+                let tree_dir = dest.join(id).join(&c.commit);
+                let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
+                if tree.digest != c.tree_digest {
+                    bail!(
+                        "{id}: tree digest {} differs from the listed one",
+                        tree.digest
+                    );
+                }
+                let scratch = std::env::temp_dir()
+                    .join(format!("provemap-eval-scip-{}-{id}", std::process::id()));
+                let indexed = golden::index(&rust_analyzer, &tree_dir, &scratch, &toolchain);
+                let _ = std::fs::remove_dir_all(&scratch);
+                let (index, version) = indexed?;
+                let edges = golden::convert(&index, &tree_dir, &table.rust)?;
+                let header = golden::Header {
+                    corpus: id,
+                    repository: &c.repository,
+                    commit: &c.commit,
+                    tree_digest: &c.tree_digest,
+                    oracle: format!(
+                        "{version} (scip; toolchain {toolchain}; build scripts and proc macros off)"
+                    ),
+                    platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                    generated: &generated,
+                };
+                let path = golden::write(&goldens, c, &header, &edges)?;
+                println!("{id}: {} edges: {}", edges.len(), path.display());
+            }
         }
     }
     Ok(())

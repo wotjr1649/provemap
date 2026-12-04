@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P3) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P3a — PR #8 (corpus fetcher and the Rust corpus list), awaiting the independent review and the owner's merge approval |
+| Current step | P3b — PR #9 (the SCIP-to-golden converter and the Rust goldens of the development part), awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #8 merges: P3b, the SCIP-to-golden converter with `rust-analyzer` and the goldens of the development part; then P3c, the Rust extractor and binder (A1 on the development part, A2 for Rust, A5, the fan-out of `new`). |
+| Next action | After PR #9 merges: P3c, the Rust extractor and binder (A1 on the development part, A2 for Rust, A5, the fan-out of `new`). |
 
 ## Open items
 
@@ -207,6 +207,25 @@ Working handoff. Update it whenever work stops.
   `fetch rust-tini` without `--held-out-approved` is refused. `rust-crawdad` has `alt_commit` `ba78d3a` for the A2 branch
   switch (seven commits earlier and the first without the `bench` member, whose dependencies an older candidate had);
   it meets the same checks, and `fetch rust-crawdad --alt` gives its digest.
+
+### P3b
+
+- Local, at commit `8d939ec`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked` (`provemap-eval`: 12 passed) and both `cargo deny` commands pass.
+- Converter tests (`crates/provemap-eval/src/scip.rs`, `golden.rs`, `kinds.rs`, on hand-encoded SCIP indexes): a BOM,
+  CRLF and a two-byte character before a site give the right byte offsets; a position inside a character fails;
+  `local N` symbols are matched within their document only; a file module's target is the name in its `mod x;`,
+  which is not a site; a crate root's target is the empty span at the start of its file; a shorthand field site has
+  the field and the local as targets; a symbol without a definition marks the edge `external`; sites at
+  uncovered node types (literals, primitive types) are dropped; each Rust rule of `eval/kinds.toml` that the test
+  source reaches gives its kind; `eval/goldens/SHA256SUMS` equals the sums of the committed goldens.
+- Goldens of the 12 development corpora, 2026-12-04: `golden-rust` with rust-analyzer
+  `0.3.3130-standalone (37721d1413 2026-11-22)` (release `2026-11-23`), toolchain `1.100.1-x86_64-pc-windows-msvc`,
+  on the fetched trees (digests re-checked): 45,231 edges at covered sites. Every site and every target except 19
+  crate-root targets (empty spans) is an identifier in the source text, 1,472 targets are names in `mod x;`, no target
+  spans a whole file, and outside `imports` a target's name equals the site's (all 45,231 edges checked by a script,
+  0 mismatches). A second run into another directory gave the same `SHA256SUMS`.
 
 ## Log
 
@@ -462,3 +481,20 @@ Working handoff. Update it whenever work stops.
   fixed in `bbaf5c4`: a GitHub fork of a listed repository at an unlisted commit passed `fetch-candidate`; it now also
   refuses a repository whose fork parent or fork-network root is listed. development.md says that a copy outside
   GitHub's fork network at another commit cannot be recognised.
+- 2026-12-04 — PR #8 (P3a) merged at `61fa06c` after the owner wrote "PR #8 (head ecbb851) 병합을 승인한다" (approve
+  merging PR #8, head ecbb851); the quote is on the pull request.
+- 2026-12-04 — Owner decision on how `eval/goldens/SHA256SUMS` is written and checked (AskUserQuestion; options: `sha2`
+  as a direct dependency of `provemap-eval`, or the `sha256sum` tool of Git for Windows): "sha2 직접 의존 (추천)" (sha2
+  as a direct dependency, recommended). `sha2 = "=0.11.1"` (published 2026-10-12, MIT OR Apache-2.0) was already in
+  `Cargo.lock` through `rmcp`, so no package is added; `provemap-eval` also uses the pinned `tree-sitter` and
+  `tree-sitter-rust` to classify sites with `eval/kinds.toml`.
+- 2026-12-04 — PR #9 review 1 (head `4ed28c2`, posted on the pull request): 1 open finding, fixed in `8d939ec`: file
+  modules had whole-file targets, but edge identity uses name spans. A file module's target is now the name in its
+  `mod x;` (which is no longer a site), as docs/architecture.md §3 defines name spans (the identifier token). 19 edges
+  name a crate root (`use itree::…` in tests and examples), which has no name token.
+- 2026-12-04 — Owner decision on the crate root's name span (AskUserQuestion; options: the empty span at the start of
+  the root file, dropping those edges from the goldens with a count, or keeping the whole-file span): "루트 파일 시작의
+  빈 span (추천)" (the empty span at the start of the root file, recommended). Recorded in docs/architecture.md §3; the
+  goldens use it, and provemap's crate-root symbols must use it too (P3c).
+- 2026-12-04 — PR #9 review 2 (head `8cf242d`, posted on the pull request): review 1's finding resolved; 1 open, fixed
+  in the next commit: a shell warning had been written into two commit references in this file.

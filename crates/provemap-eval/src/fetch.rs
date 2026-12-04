@@ -312,7 +312,7 @@ fn is_stripped(rel: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn archive(entries: &[(&str, EntryType, &[u8])]) -> Vec<u8> {
@@ -337,7 +337,8 @@ mod tests {
     }
 
     /// A scratch directory, deleted when dropped.
-    struct Tmp(std::path::PathBuf);
+    /// A scratch directory deleted on drop, also when a test fails.
+    pub struct Tmp(pub std::path::PathBuf);
 
     impl Drop for Tmp {
         fn drop(&mut self) {

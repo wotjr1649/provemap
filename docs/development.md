@@ -88,7 +88,17 @@ version rule as dependencies.
   run uses it up, and a retry needs new held-out corpora chosen by the owner.
 - Labelled sets are written before the code they judge and checked by a separate read-only reviewer.
 - rust-analyzer runs only on corpora with no non-standard-library dependencies, build scripts or proc macros, offline
-  with an empty `CARGO_HOME`.
+  with an empty `CARGO_HOME`. Rust goldens: `cargo run -p provemap-eval --locked -- golden-rust <id>...
+  --rust-analyzer <path> --toolchain <rustup toolchain> --generated <date>` re-checks each fetched tree's digest, runs
+  `rust-analyzer scip` on a temporary copy (cargo may write `Cargo.lock` there) with build scripts and proc macros off,
+  writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks. It refuses
+  held-out corpora; their goldens are generated at P9. A golden's first line is its header (corpus, repository, commit,
+  tree digest, oracle version and settings, platform, date); each further line is one oracle edge at a site the kind
+  table covers: the site's path and UTF-8 byte span in the BOM-less text, its kind and whether it is a method call, the
+  name spans of the definitions of the symbols there (docs/architecture.md §3: a file module's is the name in its
+  `mod x;`, which is then not a site; a crate root's is the empty span at the start of its root file; a site with
+  several symbols, such as a shorthand field, has all their targets), and `external` when a symbol there has no
+  definition in the corpus.
 - TypeScript corpora install only with `npm ci --ignore-scripts` from a reviewed lockfile of registry tarballs with
   integrity hashes; git and URL specifiers are rejected.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
