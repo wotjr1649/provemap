@@ -1209,3 +1209,146 @@ fn long_import_chains_do_not_overflow() {
     g.not_resolved((LIB, "::^new /*alias far*/"));
     g.resolves((LIB, "::^new /*alias near*/"), (LIB, "pub fn ^new"));
 }
+
+/// Finding 27: an inherent impl whose parameters are bounded, or that has a where clause, does not cover every
+/// instantiation.
+#[test]
+fn bounded_inherent_impls_are_not_proofs() {
+    let src = "pub struct Foo<T>(pub T);\n\
+        impl<T: Copy> Foo<T> { pub fn f() -> i32 { 1 } }\n\
+        pub trait Tf { fn f() -> String; }\n\
+        impl Tf for Foo<String> { fn f() -> String { String::new() } }\n\
+        pub fn n() -> String { Foo::<String>::f /*1*/() }\n\
+        pub struct Bar<T>(pub T);\n\
+        impl<T> Bar<T> where T: Copy { pub fn g() -> i32 { 1 } }\n\
+        pub trait Tg { fn g() -> String; }\n\
+        impl Tg for Bar<String> { fn g() -> String { String::new() } }\n\
+        pub type B = Bar<String>;\n\
+        pub fn m() -> String { B::g /*2*/() }\n\
+        pub struct Un<T: ?Sized>(pub Box<T>);\n\
+        impl<'a, T: ?Sized + 'a> Un<T> { pub fn h() -> i32 { 1 } }\n\
+        pub fn k() -> i32 { Un::<str>::h /*3*/() }\n";
+    let g = Graph::new("rust_review4_f27", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "::^f /*1*/"), (LIB, "pub fn ^f() -> i32"));
+    g.not_resolved_to((LIB, "B::^g /*2*/"), (LIB, "pub fn ^g() -> i32"));
+    // \`?Sized\` and lifetime bounds restrict no instantiation
+    g.resolves((LIB, "::^h /*3*/"), (LIB, "pub fn ^h"));
+}
+
+/// Finding 28: code past the depth bound may bind names that shadow shallower sites: those sites are not proven.
+#[test]
+fn code_past_the_depth_bound_proves_nothing_it_may_shadow() {
+    let n = 200;
+    let src = format!(
+        "pub fn p() -> &'static str {{ let x = \"a\"; let {}x{} = \"s\"; x /*1*/ }}\n\
+        mod a {{ pub fn f() -> i32 {{ 1 }} }}\n\
+        mod b {{ pub fn f() -> String {{ String::new() }} }}\n\
+        use a::*;\n\
+        use b::{}f{};\n\
+        pub fn g() -> String {{ f /*2*/() }}\n",
+        "(".repeat(n),
+        ")".repeat(n),
+        "{".repeat(n),
+        "}".repeat(n)
+    );
+    let g = Graph::new("rust_review4_f28", &[(LIB, &src)]);
+    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let ^x = \"a\""));
+    g.not_resolved_to((LIB, "^f /*2*/"), (LIB, "pub fn ^f() -> i32"));
+}
+
+/// Finding 29: an item or binding under an unknown cfg does not decide whether an identifier pattern binds.
+#[test]
+fn conditional_items_do_not_decide_identifier_patterns() {
+    let src = "#[allow(non_upper_case_globals)] pub const zero: i32 = 0;\n\
+        pub fn n(x: i32) -> &'static i32 { #[cfg(feature = \"x\")] #[allow(dead_code)] fn zero() {} match x { zero => &zero /*1*/, _ => &1 } }\n\
+        pub fn n2(x: i32) -> &'static i32 { #[cfg(feature = \"x\")] let zero = 5; match x { zero => &zero /*3*/, _ => &1 } }\n";
+    let g = Graph::new("rust_review4_f29a", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "&^zero /*1*/"), (LIB, "{ ^zero => &zero /*1*/"));
+    g.not_resolved_to((LIB, "&^zero /*3*/"), (LIB, "{ ^zero => &zero /*3*/"));
+    let src = "mod c { pub const zero: i32 = 0; }\n\
+        use c::*;\n\
+        #[cfg(feature = \"x\")] fn zero() {}\n\
+        pub fn n(x: i32) -> &'static i32 { match x { zero => &zero /*2*/, _ => &1 } }\n";
+    let g = Graph::new("rust_review4_f29b", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "&^zero /*2*/"), (LIB, "{ ^zero =>"));
+}
+
+/// Finding 30: resolution inputs that live in another file (a type's generic parameters, code past the depth bound,
+/// a cfg condition on a glob) re-resolve the sites that depend on them: an update equals a full rebuild.
+#[test]
+fn rust_updates_equal_full_builds() {
+    let base = tmp("rust_review4_f30");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"g\"\nedition = \"2021\"\n",
+    );
+    put(
+        &root,
+        "src/lib.rs",
+        "pub mod a;\npub mod b;\npub mod c;\npub mod d;\npub mod e;\npub mod m;\n",
+    );
+    put(&root, "src/a.rs", "pub struct Foo(pub i32);\n");
+    put(
+        &root,
+        "src/b.rs",
+        "impl crate::a::Foo { pub fn f() -> i32 { 1 } }\n",
+    );
+    put(
+        &root,
+        "src/d.rs",
+        "pub fn h() -> i32 { 1 }\npub fn k() -> i32 { 1 }\n",
+    );
+    put(
+        &root,
+        "src/e.rs",
+        "pub fn h() -> String { String::new() }\n",
+    );
+    put(&root, "src/m.rs", "pub use crate::d::*;\n");
+    put(
+        &root,
+        "src/c.rs",
+        "use crate::a::Foo;\nuse crate::m::*;\npub fn g() -> i32 { Foo::f() + k() }\npub fn j() -> i32 { h() }\n",
+    );
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), rust_full_dump(&root, &base.join("full0")));
+    let steps = [
+        ("src/a.rs", "pub struct Foo<T = i32>(pub T);\n".to_string()),
+        ("src/a.rs", "pub struct Foo(pub i32);\n".to_string()),
+        ("src/m.rs", format!("pub use crate::d::*;\npub use crate::e::{}h{};\n", "{".repeat(200), "}".repeat(200))),
+        ("src/m.rs", "pub use crate::d::*;\n".to_string()),
+        ("src/m.rs", "pub use crate::e::*;\n".to_string()),
+        ("src/m.rs", "#[cfg(feature = \"x\")]\npub use crate::d::*;\n".to_string()),
+        ("src/m.rs", "pub use crate::d::*;\n".to_string()),
+        (
+            "src/lib.rs",
+            "pub mod a;\npub mod b;\npub mod c;\n#[cfg(feature = \"x\")]\npub mod d;\npub mod e;\npub mod m;\n".to_string(),
+        ),
+    ];
+    for (i, (path, text)) in steps.iter().enumerate() {
+        put(&root, path, text);
+        ix.update(&[path.to_string()]).unwrap();
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{}", i + 1))),
+            "step {i}"
+        );
+    }
+}
+
+/// Siblings of finding 29: a block import, an item of a module, or a block const under an unknown cfg decides nothing.
+#[test]
+fn conditional_imports_and_modules_do_not_decide_identifier_patterns() {
+    let src = "pub mod c { #[allow(non_upper_case_globals)] pub const zero: i32 = 0; }\n\
+        pub fn n(x: i32) -> &'static i32 { #[cfg(feature = \"x\")] use c::zero; match x { zero => &zero /*1*/, _ => &1 } }\n\
+        #[cfg(feature = \"x\")] pub mod d { #[allow(non_upper_case_globals)] pub const one: i32 = 1; }\n\
+        use d::one;\n\
+        pub fn m(x: i32) -> &'static i32 { match x { one => &one /*2*/, _ => &1 } }\n\
+        pub fn o(x: i32) -> &'static i32 { #[cfg(feature = \"x\")] #[allow(non_upper_case_globals)] const two: i32 = 2; match x { two => &two /*3*/, _ => &1 } }\n";
+    let g = Graph::new("rust_review4_f29c", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "&^zero /*1*/"), (LIB, "{ ^zero => &zero /*1*/"));
+    g.not_resolved((LIB, "&^one /*2*/"));
+    g.not_resolved((LIB, "&^two /*3*/"));
+}

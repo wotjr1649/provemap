@@ -73,6 +73,9 @@ struct Pat {
 /// How deep the walk goes (nested nodes, patterns and use trees): deeper code has no sites and defines nothing, so
 /// that no file can exhaust the stack.
 const MAX_DEPTH: u32 = 128;
+/// The pseudo statement macro, and the `macro_items` signature, that mark code past the depth bound.
+pub(super) const DEEP: &str = "#deep";
+pub(super) const DEEP_SIG: &str = "deep";
 /// How many links of a type or receiver expression are followed (`&&T`, `Box<Box<T>>`, `a.b.c`), and how many
 /// segments a path may have to get sites.
 const MAX_LINKS: u32 = 32;
@@ -507,14 +510,21 @@ impl<'a> Ex<'a> {
                 out.extend(
                     s.macros
                         .iter()
-                        .filter(|(_, at, ids)| {
-                            after(*at) && *at < site && ids.iter().any(|i| i == name)
+                        .filter(|(m, at, ids)| {
+                            // code past the depth bound may bind anywhere in the scope
+                            (m == DEEP || (after(*at) && *at < site))
+                                && ids.iter().any(|i| i == name)
                         })
                         .map(|m| m.0.clone()),
                 );
                 break;
             }
-            out.extend(s.macros.iter().map(|m| m.0.clone()));
+            out.extend(
+                s.macros
+                    .iter()
+                    .filter(|(m, _, ids)| m != DEEP || ids.iter().any(|i| i == name))
+                    .map(|m| m.0.clone()),
+            );
             match s.barrier {
                 Barrier::Module => break,
                 Barrier::Item => items_only = true,
@@ -557,12 +567,68 @@ impl<'a> Ex<'a> {
     }
 
     /// Counts one level of nesting; false (and nothing is walked) beyond `MAX_DEPTH`.
-    fn descend(&mut self) -> bool {
+    fn descend(&mut self, n: Node) -> bool {
         if self.depth >= MAX_DEPTH {
+            self.cut(n);
             return false;
         }
         self.depth += 1;
         true
+    }
+
+    /// Code past the depth bound may bind any name written in it: the current scope gets a pseudo statement macro and
+    /// the module a `macro_items` symbol per such name (signature `deep`), so lookups of those names through them are
+    /// not proven, and rule 2 re-resolves sites of those names elsewhere.
+    fn cut(&mut self, n: Node) {
+        let mut ids = vec![];
+        let mut c = n.walk();
+        loop {
+            let x = c.node();
+            if matches!(x.kind(), "identifier" | "type_identifier") {
+                ids.push(self.ident(x));
+            }
+            if c.goto_first_child() {
+                continue;
+            }
+            while !c.goto_next_sibling() {
+                if !c.goto_parent() {
+                    ids.sort();
+                    ids.dedup();
+                    return self.mark_deep(n, ids);
+                }
+            }
+        }
+    }
+
+    fn mark_deep(&mut self, n: Node, ids: Vec<String>) {
+        if let Some(s) = self.scopes.last_mut() {
+            s.macros
+                .push((DEEP.into(), n.start_byte() as u32, ids.clone()));
+        }
+        for id in ids {
+            let mut q = self.prefix.clone();
+            q.extend(self.modules.iter().cloned());
+            q.push(id.clone());
+            let qualified_name = q.join("::");
+            if self
+                .symbols
+                .iter()
+                .any(|s| s.kind == kind::MACRO_ITEMS && s.qualified_name == qualified_name)
+            {
+                continue;
+            }
+            self.symbols.push(Symbol {
+                kind: kind::MACRO_ITEMS.into(),
+                name: id,
+                qualified_name,
+                name_span: span(n),
+                item_span: span(n),
+                signature: Some(DEEP_SIG.into()),
+                visibility: None,
+                attributes: vec![],
+                parent: None,
+            });
+        }
     }
 
     fn children(&mut self, n: Node) {
@@ -597,7 +663,7 @@ impl<'a> Ex<'a> {
         if matches!(
             n.kind(),
             "attribute_item" | "line_comment" | "block_comment"
-        ) || !self.descend()
+        ) || !self.descend(n)
         {
             return;
         }
@@ -629,7 +695,7 @@ impl<'a> Ex<'a> {
     }
 
     fn node(&mut self, n: Node) {
-        if !self.descend() {
+        if !self.descend(n) {
             return;
         }
         self.dispatch(n);
@@ -1264,10 +1330,11 @@ impl<'a> Ex<'a> {
             }
         }
         // a block's items, use bindings and globs are visible in all of it, its use paths included
-        for k in &kids {
+        for (i, k) in kids.iter().enumerate() {
             if k.kind() == "use_declaration" || !ITEM_KINDS.contains(&k.kind()) {
                 continue;
             }
+            let cfg = !self.outer_attrs(&kids, i).cfg.is_empty();
             let Some(name) = k.child_by_field_name("name") else {
                 continue;
             };
@@ -1281,18 +1348,22 @@ impl<'a> Ex<'a> {
                 "mod_item" => (Ns::Type, kind::MOD),
                 _ => (Ns::Type, kind::TYPE),
             };
-            self.bind(Bind::new(
-                self.ident(name),
-                ns,
-                name.start_byte() as u32,
-                kind,
-            ));
+            let mut b = Bind::new(self.ident(name), ns, name.start_byte() as u32, kind);
+            b.cfg = cfg;
+            self.bind(b);
         }
         self.prebind = true;
-        for k in kids.iter().filter(|k| k.kind() == "use_declaration") {
+        for (i, k) in kids.iter().enumerate() {
+            if k.kind() != "use_declaration" {
+                continue;
+            }
+            let cfg_len = self.cfg.len();
+            let a = self.outer_attrs(&kids, i);
+            self.cfg.extend(a.cfg);
             if let Some(arg) = k.child_by_field_name("argument") {
                 self.use_tree(arg, &[], &None);
             }
+            self.cfg.truncate(cfg_len);
         }
         self.prebind = false;
         for (i, k) in kids.iter().enumerate() {
@@ -1503,7 +1574,7 @@ impl<'a> Ex<'a> {
 
     /// Bindings of a pattern go to `out`; paths in it become sites.
     fn pattern(&mut self, n: Node, refutable: bool, ty: Option<Vec<String>>, out: &mut Vec<Bind>) {
-        if !self.descend() {
+        if !self.descend(n) {
             return;
         }
         self.pattern_at(n, refutable, ty, out);
@@ -1617,7 +1688,11 @@ impl<'a> Ex<'a> {
         out: &mut Vec<Bind>,
     ) {
         let (b, globs) = self.lookup(name, Ns::Value);
-        let (found, check) = (b.map(|b| b.kind), b.is_none() && globs.is_empty());
+        // a binding or item under an unknown cfg decides nothing: the pattern stays open
+        let conditional = b.is_some_and(|b| b.cfg);
+        let b = b.filter(|_| !conditional);
+        let check = b.is_none() && globs.is_empty() && !conditional;
+        let found = b.map(|b| b.kind);
         // an outer pattern binding of the name: this one reads the same way
         let outer = b.filter(|b| b.local()).map(|b| b.pat.clone());
         match (found, &outer) {
@@ -1851,7 +1926,8 @@ impl<'a> Ex<'a> {
             kind::STRUCT
         };
         let vis = self.visibility(n);
-        let idx = self.add_symbol(k, &id, span(name), n, Some(struct_form(n).into()), vis);
+        let sig = format!("{}{}", struct_form(n), generic_count(n));
+        let idx = self.add_symbol(k, &id, span(name), n, Some(sig), vis);
         let parent = self.enter(idx, &id, Barrier::Item);
         self.generics(n);
         if let Some(b) = n.child_by_field_name("body") {
@@ -1867,7 +1943,8 @@ impl<'a> Ex<'a> {
         };
         let id = self.ident(name);
         let vis = self.visibility(n);
-        let idx = self.add_symbol(kind::ENUM, &id, span(name), n, None, vis.clone());
+        let sig = Some(generic_count(n)).filter(|c| !c.is_empty());
+        let idx = self.add_symbol(kind::ENUM, &id, span(name), n, sig, vis.clone());
         let parent = self.enter(idx, &id, Barrier::Item);
         self.generics(n);
         self.rest(n, &["where_clause"]);
@@ -1979,6 +2056,24 @@ impl<'a> Ex<'a> {
             .filter_map(|p| p.child_by_field_name("name"))
             .map(|p| self.text(p))
             .collect();
+        // bounds (other than `?Sized` and lifetimes) or a where clause: some instantiations only
+        let bounded = n
+            .child_by_field_name("type_parameters")
+            .map(named)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| p.child_by_field_name("bounds"))
+            .any(|b| {
+                named(b).into_iter().any(|x| {
+                    !matches!(
+                        x.kind(),
+                        "removed_trait_bound" | "lifetime" | "line_comment" | "block_comment"
+                    )
+                })
+            });
+        if bounded || named(n).iter().any(|c| c.kind() == "where_clause") {
+            return "<..>".into();
+        }
         let Some(args) = n
             .child_by_field_name("type")
             .filter(|t| t.kind() == "generic_type")
@@ -2121,7 +2216,7 @@ impl<'a> Ex<'a> {
     /// A use tree under the segments in `prefix`: a site per path segment, a use binding per name it binds and a glob
     /// symbol per `*`.
     fn use_tree<'t>(&mut self, t: Node<'t>, prefix: &[Seg<'t>], vis: &Option<String>) {
-        if !self.descend() {
+        if !self.descend(t) {
             return;
         }
         self.use_tree_at(t, prefix, vis);
@@ -2261,7 +2356,9 @@ impl<'a> Ex<'a> {
         };
         // a block's use bindings are bound before its use paths are read (`prebind`)
         if self.prebind {
-            self.bind(Bind::new(name.into(), ns, at.start, kind::USE));
+            let mut b = Bind::new(name.into(), ns, at.start, kind::USE);
+            b.cfg = !self.cfg.is_empty();
+            self.bind(b);
             return;
         }
         let path = self.lexical_path(segs);
@@ -2276,6 +2373,23 @@ fn struct_form(n: Node) -> &'static str {
         Some("field_declaration_list") => "named",
         Some(_) => "tuple",
         None => "unit",
+    }
+}
+
+/// `<n>` for a type that declares n type or const parameters (none for zero): which instantiations an inherent impl
+/// covers depends on it, so it is part of the type's signature.
+fn generic_count(n: Node) -> String {
+    let count = n
+        .child_by_field_name("type_parameters")
+        .map(named)
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| matches!(p.kind(), "type_parameter" | "const_parameter"))
+        .count();
+    if count == 0 {
+        String::new()
+    } else {
+        format!("<{count}>")
     }
 }
 

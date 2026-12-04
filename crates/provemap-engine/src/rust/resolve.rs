@@ -3,7 +3,7 @@
 //! target; anything a rule cannot see (unexpanded macros, unevaluated cfg, receiver types) makes it `candidate` or
 //! `unresolved`.
 
-use super::extract::{Ns, role};
+use super::extract::{DEEP_SIG, Ns, role};
 use super::{Qual, kind, module_prefix, qualified};
 use crate::index::SiteRow;
 use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
@@ -152,7 +152,8 @@ fn ns_ok(s: &Sym, ns: Ns) -> bool {
                 kind::FN | kind::CONST | kind::STATIC | kind::LOCAL
             ) || (k == kind::GENERIC && s.signature.as_deref() == Some("const"))
                 // a unit or tuple struct's constructor; a struct with named fields is a type only
-                || (matches!(k, kind::STRUCT | kind::VARIANT) && s.signature.as_deref() != Some("named"))
+                || (matches!(k, kind::STRUCT | kind::VARIANT)
+                    && !s.signature.as_deref().is_some_and(|f| f.starts_with("named")))
         }
         Ns::Macro => k == kind::MACRO,
     }
@@ -830,19 +831,22 @@ impl R<'_> {
         self.syms(&sql, [&m.file, &qualified(&m.file, &chain)])
     }
 
-    fn has_item_macros(&self, m: &Module) -> store::Result<bool> {
+    /// Whether a module may define `name` through items no rule sees: an item-level macro or proc-macro attribute
+    /// (any name), or code past the extractor's depth bound that writes that name.
+    fn has_item_macros(&self, m: &Module, name: &str) -> store::Result<bool> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT qualified_name FROM symbols WHERE path = ?1 AND kind = 'macro_items'",
+            "SELECT qualified_name, name, signature FROM symbols WHERE path = ?1 AND kind = 'macro_items'",
         )?;
-        let names: Vec<String> = stmt
-            .query_map([&m.file], |r| r.get(0))?
+        let found: Vec<(String, String, Option<String>)> = stmt
+            .query_map([&m.file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let mut chain = m.chain.clone();
         chain.push(String::new());
         let at = qualified(&m.file, &chain);
-        Ok(names.iter().any(|n| {
-            n.strip_prefix(at.as_str())
+        Ok(found.iter().any(|(q, n, sig)| {
+            q.strip_prefix(at.as_str())
                 .is_some_and(|rest| !rest.contains("::"))
+                && (sig.as_deref() != Some(DEEP_SIG) || n == name)
         }))
     }
 
@@ -947,7 +951,7 @@ impl R<'_> {
             }
             res.add(self.through_glob(m, &g, name, ns, &importer, seen)?);
         }
-        if self.has_item_macros(m)? {
+        if self.has_item_macros(m, name)? {
             res.doubt = Some(Reason::MacroUnexpanded);
         }
         Ok(res)
@@ -1292,7 +1296,7 @@ impl R<'_> {
             }
             let partial = match args.as_deref() {
                 None => false,
-                Some(k) => k.parse::<u32>().ok() != Some(self.generic_count(t)?),
+                Some(k) => k.parse::<u32>().ok() != Some(generic_count(t)),
             };
             let tr = match tr {
                 Some(p) => Some(self.path(&m, &split(&p), Ns::Type, &Qual::default())?),
@@ -1301,17 +1305,6 @@ impl R<'_> {
             out.push((i, tr, partial));
         }
         Ok(out)
-    }
-
-    /// The type and const parameters a type declares.
-    fn generic_count(&self, t: &Sym) -> store::Result<u32> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT COUNT(*) FROM symbols WHERE path = ?1 AND kind = 'generic' AND parent_kind = ?2 AND parent_qualified_name = ?3 AND parent_ordinal = ?4",
-        )?;
-        Ok(stmt.query_row(
-            rusqlite::params![t.path(), t.kind(), t.key.qualified_name, t.key.ordinal],
-            |r| r.get(0),
-        )?)
     }
 
     /// Associated items named `name` of a type, as a path (`T::f`) finds them: an inherent item the site can see wins;
@@ -1424,7 +1417,14 @@ impl R<'_> {
         // functions (and locals) are not patterns; anything else of the value namespace is, or is an error
         let is_path =
             |d: &Def| !matches!(d, Def::Sym(s) if matches!(s.kind(), kind::FN | kind::LOCAL));
-        let known = check && path.doubt.is_none();
+        // an item under an unknown cfg may not exist: it decides nothing
+        let mut conditional = false;
+        for d in &path.defs {
+            if let Def::Sym(s) = d {
+                conditional |= s.attributes != "[]" || self.file_ctx(s.path())?.cfg;
+            }
+        }
+        let known = check && path.doubt.is_none() && !conditional;
         if known && !path.defs.iter().any(is_path) {
             return Ok(binding);
         }
@@ -1693,6 +1693,15 @@ fn lexical(path: &str) -> (Qual, Vec<String>) {
         segs.remove(0);
     }
     (q, segs)
+}
+
+/// The type and const parameters a type declares, from the `<n>` its signature ends with.
+fn generic_count(t: &Sym) -> u32 {
+    t.signature
+        .as_deref()
+        .and_then(|s| s.split_once('<'))
+        .and_then(|(_, n)| n.trim_end_matches('>').parse().ok())
+        .unwrap_or(0)
 }
 
 /// Two readings of one path (as under an unknown edition): one answer when they agree, else both, not proven.

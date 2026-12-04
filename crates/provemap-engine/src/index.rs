@@ -35,7 +35,7 @@ pub struct Invalidation {
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
     /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
-    /// target path, so a re-pointed re-export counts).
+    /// target path, so a re-pointed re-export counts); every site when such a symbol is a glob import (`*`) or a module.
     pub names: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
@@ -449,9 +449,14 @@ impl<E: Extractor> Indexer<E> {
         }
         let after = symbol_rows(tx.conn(), &paths)?;
         let mut names = BTreeSet::new();
+        // a changed glob import (`*`) may change any name its module sees, through any chain of globs, and a changed
+        // module declaration (its cfg, path or file) the context of every item in its files: until rules 3 and 5 track
+        // export bindings and module files, every site is re-resolved
+        let mut every = false;
         for (key, row) in before.iter().chain(after.iter()) {
             if before.get(key) != after.get(key) {
                 names.insert(row.0.clone());
+                every |= row.0 == "*" || key.kind == "mod";
             }
         }
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
@@ -466,7 +471,14 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
-        if rules.names && !names.is_empty() {
+        if rules.names && every {
+            load_sites(
+                conn,
+                "SELECT path, start, end, kind, name, qualifier FROM sites",
+                [],
+                &mut sites,
+            )?;
+        } else if rules.names && !names.is_empty() {
             for n in &names {
                 load_sites(
                     conn,

@@ -231,8 +231,8 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `13778be`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 32 passed, including both A5
-  cases, the regression tests of reviews 1–3 and a deep-file test; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
+  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 37 passed, including both A5
+  cases, the regression tests of reviews 1–4, a deep-file test and a Rust update-equals-full test; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
 - A5 (`crates/provemap-engine/tests/rust.rs`): two functions `f` in modules `a` and `b`; a file switches
   `use a::f as g` to `use b::f as g`, saves, then deletes the call, once with the import and call in one file and
   once with the import re-exported from another module. After each save the old edge is gone, the new edge points at
@@ -242,16 +242,16 @@ Working handoff. Update it whenever work stops.
 
 ```
 group            resolved precision  wilson   oracle   recall coverage mean cand  ext agree
-calls                1317    1.0000  0.9971     1408   0.9354   0.9815    1.1690     0.8688
+calls                1250    1.0000  0.9969     1408   0.8878   0.9815    1.0870     0.8688
 calls (method)          0         -  0.0000     3086   0.0000   0.6666    1.6683     0.0000
 implements             99    1.0000  0.9626       99   1.0000   1.0000         -     0.8350
 imports              2280    1.0000  0.9983     2309   0.9874   0.9887    1.0000     0.9690
 references          15078    1.0000  0.9997    19023   0.7926   0.9878    1.2288     0.5951
 type_ref             3507    1.0000  0.9989     3520   0.9963   0.9980    1.0000     0.8109
-rust (whole)        22281    1.0000  0.9998    26359   0.8453   0.9890    1.3903     0.5205
+rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862     0.5205
 ```
 
-  0 wrong `resolved` edges among 22,281; 0 `resolved` edges at sites the kind table does not cover. Every gate holds
+  0 wrong `resolved` edges among 22,214; 0 `resolved` edges at sites the kind table does not cover. Every gate holds
   for Rust as a whole and for `calls` (path-qualified), `imports` and `type_ref`; `implements` (99 resolved edges)
   is reported only. Method calls are reported apart and are never `resolved` (owner decision, Log). The remaining misses are mostly
   sites inside macro arguments (`macro_unexpanded`, 2,657), method calls without a written receiver type, and
@@ -573,3 +573,9 @@ rust (whole)        22281    1.0000  0.9998    26359   0.8453   0.9890    1.3903
   regression tests that failed first. The pattern rule is strict: a local is not `resolved` while an item-level macro
   in its module could define a constant of that name, which costs about 330 resolved references (whole-Rust recall
   0.8579 → 0.8453; about 298 of them in num-bigint-simple).
+- 2026-12-04 — PR #10 review 4 (head `eff23d2`, posted on the pull request): review 3's findings resolved; 4 new
+  blocking findings (bounded inherent impls; code past the depth bound shadowing names; `cfg`'d items deciding
+  identifier patterns; incremental ≠ full when a type's parameter count changes), fixed in `FIXSHA` with regression
+  tests that failed first. Fixing the last one exposed that a changed Rust glob or `mod` declaration was invisible to
+  rules 1, 2 and 6; until P3d implements rules 3 and 5, such a change re-resolves every site (architecture §3). Calls
+  recall 0.9354 → 0.8878 (bounded inherent impls such as `impl<T: Ord> Node<T>` are no longer proofs).

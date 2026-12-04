@@ -98,7 +98,9 @@ On a commit the set of reference sites to re-resolve is the union of:
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
    key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
-   use binding's signature is its target path, so a re-pointed `use` or re-export counts);
+   use binding's signature is its target path, so a re-pointed `use` or re-export counts); when such a symbol is a Rust
+   glob import (`*`) or a `mod` declaration, every site is re-resolved (until rules 3 and 5 track export bindings and
+   module files);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
@@ -178,7 +180,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   self-type arguments are its own distinct parameters covering all of the type's parameters; an item of an inherent
   impl for some instantiations (`impl Foo<i32>`, or `impl Foo` when `Foo` has a defaulted parameter) is `candidate`
   with the trait items, a trait's value item reached through a type path is `candidate` (`ambiguous_name`), and an
-  associated type is the trait's declaration. `pub(in path)` is visible inside that path only; a visibility path that
+  associated type is the trait's declaration. An inherent impl covers every instantiation only when its self type's
+  arguments are distinct own parameters matching the type's parameter count, its own type parameters have no bounds
+  other than `?Sized` and lifetimes, and it has no `where` clause; struct, union and enum signatures end with `<n>`, the
+  number of type and const parameters (omitted for none). `pub(in path)` is visible inside that path only; a visibility path that
   does not resolve to an ancestor module leaves the site unproven.
   - Sites inside macro invocations or under proc-macro attributes get `macro_unexpanded`. A bare `m!` resolves to the
     `macro_rules` textually in scope, only when no other definition or `use` of the name may apply; a lookup that
@@ -208,12 +213,15 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     pattern is a path when a constant, static, unit struct or unit variant of that name is in scope there, as rustc
     decides by name: a local or function found first in the enclosing blocks makes it a binding, a block constant or
     struct makes it a path, and otherwise the name is looked up in the module, and a use of the binding is `resolved`
-    only when that lookup finds no such item and has no doubt. `mut`, `ref` and `x @` patterns are always bindings.
+    only when that lookup finds no such item and has no doubt. `mut`, `ref` and `x @` patterns are always bindings. An item, import or binding under an unknown `cfg` (or in a
+    `cfg`'d module file) does not decide the reading; the pattern stays undecided.
   - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::` (a leading
     `::` is written as `::`), followed by `.tag:value` context: inline-module scope, receiver type, field chain, impl
     self type and trait, macro and `cfg` flags, the statement macros of the blocks the first segment's lookup passes
     and those between a local binding and the site whose tokens name it, and the pattern reading.
-  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols), paths longer than 32
+  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols, but the identifiers written
+    there mark the enclosing scope with a pseudo statement macro and the module with one `macro_items` symbol per name,
+    signature `deep`, so lookups of those names through them are not `resolved`), paths longer than 32
     segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
   the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
