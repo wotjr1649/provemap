@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P1) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P1 — storage, on branch `poc/p01-storage` |
+| Current step | P1 — PR #5, awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | Build P1 (plan.md row P1): schema, `db_epoch`, engine-id directory, identity, write and read protocols, `min_version`/`wait_ms`, writer lease, canonical dump; proof A4 (a) and (c) with in-process readers. |
+| Next action | After PR #5 merges: record its merge approval; then P2 when the owner asks. `fresh_paths` (§5 read your writes) is built with discovery, which hashes files. |
 
 ## Open items
 
@@ -43,6 +43,26 @@ Working handoff. Update it whenever work stops.
   `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
 - CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
   from `rust-toolchain.toml`.
+
+### P1
+
+- Local, at commit `56e2684`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 12 passed); `Cargo.lock`
+  unchanged.
+- A4 (a), in process (`a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions`): 2,000
+  committed versions while four readers queried continuously; every answer was checked against the version it read
+  (each version's symbol names, file hashes and edge targets carry the version number); about 2,500 answers per reader,
+  about 250 of them `min_version` calls with `reached` checked; constant `db_epoch`; largest WAL 4,202,432 bytes
+  (limit 256 MiB). The run that printed these numbers: `cargo test -p provemap-engine --locked --test store --
+  --nocapture` on the development machine, same commit content.
+- Mutation check of the A4 (a) test: with the reader's `BEGIN`/`COMMIT` removed (each statement then reads its own
+  snapshot), the test fails with "answer at version … mixes versions"; the source was restored and the test passes.
+- A4 (c) (`a4c_different_engine_ids_use_separate_directories_and_never_touch_each_other`): two engine ids on one root
+  use separate directories under one repo id, hold both leases at once, and reopening one leaves the other's
+  `db_epoch`, version and dump unchanged.
+- CI on `56e2684`: [run 47239330670](https://github.com/wotjr1649/provemap/actions/runs/47239330670) — `ci` success
+  (Windows, store tests 12 passed) and `linux` success (store tests 12 passed).
 
 ## Audit history
 
@@ -149,3 +169,8 @@ Working handoff. Update it whenever work stops.
   commit `ba9cbb55762e7b0bb7c9042bd459962ecd3da8a4` (2026-12-04 00:26 UTC); plan.md revision 7 is approved; branch
   `chore/rust-1.100.1` deleted.
 - 2026-12-04 — Owner, in chat, quoted: "P1 시작해" (start P1). Branch `poc/p01-storage` from `ba9cbb5`.
+- 2026-12-04 — P1 built in PR #5: `model`, `data_dir` and `store` in `provemap-engine`, tests in
+  `crates/provemap-engine/tests/store.rs`. Design notes: edge targets live in their own table (`edge_targets`), so a
+  candidate set is a set of symbol keys; `names_fts` uses FTS5's trigram tokenizer, which matches only queries of three
+  or more characters, so two-character names (common in Korean) need a separate lookup when search is built; a commit
+  is refused while a changed file has a site without an edge or any edge targets a symbol that no longer exists.
