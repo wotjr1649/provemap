@@ -63,6 +63,9 @@ version rule as dependencies.
 - Workflows pin actions by commit SHA, use `permissions: contents: read`, check out with `persist-credentials: false`,
   never use `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
+- `ci` also builds `provemap-eval` in release, fetches rust-crawdad and its `alt_commit` into the runner's temporary
+  directory, and runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `--mutation --seeds 100` (with each
+  invalidation rule disabled in turn, some seed must fail).
 
 ## Corpora and oracles
 
@@ -102,6 +105,10 @@ version rule as dependencies.
   `mod x;`, which is then not a site; a crate root's is the empty span at the start of its root file; a site with
   several symbols, such as a shorthand field, has all their targets), and `external` when a symbol there has no
   definition in the corpus.
+- `cargo run -p provemap-eval --locked --release -- differential-rust <id> [--seeds N] [--first S] [--jobs N]
+  [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
+  corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
+  `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
 - TypeScript corpora install only with `npm ci --ignore-scripts` from a reviewed lockfile of registry tarballs with
   integrity hashes; git and URL specifiers are rejected.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is

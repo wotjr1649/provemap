@@ -649,7 +649,7 @@ fn cargo_editions_are_read_from_workspaces_and_single_quotes() {
     assert_ne!(status, "resolved");
 }
 
-/// Finding 5: \`use a::b::{self}\` binds \`b\` in the type namespace only.
+/// Finding 5: `use a::b::{self}` binds `b` in the type namespace only.
 #[test]
 fn a_self_import_binds_only_the_type_namespace() {
     let src = "mod a { pub mod b {} pub fn b() -> i32 { 1 } }\n\
@@ -674,7 +674,7 @@ fn structs_with_named_fields_are_not_values() {
     g.resolves((LIB, "^S /*2*/"), (LIB, "const ^S"));
 }
 
-/// Finding 7: a bare macro name is the \`macro_rules\` textually in scope, if any, else a path-based one.
+/// Finding 7: a bare macro name is the `macro_rules` textually in scope, if any, else a path-based one.
 #[test]
 fn bare_macros_follow_textual_scope_and_imports() {
     let files = [
@@ -719,7 +719,7 @@ fn bare_macros_follow_textual_scope_and_imports() {
     );
 }
 
-/// Finding 8: a leading \`::\` names an extern crate (edition 2018 on), never a local module.
+/// Finding 8: a leading `::` names an extern crate (edition 2018 on), never a local module.
 #[test]
 fn a_leading_path_separator_names_an_extern_crate() {
     let src = "mod core { pub fn f() -> i32 { 1 } }\n\
@@ -748,7 +748,7 @@ pub fn g() -> i32 { ::core::f /*1*/() }
 
 // ---- PR #10 review 2
 
-/// Findings 9–13 and the owner's decision of 2026-12-04: a method call is never \`resolved\`, whatever its receiver
+/// Findings 9–13 and the owner's decision of 2026-12-04: a method call is never `resolved`, whatever its receiver
 /// (standard traits' provided methods, trait receivers, macro-made impls and trait bodies, impls through aliases or
 /// renamed imports, and traits in scope may all win rustc's probe).
 #[test]
@@ -802,7 +802,7 @@ fn method_calls_are_never_resolved() {
     );
 }
 
-/// Siblings of findings 11–13 in path lookup: inherent items win \`T::f\`, but a trait item reached through a type
+/// Siblings of findings 11–13 in path lookup: inherent items win `T::f`, but a trait item reached through a type
 /// path is not proven (the trait may be out of scope, and a macro-made or aliased inherent impl may win).
 #[test]
 fn trait_items_through_type_paths_are_not_proven() {
@@ -860,7 +860,7 @@ fn struct_like_variants_are_not_values() {
     g.resolves((LIB, "E::^W /*3*/"), (LIB, "^W(i32)"));
 }
 
-/// Finding 15: in edition 2015, \`use ::x\` imports \`crate::x\` in every namespace.
+/// Finding 15: in edition 2015, `use ::x` imports `crate::x` in every namespace.
 #[test]
 fn a_2015_leading_separator_import_binds_every_namespace() {
     let src = "pub fn helper() -> i32 { 1 }\n\
@@ -876,7 +876,7 @@ fn a_2015_leading_separator_import_binds_every_namespace() {
     g.not_resolved((LIB, "^helper /*1*/"));
 }
 
-/// Finding 16: a field the site cannot see is skipped by rustc's field lookup (which goes on through \`Deref\`).
+/// Finding 16: a field the site cannot see is skipped by rustc's field lookup (which goes on through `Deref`).
 #[test]
 fn fields_the_site_cannot_see_are_not_resolved() {
     let src = "mod a {\n\
@@ -893,7 +893,7 @@ fn fields_the_site_cannot_see_are_not_resolved() {
     g.resolves((LIB, "v.inner.^x /*2*/"), (LIB, "pub ^x: String"));
 }
 
-/// Finding 17: a statement macro given a name may bind it anew (\`tokio::pin!(x)\`).
+/// Finding 17: a statement macro given a name may bind it anew (`tokio::pin!(x)`).
 #[test]
 fn statement_macros_may_rebind_locals() {
     let src = "macro_rules! rebind { ($i:ident) => { let $i = String::new(); } }\n\
@@ -1231,7 +1231,7 @@ fn bounded_inherent_impls_are_not_proofs() {
     let g = Graph::new("rust_review4_f27", &[(LIB, src)]);
     g.not_resolved_to((LIB, "::^f /*1*/"), (LIB, "pub fn ^f() -> i32"));
     g.not_resolved_to((LIB, "B::^g /*2*/"), (LIB, "pub fn ^g() -> i32"));
-    // \`?Sized\` and lifetime bounds restrict no instantiation
+    // `?Sized` and lifetime bounds restrict no instantiation
     g.resolves((LIB, "::^h /*3*/"), (LIB, "pub fn ^h"));
 }
 
@@ -1533,6 +1533,159 @@ fn update_equals_full(name: &str, files: &[(&str, &str)], steps: &[(&str, Option
     }
 }
 
+/// A2 (rust-crawdad seed 4): a module file removed or added changes what a glob of that module imports, so every site
+/// of the modules that glob-import it, and of those that glob-import them, follows.
+#[test]
+fn globs_of_module_files_added_or_removed_update_like_full_builds() {
+    let builder = "use crate::utils;\npub(crate) use utils::*;\nstruct Record;\nfn f() { let _ = Record; }\nfn b() { let _ = Record; use utils::*; }\nfn c() { let _ = Record; use crate::utils::*; }\npub mod inner { use super::*; fn g() { let _ = Record; } }\n";
+    update_equals_full(
+        "rust_a2_crawdad_4",
+        &[
+            (
+                "src/lib.rs",
+                "compile_error!(\"x\");\nmod utils;\nmod builder;\nmod other;\n",
+            ),
+            ("src/utils.rs", "pub fn u() {}\n"),
+            ("src/builder.rs", builder),
+            (
+                "src/other.rs",
+                "use crate::builder::*;\nstruct Record;\nfn h() { let _ = Record; }\n",
+            ),
+        ],
+        &[
+            ("src/utils.rs", None),
+            ("src/utils.rs", Some("pub fn u() {}\n")),
+            (".gitignore", Some("src/utils.rs\n")),
+            (".gitignore", Some("")),
+        ],
+    );
+}
+
+/// A2 (rust-crawdad, seed 82 of the extended generator): a lookup through `Self` of a trait impl whose type is unknown
+/// found nothing but was marked ambiguous; an unresolved `ambiguous_name` edge needs candidates, so the full build failed.
+#[test]
+fn ambiguity_without_candidates_does_not_fail_the_build() {
+    let g = Graph::new(
+        "rust_a2_crawdad_82",
+        &[(
+            LIB,
+            "impl fmt::Display for E {\n    Self::Scale(e) => e.fmt(f),\n}\n",
+        )],
+    );
+    g.not_resolved((LIB, "Self::^Scale"));
+}
+
+/// PR #11 review 1, finding 1: a glob through a `use … as` module alias sees a module whose item macros changed.
+#[test]
+fn globs_through_module_aliases_update_like_full_builds() {
+    for (i, c) in [
+        "use crate::m as q;\nuse q::*;\nuse crate::d::*;\npub fn h() { foo(); }\n",
+        "use crate::m as q;\nuse q::*;\npub fn h() { foo(); }\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        update_equals_full(
+            &format!("rust_pr11_f1_{i}"),
+            &[
+                ("src/lib.rs", "pub mod m;\npub mod d;\npub mod c;\n"),
+                ("src/m.rs", "pub fn a() {}\n"),
+                ("src/d.rs", "pub fn foo() {}\n"),
+                ("src/c.rs", c),
+            ],
+            &[("src/m.rs", Some("pub fn a() {}\nmake!{}\n"))],
+        );
+    }
+}
+
+/// Finding 2: other crates of the package reach the library root by the package name.
+#[test]
+fn the_library_reached_by_the_package_name_updates_like_full_builds() {
+    let macro_step = ("src/lib.rs", Some("pub fn a() {}\nmake!{}\n"));
+    let glob_step = (
+        "src/lib.rs",
+        Some("pub fn a() {}\npub use std::collections::*;\n"),
+    );
+    for (i, (main, step)) in [
+        (
+            "mod d;\nuse g::*;\nuse d::*;\nfn main() { foo(); }\n",
+            macro_step,
+        ),
+        ("fn main() { g::foo(); }\n", macro_step),
+        ("use g::*;\nfn main() { foo(); }\n", macro_step),
+        ("use g::*;\nfn main() { foo(); }\n", glob_step),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        update_equals_full(
+            &format!("rust_pr11_f2_{i}"),
+            &[
+                ("src/lib.rs", "pub fn a() {}\n"),
+                ("src/d.rs", "pub fn foo() {}\n"),
+                ("src/main.rs", main),
+            ],
+            &[step],
+        );
+    }
+}
+
+/// Finding 3: a `super::super` glob removed, then added back.
+#[test]
+fn globs_of_grandparents_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f3",
+        &[
+            ("src/lib.rs", "pub mod a;\npub mod c;\npub fn foo() {}\n"),
+            ("src/a.rs", "pub mod b;\n"),
+            ("src/a/b.rs", "pub use super::super::*;\npub fn z() {}\n"),
+            ("src/c.rs", "use crate::a::b::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[
+            ("src/a/b.rs", Some("pub fn z() {}\n")),
+            (
+                "src/a/b.rs",
+                Some("pub use super::super::*;\npub fn z() {}\n"),
+            ),
+        ],
+    );
+}
+
+/// Finding 4: a module re-export re-pointed, with a glob through it, in the crate root or in another module.
+#[test]
+fn re_pointed_module_re_exports_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f4_0",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod m;\npub mod n;\npub mod c;\npub use crate::m as q;\n",
+            ),
+            ("src/m.rs", "pub fn foo() {}\n"),
+            ("src/n.rs", "pub fn bar() {}\n"),
+            ("src/c.rs", "use crate::q::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some("pub mod m;\npub mod n;\npub mod c;\npub use crate::n as q;\n"),
+        )],
+    );
+    update_equals_full(
+        "rust_pr11_f4_1",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod m;\npub mod n;\npub mod r;\npub mod c;\n",
+            ),
+            ("src/m.rs", "pub fn foo() {}\n"),
+            ("src/n.rs", "pub fn bar() {}\n"),
+            ("src/r.rs", "pub use crate::m as q;\n"),
+            ("src/c.rs", "use crate::r::q::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[("src/r.rs", Some("pub use crate::n as q;\n"))],
+    );
+}
+
 /// Finding 33, the reviewer's inputs n1–n3: a type reached through a renamed import or a type alias.
 #[test]
 fn types_reached_under_other_names_update_like_full_builds() {
@@ -1713,5 +1866,284 @@ fn item_macro_markers_replaced_by_deep_ones_update_like_full_builds() {
         "rust_review6_f38_remove",
         &files(Box::leak(both.into_boxed_str())),
         &[("src/m.rs", Some(&deep))],
+    );
+}
+
+/// PR #11 review 2, finding 7: an impl item that moves between impl blocks of the same type keeps its key (the
+/// qualified name is the self type's), so only its parent says which impl, inherent or of which trait, it is in.
+#[test]
+fn items_moved_into_trait_impls_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_0",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod v;\npub mod p;\n"),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+            ("src/p.rs", "pub fn w() -> i32 { crate::u::R::k() }\n"),
+        ],
+        &[(
+            "src/u.rs",
+            Some("pub struct R;\nimpl R {}\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n"),
+        )],
+    );
+}
+
+/// PR #11 review 2, finding 7, the wrong `resolved` edge: an item moved out of a trait impl into an inherent impl of
+/// its type; the incremental graph kept u/c.rs `k` resolved to w.rs `w::R::k`.
+#[test]
+fn items_moved_out_of_trait_impls_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_1",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod v;\npub mod w;\n"),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            ("src/w.rs", "impl crate::u::R { pub fn k() -> i32 { 3 } }\n"),
+            (
+                "src/u.rs",
+                "pub mod c;\npub struct R;\nimpl R {}\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n",
+            ),
+            ("src/u/c.rs", "pub fn h() -> i32 { super::R::k() }\n"),
+        ],
+        &[(
+            "src/u.rs",
+            Some(
+                "pub mod c;\npub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+        )],
+    );
+}
+
+/// PR #11 review 2, siblings of finding 7: what the resolver reads of a symbol beyond its key. Impl blocks of a type
+/// swapped (the items' parent ordinals change; the second step failed before rule 2 compared parents), an inherent
+/// impl turned into a trait impl (the impl's signature), an item moved between traits of one name in different modules
+/// or into a function body or a `const _` block (the key changes).
+#[test]
+fn containing_items_changed_update_like_full_builds() {
+    let lib = "pub mod u;\npub mod v;\npub mod p;\n";
+    let p = "pub fn w() -> i32 { crate::u::R::k() }\n";
+    update_equals_full(
+        "rust_pr11_f7_swap",
+        &[
+            ("src/lib.rs", lib),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+            ("src/p.rs", p),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R {}\nimpl R { fn k() -> i32 { 2 } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\nimpl R {}\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_trait_impl",
+        &[
+            ("src/lib.rs", lib),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32; }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { pub fn k() -> i32 { 2 } }\n",
+            ),
+            ("src/p.rs", p),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl R { pub fn k() -> i32 { 2 } }\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_traits",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod p;\n"),
+            (
+                "src/u.rs",
+                "pub trait T { fn k(&self) {} }\npub mod i { pub trait T {} }\npub struct R;\nimpl T for R {}\nimpl i::T for R {}\n",
+            ),
+            (
+                "src/p.rs",
+                "use crate::u::*;\npub fn w() { R::k(&R); <R as T>::k(&R); }\n",
+            ),
+        ],
+        &[(
+            "src/u.rs",
+            Some(
+                "pub trait T {}\npub mod i { pub trait T { fn k(&self) {} } }\npub struct R;\nimpl T for R {}\nimpl i::T for R {}\n",
+            ),
+        )],
+    );
+    update_equals_full(
+        "rust_pr11_f7_body",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod p;\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\npub fn f() {}\nimpl R { pub fn k() {} }\n",
+            ),
+            ("src/p.rs", "pub fn w() { crate::u::R::k(); }\n"),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\npub fn f() { impl R { pub fn k() {} } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\npub fn f() {}\nconst _: () = { impl R { pub fn k() {} } };\n"),
+            ),
+        ],
+    );
+}
+
+/// Siblings of finding 7: a `macro_rules` macro's position decides the files it is in textual scope in; its
+/// signature lists the `mod x;` declarations before it, so moving one past it is a changed symbol.
+#[test]
+fn macros_moved_past_module_declarations_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_macro",
+        &[
+            ("src/lib.rs", "mod b;\nmacro_rules! mac { () => {} }\n"),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[
+            (
+                "src/lib.rs",
+                Some("macro_rules! mac { () => {} }\nmod b;\n"),
+            ),
+            (
+                "src/lib.rs",
+                Some("mod b;\nmacro_rules! mac { () => {} }\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_macro_inner",
+        &[
+            (
+                "src/lib.rs",
+                "macro_rules! mac { () => {} }\nmod a { macro_rules! mac { (x) => {} } }\nmod b;\n",
+            ),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some(
+                "macro_rules! mac { () => {} }\nmod b;\nmod a { macro_rules! mac { (x) => {} } }\n",
+            ),
+        )],
+    );
+    // two definitions before `mod b;` swapped: whether the use sees one or two changes, though no symbol row does
+    // (rule 6 re-resolves the use, whose edge targets lib.rs)
+    let (def, scoped) = (
+        "macro_rules! mac { () => {} }\n",
+        "fn s() { macro_rules! mac { () => {} } }\n",
+    );
+    let (inline, b) = ("mod a { macro_rules! mac { () => {} } }\n", "mod b;\n");
+    update_equals_full(
+        "rust_pr11_f7_macro_order",
+        &[
+            ("src/lib.rs", &format!("{inline}{def}{b}")),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[
+            ("src/lib.rs", Some(&format!("{def}{inline}{b}"))),
+            ("src/lib.rs", Some(&format!("{scoped}{def}{b}"))),
+            ("src/lib.rs", Some(&format!("{def}{scoped}{b}"))),
+        ],
+    );
+}
+
+/// Ten definitions of `m` in function bodies: with the one in a module, a use that sees none of them in textual scope
+/// has eleven candidates, stored with a count and no targets, which rule 6 cannot reach.
+fn ten_macros() -> String {
+    (0..10)
+        .map(|i| format!("fn f{i}() {{ macro_rules! m {{ () => {{}} }} }}\n"))
+        .collect()
+}
+
+/// PR #11 review 3, finding 9, scenario 1: `mod x;` declarations reordered around a `macro_rules!` change the files
+/// it is in textual scope in; the macro's row must change (rule 2).
+#[test]
+fn module_declarations_reordered_around_macros_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f9_0",
+        &[
+            (
+                "src/lib.rs",
+                "mod a;\nmacro_rules! m { () => {} }\nmod b;\nmod c;\n",
+            ),
+            ("src/a.rs", "pub fn f() { m!(); }\n"),
+            ("src/b.rs", "pub fn g() { m!(); }\n"),
+            ("src/c.rs", &ten_macros()),
+        ],
+        &[(
+            "src/lib.rs",
+            Some("mod b;\nmacro_rules! m { () => {} }\nmod a;\nmod c;\n"),
+        )],
+    );
+}
+
+/// Finding 9, scenario 2: two `mod x;` declarations swapped around a macro (count-only use resolved by a full build).
+#[test]
+fn module_declarations_swapped_around_macros_update_like_full_builds() {
+    let ten = ten_macros();
+    update_equals_full(
+        "rust_pr11_f9_1",
+        &[
+            (
+                "src/lib.rs",
+                &format!("mod a;\n{ten}macro_rules! m {{ () => {{}} }}\nmod b;\n"),
+            ),
+            ("src/a.rs", "pub fn f() { m!(); }\n"),
+            ("src/b.rs", "pub fn g() { m!(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some(&format!(
+                "mod b;\n{ten}macro_rules! m {{ () => {{}} }}\nmod a;\n"
+            )),
+        )],
+    );
+}
+
+/// Sibling of finding 9: declarations of one name in two inline modules, swapped around a macro; the macro must tell
+/// them apart by their qualified names.
+#[test]
+fn nested_module_declarations_swapped_around_macros_update_like_full_builds() {
+    let ten = ten_macros();
+    update_equals_full(
+        "rust_pr11_f9_2",
+        &[
+            (
+                "src/lib.rs",
+                &format!(
+                    "mod p {{ mod x; }}\n{ten}macro_rules! m {{ () => {{}} }}\nmod q {{ mod x; }}\n"
+                ),
+            ),
+            ("src/p/x.rs", "pub fn f() { m!(); }\n"),
+            ("src/q/x.rs", "pub fn g() { m!(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some(&format!(
+                "mod q {{ mod x; }}\n{ten}macro_rules! m {{ () => {{}} }}\nmod p {{ mod x; }}\n"
+            )),
+        )],
     );
 }

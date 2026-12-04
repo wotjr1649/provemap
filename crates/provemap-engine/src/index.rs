@@ -17,15 +17,44 @@ pub trait Extractor {
     fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
-    /// Whether a commit re-resolves every site: the changed symbol keys, and the files added or removed, reach sites
-    /// rules 1, 2 and 6 do not find. The graph is as it is inside the write transaction, after the change.
-    fn reaches_every_site(
+    /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
+    /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
+    fn importers(
         &self,
         _conn: &Connection,
         _changed: &[SymbolChange],
         _files: &[String],
-    ) -> store::Result<bool> {
-        Ok(false)
+    ) -> store::Result<Reach> {
+        Ok(Reach::default())
+    }
+    /// Rule 4: whether a path is a resolution input of the language (every site of the language re-resolves when it
+    /// changes).
+    fn resolution_input(&self, _path: &str) -> bool {
+        false
+    }
+    /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
+    /// declaration of a file changed.
+    fn path_dependents(
+        &self,
+        _conn: &Connection,
+        _changed: &[SymbolChange],
+        _files: &[String],
+    ) -> store::Result<Reach> {
+        Ok(Reach::default())
+    }
+}
+
+/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reach {
+    pub every: bool,
+    pub names: BTreeSet<String>,
+}
+
+impl Reach {
+    pub fn add(&mut self, other: Reach) {
+        self.every |= other.every;
+        self.names.extend(other.names);
     }
 }
 
@@ -45,16 +74,23 @@ pub struct SiteRow {
 }
 
 /// The invalidation rules of architecture §3 that the indexer applies, each switchable for the invalidator mutation
-/// test. Rules 3–5 need imports, resolution inputs and file paths, which come with the language extractors.
+/// test. Rules 3–5 ask the language's extractor ([Extractor::importers], [Extractor::resolution_input],
+/// [Extractor::path_dependents]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Invalidation {
     /// Rule 1: all sites in changed, added or deleted files.
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
-    /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
-    /// target path, so a re-pointed re-export counts); every site when the extractor says the change reaches sites no rule
-    /// finds (`Extractor::reaches_every_site`).
+    /// removed, or whose visibility, kind, attributes, signature or parent changed (a Rust use binding's signature is
+    /// its target path, so a re-pointed re-export counts; an impl item moved to another impl block of its type changes
+    /// only its parent).
     pub names: bool,
+    /// Rule 3: sites in modules that import a module whose export bindings changed, transitively through re-exports.
+    pub exports: bool,
+    /// Rule 4: every site when a resolution input of the language changes.
+    pub inputs: bool,
+    /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed.
+    pub paths: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
 }
@@ -64,6 +100,9 @@ impl Default for Invalidation {
         Invalidation {
             changed_files: true,
             names: true,
+            exports: true,
+            inputs: true,
+            paths: true,
             targets: true,
         }
     }
@@ -78,6 +117,8 @@ pub struct Report {
     pub changed: Vec<String>,
     /// Paths refused or skipped, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Sites re-resolved.
+    pub resolved: usize,
 }
 
 /// A path's content as discovery and the confined read decide it.
@@ -450,6 +491,7 @@ impl<E: Extractor> Indexer<E> {
                 version: None,
                 changed: vec![],
                 skipped,
+                resolved: 0,
             });
         }
         let rules = self.invalidation;
@@ -492,13 +534,19 @@ impl<E: Extractor> Indexer<E> {
                 });
             }
         }
-        let every = rules.names
-            && (!changed.is_empty() || !files.is_empty())
-            && self
-                .extractor
-                .reaches_every_site(tx.conn(), &changed, &files)?;
-        let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         let conn = tx.conn();
+        let mut reach = Reach::default();
+        let some = !changed.is_empty() || !files.is_empty();
+        if rules.inputs && paths.iter().any(|p| self.extractor.resolution_input(p)) {
+            reach.every = true;
+        }
+        if rules.paths && some && !reach.every {
+            reach.add(self.extractor.path_dependents(conn, &changed, &files)?);
+        }
+        if rules.exports && some && !reach.every {
+            reach.add(self.extractor.importers(conn, &changed, &files)?);
+        }
+        let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         if rules.changed_files {
             for p in &paths {
                 load_sites(
@@ -509,36 +557,18 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
-        if rules.names && every {
+        if reach.every {
             load_sites(
                 conn,
                 "SELECT path, start, end, kind, name, qualifier FROM sites",
                 [],
                 &mut sites,
             )?;
-        } else if rules.names && !names.is_empty() {
-            for n in &names {
-                load_sites(
-                    conn,
-                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE name = ?1",
-                    [n],
-                    &mut sites,
-                )?;
-            }
-            let mut all = BTreeMap::new();
-            load_sites(
-                conn,
-                "SELECT path, start, end, kind, name, qualifier FROM sites WHERE qualifier IS NOT NULL",
-                [],
-                &mut all,
-            )?;
-            for (k, s) in all {
-                let q = s.qualifier.as_deref().unwrap_or("");
-                if q.split([':', '.']).any(|seg| names.contains(seg)) {
-                    sites.insert(k, s);
-                }
-            }
         }
+        // rule 2, and the names rules 3 and 5 add
+        let mut names = if rules.names { names } else { BTreeSet::new() };
+        names.extend(std::mem::take(&mut reach.names));
+        sites_named(conn, &names, &mut sites)?;
         if rules.targets {
             for p in &paths {
                 load_sites(
@@ -563,12 +593,21 @@ impl<E: Extractor> Indexer<E> {
             version: Some(version),
             changed: paths,
             skipped,
+            resolved: edges.len(),
         })
     }
 }
 
-/// What rule 2 compares of a symbol key: name, visibility, attributes and signature.
-pub type SymbolRow = (String, Option<String>, String, Option<String>);
+/// What rule 2 compares of a symbol key: name, visibility, attributes, signature and parent (kind, qualified name and
+/// ordinal). An impl item's key is named by its self type, so only the parent tells which impl block, inherent or of
+/// which trait, holds it.
+pub type SymbolRow = (
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    (Option<String>, Option<String>, Option<i64>),
+);
 
 /// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
@@ -577,7 +616,7 @@ fn symbol_rows(
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
@@ -587,7 +626,13 @@ fn symbol_rows(
                     qualified_name: r.get(2)?,
                     ordinal: r.get(3)?,
                 },
-                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
+                (
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    (r.get(8)?, r.get(9)?, r.get(10)?),
+                ),
             ))
         })?;
         for row in rows {
@@ -596,6 +641,39 @@ fn symbol_rows(
         }
     }
     Ok(out)
+}
+
+/// Sites whose name, or a segment of whose qualifier, is one of `names`.
+fn sites_named(
+    conn: &Connection,
+    names: &BTreeSet<String>,
+    into: &mut BTreeMap<SiteKey, SiteRow>,
+) -> store::Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    for n in names {
+        load_sites(
+            conn,
+            "SELECT path, start, end, kind, name, qualifier FROM sites WHERE name = ?1",
+            [n],
+            into,
+        )?;
+    }
+    let mut all = BTreeMap::new();
+    load_sites(
+        conn,
+        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE qualifier IS NOT NULL",
+        [],
+        &mut all,
+    )?;
+    for (k, s) in all {
+        let q = s.qualifier.as_deref().unwrap_or("");
+        if q.split([':', '.']).any(|seg| names.contains(seg)) {
+            into.insert(k, s);
+        }
+    }
+    Ok(())
 }
 
 fn load_sites<P: rusqlite::Params>(

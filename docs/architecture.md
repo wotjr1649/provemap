@@ -97,21 +97,30 @@ On a commit the set of reference sites to re-resolve is the union of:
 
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
-   key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
-   use binding's signature is its target path, so a re-pointed `use` or re-export counts); and every site of the language when
-   its extractor says the change reaches sites by names they do not write (`Extractor::reaches_every_site`). For Rust,
-   until rules 3–5 are implemented, that covers a `.rs` or `Cargo.toml` file added or removed; a changed glob, `mod`,
-   crate root, package, workspace or dependency; an item-level macro marker before or after the change; a struct, enum or union whose form or
-   generic parameters changed; and any changed name that a `use`, type alias, generic bound, impl or field type writes
-   under a different name of its own;
+   key that was added or removed, or whose visibility, kind, attributes, signature, `cfg` conditions or parent changed
+   (the kind, qualified name and ordinal of its containing item: an impl item's key is named by its self type, so moving
+   it to another impl block of that type, inherent or of another trait, changes only its parent; a Rust use binding's
+   signature is its target path, so a re-pointed `use` or re-export counts; a Rust `macro_rules!` definition's signature
+   lists the `mod x;` declarations before it in its file, by qualified name, so moving it past one, or reordering them
+   around it, changes it);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
-   transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
+   transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
+   item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one
+   with a glob reaches every site), or `use` whose target is or may be a module, crate, package or enum (its last segment is
+   `self`, `super` or `crate`, names nothing in the graph, or names such a symbol or another binding) reaches every
+   site (shortcut: a precise spread missed module aliases, package-name roots and `super::super` globs); any other
+   change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
+   the changed names;
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
    their `extends` reach; `package.json`);
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
-   anchor set changed, and `path:line` sites into a file whose line count changed;
-6. sites whose edge or candidate set targets a symbol key defined in a changed file.
+   anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
+   removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
+6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
+   definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
+   only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
+   stores the pick, in the changed file; an edge stored with a count and no targets never depends on this rule).
 
 The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the
 test fails, the rule is widened, never the test.

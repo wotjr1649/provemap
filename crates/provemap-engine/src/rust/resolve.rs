@@ -527,7 +527,12 @@ impl R<'_> {
                 reason: Some(if external || unknown {
                     reason
                 } else {
-                    res.doubt.unwrap_or(Reason::NoSuchTarget)
+                    // a doubt over no candidates (a `Self` of an unknown type seen through its trait) finds nothing;
+                    // `ambiguous_name` without targets would need a count of none
+                    match res.doubt {
+                        None | Some(Reason::AmbiguousName) => Reason::NoSuchTarget,
+                        Some(r) => r,
+                    }
                 }),
                 ..base
             },
