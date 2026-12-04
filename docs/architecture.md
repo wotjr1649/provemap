@@ -98,20 +98,20 @@ On a commit the set of reference sites to re-resolve is the union of:
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
    key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
-   use binding's signature is its target path, so a re-pointed `use` or re-export counts);;
+   use binding's signature is its target path, so a re-pointed `use` or re-export counts);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
-   transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust a module's
-   bindings also change with its globs (the names a glob imports are read from the graph; a glob whose target is not in
-   the graph means any name) and its item-level macro markers (any name). Such a module reaches every site of the
-   modules below it and of those that glob-import it, block-level globs included, through re-exports; sites that reach a
-   changed name under another name (a `use … as`, type alias, generic bound, impl or field type) follow too;
+   transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
+   item-level macro marker, or `use` whose target is or may be a module, crate, package or enum (its last segment is
+   `self`, `super` or `crate`, names nothing in the graph, or names such a symbol or another binding) reaches every
+   site (shortcut: a precise spread missed module aliases, package-name roots and `super::super` globs); any other
+   change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
+   the changed names;
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
    their `extends` reach; `package.json`);
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
-   anchor set changed, and `path:line` sites into a file whose line count changed. For Rust a changed `mod`
-   declaration counts as its files changing; the rule reaches sites that name the module or its items, and every site of
-   the files below it and of the modules that glob-import it. A crate root added or removed reaches every site;
+   anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
+   removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file.
 
 The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the

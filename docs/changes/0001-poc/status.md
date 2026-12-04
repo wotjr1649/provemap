@@ -261,10 +261,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 ### P3d
 
-- Local, at commit `937036c` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
-  rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 541 operations,
-  every dump equal to a full build (28.6 s). `--mutation --seeds 100` (104.6 s): each rule disabled fails a seed — rule 1
-  seed 0 op 2, rule 2 seed 0 op 4, rule 3 seed 35 op 13, rule 4 seed 39 op 0, rule 5 seed 0 op 0, rule 6 seed 88 op 10.
+- Local, at commit `HEADSHA` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+  rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
+  every dump equal to a full build (77.3 s). `--mutation --seeds 100` (106.3 s): each rule disabled fails a seed — rule 1
+  seed 0 op 0, rule 2 seed 28 op 5, rule 3 seed 6 op 4, rule 4 seed 0 op 11, rule 5 seed 2 op 1, rule 6 seed 16 op 8.
 - Fan-out and commit time of a definition named `new` (`edit-cost-rust rust-crawdad --name new --reps 7`, release,
   rust-crawdad `45218a6`, 2,152 sites, full build about 108 ms; median [range]):
 
@@ -275,9 +275,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | `mapper.rs:14` `CodeMapper::new` | signature | 160 (118 / 42) | 9.9 ms [9.4–23.5] |
   | `mapper.rs:14` `CodeMapper::new` | rename | 244 (118 / 126) | 12.6 ms [12.0–25.8] |
 
-  Measured by the implementing subagent on the working tree before commit; the lead did not rerun it.
+  Measured by the implementing subagent on the working tree of `937036c`; the lead did not rerun it. After review 1 the
+  site counts are unchanged; the subagent's rerun gave slower times on a loaded machine (71/77 ms and 20/25 ms medians).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace
-  --locked` pass (tests/rust.rs 45). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
+  --locked` pass (tests/rust.rs 50). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
 - CI: the `ci` job runs the same 50 seeds and the mutation test on rust-crawdad fetched into the runner's temporary
   directory (run linked from the pull request).
 
@@ -625,3 +626,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   removed still re-resolves every site (shortcut). The differential found one real bug (seed 4: a block-level glob of
   a removed module file kept a stale `resolved` edge), turned into a regression test that failed first before rule 5
   was widened.
+- 2026-12-04 — PR #11 review 1 (head `980dcf4`, posted on the pull request): 4 blocking incremental ≠ full findings in
+  the precise Rust rule 3 (globs through module aliases, the library reached by the package name, `super::super` globs,
+  re-pointed module re-exports), 1 minor (the differential could not produce those shapes) and 1 docs nit. Fixed in
+  `FIXSHA`: rules 3 and 5 for Rust re-resolve every site for module-level changes (shortcut, architecture §3); the
+  reviewer's 10 inputs are regression tests that failed first; the generator now makes these shapes (the 980dcf4
+  engine fails its seeds 33 and 94). The new generator also found a build failure (an `ambiguous_name` edge without
+  candidates), fixed with a regression test. First CI run with the corpus steps (run 47343891061, `980dcf4`): build
+  1 min 51 s, fetches 9 s, 50 seeds 1 min 37 s, mutation test 6 min 23 s.

@@ -44,19 +44,16 @@ pub trait Extractor {
     }
 }
 
-/// Sites a rule adds: every site, the sites in some files, and the sites whose name or a segment of whose qualifier is
-/// one of some names.
+/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {
     pub every: bool,
-    pub files: BTreeSet<String>,
     pub names: BTreeSet<String>,
 }
 
 impl Reach {
     pub fn add(&mut self, other: Reach) {
         self.every |= other.every;
-        self.files.extend(other.files);
         self.names.extend(other.names);
     }
 }
@@ -571,14 +568,6 @@ impl<E: Extractor> Indexer<E> {
         let mut names = if rules.names { names } else { BTreeSet::new() };
         names.extend(std::mem::take(&mut reach.names));
         sites_named(conn, &names, &mut sites)?;
-        for p in &reach.files {
-            load_sites(
-                conn,
-                "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1",
-                [p],
-                &mut sites,
-            )?;
-        }
         if rules.targets {
             for p in &paths {
                 load_sites(

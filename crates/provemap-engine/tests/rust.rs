@@ -1561,6 +1561,131 @@ fn globs_of_module_files_added_or_removed_update_like_full_builds() {
     );
 }
 
+/// A2 (rust-crawdad, seed 82 of the extended generator): a lookup through `Self` of a trait impl whose type is unknown
+/// found nothing but was marked ambiguous; an unresolved `ambiguous_name` edge needs candidates, so the full build failed.
+#[test]
+fn ambiguity_without_candidates_does_not_fail_the_build() {
+    let g = Graph::new(
+        "rust_a2_crawdad_82",
+        &[(
+            LIB,
+            "impl fmt::Display for E {\n    Self::Scale(e) => e.fmt(f),\n}\n",
+        )],
+    );
+    g.not_resolved((LIB, "Self::^Scale"));
+}
+
+/// PR #11 review 1, finding 1: a glob through a `use … as` module alias sees a module whose item macros changed.
+#[test]
+fn globs_through_module_aliases_update_like_full_builds() {
+    for (i, c) in [
+        "use crate::m as q;\nuse q::*;\nuse crate::d::*;\npub fn h() { foo(); }\n",
+        "use crate::m as q;\nuse q::*;\npub fn h() { foo(); }\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        update_equals_full(
+            &format!("rust_pr11_f1_{i}"),
+            &[
+                ("src/lib.rs", "pub mod m;\npub mod d;\npub mod c;\n"),
+                ("src/m.rs", "pub fn a() {}\n"),
+                ("src/d.rs", "pub fn foo() {}\n"),
+                ("src/c.rs", c),
+            ],
+            &[("src/m.rs", Some("pub fn a() {}\nmake!{}\n"))],
+        );
+    }
+}
+
+/// Finding 2: other crates of the package reach the library root by the package name.
+#[test]
+fn the_library_reached_by_the_package_name_updates_like_full_builds() {
+    let macro_step = ("src/lib.rs", Some("pub fn a() {}\nmake!{}\n"));
+    let glob_step = (
+        "src/lib.rs",
+        Some("pub fn a() {}\npub use std::collections::*;\n"),
+    );
+    for (i, (main, step)) in [
+        (
+            "mod d;\nuse g::*;\nuse d::*;\nfn main() { foo(); }\n",
+            macro_step,
+        ),
+        ("fn main() { g::foo(); }\n", macro_step),
+        ("use g::*;\nfn main() { foo(); }\n", macro_step),
+        ("use g::*;\nfn main() { foo(); }\n", glob_step),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        update_equals_full(
+            &format!("rust_pr11_f2_{i}"),
+            &[
+                ("src/lib.rs", "pub fn a() {}\n"),
+                ("src/d.rs", "pub fn foo() {}\n"),
+                ("src/main.rs", main),
+            ],
+            &[step],
+        );
+    }
+}
+
+/// Finding 3: a `super::super` glob removed, then added back.
+#[test]
+fn globs_of_grandparents_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f3",
+        &[
+            ("src/lib.rs", "pub mod a;\npub mod c;\npub fn foo() {}\n"),
+            ("src/a.rs", "pub mod b;\n"),
+            ("src/a/b.rs", "pub use super::super::*;\npub fn z() {}\n"),
+            ("src/c.rs", "use crate::a::b::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[
+            ("src/a/b.rs", Some("pub fn z() {}\n")),
+            (
+                "src/a/b.rs",
+                Some("pub use super::super::*;\npub fn z() {}\n"),
+            ),
+        ],
+    );
+}
+
+/// Finding 4: a module re-export re-pointed, with a glob through it, in the crate root or in another module.
+#[test]
+fn re_pointed_module_re_exports_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f4_0",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod m;\npub mod n;\npub mod c;\npub use crate::m as q;\n",
+            ),
+            ("src/m.rs", "pub fn foo() {}\n"),
+            ("src/n.rs", "pub fn bar() {}\n"),
+            ("src/c.rs", "use crate::q::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some("pub mod m;\npub mod n;\npub mod c;\npub use crate::n as q;\n"),
+        )],
+    );
+    update_equals_full(
+        "rust_pr11_f4_1",
+        &[
+            (
+                "src/lib.rs",
+                "pub mod m;\npub mod n;\npub mod r;\npub mod c;\n",
+            ),
+            ("src/m.rs", "pub fn foo() {}\n"),
+            ("src/n.rs", "pub fn bar() {}\n"),
+            ("src/r.rs", "pub use crate::m as q;\n"),
+            ("src/c.rs", "use crate::r::q::*;\npub fn h() { foo(); }\n"),
+        ],
+        &[("src/r.rs", Some("pub use crate::n as q;\n"))],
+    );
+}
+
 /// Finding 33, the reviewer's inputs n1–n3: a type reached through a renamed import or a type alias.
 #[test]
 fn types_reached_under_other_names_update_like_full_builds() {

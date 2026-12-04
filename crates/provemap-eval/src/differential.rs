@@ -192,9 +192,6 @@ pub fn run_seed(
     for (p, bytes) in base {
         put(&root, p, bytes)?;
     }
-    let mut ix = Indexer::new(Root::new(&root)?, writer(&data)?, Rust);
-    ix.invalidation = invalidation;
-    ix.sweep()?;
     let mut state = State {
         rng: Rng(seed),
         stash: Files::new(),
@@ -203,6 +200,24 @@ pub fn run_seed(
         hot_modules: vec![],
         hot_files: vec![],
     };
+    // a library without a binary gets one that reaches it by the package name, so that edits of the library meet it
+    if base.contains_key("src/lib.rs") && !base.contains_key("src/main.rs") {
+        let (names, modules) = vocabulary(base);
+        let modules: Vec<String> = modules
+            .into_iter()
+            .filter(|m| !matches!(m.as_str(), "crate" | "self" | "super"))
+            .collect();
+        let m = if modules.is_empty() {
+            "crate".to_string()
+        } else {
+            state.rng.pick(&modules).clone()
+        };
+        let n = state.rng.pick(&names).clone();
+        put(&root, "src/main.rs", bin_text(base, &m, &n).as_bytes())?;
+    }
+    let mut ix = Indexer::new(Root::new(&root)?, writer(&data)?, Rust);
+    ix.invalidation = invalidation;
+    ix.sweep()?;
     let ops = 1 + state.rng.below(20);
     let mut log = vec![];
     for _ in 0..ops {
@@ -485,6 +500,41 @@ const IGNORES: &[&str] = &[
 ];
 const EDITIONS: &[&str] = &["2015", "2018", "2021", "2024"];
 
+/// The names the corpus defines and the modules it declares (with `crate`, `self` and `super`), so that edits hit real
+/// sites.
+fn vocabulary(tree: &Files) -> (Vec<String>, Vec<String>) {
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut modules: BTreeSet<String> = ["crate", "self", "super"].map(String::from).into();
+    for (_, bytes) in tree.iter().filter(|(p, _)| p.ends_with(".rs")) {
+        let t = String::from_utf8_lossy(bytes);
+        for it in items(&t) {
+            if t[..it.name_at].trim_end().ends_with("mod") {
+                modules.insert(it.name.clone());
+            }
+            names.insert(it.name);
+        }
+    }
+    if names.is_empty() {
+        names.insert("new".into());
+    }
+    (names.into_iter().collect(), modules.into_iter().collect())
+}
+
+/// A binary crate root that reaches the library by the package name, through globs and paths.
+fn bin_text(tree: &Files, m: &str, n: &str) -> String {
+    let package = tree
+        .get("Cargo.toml")
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .and_then(|c| {
+            let at = c.find("\nname")?;
+            Some(c[at..].split('"').nth(1)?.replace('-', "_"))
+        })
+        .unwrap_or_else(|| "crate".into());
+    format!(
+        "use {package}::*;\nuse {package}::{m}::*;\nfn main() {{ {package}::{n}(); {n}(); let _ = {package}::{m}::{n}; }}\n"
+    )
+}
+
 /// One random operation on the tree under `root`; returns what it did and the paths a watcher would report.
 fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(String, Vec<String>)> {
     let tree = load(root)?;
@@ -495,24 +545,7 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
         .collect();
     let text_of =
         |p: &str| String::from_utf8_lossy(tree.get(p).map_or(&[][..], |v| v)).into_owned();
-    // names the corpus defines and modules it declares, so that edits hit real sites
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut modules: BTreeSet<String> = ["crate", "self", "super"].map(String::from).into();
-    for p in &rs {
-        let t = text_of(p);
-        for it in items(&t) {
-            if t[..it.name_at].trim_end().ends_with("mod") {
-                modules.insert(it.name.clone());
-            }
-            names.insert(it.name);
-        }
-    }
-    let names: Vec<String> = if names.is_empty() {
-        vec!["new".into()]
-    } else {
-        names.into_iter().collect()
-    };
-    let modules: Vec<String> = modules.into_iter().collect();
+    let (names, modules) = vocabulary(&tree);
     // a few names, modules and files per seed that edits favour, so that edits meet: an import and the definition it
     // names, a glob and the module it imports
     if s.hot.is_empty() {
@@ -571,7 +604,15 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
         Ok((String::new(), vec![f.to_string()]))
     };
     let labelled = |r: Result<(String, Vec<String>)>, what: String| r.map(|(_, p)| (what, p));
-    let op = rng.below(18);
+    // the import shapes (module aliases, grandparent globs, the library reached by name) and moves between impls twice
+    // as often
+    let op = match rng.below(26) {
+        22 => 17,
+        23 => 18,
+        24 => 19,
+        25 => 20,
+        op => op,
+    };
     match op {
         // add a definition, often under a name the corpus already uses
         0 => {
@@ -961,6 +1002,240 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
             labelled(
                 write(&f, t),
                 format!("drop macro {:?} in {f}", text[at..end].trim()),
+            )
+        }
+        // a module alias, a glob through it (here or in another file), or an alias re-pointed to another module
+        17 => {
+            let line_at =
+                |t: &str, i: usize| t[i..t[i..].find('\n').map_or(t.len(), |e| i + e)].to_string();
+            let aliases: Vec<usize> = line_starts(&text)
+                .into_iter()
+                .filter(|i| {
+                    let l = line_at(&text, *i);
+                    l.contains("use crate::") && l.contains(" as ")
+                })
+                .collect();
+            // public module aliases of other files, as paths from the crate root
+            let mut through = vec![];
+            for p in rs.iter().filter(|p| **p != f) {
+                let t = text_of(p);
+                let stem = p.rsplit('/').next().unwrap_or("").trim_end_matches(".rs");
+                let prefix = if stem == "lib" {
+                    String::new()
+                } else {
+                    format!("{stem}::")
+                };
+                for i in line_starts(&t) {
+                    let l = line_at(&t, i);
+                    if l.trim_start().starts_with("pub use crate::") && l.contains(" as ") {
+                        let alias = l
+                            .rsplit(" as ")
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_end_matches(';')
+                            .to_string();
+                        through.push(format!("crate::{prefix}{alias}"));
+                    }
+                }
+            }
+            match rng.below(3) {
+                0 if !aliases.is_empty() => {
+                    let at = *rng.pick(&aliases);
+                    let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+                    let line = &text[at..end];
+                    let alias = line
+                        .rsplit(" as ")
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_end_matches(';');
+                    let vis = if line.trim_start().starts_with("pub") {
+                        "pub "
+                    } else {
+                        ""
+                    };
+                    let new = format!("{vis}use crate::{} as {alias};\n", rng.pick(&modules));
+                    let t = format!("{}{new}{}", &text[..at], &text[end..]);
+                    labelled(
+                        write(&f, t),
+                        format!(
+                            "alias re-pointed {:?} to {:?} in {f}",
+                            line.trim(),
+                            new.trim()
+                        ),
+                    )
+                }
+                1 if !through.is_empty() => {
+                    let line = format!(
+                        "use {}::*;\nfn probe_alias() {{ {}(); }}\n",
+                        rng.pick(&through),
+                        rng.pick(&names)
+                    );
+                    let at = *rng.pick(&line_starts(&text));
+                    let t = format!("{}{line}{}", &text[..at], &text[at..]);
+                    labelled(write(&f, t), format!("alias glob {:?} in {f}", line.trim()))
+                }
+                _ => {
+                    let m = rng.pick(&modules).clone();
+                    let lines = format!(
+                        "{}use crate::{m} as {m}_alias;\nuse {m}_alias::*;\n",
+                        rng.pick(&["", "pub "])
+                    );
+                    let at = *rng.pick(&line_starts(&text));
+                    let t = format!("{}{lines}{}", &text[..at], &text[at..]);
+                    labelled(
+                        write(&f, t),
+                        format!("alias glob {:?} in {f}", lines.trim()),
+                    )
+                }
+            }
+        }
+        // a module two levels down that glob-imports its grandparent, used from another file; or that glob toggled
+        18 => {
+            let stem = f
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(".rs")
+                .to_string();
+            if stem == "lib" || stem == "main" || stem == "mod" || f.matches('/').count() != 1 {
+                return nothing();
+            }
+            let deep = format!("src/{stem}/deep.rs");
+            let glob = "pub use super::super::*;\n";
+            if let Some(old) = tree.get(&deep) {
+                let old = String::from_utf8_lossy(old).into_owned();
+                let new = if old.contains(glob) {
+                    old.replace(glob, "")
+                } else {
+                    format!("{glob}{old}")
+                };
+                put(root, &deep, new.as_bytes())?;
+                return Ok((format!("grandparent glob toggled in {deep}"), vec![deep]));
+            }
+            put(root, &f, format!("pub mod deep;\n{text}").as_bytes())?;
+            put(root, &deep, format!("{glob}pub fn z() {{}}\n").as_bytes())?;
+            let other = rng.pick(&rs).clone();
+            let mut paths = vec![f.clone(), deep.clone()];
+            if other != f {
+                let t = text_of(&other);
+                let line = format!(
+                    "use crate::{stem}::deep::*;\nfn probe_deep() {{ {}(); }}\n",
+                    rng.pick(&names)
+                );
+                put(root, &other, format!("{line}{t}").as_bytes())?;
+                paths.push(other.clone());
+            }
+            Ok((
+                format!("grandparent glob in {deep}, used from {other}"),
+                paths,
+            ))
+        }
+        // a binary crate that reaches the library by the package name, with globs and paths
+        19 => {
+            let bin = *rng.pick(&["src/main.rs", "src/bin/probe.rs"]);
+            // with a binary present, toggle an item macro or a glob of an external module at the end of the library root it
+            // reaches by name
+            if rng.below(2) == 0
+                && (tree.contains_key("src/main.rs") || tree.contains_key("src/bin/probe.rs"))
+                && tree.contains_key("src/lib.rs")
+            {
+                let lib = text_of("src/lib.rs");
+                let mac = *rng.pick(&["\nprobe_items! {}\n", "\npub use core::cell::*;\n"]);
+                let new = if lib.contains(mac) {
+                    lib.replace(mac, "")
+                } else {
+                    format!("{lib}{mac}")
+                };
+                put(root, "src/lib.rs", new.as_bytes())?;
+                return Ok((
+                    format!("bin-side {:?} toggled in src/lib.rs", mac.trim()),
+                    vec!["src/lib.rs".into()],
+                ));
+            }
+            let (m, n) = (rng.pick(&modules).clone(), rng.pick(&names).clone());
+            labelled(
+                write(bin, bin_text(&tree, &m, &n)),
+                format!("bin root {bin} using {m}::{n}"),
+            )
+        }
+        // move a definition from one impl block to another (its key and row stay; what it is an item of changes)
+        20 => {
+            let b = text.as_bytes();
+            let mut impls = vec![];
+            for at in line_starts(&text) {
+                if !text[at..].starts_with("impl") {
+                    continue;
+                }
+                let Some(open) = text[at..].find('{').map(|i| at + i) else {
+                    continue;
+                };
+                let mut depth = 0;
+                let mut close = None;
+                for (i, c) in b.iter().enumerate().skip(open) {
+                    match c {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(i);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // the self type, by its first word
+                let header = &text[at + 4..open];
+                let ty: String = header
+                    .rsplit(" for ")
+                    .next()
+                    .unwrap_or("")
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if let Some(close) = close {
+                    impls.push((open, close, ty));
+                }
+            }
+            let inside =
+                |it: &Item, (o, c, _): &(usize, usize, String)| it.start > *o && it.end <= *c;
+            let movable: Vec<(&Item, usize)> = its
+                .iter()
+                .filter_map(|it| Some((it, impls.iter().position(|r| inside(it, r))?)))
+                .collect();
+            if movable.is_empty() {
+                return nothing();
+            }
+            let (it, from) = *rng.pick(&movable);
+            // another impl of the same type, where the item's path still names it
+            let to: Vec<usize> = (0..impls.len())
+                .filter(|i| *i != from && impls[*i].2 == impls[from].2)
+                .collect();
+            if to.is_empty() {
+                return nothing();
+            }
+            let (item, at) = (&text[it.start..it.end], impls[*rng.pick(&to)].1);
+            let t = if at < it.start {
+                format!(
+                    "{}{item}{}{}",
+                    &text[..at],
+                    &text[at..it.start],
+                    &text[it.end..]
+                )
+            } else {
+                format!(
+                    "{}{}{item}{}",
+                    &text[..it.start],
+                    &text[it.end..at],
+                    &text[at..]
+                )
+            };
+            labelled(
+                write(&f, t),
+                format!("move {} to another impl in {f}", it.name),
             )
         }
         // raw bytes that may break parsing

@@ -56,11 +56,11 @@ impl Extractor for Rust {
 
     fn path_dependents(
         &self,
-        conn: &Connection,
+        _conn: &Connection,
         changed: &[SymbolChange],
         files: &[String],
     ) -> store::Result<Reach> {
-        invalidate::path_dependents(conn, changed, files)
+        Ok(invalidate::path_dependents(changed, files))
     }
 }
 
