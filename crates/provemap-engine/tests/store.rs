@@ -154,6 +154,27 @@ fn check_answer(c: &rusqlite::Connection, version: u64) -> store::Result<()> {
     Ok(())
 }
 
+/// The version an answer's data belongs to, read from the data alone, after checking all of it agrees.
+fn facts_version(c: &rusqlite::Connection) -> store::Result<u64> {
+    let hashes: Vec<String> = c
+        .prepare("SELECT DISTINCT hash FROM files")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let version = match hashes.as_slice() {
+        [] => 0,
+        [one] => {
+            u64::from_str_radix(one, 16).map_err(|e| store::StoreError::Invalid(e.to_string()))?
+        }
+        _ => {
+            return Err(store::StoreError::Invalid(format!(
+                "files of several versions: {hashes:?}"
+            )));
+        }
+    };
+    check_answer(c, version)?;
+    Ok(version)
+}
+
 #[test]
 fn a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions() {
     let d = dir("a4a");
@@ -176,7 +197,7 @@ fn a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions()
                             graph_version: committed.load(Ordering::SeqCst) + 2,
                         };
                         let a = r
-                            .read_min(&min, Duration::from_millis(30), |_| Ok(()))
+                            .read_min(&min, Duration::from_millis(30), facts_version)
                             .unwrap();
                         waits += 1;
                         assert_eq!(
@@ -186,17 +207,10 @@ fn a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions()
                         );
                         a
                     } else {
-                        r.read(|_| Ok(())).unwrap()
+                        r.read(facts_version).unwrap()
                     };
-                    let checked = r.read(|c| {
-                        let v: i64 = c.query_row(
-                            "SELECT value FROM meta WHERE key = 'graph_version'",
-                            [],
-                            |r| r.get(0),
-                        )?;
-                        check_answer(c, v as u64)
-                    });
-                    checked.unwrap();
+                    // the answer's data belongs to the version the answer carries
+                    assert_eq!(a.value, a.graph_version, "answer mixes versions");
                     assert_eq!(a.db_epoch, epoch);
                     assert!(a.graph_version >= last, "versions never go back");
                     last = a.graph_version;
@@ -602,6 +616,62 @@ impl TapSort for Vec<String> {
         self.sort();
         self
     }
+}
+
+#[test]
+fn a_failed_step_keeps_the_transaction_from_committing() {
+    let d = dir("failed_step");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut tx = w.begin().unwrap();
+    let mut facts = version_facts("src/a.rs", 2);
+    facts.sites[0].span = Span { start: 9, end: 1 };
+    // the old facts are already deleted when the bad span is found
+    assert!(tx.replace_file(&facts).is_err());
+    let e = tx.commit().unwrap_err();
+    assert!(e.to_string().contains("rolled back"), "{e}");
+    assert_eq!(w.graph_version().unwrap(), 1);
+    let mut r = Reader::open(&d).unwrap();
+    assert_eq!(r.read(facts_version).unwrap().value, 1);
+}
+
+#[test]
+fn damage_past_the_first_pages_is_found_and_rebuilt() {
+    let d = dir("deep_corrupt");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let epoch = w.db_epoch().unwrap();
+    for _ in 0..50 {
+        commit_version(&mut w);
+    }
+    // damage only the root page of `symbols`, past the schema and `meta`
+    let (page, size) = Reader::open(&d)
+        .unwrap()
+        .read(|c| {
+            let page: i64 = c.query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'symbols'",
+                [],
+                |r| r.get(0),
+            )?;
+            let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            Ok((page as usize, size as usize))
+        })
+        .unwrap()
+        .value;
+    drop(w); // the last connection checkpoints and removes the WAL
+    let mut bytes = std::fs::read(d.join("graph.db")).unwrap();
+    assert!(page > 2 && bytes.len() >= page * size);
+    bytes[(page - 1) * size..page * size].fill(0x5a);
+    std::fs::write(d.join("graph.db"), bytes).unwrap();
+    let w = Writer::open(&d).unwrap().unwrap();
+    assert_ne!(w.db_epoch().unwrap(), epoch);
+    assert_eq!(w.graph_version().unwrap(), 0);
+
+    // a writer that meets damage later rebuilds in place, keeping the lease
+    let epoch = w.db_epoch().unwrap();
+    let w = w.rebuild().unwrap();
+    assert_ne!(w.db_epoch().unwrap(), epoch);
+    assert!(Writer::open(&d).unwrap().is_none());
+    assert!(store::is_corrupt(&store::StoreError::Corrupt("x".into())));
 }
 
 #[test]

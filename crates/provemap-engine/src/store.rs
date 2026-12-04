@@ -25,6 +25,8 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("corrupt database: {0}")]
+    Corrupt(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -82,6 +84,17 @@ fn db_path(dir: &Path) -> PathBuf {
     dir.join("graph.db")
 }
 
+/// Deletes graph.db and its WAL files; a missing file is fine.
+fn delete_db(dir: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        match std::fs::remove_file(dir.join(format!("graph.db{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -112,9 +125,18 @@ fn invalid(message: impl Into<String>) -> StoreError {
     StoreError::Invalid(message.into())
 }
 
-fn is_corrupt(error: &StoreError) -> bool {
-    matches!(error, StoreError::Sqlite(e)
-        if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)))
+/// Whether an error means the database file is damaged; the writer then calls [`Writer::rebuild`].
+pub fn is_corrupt(error: &StoreError) -> bool {
+    match error {
+        StoreError::Corrupt(_) => true,
+        StoreError::Sqlite(e) => {
+            matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            )
+        }
+        _ => false,
+    }
 }
 
 fn read_version(conn: &Connection) -> Result<(String, u64)> {
@@ -146,12 +168,7 @@ impl Writer {
         };
         let conn = match Self::open_db(dir) {
             Err(e) if is_corrupt(&e) => {
-                for suffix in ["", "-wal", "-shm"] {
-                    match std::fs::remove_file(dir.join(format!("graph.db{suffix}"))) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                        _ => {}
-                    }
-                }
+                delete_db(dir)?;
                 Self::open_db(dir)?
             }
             other => other?,
@@ -166,6 +183,11 @@ impl Writer {
     fn open_db(dir: &Path) -> Result<Connection> {
         let mut conn = Connection::open(db_path(dir))?;
         conn.busy_timeout(BUSY)?;
+        // Reads every page, so damage anywhere is found before the writer relies on the file.
+        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(StoreError::Corrupt(check));
+        }
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
         conn.query_row(
             &format!("PRAGMA journal_size_limit = {WAL_CHECKPOINT_BYTES}"),
@@ -193,6 +215,15 @@ impl Writer {
         Ok(conn)
     }
 
+    /// Deletes a damaged database and starts an empty one with a new `db_epoch`, keeping the lease.
+    pub fn rebuild(self) -> Result<Writer> {
+        let Writer { conn, dir, _lease } = self;
+        drop(conn);
+        delete_db(&dir)?;
+        let conn = Self::open_db(&dir)?;
+        Ok(Writer { conn, dir, _lease })
+    }
+
     pub fn db_epoch(&self) -> Result<String> {
         Ok(read_version(&self.conn)?.0)
     }
@@ -205,6 +236,7 @@ impl Writer {
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(WriteTxn {
+            failed: false,
             writer: self,
             touched: BTreeSet::new(),
             done: false,
@@ -228,6 +260,8 @@ impl Writer {
 pub struct WriteTxn<'a> {
     writer: &'a mut Writer,
     touched: BTreeSet<String>,
+    /// A step failed: its partial writes stay in the transaction, so `commit` refuses it.
+    failed: bool,
     done: bool,
 }
 
@@ -236,9 +270,37 @@ impl WriteTxn<'_> {
         &self.writer.conn
     }
 
+    fn track<T>(&mut self, result: Result<T>) -> Result<T> {
+        self.failed |= result.is_err();
+        result
+    }
+
     /// Removes a file and everything extracted from it, with the edges of its sites. Edges from other files to its
     /// symbols must be re-resolved before `commit`.
     pub fn remove_file(&mut self, path: &str) -> Result<()> {
+        let result = self.remove_file_inner(path);
+        self.track(result)
+    }
+
+    /// Replaces a file's facts. Ordinals number definitions sharing path, kind and qualified name in source order.
+    pub fn replace_file(&mut self, facts: &FileFacts) -> Result<()> {
+        let result = self.replace_file_inner(facts);
+        self.track(result)
+    }
+
+    /// Sets (or replaces) the edge of an existing site; every target must be an existing symbol.
+    pub fn set_edge(&mut self, edge: &Edge) -> Result<()> {
+        let result = self.set_edge_inner(edge);
+        self.track(result)
+    }
+
+    /// Records the git `HEAD` the version was built from.
+    pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
+        let result = self.set_head_inner(head);
+        self.track(result)
+    }
+
+    fn remove_file_inner(&mut self, path: &str) -> Result<()> {
         self.touched.insert(path.to_string());
         let c = self.conn();
         c.execute("DELETE FROM edge_targets WHERE site_path = ?1", [path])?;
@@ -249,10 +311,9 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
-    /// Replaces a file's facts. Ordinals number definitions sharing path, kind and qualified name in source order.
-    pub fn replace_file(&mut self, facts: &FileFacts) -> Result<()> {
+    fn replace_file_inner(&mut self, facts: &FileFacts) -> Result<()> {
         let f = &facts.file;
-        self.remove_file(&f.path)?;
+        self.remove_file_inner(&f.path)?;
         let c = self.conn();
         let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
         c.execute(
@@ -341,8 +402,7 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
-    /// Sets (or replaces) the edge of an existing site; every target must be an existing symbol.
-    pub fn set_edge(&mut self, edge: &Edge) -> Result<()> {
+    fn set_edge_inner(&mut self, edge: &Edge) -> Result<()> {
         edge.check().map_err(invalid)?;
         let s = &edge.site;
         let c = self.conn();
@@ -397,8 +457,7 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
-    /// Records the git `HEAD` the version was built from.
-    pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
+    fn set_head_inner(&mut self, head: Option<&str>) -> Result<()> {
         match head {
             Some(h) => self.conn().execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)",
@@ -414,6 +473,11 @@ impl WriteTxn<'_> {
     /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
     /// next `graph_version` and returns it. On error nothing is committed.
     pub fn commit(mut self) -> Result<u64> {
+        if self.failed {
+            return Err(invalid(
+                "a step of this transaction failed; it was rolled back",
+            ));
+        }
         let c = &self.writer.conn;
         for path in &self.touched {
             let unresolved: i64 = c.query_row(
@@ -633,9 +697,10 @@ pub fn dump(conn: &Connection) -> Result<String> {
     )?;
     rows(
         "SELECT e.site_path, e.site_start, e.site_end, e.site_kind, e.kind, e.status, e.reason, e.decider, e.count,
-         (SELECT json_group_array(json_array(t.path, t.kind, t.qualified_name, t.ordinal)) FROM
-          (SELECT * FROM edge_targets t WHERE t.site_path = e.site_path AND t.site_start = e.site_start AND
-           t.site_end = e.site_end AND t.site_kind = e.site_kind ORDER BY t.path, t.kind, t.qualified_name, t.ordinal) t)
+         (SELECT json_group_array(json_array(t.path, t.kind, t.qualified_name, t.ordinal)
+                                  ORDER BY t.path, t.kind, t.qualified_name, t.ordinal)
+          FROM edge_targets t WHERE t.site_path = e.site_path AND t.site_start = e.site_start AND
+           t.site_end = e.site_end AND t.site_kind = e.site_kind)
          FROM edges e ORDER BY e.site_path, e.site_start, e.site_end, e.site_kind",
         &mut |r, o| {
             write!(
