@@ -1,7 +1,7 @@
 //! Full and incremental indexing (docs/architecture.md §3): read each changed file once, extract, replace its facts,
 //! re-resolve the invalidated sites and commit one version.
 
-use crate::confine::{ReadError, Refusal, Root};
+use crate::confine::{ReadError, Refusal, Root, fold_case};
 use crate::discover::{Admission, Rules, discover};
 use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
 use crate::store::{self, StoredFile, Writer};
@@ -202,12 +202,22 @@ impl<E: Extractor> Indexer<E> {
         let mut changes = Changes::new();
         let mut seen = BTreeSet::new();
         let mut rules = Rules::new(&self.root);
+        let mut linked = Vec::new();
         for entry in &entries {
             seen.insert(entry.rel.clone());
             match stored.get(&entry.rel) {
                 Some(s) if s.size == entry.size && s.mtime_ns == entry.mtime_ns => {}
-                _ => self.consider(&mut rules, &entry.rel, &stored, &mut changes, &mut skipped)?,
+                _ => linked.extend(self.consider(
+                    &mut rules,
+                    &entry.rel,
+                    &stored,
+                    &mut changes,
+                    &mut skipped,
+                )?),
             }
+        }
+        for rel in &linked {
+            self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
         }
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
@@ -228,9 +238,18 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         let sweep = rels.iter().any(|rel| {
-            rel.rsplit('/').next() == Some(".gitignore")
-                || rel == ".git"
-                || rel.starts_with(".git/")
+            // an 8.3 alias is resolved first; one that no longer resolves may have named an ignore file
+            let Some(long) = (if rel.contains('~') {
+                self.root.long_rel(rel)
+            } else {
+                Some(rel.clone())
+            }) else {
+                return true;
+            };
+            let parts: Vec<String> = long.split('/').map(fold_case).collect();
+            // ignore files and repository boundaries (the root's .git, nested repositories and worktrees)
+            parts.iter().any(|p| p == ".GIT")
+                || parts.last().is_some_and(|p| p == ".GITIGNORE")
                 || self.root.is_dir(rel).unwrap_or(false)
                 || stored
                     .range(format!("{rel}/")..)
@@ -244,7 +263,11 @@ impl<E: Extractor> Indexer<E> {
         }
         let mut changes = Changes::new();
         let mut rules = Rules::new(&self.root);
+        let mut linked = Vec::new();
         for rel in &rels {
+            linked.extend(self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?);
+        }
+        for rel in &linked {
             self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
         }
         self.apply(changes, skipped)
@@ -257,10 +280,20 @@ impl<E: Extractor> Indexer<E> {
         stored: &BTreeMap<String, StoredFile>,
         changes: &mut Changes,
         skipped: &mut Vec<(String, String)>,
-    ) -> store::Result<()> {
+    ) -> store::Result<Vec<String>> {
         let remove = |path: &str, changes: &mut Changes| {
             if stored.contains_key(path) {
                 changes.entry(path.to_string()).or_insert(None);
+            }
+        };
+        // on Windows a path names every indexed path that differs from it only in case
+        let remove_spellings = |path: &str, changes: &mut Changes| {
+            remove(path, changes);
+            if cfg!(windows) {
+                let folded = fold_case(path);
+                for other in stored.keys().filter(|k| fold_case(k) == folded) {
+                    remove(other, changes);
+                }
             }
         };
         match look(&self.root, rules, rel)? {
@@ -278,20 +311,28 @@ impl<E: Extractor> Indexer<E> {
                         remove(other, changes);
                     }
                 }
+                // a hard link's other names changed too, while their directory entries (and the watcher) saw nothing;
+                // the caller considers them
+                let linked = if f.links > 1 {
+                    self.root.other_names(&f.rel)
+                } else {
+                    vec![]
+                };
                 let h = hash(&f.bytes);
                 if stored.get(&f.rel).is_some_and(|s| s.hash == h) {
-                    return Ok(());
+                    return Ok(linked);
                 }
                 let facts = self.facts(f, h);
                 changes.insert(facts.file.path.clone(), Some(facts));
+                return Ok(linked);
             }
-            Look::Absent | Look::Ignored => remove(rel, changes),
+            Look::Absent | Look::Ignored => remove_spellings(rel, changes),
             Look::Skipped(reason) => {
                 skipped.push((rel.to_string(), reason.to_string()));
-                remove(rel, changes);
+                remove_spellings(rel, changes);
             }
         }
-        Ok(())
+        Ok(vec![])
     }
 
     fn facts(&self, f: crate::confine::FileRead, hash: String) -> FileFacts {

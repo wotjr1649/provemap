@@ -1,7 +1,7 @@
 //! Read your writes with `fresh_paths` (docs/architecture.md §5): the reader hashes the paths a caller just
 //! changed and waits until the index holds those contents.
 
-use crate::confine::Root;
+use crate::confine::{Root, fold_case};
 use crate::discover::Rules;
 use crate::index::{Look, hash, look};
 use crate::store::{self, Answer, MAX_WAIT, MinVersion, POLL, Reader, StoreError};
@@ -70,6 +70,30 @@ pub fn read_fresh<T>(
             Look::Ignored => skipped.push((rel, "ignored".to_string())),
             Look::Skipped(reason) => skipped.push((rel, reason.to_string())),
         }
+    }
+    if cfg!(windows) {
+        // an absent path must not be indexed under any spelling the file system takes for it
+        let absent: Vec<String> = expected
+            .iter()
+            .filter(|(_, h)| h.is_none())
+            .map(|(r, _)| r.clone())
+            .collect();
+        let others = reader.read(|c| {
+            let mut stmt =
+                c.prepare("SELECT path FROM files WHERE length(path) = length(?1) AND path <> ?1")?;
+            let mut v = Vec::new();
+            for rel in &absent {
+                let folded = fold_case(rel);
+                for p in stmt.query_map([rel], |r| r.get::<_, String>(0))? {
+                    let p = p?;
+                    if fold_case(&p) == folded {
+                        v.push((p, None));
+                    }
+                }
+            }
+            Ok(v)
+        })?;
+        expected.extend(others.value);
     }
     let min_reached = |epoch: &str, version: u64| {
         min.is_none_or(|m| epoch == m.db_epoch && version >= m.graph_version)

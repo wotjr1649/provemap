@@ -74,6 +74,8 @@ pub struct FileRead {
     pub bytes: Vec<u8>,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Hard links to the file; another name's directory entry is not refreshed when the file changes through one.
+    pub links: u32,
 }
 
 /// One-to-one simple upper-casing, close to NTFS's case table (no "ß" → "SS" expansion).
@@ -210,9 +212,67 @@ impl Root {
         Ok(rest.join("/"))
     }
 
+    /// Refuses a path whose directories below the root include a reparse point or a placeholder. Each directory is
+    /// checked from the root down by its own directory entry, so nothing behind a link is touched (a link to a UNC
+    /// target would otherwise reach the network).
+    fn check_dirs(&self, parts: &[&str]) -> Result<(), ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        for i in 0..parts.len().saturating_sub(1) {
+            match platform::attributes(&self.join(&parts[..=i]))? {
+                None => return Err(Refusal::Missing.into()),
+                Some((a, t)) => {
+                    if let Some(r) = attribute_refusal(a, t) {
+                        return Err(r.into());
+                    }
+                    if a & DIRECTORY == 0 {
+                        return Err(Refusal::Missing.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The refusal of the entry itself (a reparse point or a placeholder), read from its directory entry. Its parent
+    /// directories must already be checked.
+    pub fn entry_refusal(&self, rel: &str) -> Option<Refusal> {
+        let parts = check_rel(rel).ok()?;
+        match platform::attributes(&self.join(&parts)) {
+            Ok(Some((a, t))) => attribute_refusal(a, t),
+            _ => None,
+        }
+    }
+
+    /// The other names, inside the root, of a file with several hard links.
+    // shortcut: a name outside the root is not watched, so a change made through it alone goes unseen until an
+    // in-root name is read again; refuse files with such names if that case matters.
+    pub fn other_names(&self, rel: &str) -> Vec<String> {
+        let Ok(parts) = check_rel(rel) else {
+            return vec![];
+        };
+        platform::names(&self.join(&parts))
+            .into_iter()
+            .filter_map(|p| self.rel_of(&p).ok())
+            .filter(|r| r != rel)
+            .collect()
+    }
+
+    /// The long-name form of an existing relative path (8.3 aliases resolved), or `None` when it cannot be resolved.
+    pub fn long_rel(&self, rel: &str) -> Option<String> {
+        let parts = check_rel(rel).ok()?;
+        self.check_dirs(&parts).ok()?;
+        self.rel_of(&platform::long_path(&self.join(&parts)).ok()?)
+            .ok()
+    }
+
     /// Whether a relative path names an existing entry, decided without opening it.
     pub fn exists(&self, rel: &str) -> Result<bool, Refusal> {
         let parts = check_rel(rel)?;
+        match self.check_dirs(&parts) {
+            Ok(()) => {}
+            Err(ReadError::Refused(Refusal::Missing) | ReadError::Io(_)) => return Ok(false),
+            Err(ReadError::Refused(r)) => return Err(r),
+        }
         Ok(platform::attributes(&self.join(&parts))
             .ok()
             .flatten()
@@ -223,6 +283,9 @@ impl Root {
     pub fn is_dir(&self, rel: &str) -> Result<bool, Refusal> {
         const DIRECTORY: u32 = 0x10;
         let parts = check_rel(rel)?;
+        if self.check_dirs(&parts).is_err() {
+            return Ok(false);
+        }
         Ok(
             matches!(platform::attributes(&self.join(&parts)), Ok(Some((a, t))) if a & DIRECTORY != 0
             && attribute_refusal(a, t).is_none()),
@@ -247,8 +310,10 @@ impl Root {
     /// Reads a file once, refusing everything §10 refuses. The returned `rel` is canonical.
     pub fn read(&self, rel: &str) -> Result<FileRead, ReadError> {
         let parts = check_rel(rel)?;
+        self.check_dirs(&parts)?;
         let abs = self.join(&parts);
         let (file, final_path) = platform::open(&abs)?;
+        let links = platform::links(&file)?;
         let rel = self.rel_of(&final_path)?;
         let meta = file.metadata()?;
         if !meta.is_file() {
@@ -267,6 +332,7 @@ impl Root {
             size: bytes.len() as u64,
             bytes,
             mtime_ns: mtime_ns(&meta),
+            links,
         })
     }
 }
@@ -312,14 +378,15 @@ mod platform {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf, Prefix};
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_NAME_NORMALIZED, FileAttributeTagInfo, FindClose, FindExInfoBasic,
-        FindExSearchNameMatch, FindFirstFileExW, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FileAttributeTagInfo, FindClose,
+        FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindFirstFileNameW,
+        FindNextFileNameW, GetFileInformationByHandle, GetFileInformationByHandleEx,
         GetFinalPathNameByHandleW, GetLongPathNameW, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
     };
 
@@ -381,7 +448,49 @@ mod platform {
         }
     }
 
-    fn long_path(path: &Path) -> io::Result<PathBuf> {
+    /// Every name of the file (its hard links), as absolute paths; empty when they cannot be listed.
+    pub fn names(path: &Path) -> Vec<PathBuf> {
+        let drive = match path.components().next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d as char,
+                _ => return vec![],
+            },
+            _ => return vec![],
+        };
+        let name = wide_verbatim(path);
+        let mut out = Vec::new();
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        // SAFETY: `name` is NUL-terminated; `buf` holds `len` u16s.
+        let h = unsafe { FindFirstFileNameW(name.as_ptr(), 0, &mut len, buf.as_mut_ptr()) };
+        if h == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        loop {
+            // the name is volume-relative ("\dir\file") and `len` counts its terminating NUL
+            let s = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
+            out.push(PathBuf::from(format!("{drive}:{s}")));
+            len = buf.len() as u32;
+            // SAFETY: as above, with the search handle from FindFirstFileNameW.
+            if unsafe { FindNextFileNameW(h, &mut len, buf.as_mut_ptr()) } == 0 {
+                break;
+            }
+        }
+        // SAFETY: `h` is an open search handle.
+        unsafe { FindClose(h) };
+        out
+    }
+
+    pub fn links(file: &File) -> io::Result<u32> {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `info` is a valid BY_HANDLE_FILE_INFORMATION; the handle is open.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.nNumberOfLinks)
+    }
+
+    pub fn long_path(path: &Path) -> io::Result<PathBuf> {
         let name = wide_verbatim(path);
         let mut buf = vec![0u16; 512];
         loop {
@@ -517,5 +626,19 @@ mod platform {
 
     pub fn final_dir(dir: &Path) -> io::Result<PathBuf> {
         std::fs::canonicalize(dir)
+    }
+
+    // shortcut: other hard-link names are not found off Windows (no API); a walk by inode would find them.
+    pub fn names(_path: &Path) -> Vec<PathBuf> {
+        vec![]
+    }
+
+    pub fn links(file: &File) -> io::Result<u32> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink() as u32)
+    }
+
+    pub fn long_path(path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_path_buf())
     }
 }

@@ -104,7 +104,7 @@ fn operate(rng: &mut Rng, root: &Path) -> (String, Vec<String>) {
             rng.pick(&toys).clone()
         }
     };
-    match rng.below(13) {
+    match rng.below(15) {
         op @ (0 | 4) => {
             let f = any_toy(rng);
             let mut l = if root.join(&f).exists() {
@@ -238,6 +238,28 @@ fn operate(rng: &mut Rng, root: &Path) -> (String, Vec<String>) {
             put(root, ".gitignore", text);
             ("rewrite .gitignore".into(), vec![".gitignore".into()])
         }
+        13 => {
+            // a nested repository appears or disappears
+            let git = root.join("sub/.git");
+            let what = if git.exists() {
+                std::fs::remove_dir_all(&git).unwrap();
+                "nested-repo removed"
+            } else {
+                put(root, "sub/.git/HEAD", "ref: refs/heads/main\n");
+                "nested-repo added"
+            };
+            (what.into(), vec!["sub/.git/HEAD".into(), "sub/.git".into()])
+        }
+        14 => {
+            // an ignore file written and reported under another case
+            let text: String = IGNORE_LINES
+                .iter()
+                .filter(|_| rng.below(2) == 0)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            put(root, ".GitIgnore", text);
+            ("ignore-case .GitIgnore".into(), vec![".GitIgnore".into()])
+        }
         _ => {
             let f = any_toy(rng);
             let Ok(bytes) = std::fs::read(root.join(&f)) else {
@@ -340,7 +362,7 @@ fn a2_incremental_equals_full_on_50_seeds() {
             .keys()
             .filter(|k| *k != "nothing")
             .count(),
-        11,
+        13,
         "{:?}",
         coverage.operations
     );

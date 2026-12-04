@@ -80,6 +80,9 @@ mod windows {
         std::os::windows::fs::symlink_dir(&outside, root.join("linkdir")).unwrap();
         junction(&root.join("jin"), &root.join("sub"));
         junction(&root.join("jout"), &outside);
+        // a link to a UNC target: nothing behind it may be touched (no share exists there)
+        std::os::windows::fs::symlink_dir(r"\\127.0.0.1\provemap-no-such-share", root.join("unc"))
+            .unwrap();
         let v = verbatim(Root::new(&root).unwrap().path());
         for name in ["dot.toy.", "space.toy ", "CON.toy", "COM¹.toy", "nul"] {
             std::fs::write(v.join(name), "def bad\n").unwrap();
@@ -98,6 +101,8 @@ mod windows {
             ("linkdir/secret.toy", Refusal::ReparsePoint),
             ("jin/b.toy", Refusal::ReparsePoint),
             ("jout/secret.toy", Refusal::ReparsePoint),
+            ("unc/x.toy", Refusal::ReparsePoint),
+            ("unc/.git", Refusal::ReparsePoint),
             ("dot.toy.", Refusal::TrailingDotOrSpace),
             ("space.toy ", Refusal::TrailingDotOrSpace),
             ("CON.toy", Refusal::ReservedName),
@@ -172,6 +177,7 @@ mod windows {
             ("linkdir".to_string(), Refusal::ReparsePoint),
             ("nul".to_string(), Refusal::ReservedName),
             ("space.toy ".to_string(), Refusal::TrailingDotOrSpace),
+            ("unc".to_string(), Refusal::ReparsePoint),
         ];
         expected.sort();
         assert_eq!(skipped, expected);
@@ -183,7 +189,11 @@ mod windows {
         let mut ix = indexer(&root, &data);
         ix.sweep().unwrap();
         let before = common::dump(&data);
-        let paths: Vec<String> = cases(&root, &outside).into_iter().map(|(p, _)| p).collect();
+        // a path under a .git directory turns the update into a sweep; it is tried on its own below
+        let (git, paths): (Vec<String>, Vec<String>) = cases(&root, &outside)
+            .into_iter()
+            .map(|(p, _)| p)
+            .partition(|p| p.ends_with("/.git"));
         let report = ix.update(&paths).unwrap();
         assert_eq!(report.version, None, "{report:?}");
         // every path is reported, once per distinct path (the outside junction is named twice)
@@ -197,6 +207,9 @@ mod windows {
         let mut got: Vec<String> = report.skipped.iter().map(|(p, _)| p.clone()).collect();
         got.sort();
         assert_eq!(got, want, "{report:?}");
+        assert_eq!(common::dump(&data), before);
+        let report = ix.update(&git).unwrap();
+        assert_eq!(report.version, None, "{report:?}");
         assert_eq!(common::dump(&data), before);
         let files: Vec<&str> = before.lines().filter(|l| l.starts_with("file\t")).collect();
         assert_eq!(files.len(), 2, "only a.toy and sub/b.toy: {before}");

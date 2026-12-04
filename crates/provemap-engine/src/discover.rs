@@ -154,6 +154,10 @@ impl<'a> Rules<'a> {
                 Admission::Admitted => {}
                 other => return other,
             }
+            // as the walk does: a linked or placeholder directory is not entered
+            if is_dir && let Some(r) = self.root.entry_refusal(&path) {
+                return Admission::Skipped(r);
+            }
         }
         Admission::Admitted
     }

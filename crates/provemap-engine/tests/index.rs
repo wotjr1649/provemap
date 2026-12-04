@@ -8,6 +8,53 @@ use provemap_engine::fresh::read_fresh;
 use provemap_engine::store::Reader;
 use std::time::Duration;
 
+/// A file with two hard links, changed through one name (finding 4 of the PR #6 review).
+#[cfg(windows)]
+#[test]
+fn hard_links_stay_equal_to_a_full_build() {
+    let base = tmp("hard_links");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\nuse y\n");
+    std::fs::hard_link(root.join("a.toy"), root.join("h.toy")).unwrap();
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    // the same size through one name; the watcher names only that one
+    std::fs::write(root.join("a.toy"), "def y\n").unwrap();
+    ix.update(&["a.toy".to_string()]).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+    // another size through the other name, found by a sweep (as at startup)
+    std::fs::write(root.join("h.toy"), "def x\ndef z\n").unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+/// A deleted file named in another case is still pending while the index holds it (finding 3 of the PR #6 review).
+#[cfg(windows)]
+#[test]
+fn a_deleted_file_named_in_another_case() {
+    let base = tmp("fresh_case");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    std::fs::remove_file(root.join("a.toy")).unwrap();
+    let r = Root::new(&root).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let paths = ["A.TOY".to_string()];
+    let wait = Duration::from_millis(50);
+    let (a, f) = read_fresh(&mut reader, &r, &paths, None, wait, |_| Ok(())).unwrap();
+    assert_eq!(
+        (a.reached, f.pending),
+        (Some(false), vec!["a.toy".to_string()])
+    );
+    // an update naming it in that case removes it, as a full build would
+    ix.update(&paths).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+    let (a, _) = read_fresh(&mut reader, &r, &paths, None, wait, |_| Ok(())).unwrap();
+    assert_eq!(a.reached, Some(true));
+}
+
 fn files_of(dump: &str) -> Vec<String> {
     dump.lines()
         .filter(|l| l.starts_with("file\t"))
