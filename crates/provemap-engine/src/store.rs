@@ -1,0 +1,677 @@
+//! The graph database: schema, `db_epoch`, write and read protocols, read-your-writes by version and the canonical
+//! dump (docs/architecture.md §2, §5, §11).
+
+use crate::data_dir::{COMPONENTS, Lease};
+use crate::model::{Edge, FileFacts, Span};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::hash::{BuildHasher, Hasher};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// The writer runs `wal_checkpoint(RESTART)` after a commit that leaves the WAL larger than this.
+pub const WAL_CHECKPOINT_BYTES: u64 = 64 << 20;
+/// The longest a reader waits for `min_version` (architecture §10).
+pub const MAX_WAIT: Duration = Duration::from_millis(2000);
+const POLL: Duration = Duration::from_millis(10);
+const BUSY: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE files (
+    path TEXT PRIMARY KEY, language TEXT, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+    hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE symbols (
+    path TEXT NOT NULL, kind TEXT NOT NULL, qualified_name TEXT NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL,
+    name_start INTEGER NOT NULL, name_end INTEGER NOT NULL, item_start INTEGER NOT NULL, item_end INTEGER NOT NULL,
+    signature TEXT, visibility TEXT, attributes TEXT NOT NULL,
+    parent_kind TEXT, parent_qualified_name TEXT, parent_ordinal INTEGER,
+    PRIMARY KEY (path, kind, qualified_name, ordinal)
+) WITHOUT ROWID;
+CREATE INDEX symbols_name ON symbols (name);
+CREATE INDEX symbols_qualified_name ON symbols (qualified_name);
+CREATE TABLE sites (
+    path TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+    qualifier TEXT,
+    PRIMARY KEY (path, start, end, kind)
+) WITHOUT ROWID;
+CREATE INDEX sites_name ON sites (name);
+CREATE TABLE edges (
+    site_path TEXT NOT NULL, site_start INTEGER NOT NULL, site_end INTEGER NOT NULL, site_kind TEXT NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, decider TEXT NOT NULL, count INTEGER,
+    PRIMARY KEY (site_path, site_start, site_end, site_kind)
+) WITHOUT ROWID;
+CREATE TABLE edge_targets (
+    site_path TEXT NOT NULL, site_start INTEGER NOT NULL, site_end INTEGER NOT NULL, site_kind TEXT NOT NULL,
+    path TEXT NOT NULL, kind TEXT NOT NULL, qualified_name TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    PRIMARY KEY (site_path, site_start, site_end, site_kind, path, kind, qualified_name, ordinal)
+) WITHOUT ROWID;
+CREATE INDEX edge_targets_target ON edge_targets (path, kind, qualified_name, ordinal);
+CREATE TABLE anchors (
+    path TEXT NOT NULL, anchor TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, explicit INTEGER NOT NULL,
+    text TEXT,
+    PRIMARY KEY (path, anchor, start)
+) WITHOUT ROWID;
+CREATE TABLE names (id INTEGER PRIMARY KEY, path TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX names_path ON names (path);
+CREATE VIRTUAL TABLE names_fts USING fts5 (text, content = 'names', content_rowid = 'id', tokenize = 'trigram');
+CREATE TRIGGER names_insert AFTER INSERT ON names BEGIN
+    INSERT INTO names_fts (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER names_delete AFTER DELETE ON names BEGIN
+    INSERT INTO names_fts (names_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+";
+
+fn db_path(dir: &Path) -> PathBuf {
+    dir.join("graph.db")
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A random 64-bit identifier: SipHash with the process's random keys over the time and process id.
+fn new_epoch() -> String {
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    hasher.write_u32(std::process::id());
+    format!("{:016x}", hasher.finish())
+}
+
+fn components_text() -> String {
+    COMPONENTS
+        .iter()
+        .map(|(name, version)| format!("{name}={version}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn invalid(message: impl Into<String>) -> StoreError {
+    StoreError::Invalid(message.into())
+}
+
+fn is_corrupt(error: &StoreError) -> bool {
+    matches!(error, StoreError::Sqlite(e)
+        if matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)))
+}
+
+fn read_version(conn: &Connection) -> Result<(String, u64)> {
+    let epoch: String =
+        conn.query_row("SELECT value FROM meta WHERE key = 'db_epoch'", [], |r| {
+            r.get(0)
+        })?;
+    let version: i64 = conn.query_row(
+        "SELECT value FROM meta WHERE key = 'graph_version'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((epoch, version as u64))
+}
+
+/// The single writer of a root's graph. Holding it holds the writer lease.
+pub struct Writer {
+    conn: Connection,
+    dir: PathBuf,
+    _lease: Lease,
+}
+
+impl Writer {
+    /// Takes the lease and opens (or creates) the database; `None` while another writer holds the lease.
+    /// A corrupt database is deleted and rebuilt with a new `db_epoch`.
+    pub fn open(dir: &Path) -> Result<Option<Writer>> {
+        let Some(lease) = Lease::try_acquire(dir)? else {
+            return Ok(None);
+        };
+        let conn = match Self::open_db(dir) {
+            Err(e) if is_corrupt(&e) => {
+                for suffix in ["", "-wal", "-shm"] {
+                    match std::fs::remove_file(dir.join(format!("graph.db{suffix}"))) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                        _ => {}
+                    }
+                }
+                Self::open_db(dir)?
+            }
+            other => other?,
+        };
+        Ok(Some(Writer {
+            conn,
+            dir: dir.to_path_buf(),
+            _lease: lease,
+        }))
+    }
+
+    fn open_db(dir: &Path) -> Result<Connection> {
+        let mut conn = Connection::open(db_path(dir))?;
+        conn.busy_timeout(BUSY)?;
+        conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
+        conn.query_row(
+            &format!("PRAGMA journal_size_limit = {WAL_CHECKPOINT_BYTES}"),
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
+        // The graph is a derived cache: a commit lost in a power cut is rebuilt from the files.
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let exists: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
+            [],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('db_epoch', ?1), ('graph_version', 0), ('commit_time_ms', ?2),
+                 ('components', ?3)",
+                params![new_epoch(), now_ms(), components_text()],
+            )?;
+            tx.commit()?;
+        }
+        read_version(&conn)?;
+        Ok(conn)
+    }
+
+    pub fn db_epoch(&self) -> Result<String> {
+        Ok(read_version(&self.conn)?.0)
+    }
+
+    pub fn graph_version(&self) -> Result<u64> {
+        Ok(read_version(&self.conn)?.1)
+    }
+
+    /// Starts a write transaction (`BEGIN IMMEDIATE`). Dropping it uncommitted rolls it back.
+    pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(WriteTxn {
+            writer: self,
+            touched: BTreeSet::new(),
+            done: false,
+        })
+    }
+
+    /// Replaces the writer's pending paths without changing the version.
+    pub fn set_queue(&mut self, paths: &[String]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM queue", [])?;
+        for path in paths {
+            tx.execute("INSERT OR IGNORE INTO queue (path) VALUES (?1)", [path])?;
+        }
+        Ok(tx.commit()?)
+    }
+}
+
+/// One write transaction: replace facts, set edges, then `commit` bumps `graph_version`.
+pub struct WriteTxn<'a> {
+    writer: &'a mut Writer,
+    touched: BTreeSet<String>,
+    done: bool,
+}
+
+impl WriteTxn<'_> {
+    fn conn(&self) -> &Connection {
+        &self.writer.conn
+    }
+
+    /// Removes a file and everything extracted from it, with the edges of its sites. Edges from other files to its
+    /// symbols must be re-resolved before `commit`.
+    pub fn remove_file(&mut self, path: &str) -> Result<()> {
+        self.touched.insert(path.to_string());
+        let c = self.conn();
+        c.execute("DELETE FROM edge_targets WHERE site_path = ?1", [path])?;
+        c.execute("DELETE FROM edges WHERE site_path = ?1", [path])?;
+        for table in ["sites", "symbols", "anchors", "names", "files"] {
+            c.execute(&format!("DELETE FROM {table} WHERE path = ?1"), [path])?;
+        }
+        Ok(())
+    }
+
+    /// Replaces a file's facts. Ordinals number definitions sharing path, kind and qualified name in source order.
+    pub fn replace_file(&mut self, facts: &FileFacts) -> Result<()> {
+        let f = &facts.file;
+        self.remove_file(&f.path)?;
+        let c = self.conn();
+        let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
+        c.execute(
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                f.path,
+                f.language,
+                f.encoding,
+                f.size as i64,
+                f.mtime_ns,
+                f.hash,
+                f.parse_status,
+                serde_json::to_string(&ranges).expect("plain data")
+            ],
+        )?;
+        let symbols = &facts.symbols;
+        let mut order: Vec<usize> = (0..symbols.len()).collect();
+        order.sort_by_key(|&i| (symbols[i].item_span.start, symbols[i].name_span.start));
+        let mut ordinals = vec![0u32; symbols.len()];
+        let mut seen: HashMap<(&str, &str), u32> = HashMap::new();
+        for i in order {
+            let next = seen
+                .entry((&symbols[i].kind, &symbols[i].qualified_name))
+                .or_insert(0);
+            ordinals[i] = *next;
+            *next += 1;
+        }
+        let mut names = BTreeSet::from([f.path.as_str()]);
+        for (i, s) in symbols.iter().enumerate() {
+            check_span(s.name_span)?;
+            check_span(s.item_span)?;
+            let parent = match s.parent {
+                Some(p) if p < symbols.len() && p != i => Some(&symbols[p]),
+                Some(p) => return Err(invalid(format!("{}: symbol {i} has parent {p}", f.path))),
+                None => None,
+            };
+            c.execute(
+                "INSERT INTO symbols (path, kind, qualified_name, ordinal, name, name_start, name_end, item_start,
+                 item_end, signature, visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    f.path,
+                    s.kind,
+                    s.qualified_name,
+                    ordinals[i],
+                    s.name,
+                    s.name_span.start,
+                    s.name_span.end,
+                    s.item_span.start,
+                    s.item_span.end,
+                    s.signature,
+                    s.visibility,
+                    serde_json::to_string(&s.attributes).expect("plain data"),
+                    parent.map(|p| &p.kind),
+                    parent.map(|p| &p.qualified_name),
+                    s.parent.map(|p| ordinals[p]),
+                ],
+            )?;
+            names.insert(&s.name);
+            names.insert(&s.qualified_name);
+        }
+        for s in &facts.sites {
+            check_span(s.span)?;
+            c.execute(
+                "INSERT INTO sites (path, start, end, kind, name, qualifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![f.path, s.span.start, s.span.end, s.kind, s.name, s.qualifier],
+            )?;
+        }
+        for a in &facts.anchors {
+            check_span(a.span)?;
+            c.execute(
+                "INSERT INTO anchors (path, anchor, start, end, explicit, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![f.path, a.anchor, a.span.start, a.span.end, a.explicit, a.text],
+            )?;
+            if let Some(text) = &a.text {
+                names.insert(text);
+            }
+        }
+        for text in names {
+            c.execute(
+                "INSERT INTO names (path, text) VALUES (?1, ?2)",
+                [&f.path, text],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Sets (or replaces) the edge of an existing site; every target must be an existing symbol.
+    pub fn set_edge(&mut self, edge: &Edge) -> Result<()> {
+        edge.check().map_err(invalid)?;
+        let s = &edge.site;
+        let c = self.conn();
+        let site = params![s.path, s.span.start, s.span.end, s.kind];
+        let exists: Option<i64> = c
+            .query_row(
+                "SELECT 1 FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
+                site,
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(invalid(format!("edge for a missing site {s:?}")));
+        }
+        for t in &edge.targets {
+            let found: Option<i64> = c
+                .query_row(
+                    "SELECT 1 FROM symbols WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
+                    params![t.path, t.kind, t.qualified_name, t.ordinal],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if found.is_none() {
+                return Err(invalid(format!("edge target is not a symbol: {t:?}")));
+            }
+        }
+        let key = "site_path = ?1 AND site_start = ?2 AND site_end = ?3 AND site_kind = ?4";
+        c.execute(&format!("DELETE FROM edge_targets WHERE {key}"), site)?;
+        c.execute(&format!("DELETE FROM edges WHERE {key}"), site)?;
+        c.execute(
+            "INSERT INTO edges (site_path, site_start, site_end, site_kind, kind, status, reason, decider, count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                s.path,
+                s.span.start,
+                s.span.end,
+                s.kind,
+                edge.kind.as_str(),
+                edge.status.as_str(),
+                edge.reason.map(|r| r.as_str()),
+                edge.decider,
+                edge.count
+            ],
+        )?;
+        for t in &edge.targets {
+            c.execute(
+                "INSERT INTO edge_targets (site_path, site_start, site_end, site_kind, path, kind, qualified_name,
+                 ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![s.path, s.span.start, s.span.end, s.kind, t.path, t.kind, t.qualified_name, t.ordinal],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Records the git `HEAD` the version was built from.
+    pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
+        match head {
+            Some(h) => self.conn().execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('head', ?1)",
+                [h],
+            )?,
+            None => self
+                .conn()
+                .execute("DELETE FROM meta WHERE key = 'head'", [])?,
+        };
+        Ok(())
+    }
+
+    /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
+    /// next `graph_version` and returns it. On error nothing is committed.
+    pub fn commit(mut self) -> Result<u64> {
+        let c = &self.writer.conn;
+        for path in &self.touched {
+            let unresolved: i64 = c.query_row(
+                "SELECT count(*) FROM sites s WHERE s.path = ?1 AND NOT EXISTS (SELECT 1 FROM edges e WHERE
+                 e.site_path = s.path AND e.site_start = s.start AND e.site_end = s.end AND e.site_kind = s.kind)",
+                [path],
+                |r| r.get(0),
+            )?;
+            let dangling: i64 = c.query_row(
+                "SELECT count(*) FROM edge_targets t WHERE t.path = ?1 AND NOT EXISTS (SELECT 1 FROM symbols s WHERE
+                 s.path = t.path AND s.kind = t.kind AND s.qualified_name = t.qualified_name AND s.ordinal = t.ordinal)",
+                [path],
+                |r| r.get(0),
+            )?;
+            if unresolved > 0 || dangling > 0 {
+                return Err(invalid(format!(
+                    "{path}: {unresolved} sites without an edge, {dangling} edges to removed symbols"
+                )));
+            }
+        }
+        let version = read_version(c)?.1 + 1;
+        c.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'graph_version'",
+            [version as i64],
+        )?;
+        c.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'commit_time_ms'",
+            [now_ms()],
+        )?;
+        c.execute_batch("COMMIT")?;
+        self.done = true;
+        let wal = std::fs::metadata(self.writer.dir.join("graph.db-wal")).map_or(0, |m| m.len());
+        if wal > WAL_CHECKPOINT_BYTES {
+            // Busy readers can make it stop early; the next commit tries again.
+            c.query_row("PRAGMA wal_checkpoint(RESTART)", [], |_| Ok(()))?;
+        }
+        Ok(version)
+    }
+}
+
+impl Drop for WriteTxn<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.writer.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+fn check_span(span: Span) -> Result<()> {
+    if span.start > span.end {
+        return Err(invalid(format!("span {span:?} ends before it starts")));
+    }
+    Ok(())
+}
+
+/// `min_version` is meaningful only within its `db_epoch`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MinVersion {
+    pub db_epoch: String,
+    pub graph_version: u64,
+}
+
+/// A read result with the version it was read at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer<T> {
+    pub db_epoch: String,
+    pub graph_version: u64,
+    /// Set when a `min_version` was asked for: whether this answer is at least that version of that `db_epoch`.
+    pub reached: Option<bool>,
+    pub value: T,
+}
+
+/// A read-only connection. Each read runs in one read transaction that reads the version first.
+pub struct Reader {
+    conn: Connection,
+}
+
+impl Reader {
+    pub fn open(dir: &Path) -> Result<Reader> {
+        let conn = Connection::open_with_flags(
+            db_path(dir),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(BUSY)?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(Reader { conn })
+    }
+
+    /// `BEGIN` → read `db_epoch` and `graph_version` → `query` → `COMMIT`: one answer never mixes versions.
+    pub fn read<T>(&mut self, query: impl FnOnce(&Connection) -> Result<T>) -> Result<Answer<T>> {
+        self.conn.execute_batch("BEGIN")?;
+        let answer = read_version(&self.conn).and_then(|(db_epoch, graph_version)| {
+            Ok(Answer {
+                db_epoch,
+                graph_version,
+                reached: None,
+                value: query(&self.conn)?,
+            })
+        });
+        let end = self
+            .conn
+            .execute_batch(if answer.is_ok() { "COMMIT" } else { "ROLLBACK" });
+        let answer = answer?;
+        end?;
+        Ok(answer)
+    }
+
+    /// Like `read`, but first polls for up to `wait` (at most [`MAX_WAIT`]) until `min` is reached. A
+    /// `min_version` from another `db_epoch` is never reached.
+    pub fn read_min<T>(
+        &mut self,
+        min: &MinVersion,
+        wait: Duration,
+        query: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<Answer<T>> {
+        let deadline = Instant::now() + wait.min(MAX_WAIT);
+        loop {
+            let now = self.read(|_| Ok(()))?;
+            if now.db_epoch != min.db_epoch
+                || now.graph_version >= min.graph_version
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        let mut answer = self.read(query)?;
+        answer.reached =
+            Some(answer.db_epoch == min.db_epoch && answer.graph_version >= min.graph_version);
+        Ok(answer)
+    }
+}
+
+fn json(text: Option<&str>) -> String {
+    serde_json::to_string(&text).expect("plain data")
+}
+
+/// The canonical dump (architecture §11): a sorted text rendering of files, symbols, sites, edges (with candidate
+/// sets) and anchors. Two graphs are equal when their dumps are byte-identical.
+pub fn dump(conn: &Connection) -> Result<String> {
+    let mut out = String::new();
+    let mut rows =
+        |sql: &str,
+         line: &mut dyn FnMut(&rusqlite::Row<'_>, &mut String) -> rusqlite::Result<()>| {
+            let mut stmt = conn.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                line(row, &mut out)?;
+                out.push('\n');
+            }
+            Ok::<_, StoreError>(())
+        };
+    let s = |row: &rusqlite::Row<'_>, i: usize| -> rusqlite::Result<String> {
+        Ok(json(row.get::<_, Option<String>>(i)?.as_deref()))
+    };
+    rows(
+        "SELECT path, hash, encoding, parse_status, error_ranges FROM files ORDER BY path",
+        &mut |r, o| {
+            write!(
+                o,
+                "file\t{}\t{}\t{}\t{}\t{}",
+                s(r, 0)?,
+                s(r, 1)?,
+                s(r, 2)?,
+                s(r, 3)?,
+                r.get::<_, String>(4)?
+            )
+            .ok();
+            Ok(())
+        },
+    )?;
+    rows(
+        "SELECT path, kind, qualified_name, ordinal, name, name_start, name_end, item_start, item_end, signature,
+         visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal
+         FROM symbols ORDER BY path, kind, qualified_name, ordinal",
+        &mut |r, o| {
+            let parent = match r.get::<_, Option<i64>>(14)? {
+                Some(ordinal) => format!("[{},{},{ordinal}]", s(r, 12)?, s(r, 13)?),
+                None => "null".into(),
+            };
+            write!(
+                o,
+                "symbol\t{}\t{}\t{}\t{}\t{}\t{}..{}\t{}..{}\t{}\t{}\t{}\t{parent}",
+                s(r, 0)?,
+                s(r, 1)?,
+                s(r, 2)?,
+                r.get::<_, i64>(3)?,
+                s(r, 4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                s(r, 9)?,
+                s(r, 10)?,
+                r.get::<_, String>(11)?,
+            )
+            .ok();
+            Ok(())
+        },
+    )?;
+    rows(
+        "SELECT path, start, end, kind, name, qualifier FROM sites ORDER BY path, start, end, kind",
+        &mut |r, o| {
+            write!(
+                o,
+                "site\t{}\t{}..{}\t{}\t{}\t{}",
+                s(r, 0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                s(r, 3)?,
+                s(r, 4)?,
+                s(r, 5)?
+            )
+            .ok();
+            Ok(())
+        },
+    )?;
+    rows(
+        "SELECT e.site_path, e.site_start, e.site_end, e.site_kind, e.kind, e.status, e.reason, e.decider, e.count,
+         (SELECT json_group_array(json_array(t.path, t.kind, t.qualified_name, t.ordinal)) FROM
+          (SELECT * FROM edge_targets t WHERE t.site_path = e.site_path AND t.site_start = e.site_start AND
+           t.site_end = e.site_end AND t.site_kind = e.site_kind ORDER BY t.path, t.kind, t.qualified_name, t.ordinal) t)
+         FROM edges e ORDER BY e.site_path, e.site_start, e.site_end, e.site_kind",
+        &mut |r, o| {
+            write!(
+                o,
+                "edge\t{}\t{}..{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                s(r, 0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                s(r, 3)?,
+                s(r, 4)?,
+                s(r, 5)?,
+                s(r, 6)?,
+                s(r, 7)?,
+                r.get::<_, Option<i64>>(8)?.map_or("null".into(), |c| c.to_string()),
+                r.get::<_, String>(9)?,
+            )
+            .ok();
+            Ok(())
+        },
+    )?;
+    rows(
+        "SELECT path, anchor, start, end, explicit, text FROM anchors ORDER BY path, anchor, start",
+        &mut |r, o| {
+            write!(
+                o,
+                "anchor\t{}\t{}\t{}..{}\t{}\t{}",
+                s(r, 0)?,
+                s(r, 1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, bool>(4)?,
+                s(r, 5)?
+            )
+            .ok();
+            Ok(())
+        },
+    )?;
+    Ok(out)
+}

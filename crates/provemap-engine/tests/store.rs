@@ -1,0 +1,621 @@
+//! Storage contracts (docs/architecture.md §2, §5, §11) and acceptance A4 (a) and (c) with in-process readers.
+
+use provemap_engine::data_dir::{self, Lease};
+use provemap_engine::model::{
+    Anchor, Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol,
+    SymbolKey,
+};
+use provemap_engine::store::{self, MinVersion, Reader, Writer};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+/// A fresh directory under the target tmp dir, with a non-ASCII component.
+fn dir(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("저장소")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn symbol(name: &str, at: u32) -> Symbol {
+    Symbol {
+        kind: "function".into(),
+        name: name.into(),
+        qualified_name: format!("m::{name}"),
+        name_span: Span {
+            start: at + 3,
+            end: at + 3 + name.len() as u32,
+        },
+        item_span: Span {
+            start: at,
+            end: at + 20,
+        },
+        signature: None,
+        visibility: Some("pub".into()),
+        attributes: vec![],
+        parent: None,
+    }
+}
+
+fn file(path: &str, hash: &str) -> FileRecord {
+    FileRecord {
+        path: path.into(),
+        language: Some("rust".into()),
+        encoding: "utf-8".into(),
+        size: 100,
+        mtime_ns: 0,
+        hash: hash.into(),
+        parse_status: "ok".into(),
+        error_ranges: vec![],
+    }
+}
+
+const FILES: [&str; 3] = ["src/a.rs", "src/b.rs", "docs/한글.md"];
+const SITE: Span = Span {
+    start: 1000,
+    end: 1004,
+};
+
+fn symbols_per_file(version: u64) -> usize {
+    1 + (version % 5) as usize
+}
+
+/// The facts of version `v`: symbol names carry the version, so a reader can check an answer against its version.
+fn version_facts(path: &str, v: u64) -> FileFacts {
+    FileFacts {
+        file: file(path, &format!("{v:064x}")),
+        symbols: (0..symbols_per_file(v))
+            .map(|i| symbol(&format!("s{v}_{i}"), i as u32 * 30))
+            .collect(),
+        sites: vec![Site {
+            span: SITE,
+            kind: "call".into(),
+            name: format!("s{v}_0"),
+            qualifier: None,
+        }],
+        anchors: vec![],
+    }
+}
+
+fn key(path: &str, name: &str, ordinal: u32) -> SymbolKey {
+    SymbolKey {
+        path: path.into(),
+        kind: "function".into(),
+        qualified_name: format!("m::{name}"),
+        ordinal,
+    }
+}
+
+fn resolved(path: &str, span: Span, target: SymbolKey) -> Edge {
+    Edge {
+        site: SiteKey {
+            path: path.into(),
+            span,
+            kind: "call".into(),
+        },
+        kind: EdgeKind::Calls,
+        status: Status::Resolved,
+        reason: None,
+        decider: "test".into(),
+        count: None,
+        targets: vec![target],
+    }
+}
+
+fn commit_version(w: &mut Writer) -> u64 {
+    let v = w.graph_version().unwrap() + 1;
+    let mut tx = w.begin().unwrap();
+    for path in FILES {
+        tx.replace_file(&version_facts(path, v)).unwrap();
+        tx.set_edge(&resolved(path, SITE, key(path, &format!("s{v}_0"), 0)))
+            .unwrap();
+    }
+    let committed = tx.commit().unwrap();
+    assert_eq!(committed, v);
+    v
+}
+
+/// Checks one answer: every fact belongs to the answer's version (the per-version checksum of A4 (a)).
+fn check_answer(c: &rusqlite::Connection, version: u64) -> store::Result<()> {
+    let names: Vec<String> = c
+        .prepare("SELECT name FROM symbols")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let edges: i64 = c.query_row(
+        "SELECT count(*) FROM edges e JOIN edge_targets t USING (site_path, site_start, site_end, site_kind)
+         WHERE t.qualified_name = 'm::s' || ?1 || '_0'",
+        [version as i64],
+        |r| r.get(0),
+    )?;
+    let hashes: i64 = c.query_row(
+        "SELECT count(*) FROM files WHERE hash = printf('%064x', ?1)",
+        [version as i64],
+        |r| r.get(0),
+    )?;
+    let expected = if version == 0 {
+        0
+    } else {
+        FILES.len() * symbols_per_file(version)
+    };
+    let prefix = format!("s{version}_");
+    let ok = names.len() == expected
+        && names.iter().all(|n| n.starts_with(&prefix))
+        && edges == if version == 0 { 0 } else { FILES.len() as i64 }
+        && hashes == if version == 0 { 0 } else { FILES.len() as i64 };
+    if !ok {
+        return Err(store::StoreError::Invalid(format!(
+            "answer at version {version} mixes versions: {names:?}"
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions() {
+    let d = dir("a4a");
+    let mut w = Writer::open(&d).unwrap().expect("lease");
+    let epoch = w.db_epoch().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let committed = Arc::new(AtomicU64::new(0));
+    let readers: Vec<_> = (0..4)
+        .map(|n| {
+            let (d, stop, committed, epoch) =
+                (d.clone(), stop.clone(), committed.clone(), epoch.clone());
+            std::thread::spawn(move || {
+                let mut r = Reader::open(&d).unwrap();
+                let (mut answers, mut last, mut waits) = (0u64, 0u64, 0u64);
+                while !stop.load(Ordering::Relaxed) {
+                    let a = if answers % 10 == n {
+                        // read your writes: ask for a version the writer has not committed yet
+                        let min = MinVersion {
+                            db_epoch: epoch.clone(),
+                            graph_version: committed.load(Ordering::SeqCst) + 2,
+                        };
+                        let a = r
+                            .read_min(&min, Duration::from_millis(30), |_| Ok(()))
+                            .unwrap();
+                        waits += 1;
+                        assert_eq!(
+                            a.reached,
+                            Some(a.graph_version >= min.graph_version),
+                            "reached must be honest"
+                        );
+                        a
+                    } else {
+                        r.read(|_| Ok(())).unwrap()
+                    };
+                    let checked = r.read(|c| {
+                        let v: i64 = c.query_row(
+                            "SELECT value FROM meta WHERE key = 'graph_version'",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        check_answer(c, v as u64)
+                    });
+                    checked.unwrap();
+                    assert_eq!(a.db_epoch, epoch);
+                    assert!(a.graph_version >= last, "versions never go back");
+                    last = a.graph_version;
+                    answers += 1;
+                }
+                (answers, waits)
+            })
+        })
+        .collect();
+    let mut max_wal = 0;
+    for _ in 0..2000 {
+        let v = commit_version(&mut w);
+        committed.store(v, Ordering::SeqCst);
+        max_wal = max_wal.max(std::fs::metadata(d.join("graph.db-wal")).map_or(0, |m| m.len()));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let results: Vec<(u64, u64)> = readers.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(w.graph_version().unwrap(), 2000);
+    assert!(max_wal < 256 << 20, "WAL reached {max_wal} bytes");
+    for (answers, waits) in &results {
+        assert!(
+            *answers >= 50 && *waits >= 5,
+            "reader made too few reads: {results:?}"
+        );
+    }
+    eprintln!(
+        "A4 (a): 2000 versions, readers {results:?} (answers, min_version waits), max WAL {max_wal} bytes"
+    );
+}
+
+#[test]
+fn answers_check_their_own_version_inside_one_read_transaction() {
+    let d = dir("one_txn");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut r = Reader::open(&d).unwrap();
+    let a = r.read(|c| check_answer(c, 1)).unwrap();
+    assert_eq!((a.graph_version, a.reached), (1, None));
+    commit_version(&mut w);
+    assert_eq!(r.read(|c| check_answer(c, 2)).unwrap().graph_version, 2);
+}
+
+#[test]
+fn min_version_waits_for_the_writer_and_reports_reached() {
+    let d = dir("min_version");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let epoch = w.db_epoch().unwrap();
+    let mut r = Reader::open(&d).unwrap();
+    let min = MinVersion {
+        db_epoch: epoch.clone(),
+        graph_version: 1,
+    };
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        commit_version(&mut w);
+        w
+    });
+    let a = r
+        .read_min(&min, Duration::from_millis(1500), |_| Ok(()))
+        .unwrap();
+    assert_eq!((a.graph_version, a.reached), (1, Some(true)));
+    let _w = writer.join().unwrap();
+
+    let started = Instant::now();
+    let later = MinVersion {
+        db_epoch: epoch,
+        graph_version: 5,
+    };
+    let a = r
+        .read_min(&later, Duration::from_millis(100), |_| Ok(()))
+        .unwrap();
+    assert_eq!((a.graph_version, a.reached), (1, Some(false)));
+    assert!(started.elapsed() >= Duration::from_millis(100));
+
+    // wait_ms is capped at 2 s
+    let started = Instant::now();
+    let a = r
+        .read_min(&later, Duration::from_secs(60), |_| Ok(()))
+        .unwrap();
+    assert_eq!(a.reached, Some(false));
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // a version of another db_epoch is never reached and is not waited for
+    let started = Instant::now();
+    let other = MinVersion {
+        db_epoch: "0000000000000000".into(),
+        graph_version: 0,
+    };
+    assert_eq!(
+        r.read_min(&other, Duration::from_secs(2), |_| Ok(()))
+            .unwrap()
+            .reached,
+        Some(false)
+    );
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn a4c_different_engine_ids_use_separate_directories_and_never_touch_each_other() {
+    let base = dir("a4c");
+    let root = r"D:\Work\저장소";
+    let (id1, id2) = (
+        data_dir::engine_id(&[("schema", 1)]),
+        data_dir::engine_id(&[("schema", 1), ("rust", 2)]),
+    );
+    assert_ne!(id1, id2);
+    assert_eq!(id1.len(), 16);
+    assert_eq!(id1, data_dir::engine_id(&[("schema", 1)]));
+    let (d1, d2) = (
+        data_dir::data_dir(&base, root, &id1),
+        data_dir::data_dir(&base, root, &id2),
+    );
+    assert_ne!(d1, d2);
+    assert_eq!(d1.parent(), d2.parent(), "one repo directory per root");
+
+    // both builds hold their own lease at the same time
+    let mut w1 = Writer::open(&d1).unwrap().expect("lease 1");
+    let mut w2 = Writer::open(&d2).unwrap().expect("lease 2");
+    let (e1, e2) = (w1.db_epoch().unwrap(), w2.db_epoch().unwrap());
+    assert_ne!(e1, e2);
+    commit_version(&mut w1);
+    commit_version(&mut w1);
+    commit_version(&mut w2);
+    let dump1 = Reader::open(&d1).unwrap().read(store::dump).unwrap();
+    drop((w1, w2));
+
+    // reopening one build leaves the other's graph as it was
+    let mut w2 = Writer::open(&d2).unwrap().unwrap();
+    assert_eq!(
+        (w2.db_epoch().unwrap(), w2.graph_version().unwrap()),
+        (e2.clone(), 1)
+    );
+    commit_version(&mut w2);
+    let w1 = Writer::open(&d1).unwrap().unwrap();
+    assert_eq!(
+        (w1.db_epoch().unwrap(), w1.graph_version().unwrap()),
+        (e1, 2)
+    );
+    assert_eq!(
+        Reader::open(&d1).unwrap().read(store::dump).unwrap().value,
+        dump1.value
+    );
+}
+
+#[test]
+fn repo_id_folds_case_on_windows_only() {
+    let (a, b) = (
+        data_dir::repo_id(r"D:\Work\Ärger"),
+        data_dir::repo_id(r"d:\work\ärger"),
+    );
+    assert_eq!(a.len(), 16);
+    assert_eq!(a == b, cfg!(windows));
+    assert_ne!(
+        data_dir::repo_id(r"D:\Work\a"),
+        data_dir::repo_id(r"D:\Work\b")
+    );
+}
+
+#[test]
+fn the_writer_lease_is_exclusive_and_released_with_its_holder() {
+    let d = dir("lease");
+    let mut w = Writer::open(&d).unwrap().expect("first writer");
+    let epoch = w.db_epoch().unwrap();
+    commit_version(&mut w);
+    assert!(
+        Writer::open(&d).unwrap().is_none(),
+        "a second writer must not get the lease"
+    );
+    assert!(Lease::try_acquire(&d).unwrap().is_none());
+    drop(w);
+    let w = Writer::open(&d).unwrap().expect("lease after release");
+    assert_eq!(
+        (w.db_epoch().unwrap(), w.graph_version().unwrap()),
+        (epoch, 1),
+        "versions continue in the same db_epoch"
+    );
+}
+
+#[test]
+fn reader_connections_reject_writes() {
+    let d = dir("readonly");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut r = Reader::open(&d).unwrap();
+    for sql in [
+        "DELETE FROM symbols",
+        "UPDATE meta SET value = 9 WHERE key = 'graph_version'",
+        "CREATE TABLE x (y)",
+    ] {
+        let e = r.read(|c| Ok(c.execute(sql, [])?)).unwrap_err();
+        assert!(matches!(e, store::StoreError::Sqlite(_)), "{sql}: {e}");
+    }
+    assert_eq!(r.read(|c| check_answer(c, 1)).unwrap().graph_version, 1);
+}
+
+#[test]
+fn a_failed_or_abandoned_transaction_leaves_the_previous_version_intact() {
+    let d = dir("rollback");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut r = Reader::open(&d).unwrap();
+    let before = r.read(store::dump).unwrap();
+
+    // a site without an edge fails the commit
+    let mut tx = w.begin().unwrap();
+    tx.replace_file(&version_facts("src/a.rs", 9)).unwrap();
+    let e = tx.commit().unwrap_err();
+    assert!(e.to_string().contains("sites without an edge"), "{e}");
+
+    // an edge left pointing at a removed symbol fails the commit
+    let mut tx = w.begin().unwrap();
+    tx.remove_file("src/b.rs").unwrap();
+    let mut facts = version_facts("src/c.rs", 1);
+    facts.sites[0].name = "s1_0".into();
+    tx.replace_file(&facts).unwrap();
+    tx.set_edge(&resolved("src/c.rs", SITE, key("src/c.rs", "s1_0", 0)))
+        .unwrap();
+    tx.commit().unwrap(); // nothing points into b.rs: fine
+    let v = w.graph_version().unwrap();
+    let mut tx = w.begin().unwrap();
+    tx.set_edge(&resolved("src/c.rs", SITE, key("src/a.rs", "s1_0", 0)))
+        .unwrap();
+    tx.commit().unwrap();
+    let mut tx = w.begin().unwrap();
+    tx.remove_file("src/a.rs").unwrap();
+    let e = tx.commit().unwrap_err();
+    assert!(e.to_string().contains("edges to removed symbols"), "{e}");
+    assert_eq!(w.graph_version().unwrap(), v + 1);
+
+    // dropped without commit
+    let mut tx = w.begin().unwrap();
+    tx.remove_file("docs/한글.md").unwrap();
+    drop(tx);
+    let after = r.read(store::dump).unwrap();
+    assert_eq!(after.graph_version, v + 1);
+    assert!(after.value.contains("docs/한글.md"));
+    assert_ne!(after.value, before.value);
+}
+
+#[test]
+fn edges_follow_the_status_rules_and_point_at_existing_symbols() {
+    let d = dir("edges");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut tx = w.begin().unwrap();
+    let mut bad = resolved("src/a.rs", SITE, key("src/a.rs", "nope", 0));
+    assert!(
+        tx.set_edge(&bad)
+            .unwrap_err()
+            .to_string()
+            .contains("not a symbol")
+    );
+    bad.targets.clear();
+    assert!(
+        tx.set_edge(&bad).is_err(),
+        "resolved needs exactly one target"
+    );
+    let missing_site = resolved(
+        "src/a.rs",
+        Span { start: 1, end: 2 },
+        key("src/a.rs", "s1_0", 0),
+    );
+    assert!(
+        tx.set_edge(&missing_site)
+            .unwrap_err()
+            .to_string()
+            .contains("missing site")
+    );
+    let mut e = bad.clone();
+    e.status = Status::Unresolved;
+    assert!(tx.set_edge(&e).is_err(), "unresolved needs a reason");
+    e.reason = Some(Reason::AmbiguousName);
+    assert!(tx.set_edge(&e).is_err(), "ambiguous_name keeps the count");
+    e.count = Some(12);
+    tx.set_edge(&e).unwrap();
+    e.status = Status::Candidate;
+    e.reason = None;
+    e.count = None;
+    e.targets = vec![key("src/a.rs", "s1_0", 0); 11];
+    assert!(
+        tx.set_edge(&e).is_err(),
+        "candidate sets hold at most 10 targets"
+    );
+    for r in Reason::ALL {
+        assert_eq!(Reason::parse(r.as_str()), Some(*r));
+    }
+    assert_eq!(Reason::ALL.len(), 18);
+    assert_eq!(EdgeKind::ALL.len(), 14);
+}
+
+#[test]
+fn ordinals_follow_source_order_and_the_dump_ignores_insertion_order() {
+    let build = |order: &[usize], name: &str| {
+        let d = dir(name);
+        let mut w = Writer::open(&d).unwrap().unwrap();
+        let mut facts = FileFacts {
+            file: file("src/x.rs", "00"),
+            // two same-named definitions, listed out of source order, the later one nested in a module
+            symbols: vec![symbol("dup", 50), symbol("dup", 10), symbol("modx", 40)],
+            sites: vec![Site {
+                span: SITE,
+                kind: "call".into(),
+                name: "dup".into(),
+                qualifier: Some("m".into()),
+            }],
+            anchors: vec![Anchor {
+                anchor: "제목".into(),
+                span: Span { start: 0, end: 5 },
+                explicit: false,
+                text: Some("제목".into()),
+            }],
+        };
+        facts.symbols[2].kind = "module".into();
+        facts.symbols[0].parent = Some(2);
+        let other = version_facts("src/y.rs", 1);
+        let all = [facts, other];
+        let mut tx = w.begin().unwrap();
+        for &i in order {
+            tx.replace_file(&all[i]).unwrap();
+        }
+        tx.set_edge(&Edge {
+            site: SiteKey {
+                path: "src/x.rs".into(),
+                span: SITE,
+                kind: "call".into(),
+            },
+            kind: EdgeKind::Calls,
+            status: Status::Candidate,
+            reason: None,
+            decider: "test".into(),
+            count: None,
+            targets: vec![key("src/x.rs", "dup", 1), key("src/x.rs", "dup", 0)],
+        })
+        .unwrap();
+        tx.set_edge(&resolved("src/y.rs", SITE, key("src/y.rs", "s1_0", 0)))
+            .unwrap();
+        tx.commit().unwrap();
+        Reader::open(&d).unwrap().read(store::dump).unwrap().value
+    };
+    let (a, b) = (build(&[0, 1], "dump_a"), build(&[1, 0], "dump_b"));
+    assert_eq!(a, b);
+    // the definition at byte 10 is ordinal 0; the one at byte 50 is ordinal 1 and has the module as parent
+    assert!(a.contains("\"m::dup\"\t0\t\"dup\"\t13..16\t10..30"), "{a}");
+    assert!(
+        a.contains(
+            "\"m::dup\"\t1\t\"dup\"\t53..56\t50..70\tnull\t\"pub\"\t[]\t[\"module\",\"m::modx\",0]"
+        ),
+        "{a}"
+    );
+    assert!(
+        a.contains(
+            "[[\"src/x.rs\",\"function\",\"m::dup\",0],[\"src/x.rs\",\"function\",\"m::dup\",1]]"
+        ),
+        "{a}"
+    );
+    assert!(a.contains("anchor\t\"src/x.rs\"\t\"제목\""), "{a}");
+}
+
+#[test]
+fn names_are_searchable_by_trigram_and_leave_with_their_file() {
+    let d = dir("fts");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut r = Reader::open(&d).unwrap();
+    let find = |r: &mut Reader, q: &str| -> Vec<String> {
+        r.read(|c| {
+            let mut s = c.prepare(
+                "SELECT DISTINCT n.path FROM names_fts JOIN names n ON n.id = names_fts.rowid
+                 WHERE names_fts MATCH ?1 ORDER BY n.path",
+            )?;
+            Ok(s.query_map([q], |r| r.get(0))?
+                .collect::<Result<Vec<String>, _>>()?)
+        })
+        .unwrap()
+        .value
+    };
+    assert_eq!(
+        find(&mut r, "\"m::s1_0\""),
+        FILES
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+            .tap_sort()
+    );
+    // trigrams need three characters
+    assert!(find(&mut r, "\"한글\"").is_empty());
+    assert_eq!(
+        find(&mut r, "\"한글.md\""),
+        vec!["docs/한글.md".to_string()]
+    );
+    let mut tx = w.begin().unwrap();
+    tx.remove_file("docs/한글.md").unwrap();
+    tx.commit().unwrap();
+    assert!(find(&mut r, "\"한글.md\"").is_empty());
+}
+
+trait TapSort {
+    fn tap_sort(self) -> Self;
+}
+
+impl TapSort for Vec<String> {
+    fn tap_sort(mut self) -> Self {
+        self.sort();
+        self
+    }
+}
+
+#[test]
+fn a_corrupt_database_is_rebuilt_with_a_new_db_epoch() {
+    let d = dir("corrupt");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let epoch = w.db_epoch().unwrap();
+    commit_version(&mut w);
+    drop(w);
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(d.join(format!("graph.db{suffix}")));
+    }
+    std::fs::write(d.join("graph.db"), vec![0x5a; 8192]).unwrap();
+    let w = Writer::open(&d).unwrap().unwrap();
+    assert_ne!(w.db_epoch().unwrap(), epoch);
+    assert_eq!(w.graph_version().unwrap(), 0);
+}
