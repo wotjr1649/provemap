@@ -210,7 +210,8 @@ Working handoff. Update it whenever work stops.
 
 ### P3b
 
-- Local, at commit `bc60040`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `bash.exe: warning: could not find /tmp, please create!
+8d939ec`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (`provemap-eval`: 12 passed) and both `cargo deny` commands pass.
 - Converter tests (`crates/provemap-eval/src/scip.rs`, `golden.rs`, `kinds.rs`, on hand-encoded SCIP indexes): a BOM,
@@ -488,7 +489,8 @@ Working handoff. Update it whenever work stops.
   as a direct dependency, recommended). `sha2 = "=0.11.1"` (published 2026-10-12, MIT OR Apache-2.0) was already in
   `Cargo.lock` through `rmcp`, so no package is added; `provemap-eval` also uses the pinned `tree-sitter` and
   `tree-sitter-rust` to classify sites with `eval/kinds.toml`.
-- 2026-12-04 — PR #9 review 1 (head `4ed28c2`, posted on the pull request): 1 open finding, fixed in `FIXSHA`: file
+- 2026-12-04 — PR #9 review 1 (head `4ed28c2`, posted on the pull request): 1 open finding, fixed in `bash.exe: warning: could not find /tmp, please create!
+8d939ec`: file
   modules had whole-file targets, but edge identity uses name spans. A file module's target is now the name in its
   `mod x;` (which is no longer a site), as docs/architecture.md §3 defines name spans (the identifier token). 19 edges
   name a crate root (`use itree::…` in tests and examples), which has no name token.
