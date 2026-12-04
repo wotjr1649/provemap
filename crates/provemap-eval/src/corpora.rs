@@ -50,15 +50,18 @@ fn parse(text: &str) -> Result<Vec<Corpus>> {
     Ok(list.corpus)
 }
 
-/// The listed corpus of a repository URL, compared as GitHub compares them (letter case, a trailing `.git`).
-pub fn listed<'a>(corpora: &'a [Corpus], repository: &str) -> Option<&'a Corpus> {
+/// The listed corpus of a repository URL, compared as GitHub compares them (letter case, a trailing `.git`), or of a
+/// commit, which a fork or mirror serves under another URL.
+pub fn listed<'a>(corpora: &'a [Corpus], repository: &str, commit: &str) -> Option<&'a Corpus> {
     let norm = |u: &str| {
         let u = u.to_ascii_lowercase();
         u.strip_suffix(".git").map(str::to_owned).unwrap_or(u)
     };
-    corpora
-        .iter()
-        .find(|c| norm(&c.repository) == norm(repository))
+    corpora.iter().find(|c| {
+        norm(&c.repository) == norm(repository)
+            || c.commit == commit
+            || c.alt_commit.as_deref() == Some(commit)
+    })
 }
 
 /// The held-out third of one language's first batch (rounded up): the ids with the smallest BLAKE3 hex digests
@@ -195,12 +198,17 @@ mod tests {
             "https://github.com/o/a.git",
         ] {
             assert_eq!(
-                listed(&list, url).map(|c| c.id.as_str()),
+                listed(&list, url, &"c".repeat(40)).map(|c| c.id.as_str()),
                 Some("a"),
                 "{url}"
             );
         }
-        assert!(listed(&list, "https://github.com/o/ab").is_none());
+        assert!(listed(&list, "https://github.com/o/ab", &"c".repeat(40)).is_none());
+        // a fork serves the listed commit under its own name
+        assert_eq!(
+            listed(&list, "https://github.com/fork/x", &"a".repeat(40)).map(|c| c.id.as_str()),
+            Some("a")
+        );
     }
 
     #[test]

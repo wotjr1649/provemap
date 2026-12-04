@@ -188,12 +188,14 @@ Working handoff. Update it whenever work stops.
   skipped and reported; `..`, a reserved device name (`con.rs`), an alternate data stream, a trailing dot, an entry
   outside the top directory and two paths differing only in case each fail the fetch; the tree digest ignores archive
   order, changes with a file's content, and equals the digest of the tree already on disk; an archive with more entries
-  (of any type), a larger file or more bytes than the limits fails. `eval/corpora.toml` checks
+  (of any type), more new directories, a longer path, a larger file or more bytes than the limits fails. `eval/corpora.toml` checks
   (`crates/provemap-eval/src/corpora.rs`): the first batch's held-out flags must follow the hash rule, and corpora added
   in a later batch change neither that set nor their own chosen flags; a listed repository is found in any letter case
   and with `.git`. Live: `fetch-candidate` for the held-out `pinecrew/tini`, and for `dguo/strsim-rs` (the former name
-  that redirects to `rapidfuzz/strsim-rs`), is refused before anything is fetched. Each of these checks fails with its
-  fix undone (no entry limit; later batches in the hash rule or in its check; case-sensitive lookup).
+  that redirects to `rapidfuzz/strsim-rs`), and for the fork `claudiouzelac/rust-algorithms` at the listed commit of
+  `rust-rust-algorithms`, is refused before anything is fetched. Each of these checks fails with its fix undone (no
+  entry, directory or path limit; later batches in the hash rule or in its check; case-sensitive lookup; no commit
+  match).
 - `eval/corpora.toml`: 18 Rust corpora (Log, 2026-12-04), each fetched with `fetch-candidate` at its pinned commit
   through `gh api` and read statically: one `Cargo.toml`, no dependency entries in any table, no `build` key, no
   `build.rs`, no `proc_macro` use, edition 2018–2024, a licence file. Two use nightly attributes: `reregex`
@@ -451,3 +453,7 @@ Working handoff. Update it whenever work stops.
   corpus the owner adds later (spec A1) move a development corpus into the held-out part; entries now carry `batch`,
   the hash rule covers batch 1 (this list), and a later batch keeps the held-out flags the owner chooses. (5) Test
   scratch directories are now deleted.
+- 2026-12-04 — PR #8 review 2 (head `e7f6c36`, posted on the pull request): review 1's findings 1, 2, 4 and 5
+  resolved; 2 open, fixed in `FIXSHA`. (3) The entry limit did not bound the directories an entry's path creates; the
+  fetcher now also stops after 20,000 new directories or at a path longer than 1,024 bytes. (6) A fork or mirror
+  serves a listed commit under another name; `fetch-candidate` now also refuses any listed `commit` or `alt_commit`.

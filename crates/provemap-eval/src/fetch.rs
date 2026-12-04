@@ -2,6 +2,7 @@
 //! checked against its tree digest. Archive entries are untrusted: only regular files with paths the confined module
 //! accepts are written, links are skipped and reported, and nothing in the archive is executed.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -12,19 +13,23 @@ use anyhow::{Context, Result, anyhow, bail};
 use provemap_engine::confine::{check_rel, fold_case};
 use tar::EntryType;
 
-/// Limits that stop a hostile archive from filling the disk: bytes per file, bytes in all, and entries of any type
-/// (each creates at most one file and the directories of its path).
+/// Limits that stop a hostile archive from filling the disk: bytes per file, bytes in all, entries of any type,
+/// directories created, and the length of a path.
 #[derive(Clone, Copy)]
 struct Limits {
     file: u64,
     total: u64,
     entries: usize,
+    dirs: usize,
+    path: usize,
 }
 
 const LIMITS: Limits = Limits {
     file: 64 << 20,
     total: 2 << 30,
     entries: 100_000,
+    dirs: 20_000,
+    path: 1_024,
 };
 
 /// Directory and file names removed at any depth (compared case-insensitively): tool and agent configuration that
@@ -148,7 +153,7 @@ fn extract_limited(archive: impl Read, dir: &Path, limits: Limits) -> Result<Tre
     let mut spellings: HashMap<String, String> = HashMap::new();
     let mut files = BTreeMap::new();
     let (mut stripped, mut links) = (vec![], vec![]);
-    let mut total = 0u64;
+    let (mut total, mut dirs) = (0u64, 0usize);
     for (count, entry) in ar.entries()?.enumerate() {
         if count >= limits.entries {
             bail!("the archive has more than {} entries", limits.entries);
@@ -189,14 +194,26 @@ fn extract_limited(archive: impl Read, dir: &Path, limits: Limits) -> Result<Tre
             other => bail!("{rel}: unsupported archive entry {other:?}"),
         }
         let parts = check_rel(rel).map_err(|r| anyhow!("{rel}: refused path ({})", r.as_str()))?;
+        if rel.len() > limits.path {
+            bail!("{rel}: the path is longer than {} bytes", limits.path);
+        }
         // every prefix must keep one spelling, or the tree would differ between case-insensitive and other file systems
         for i in 1..=parts.len() {
             let spelled = parts[..i].join("/");
-            let known = spellings
-                .entry(fold_case(&spelled))
-                .or_insert_with(|| spelled.clone());
-            if *known != spelled {
-                bail!("{rel}: {spelled} and {known} differ only in case");
+            match spellings.entry(fold_case(&spelled)) {
+                Entry::Occupied(known) if *known.get() != spelled => {
+                    bail!("{rel}: {spelled} and {} differ only in case", known.get())
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(new) => {
+                    new.insert(spelled);
+                    if i < parts.len() {
+                        dirs += 1;
+                        if dirs > limits.dirs {
+                            bail!("the archive creates more than {} directories", limits.dirs);
+                        }
+                    }
+                }
             }
         }
         let target = parts.iter().fold(dir.to_path_buf(), |p, c| p.join(c));
@@ -404,11 +421,19 @@ mod tests {
             file: 4,
             total: 6,
             entries: 3,
+            dirs: 1,
+            path: 12,
         };
         let ok = archive(&[("o-r-1/a", F, b"1234"), ("o-r-1/b", F, b"12")]);
         assert!(extract_limited(&ok[..], &tmp("lim").0, small).is_ok());
         for (bad, why) in [
             (archive(&[("o-r-1/a", F, b"12345")]), "size"),
+            (archive(&[("o-r-1/a/b/c", F, b"")]), "directories"),
+            (
+                archive(&[("o-r-1/a/b", F, b""), ("o-r-1/c/d", F, b"")]),
+                "directories",
+            ),
+            (archive(&[("o-r-1/abcdefghijklm", F, b"")]), "longer"),
             (
                 archive(&[("o-r-1/a", F, b"1234"), ("o-r-1/b", F, b"123")]),
                 "size",

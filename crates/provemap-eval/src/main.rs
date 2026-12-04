@@ -110,10 +110,10 @@ fn main() -> Result<()> {
             commit,
             paths,
         } => {
-            // a listed corpus is fetched by id, so the held-out guard applies (docs/development.md)
+            // a listed corpus, or a fork or mirror at a listed commit, is fetched by id, so the held-out guard applies
             let list = corpora::load(&paths.corpora)?;
             for url in [repository.clone(), fetch::canonical(&repository)?] {
-                if let Some(c) = corpora::listed(&list, &url) {
+                if let Some(c) = corpora::listed(&list, &url, &commit) {
                     bail!("{url} is listed as {}: fetch it by id", c.id);
                 }
             }
