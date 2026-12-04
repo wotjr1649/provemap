@@ -180,7 +180,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3a
 
-- Local, at commit `decca2a`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `bbaf5c4`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (new: `provemap-eval` 8 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
@@ -459,6 +459,6 @@ Working handoff. Update it whenever work stops.
   fetcher now also stops after 20,000 new directories or at a path longer than 1,024 bytes. (6) A fork or mirror
   serves a listed commit under another name; `fetch-candidate` now also refuses any listed `commit` or `alt_commit`.
 - 2026-12-04 — PR #8 review 3 (head `1b5e7d1`, posted on the pull request): review 2's findings resolved; 1 open,
-  fixed in `FIXSHA`: a GitHub fork of a listed repository at an unlisted commit passed `fetch-candidate`; it now also
+  fixed in `bbaf5c4`: a GitHub fork of a listed repository at an unlisted commit passed `fetch-candidate`; it now also
   refuses a repository whose fork parent or fork-network root is listed. development.md says that a copy outside
   GitHub's fork network at another commit cannot be recognised.
