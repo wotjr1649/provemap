@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `bfb7c95`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `0230ee5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 18 passed, including both A5
   cases and the regression tests of review 1; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -554,5 +554,5 @@ rust (whole)        24040    1.0000  0.9998    26359   0.8583   0.9890    1.3770
   smart pointer reached through a field; statement macros defining items in a block; inherited and single-quoted
   editions; `use x::{self}` namespaces; structs with named fields as values; bare `m!` scope; a leading `::` lost in
   the qualifier). Each became a regression test that failed before its fix (checked in a detached worktree at
-  `214d7c4`), and siblings of each were fixed with tests; fixed in `FIXSHA`. A1 on the development part: 24,040
+  `214d7c4`), and siblings of each were fixed with tests; fixed in `0230ee5`. A1 on the development part: 24,040
   resolved edges, still 0 wrong; whole-Rust recall 0.8655 → 0.8583.
