@@ -70,13 +70,17 @@ version rule as dependencies.
   and file hashes after stripping), optional second commit and digest, licence, held-out flag, what it would execute
   (build scripts, proc macros, install scripts, CLR, triggers), files stripped, reviewer and review date. Only corpora
   listed in `eval/corpora.toml` on `main`, with an entry merged under the owner's approval, are used.
-- A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry.
-- Corpora are fetched by commit as archives (by the fetch step in `eval/` once it exists, otherwise by hand following
-  this list) — on the development machine into
+- A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry
+  (`cargo run -p provemap-eval --locked -- fetch-candidate <repository> <commit>` prints its tree digest and what was
+  stripped).
+- Corpora are fetched by commit as GitHub archives (`cargo run -p provemap-eval --locked -- fetch <id>`, which downloads
+  with `gh api`) — on the development machine into
   `%LOCALAPPDATA%\provemap-eval\corpora\`, in CI into the runner's temporary directory, never inside the repository —
-  stripped, and checked against their tree digest. The fetcher removes, at any depth, `.cargo/`, `rust-toolchain*`,
+  stripped, and checked against their tree digest (defined in `eval/corpora.toml`). The fetcher removes, at any depth and
+  in any letter case, `.cargo/`, `rust-toolchain*`,
   `.npmrc`, `.yarnrc*`, `NuGet.config`, `Directory.Build.*`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/` and
-  `.mcp.json`.
+  `.mcp.json`. It writes only regular files: links are skipped and reported, and a path the confined module refuses or
+  two paths that differ only in case fail the fetch. It fetches a held-out corpus only with `--held-out-approved`.
 - Held-out corpora are never fetched, run or compared without the owner's approval. Each is evaluated once; a failed
   run uses it up, and a retry needs new held-out corpora chosen by the owner.
 - Labelled sets are written before the code they judge and checked by a separate read-only reviewer.

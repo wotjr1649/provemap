@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P2) |
+| Stage | Build in progress (P3) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P2b — PR #7, awaiting the independent review and the owner's merge approval |
+| Current step | P3a — PR #8 (corpus fetcher and the Rust corpus list), awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #7 merges, P2 is done: start P3 (plan.md row P3) when the owner asks. |
+| Next action | After PR #8 merges: P3b, the SCIP-to-golden converter with `rust-analyzer` and the goldens of the development part; then P3c, the Rust extractor and binder (A1 on the development part, A2 for Rust, A5, the fan-out of `new`). |
 
 ## Open items
 
@@ -177,6 +177,27 @@ Working handoff. Update it whenever work stops.
 | 2026-12-03 | revision 4 | Verification review found problems (Wilson-feasible gates, held-out secrecy, T-SQL oracle bias, worktree gitdir, review bound to head SHA, crate-relative mentions, trust-boundary paths, CI corpus fetch) |
 | 2026-12-03 | revision 5 | Verification found two material gaps (held-out failure policy, judge files missing from D-023) and minor items |
 | 2026-12-03 | revision 6 | Final check CLEAN; six minor wording fixes applied |
+
+### P3a
+
+- Local, at commit `HEADSHA`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked` (new: `provemap-eval` 5 passed) and both `cargo deny` commands pass.
+- Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
+  `Rust-Toolchain.toml`, `NuGet.Config`, a nested `AGENTS.md` and `.Claude/` in any letter case; a symbolic link is
+  skipped and reported; `..`, a reserved device name (`con.rs`), an alternate data stream, a trailing dot, an entry
+  outside the top directory and two paths differing only in case each fail the fetch; the tree digest ignores archive
+  order, changes with a file's content, and equals the digest of the tree already on disk.
+- `eval/corpora.toml`: 18 Rust corpora (Log, 2026-12-04), each fetched with `fetch-candidate` at its pinned commit
+  through `gh api` and read statically: one `Cargo.toml`, no dependency entries in any table, no `build` key, no
+  `build.rs`, no `proc_macro` use, edition 2018–2024, a licence file. Two use nightly attributes: `reregex`
+  (`#![feature(drain_filter)]`) and `json-rust`'s benchmark (`#![feature(test)]`). `rs-case` had
+  `rust-toolchain.toml` stripped. Held out by the id-hash rule (checked by `the_committed_list_is_valid`): `rust-emily-language`,
+  `rust-json-rust`, `rust-opis-rs`, `rust-rs-case`, `rust-strsim-rs`, `rust-tini`; their candidate copies were
+  deleted after their entries were written. The other 12 were re-checked with `provemap-eval fetch` (digest ok), and
+  `fetch rust-tini` without `--held-out-approved` is refused. `rust-crawdad` has `alt_commit` `ba78d3a` for the A2 branch
+  switch (seven commits earlier and the first without the `bench` member, whose dependencies an older candidate had);
+  it meets the same checks, and `fetch rust-crawdad --alt` gives its digest.
 
 ## Log
 
@@ -379,3 +400,40 @@ Working handoff. Update it whenever work stops.
 - 2026-12-04 — PR #7 review 3 (head `0c1d113`, posted on the pull request) resolved review 2's findings and left 1
   open: a rehash stored the `HEAD` it read after hashing, so a checkout that ended during it was recorded as done.
   Fixed in `9fc76cc`: the sweep reads `HEAD` before it walks and hashes, and stores that value.
+- 2026-12-04 — PR #7 merged. Owner's merge approval, in chat, quoted: "PR #7 (head 37abd99) 병합을 승인한다" (I approve
+  merging PR #7 (head 37abd99)); quoted in a PR #7 comment, then merged with
+  `gh pr merge 7 --merge --match-head-commit 37abd99708bbb46c9eb19e04fa7df31415f37f19 --delete-branch`. Merge commit
+  `dc84f052d633fd75cc22eb1484c45de957390b8b`; branch `poc/p02b-watcher` deleted. P2 is done.
+- 2026-12-04 — Owner, in chat, quoted: "P3 시작해. 또한 개발중에 내가 선택해야하는것이 있으면 웹검색과 분석후 제안하면서
+  진행하라. 내가 결정하겠다." (start P3; propose the choices I must make, after web search and analysis, and I will
+  decide). Branch `poc/p03a-corpora` from `dc84f05`. Builder choice (plan note): P3 comes in three pull requests,
+  because spec A1 requires each language's corpus entries to be merged before its first extractor pull request —
+  P3a the fetcher and the Rust corpus list, P3b the SCIP-to-golden converter and the goldens of the development part,
+  P3c the Rust extractor and binder.
+- 2026-12-04 — Owner decision (AskUserQuestion), quoted: "flate2+tar 추가 (추천)" (add flate2 and tar): the fetcher
+  unpacks GitHub's `.tar.gz` archives with `flate2` `=1.1.11` (`default-features = false`, `rust_backend`) and `tar`
+  `=0.4.46` (`default-features = false`), direct dependencies of `provemap-eval` only. Offered instead: `flate2` with an
+  in-house tar reader, or fetching with git (a plan revision, since plan.md names archives). Checked: the tar
+  advisories RUSTSEC-2018-0002, RUSTSEC-2021-0080 and RUSTSEC-2026-0067 concern links during `unpack`, fixed by 0.4.45;
+  the fetcher does not call `unpack` and writes regular files itself.
+- 2026-12-04 — Owner decision on the TOML parser for `eval/corpora.toml` and `eval/kinds.toml` (AskUserQuestion).
+  Offered first: `basic-toml` 0.1.10 (recommended, one package) or `toml` 1.2.3. The owner answered, quoted:
+  "표준 crate를 사용하는게 맞지 않을까? 다른 사람들이 사용하는것을 사용해야 추후 유지보수하기 좋을것 같은데 웹검색과 분석후
+  너의 생각을 종합해 다시 제안하라." (shouldn't we use the standard crate, which others use, for later maintenance?
+  search, analyse and propose again). Re-checked: `dtolnay/basic-toml` is archived (last push 2025-03-03); `toml` is
+  what Cargo itself depends on (`toml = "1.1.5"` in rust-lang/cargo's `Cargo.toml`), 23,394 reverse dependencies,
+  repository active. Re-proposed with `toml` recommended; the owner chose, quoted: "toml 1.2.3 (추천)". `toml`
+  `=1.2.3` with `default-features = false` and `std`, `serde`, `parse`, in `provemap-eval` only.
+- 2026-12-04 — `Cargo.lock`: `cargo update -p provemap-eval` added 13 packages, each published at least 7 days
+  earlier (crates.io `created_at`, curl as recorded above): adler2 2.0.1 (2025-06-09), crc32fast 1.5.6 (2026-11-24), filetime 0.2.30 (2026-11-16), flate2 1.1.11 (2026-11-06), miniz_oxide 0.9.1 (2026-03-13), serde_spanned 1.1.3 (2026-11-06), simd-adler32 0.3.10 (2026-07-14), tar 0.4.46 (2026-05-18), toml 1.2.3+spec-1.1.0 (2026-11-25), toml_datetime 1.1.3+spec-1.1.0 (2026-11-06), toml_parser 1.1.7+spec-1.1.0 (2026-11-25), toml_writer 1.2.0+spec-1.1.0 (2026-11-04), winnow 1.0.5 (2026-11-05). No holdback was needed.
+- 2026-12-04 — Owner decision (AskUserQuestion), quoted: "18개 전체 (추천)" (all 18): the Rust corpus list. A research
+  agent screened about 1,300 GitHub repositories for crates with no dependencies of any kind, no build script, no proc
+  macro and a licence on the A11 list; of its 25, 18 were fetched as candidates and read statically (P3a proof).
+  Offered instead: 12 better-known repositories, or 15 without `json-rust`, `reregex` (nightly attributes) and
+  `OxideDB` (42% of the development part).
+- 2026-12-04 — Development machine, for the Rust oracle (P3b): `rust-src` added to toolchain 1.100.1 with
+  `rustup component add`; rust-analyzer release `2026-11-23` (the newest at least 7 days old; `rust-analyzer
+  0.3.3130-standalone (37721d1413 2026-11-22)`) downloaded with `gh release download`, its zip's SHA-256 equal to the
+  release's published digest. A trial on a synthetic crate outside the repository, offline with an empty
+  `CARGO_HOME` and build scripts and proc macros off, wrote a SCIP index with UTF-8 positions, local-variable targets
+  and external `std` targets.

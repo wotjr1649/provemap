@@ -1,0 +1,256 @@
+# Corpus allow-list: docs/development.md ("Corpora and oracles") and docs/changes/0001-poc/plan.md ("Inputs").
+# Only corpora listed here on main, with entries merged under the owner's approval, are used; changes need the owner's
+# approval (AGENTS.md, D-023). Fetch with `cargo run -p provemap-eval --locked -- fetch <id>`.
+#
+# id           "<language>-" followed by the repository name, lower-cased, with "_" replaced by "-".
+# tree_digest  BLAKE3 (hex) of the lines "<BLAKE3 hex of the file> <relative path>\n" of every regular file kept after
+#              stripping, sorted by path bytes, paths with "/"; archive bytes do not matter.
+# held_out     true for each language's third (rounded up) of ids with the smallest BLAKE3 hex of the id (spec A1);
+#              provemap-eval checks it. Held-out corpora are fetched, run or compared only with the owner's approval.
+# executes     what the corpus would execute if built or installed: build_scripts, proc_macros, install_scripts, clr,
+#              triggers (none of them are ever built or installed).
+# stripped     files the fetcher removed (development.md's strip list).
+# reviewer     who checked the entry: Cargo.toml files (no dependency tables with entries, no build key, no
+#              proc-macro), no build.rs, no proc_macro use, the licence file.
+#
+# Rust: chosen by the owner on 2026-12-04 (status.md Log) from candidates that have no dependencies of any kind, no
+# build scripts and no proc macros, as `rust-analyzer scip` runs offline with an empty CARGO_HOME (spec, "Oracle
+# contract"). The list is frozen before the Rust extractor is written.
+
+[[corpus]]
+id = "rust-b-trees"
+language = "rust"
+repository = "https://github.com/nisaacdz/b_trees"
+commit = "162fb2990e3a262852efda50c30b933cafd2b94c"
+tree_digest = "7227eb4cffc2749ba911a6bb03e428e12a697e8f52160f0bddc0a9485594f904"
+licence = "Apache-2.0"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-crawdad"
+language = "rust"
+repository = "https://github.com/daac-tools/crawdad"
+commit = "45218a647ab9fed1831d68c9911884394f10df1c"
+tree_digest = "b03f96b522727323016e11584b9d82aa4b8cd88c178f5d3b6fa051d72da49cdd"
+# the A2 branch switch: 7 commits earlier, the first without the `bench` workspace member (which has dependencies);
+# src/builder.rs, src/mptrie.rs, src/trie.rs and Cargo.toml differ
+alt_commit = "ba78d3ae1876cf2f36fbccbd55423d104c2ca509"
+alt_tree_digest = "f21c2a19e0d1a50b92c92be837066c018216f4de51900e122a7f0627a23caa52"
+licence = "MIT OR Apache-2.0"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-elfcat"
+language = "rust"
+repository = "https://github.com/rbakbashev/elfcat"
+commit = "149b565424c55e1c5c108536fb717cc151aea14d"
+tree_digest = "54475651cd52b542b1f4a0fb64503fa25f04003b6a6704193dd6459442391489"
+licence = "Zlib"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-emily-language"
+language = "rust"
+repository = "https://github.com/Julia-b-work/emily-language"
+commit = "58f905374376b31e060605a85b2cf4e952ed82f4"
+tree_digest = "c7890258b20dccccd2c831bc45a613a8090590765cab76739deffb9a2e91bb0b"
+licence = "MIT"
+held_out = true
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-generational-lru"
+language = "rust"
+repository = "https://github.com/arindas/generational-lru"
+commit = "e5d1691c68d5c5c6851436a460eeb22f6791c5e0"
+tree_digest = "43f6734984094a9a786fdeb4d751f16ae580aefd5d21c99d476120ff40bd2771"
+licence = "MIT"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-itree"
+language = "rust"
+repository = "https://github.com/iShape-Rust/iTree"
+commit = "9563ed41d7f81c2b3503554895160af4c3985054"
+tree_digest = "aebf0f9fe6e88eb192a326a3b68e33de360e6a727c950a9fde346c48801add0b"
+licence = "MIT"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-json-rust"
+language = "rust"
+repository = "https://github.com/maciejhirsz/json-rust"
+commit = "0775592d339002ab148185264970c2a6e30b5d37"
+tree_digest = "5189bfe098ce724e3c9f15a8c8c159b805c7f5fcdf62c4424173639875934f43"
+licence = "MIT OR Apache-2.0"
+held_out = true
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-num-bigint-simple"
+language = "rust"
+repository = "https://github.com/randspace0/num-bigint-simple"
+commit = "5c467dd6382f01bd1e0d2b45ddb8245468620714"
+tree_digest = "4253d18895b8ce86124f69934c3476de4eb70e35e8245d0a949f0ac878f31356"
+licence = "MIT"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-opis-rs"
+language = "rust"
+repository = "https://github.com/stelar-labs/opis-rs"
+commit = "41a16b189ca9ea424ed6fdff3c2b9e838df4c2d9"
+tree_digest = "9fcad409796f09ef9a6bfffdca02edc67832b343419bf9781799c0fb8a84576c"
+licence = "MIT"
+held_out = true
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-oxidedb"
+language = "rust"
+repository = "https://github.com/ie-Yoshisaur/OxideDB"
+commit = "3739da2eb44024016c531e496fe446120481c604"
+tree_digest = "60fb1b541aeaf2f0f9e20ccfb60299a4bcbbf02e44eae714d93f5269092f24c8"
+licence = "MIT" # licence file only; Cargo.toml has no licence field
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-reregex"
+language = "rust"
+repository = "https://github.com/Dentosal/reregex"
+commit = "3cf0e97ef1a45a9e468c8945d531ed1c7c99ae05"
+tree_digest = "0b42c103d6436dce8a0f89b767632a3a21a396fdbd6ea0c2027fd01599fedd59"
+licence = "MIT" # licence file only; Cargo.toml has no licence field
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-rs-case"
+language = "rust"
+repository = "https://github.com/qubit-ltd/rs-case"
+commit = "63ba68262c159d07d6027d12212f02f6de4fd3a3"
+tree_digest = "7218f641a167dacdf21bd81d49bb4309236b0e4e635603f614243408936eea4e"
+licence = "Apache-2.0"
+held_out = true
+executes = []
+stripped = ["rust-toolchain.toml"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-rua"
+language = "rust"
+repository = "https://github.com/So2aric/Rua"
+commit = "a2ec511f6283ec802496036c74f747b36d92b608"
+tree_digest = "566e7bac4293017b372aa6191b15a52ca2f50afdfa68d0fdd93aa794f4271ccf"
+licence = "MIT" # licence file only; Cargo.toml has no licence field
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-rust-algorithms"
+language = "rust"
+repository = "https://github.com/EbTech/rust-algorithms"
+commit = "2073670c540935960849f365e1895f558fa4319d"
+tree_digest = "6ddf90071c7e7bbf25e4fc03607e2f8b7ac413dc65797abe17ee92b988358ee8"
+licence = "MIT"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-rust-ct-codecs"
+language = "rust"
+repository = "https://github.com/jedisct1/rust-ct-codecs"
+commit = "dccc0295332fcb84ca6214b4d8e806463041903d"
+tree_digest = "23e48249dfe9e4eb063ed8b00fb85aff2e972ac5f0ce3feaa77e0f9df87f538b"
+licence = "MIT"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-signals2"
+language = "rust"
+repository = "https://github.com/christiandaley/signals2"
+commit = "df2cbde54b7ce7a83f8a398d232b0df6a56febed"
+tree_digest = "6c3abd7a13f7bd080e490e3a8cced8bd3df94f51c6102b1e49785a92ffd9afde"
+licence = "BSL-1.0"
+held_out = false
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-strsim-rs"
+language = "rust"
+repository = "https://github.com/rapidfuzz/strsim-rs"
+commit = "dacc84c0dc61eff0ee0ff66962bcf2e17018ad26"
+tree_digest = "0200252876a3316ae4f6efdbbb965a1cf3a40bcdeb24d5813cc95bf6ba7b6134"
+licence = "MIT"
+held_out = true
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
+
+[[corpus]]
+id = "rust-tini"
+language = "rust"
+repository = "https://github.com/pinecrew/tini"
+commit = "8613c35653119017b6e7e54b0b89bfedbb2e1dbd"
+tree_digest = "6839015774e3f98f055eeb08b45c72ad850bc37ba2b7fdd22e64577b99660f86"
+licence = "BSD-3-Clause"
+held_out = true
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-04
