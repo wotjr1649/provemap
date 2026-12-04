@@ -210,7 +210,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3b
 
-- Local, at commit `P3BSHA`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `bc60040`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (`provemap-eval`: 12 passed) and both `cargo deny` commands pass.
 - Converter tests (`crates/provemap-eval/src/scip.rs`, `golden.rs`, `kinds.rs`, on hand-encoded SCIP indexes): a BOM,
