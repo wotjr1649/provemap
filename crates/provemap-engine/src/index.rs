@@ -196,6 +196,23 @@ impl<E: Extractor> Indexer<E> {
     /// A full stat sweep: files whose size or modification time differ from the index are read and hashed, files no
     /// longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
+        self.sweep_with(false)
+    }
+
+    /// A sweep that hashes every file, as after a git `HEAD` change (architecture §3 step 2).
+    pub fn rehash(&mut self) -> store::Result<Report> {
+        self.sweep_with(true)
+    }
+
+    /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
+    // shortcut: a worktree's `.git` file (`gitdir:`) is not followed, so its HEAD is None; follow it under the
+    // git-metadata rules of §3 when worktrees are indexed.
+    pub fn head(&self) -> Option<String> {
+        let f = self.root.read(".git/HEAD").ok()?;
+        Some(String::from_utf8_lossy(&f.bytes).trim().to_string())
+    }
+
+    fn sweep_with(&mut self, hash_every: bool) -> store::Result<Report> {
         let stored = self.writer.files()?;
         let (entries, walk_skipped) = discover(&self.root)?;
         let mut skipped: Vec<(String, String)> = walk_skipped
@@ -209,7 +226,7 @@ impl<E: Extractor> Indexer<E> {
         for entry in &entries {
             seen.insert(entry.rel.clone());
             match stored.get(&entry.rel) {
-                Some(s) if s.size == entry.size && s.mtime_ns == entry.mtime_ns => {}
+                Some(s) if !hash_every && s.size == entry.size && s.mtime_ns == entry.mtime_ns => {}
                 _ => linked.extend(self.consider(
                     &mut rules,
                     &entry.rel,
@@ -407,7 +424,9 @@ impl<E: Extractor> Indexer<E> {
         }
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
+        let head = self.head();
         let mut tx = self.writer.begin()?;
+        tx.set_head(head.as_deref())?;
         let before = symbol_rows(tx.conn(), &paths)?;
         for (path, change) in &changes {
             match change {
