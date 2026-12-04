@@ -215,6 +215,38 @@ pub fn run_seed(
         let n = state.rng.pick(&names).clone();
         put(&root, "src/main.rs", bin_text(base, &m, &n).as_bytes())?;
     }
+    // references from the crate root, through the type, to the items of a type with two impl blocks in a file, so that
+    // a move between the blocks (op 20) meets sites outside the file whose edges need not target it
+    if let Some(r) = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .find(|p| base.contains_key(*p))
+    {
+        let mut lets = String::new();
+        for (p, bytes) in base {
+            let Some(m) = p.strip_prefix("src/").and_then(|m| m.strip_suffix(".rs")) else {
+                continue;
+            };
+            if m.starts_with("bin/") {
+                continue;
+            }
+            let m = m.trim_end_matches("/mod");
+            let path = if m == "lib" || m == "main" {
+                "crate".to_string()
+            } else {
+                format!("crate::{}", m.replace('/', "::"))
+            };
+            let text = String::from_utf8_lossy(bytes);
+            let impls = impl_blocks(&text);
+            for (it, to) in twin_impl_items(&text, &impls) {
+                lets += &format!("    let _ = {path}::{}::{};\n", impls[to[0]].2, it.name);
+            }
+        }
+        if !lets.is_empty() {
+            let mut t = base[r].clone();
+            t.extend_from_slice(format!("\nfn probe_impl_items() {{\n{lets}}}\n").as_bytes());
+            put(&root, r, &t)?;
+        }
+    }
     let mut ix = Indexer::new(Root::new(&root)?, writer(&data)?, Rust);
     ix.invalidation = invalidation;
     ix.sweep()?;
@@ -604,13 +636,14 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
         Ok((String::new(), vec![f.to_string()]))
     };
     let labelled = |r: Result<(String, Vec<String>)>, what: String| r.map(|(_, p)| (what, p));
-    // the import shapes (module aliases, grandparent globs, the library reached by name) and moves between impls twice
-    // as often
-    let op = match rng.below(26) {
-        22 => 17,
-        23 => 18,
-        24 => 19,
-        25 => 20,
+    // the import shapes (module aliases, grandparent globs, the library reached by name), moves between impls and the
+    // macro order twice as often
+    let op = match rng.below(28) {
+        23 => 17,
+        24 => 18,
+        25 => 19,
+        26 => 20,
+        27 => 21,
         op => op,
     };
     match op {
@@ -1160,64 +1193,25 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
                 format!("bin root {bin} using {m}::{n}"),
             )
         }
-        // move a definition from one impl block to another (its key and row stay; what it is an item of changes)
+        // move a definition from one impl block to another of its type, in a file that has two (its key and row stay;
+        // which impl, inherent or of which trait, holds it changes)
         20 => {
-            let b = text.as_bytes();
-            let mut impls = vec![];
-            for at in line_starts(&text) {
-                if !text[at..].starts_with("impl") {
-                    continue;
-                }
-                let Some(open) = text[at..].find('{').map(|i| at + i) else {
-                    continue;
-                };
-                let mut depth = 0;
-                let mut close = None;
-                for (i, c) in b.iter().enumerate().skip(open) {
-                    match c {
-                        b'{' => depth += 1,
-                        b'}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                close = Some(i);
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                // the self type, by its first word
-                let header = &text[at + 4..open];
-                let ty: String = header
-                    .rsplit(" for ")
-                    .next()
-                    .unwrap_or("")
-                    .trim_start()
-                    .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
-                    .collect();
-                if let Some(close) = close {
-                    impls.push((open, close, ty));
-                }
-            }
-            let inside =
-                |it: &Item, (o, c, _): &(usize, usize, String)| it.start > *o && it.end <= *c;
-            let movable: Vec<(&Item, usize)> = its
+            let files: Vec<&String> = rs
                 .iter()
-                .filter_map(|it| Some((it, impls.iter().position(|r| inside(it, r))?)))
+                .filter(|p| {
+                    let t = text_of(p);
+                    !twin_impl_items(&t, &impl_blocks(&t)).is_empty()
+                })
                 .collect();
-            if movable.is_empty() {
+            if files.is_empty() {
                 return nothing();
             }
-            let (it, from) = *rng.pick(&movable);
-            // another impl of the same type, where the item's path still names it
-            let to: Vec<usize> = (0..impls.len())
-                .filter(|i| *i != from && impls[*i].2 == impls[from].2)
-                .collect();
-            if to.is_empty() {
-                return nothing();
-            }
-            let (item, at) = (&text[it.start..it.end], impls[*rng.pick(&to)].1);
+            let f = (*rng.pick(&files)).clone();
+            let text = text_of(&f);
+            let impls = impl_blocks(&text);
+            let movable = twin_impl_items(&text, &impls);
+            let (it, to) = rng.pick(&movable);
+            let (item, at) = (&text[it.start..it.end], impls[*rng.pick(to)].1);
             let t = if at < it.start {
                 format!(
                     "{}{item}{}{}",
@@ -1238,6 +1232,67 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
                 format!("move {} to another impl in {f}", it.name),
             )
         }
+        // a macro_rules! pair before a crate root's first `mod x;` (one in the module, one in a function body) and a use
+        // in that module's file; then the pair swapped, which changes only whether the use sees one definition or two
+        // (no symbol row changes: rule 6 alone re-resolves the use)
+        21 => {
+            let Some(r) = ["src/lib.rs", "src/main.rs"]
+                .into_iter()
+                .find(|p| tree.contains_key(*p))
+            else {
+                return nothing();
+            };
+            let text = text_of(r);
+            let def = "macro_rules! probe_order { () => {} }\n";
+            let scoped = "fn probe_order_scope() { macro_rules! probe_order { () => {} } }\n";
+            let swapped = |a: &str, b: &str| -> Option<String> {
+                let i = text.find(&format!("{a}{b}"))?;
+                Some(format!(
+                    "{}{b}{a}{}",
+                    &text[..i],
+                    &text[i + a.len() + b.len()..]
+                ))
+            };
+            if let Some(t) = swapped(def, scoped).or_else(|| swapped(scoped, def)) {
+                return labelled(write(r, t), format!("swap the probe_order macros in {r}"));
+            }
+            // the first `mod x;` whose file exists
+            let dir = r.rsplit_once('/').map_or("", |(d, _)| d);
+            for at in line_starts(&text) {
+                let line = text[at..].lines().next().unwrap_or("");
+                let Some(m) = line
+                    .trim_start_matches("pub ")
+                    .strip_prefix("mod ")
+                    .and_then(|m| m.strip_suffix(';'))
+                else {
+                    continue;
+                };
+                let Some(child) = [format!("{dir}/{m}.rs"), format!("{dir}/{m}/mod.rs")]
+                    .into_iter()
+                    .find(|p| tree.contains_key(p))
+                else {
+                    continue;
+                };
+                let pair = if rng.below(2) == 0 {
+                    format!("{def}{scoped}")
+                } else {
+                    format!("{scoped}{def}")
+                };
+                put(
+                    root,
+                    r,
+                    format!("{}{pair}{}", &text[..at], &text[at..]).as_bytes(),
+                )?;
+                let mut c = tree[&child].clone();
+                c.extend_from_slice(b"\nfn probe_order_use() { probe_order!(); }\n");
+                put(root, &child, &c)?;
+                return Ok((
+                    format!("macros probe_order before mod {m} in {r}, used in {child}"),
+                    vec![r.to_string(), child],
+                ));
+            }
+            nothing()
+        }
         // raw bytes that may break parsing
         _ => {
             let mut bytes = tree.get(&f).cloned().unwrap_or_default();
@@ -1253,9 +1308,87 @@ fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(Str
     }
 }
 
+/// Impl blocks at line starts: the byte of their `{`, of their `}`, and the first word of their self type.
+fn impl_blocks(text: &str) -> Vec<(usize, usize, String)> {
+    let b = text.as_bytes();
+    let mut impls = vec![];
+    for at in line_starts(text) {
+        if !text[at..].starts_with("impl") {
+            continue;
+        }
+        let Some(open) = text[at..].find('{').map(|i| at + i) else {
+            continue;
+        };
+        let mut depth = 0;
+        let mut close = None;
+        for (i, c) in b.iter().enumerate().skip(open) {
+            match c {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // the self type, by its first word
+        let header = &text[at + 4..open];
+        let ty: String = header
+            .rsplit(" for ")
+            .next()
+            .unwrap_or("")
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if let Some(close) = close {
+            impls.push((open, close, ty));
+        }
+    }
+    impls
+}
+
+/// The items of impl blocks (`impls`) whose type has another impl block in the same file, with those other blocks:
+/// what op 20 moves.
+fn twin_impl_items(text: &str, impls: &[(usize, usize, String)]) -> Vec<(Item, Vec<usize>)> {
+    let mut out = vec![];
+    for it in items(text) {
+        let Some(from) = impls
+            .iter()
+            .position(|(o, c, _)| it.start > *o && it.end <= *c)
+        else {
+            continue;
+        };
+        let to: Vec<usize> = (0..impls.len())
+            .filter(|i| *i != from && impls[*i].2 == impls[from].2)
+            .collect();
+        if !to.is_empty() {
+            out.push((it, to));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn twin_impl_items_are_the_items_of_a_type_with_two_impl_blocks() {
+        let t = "struct S;\nimpl S {\n    fn a() {}\n}\nimpl Default for S {\n    fn default() -> S { S }\n}\nimpl T {\n    fn b() {}\n}\n";
+        let impls = impl_blocks(t);
+        let found: Vec<(String, Vec<usize>)> = twin_impl_items(t, &impls)
+            .into_iter()
+            .map(|(it, to)| (it.name, to))
+            .collect();
+        assert_eq!(
+            found,
+            vec![("a".into(), vec![1]), ("default".into(), vec![0])]
+        );
+    }
 
     #[test]
     fn items_span_their_attributes_and_bodies() {

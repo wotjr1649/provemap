@@ -81,8 +81,9 @@ pub struct Invalidation {
     /// Rule 1: all sites in changed, added or deleted files.
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
-    /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
-    /// target path, so a re-pointed re-export counts).
+    /// removed, or whose visibility, kind, attributes, signature or parent changed (a Rust use binding's signature is
+    /// its target path, so a re-pointed re-export counts; an impl item moved to another impl block of its type changes
+    /// only its parent).
     pub names: bool,
     /// Rule 3: sites in modules that import a module whose export bindings changed, transitively through re-exports.
     pub exports: bool,
@@ -597,8 +598,16 @@ impl<E: Extractor> Indexer<E> {
     }
 }
 
-/// What rule 2 compares of a symbol key: name, visibility, attributes and signature.
-pub type SymbolRow = (String, Option<String>, String, Option<String>);
+/// What rule 2 compares of a symbol key: name, visibility, attributes, signature and parent (kind, qualified name and
+/// ordinal). An impl item's key is named by its self type, so only the parent tells which impl block, inherent or of
+/// which trait, holds it.
+pub type SymbolRow = (
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    (Option<String>, Option<String>, Option<i64>),
+);
 
 /// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
@@ -607,7 +616,7 @@ fn symbol_rows(
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
@@ -617,7 +626,13 @@ fn symbol_rows(
                     qualified_name: r.get(2)?,
                     ordinal: r.get(3)?,
                 },
-                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
+                (
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    (r.get(8)?, r.get(9)?, r.get(10)?),
+                ),
             ))
         })?;
         for row in rows {

@@ -1868,3 +1868,203 @@ fn item_macro_markers_replaced_by_deep_ones_update_like_full_builds() {
         &[("src/m.rs", Some(&deep))],
     );
 }
+
+/// PR #11 review 2, finding 7: an impl item that moves between impl blocks of the same type keeps its key (the
+/// qualified name is the self type's), so only its parent says which impl, inherent or of which trait, it is in.
+#[test]
+fn items_moved_into_trait_impls_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_0",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod v;\npub mod p;\n"),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+            ("src/p.rs", "pub fn w() -> i32 { crate::u::R::k() }\n"),
+        ],
+        &[(
+            "src/u.rs",
+            Some("pub struct R;\nimpl R {}\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n"),
+        )],
+    );
+}
+
+/// PR #11 review 2, finding 7, the wrong `resolved` edge: an item moved out of a trait impl into an inherent impl of
+/// its type; the incremental graph kept u/c.rs `k` resolved to w.rs `w::R::k`.
+#[test]
+fn items_moved_out_of_trait_impls_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_1",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod v;\npub mod w;\n"),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            ("src/w.rs", "impl crate::u::R { pub fn k() -> i32 { 3 } }\n"),
+            (
+                "src/u.rs",
+                "pub mod c;\npub struct R;\nimpl R {}\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n",
+            ),
+            ("src/u/c.rs", "pub fn h() -> i32 { super::R::k() }\n"),
+        ],
+        &[(
+            "src/u.rs",
+            Some(
+                "pub mod c;\npub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+        )],
+    );
+}
+
+/// PR #11 review 2, siblings of finding 7: what the resolver reads of a symbol beyond its key. Impl blocks of a type
+/// swapped (the items' parent ordinals change; the second step failed before rule 2 compared parents), an inherent
+/// impl turned into a trait impl (the impl's signature), an item moved between traits of one name in different modules
+/// or into a function body or a \`const _\` block (the key changes).
+#[test]
+fn containing_items_changed_update_like_full_builds() {
+    let lib = "pub mod u;\npub mod v;\npub mod p;\n";
+    let p = "pub fn w() -> i32 { crate::u::R::k() }\n";
+    update_equals_full(
+        "rust_pr11_f7_swap",
+        &[
+            ("src/lib.rs", lib),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32 { 1 } }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { fn k() -> i32 { 2 } }\nimpl crate::v::Tr for R {}\n",
+            ),
+            ("src/p.rs", p),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R {}\nimpl R { fn k() -> i32 { 2 } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\nimpl R {}\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_trait_impl",
+        &[
+            ("src/lib.rs", lib),
+            ("src/v.rs", "pub trait Tr { fn k() -> i32; }\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\nimpl R { pub fn k() -> i32 { 2 } }\n",
+            ),
+            ("src/p.rs", p),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl crate::v::Tr for R { fn k() -> i32 { 2 } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\nimpl R { pub fn k() -> i32 { 2 } }\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_traits",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod p;\n"),
+            (
+                "src/u.rs",
+                "pub trait T { fn k(&self) {} }\npub mod i { pub trait T {} }\npub struct R;\nimpl T for R {}\nimpl i::T for R {}\n",
+            ),
+            (
+                "src/p.rs",
+                "use crate::u::*;\npub fn w() { R::k(&R); <R as T>::k(&R); }\n",
+            ),
+        ],
+        &[(
+            "src/u.rs",
+            Some(
+                "pub trait T {}\npub mod i { pub trait T { fn k(&self) {} } }\npub struct R;\nimpl T for R {}\nimpl i::T for R {}\n",
+            ),
+        )],
+    );
+    update_equals_full(
+        "rust_pr11_f7_body",
+        &[
+            ("src/lib.rs", "pub mod u;\npub mod p;\n"),
+            (
+                "src/u.rs",
+                "pub struct R;\npub fn f() {}\nimpl R { pub fn k() {} }\n",
+            ),
+            ("src/p.rs", "pub fn w() { crate::u::R::k(); }\n"),
+        ],
+        &[
+            (
+                "src/u.rs",
+                Some("pub struct R;\npub fn f() { impl R { pub fn k() {} } }\n"),
+            ),
+            (
+                "src/u.rs",
+                Some("pub struct R;\npub fn f() {}\nconst _: () = { impl R { pub fn k() {} } };\n"),
+            ),
+        ],
+    );
+}
+
+/// Siblings of finding 7: a \`macro_rules\` macro's position decides the files it is in textual scope in; its
+/// signature counts the \`mod x;\` declarations before it, so moving it past one is a changed symbol.
+#[test]
+fn macros_moved_past_module_declarations_update_like_full_builds() {
+    update_equals_full(
+        "rust_pr11_f7_macro",
+        &[
+            ("src/lib.rs", "mod b;\nmacro_rules! mac { () => {} }\n"),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[
+            (
+                "src/lib.rs",
+                Some("macro_rules! mac { () => {} }\nmod b;\n"),
+            ),
+            (
+                "src/lib.rs",
+                Some("mod b;\nmacro_rules! mac { () => {} }\n"),
+            ),
+        ],
+    );
+    update_equals_full(
+        "rust_pr11_f7_macro_inner",
+        &[
+            (
+                "src/lib.rs",
+                "macro_rules! mac { () => {} }\nmod a { macro_rules! mac { (x) => {} } }\nmod b;\n",
+            ),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[(
+            "src/lib.rs",
+            Some(
+                "macro_rules! mac { () => {} }\nmod b;\nmod a { macro_rules! mac { (x) => {} } }\n",
+            ),
+        )],
+    );
+    // two definitions before `mod b;` swapped: whether the use sees one or two changes, though no symbol row does
+    // (rule 6 re-resolves the use, whose edge targets lib.rs)
+    let (def, scoped) = (
+        "macro_rules! mac { () => {} }\n",
+        "fn s() { macro_rules! mac { () => {} } }\n",
+    );
+    let (inline, b) = ("mod a { macro_rules! mac { () => {} } }\n", "mod b;\n");
+    update_equals_full(
+        "rust_pr11_f7_macro_order",
+        &[
+            ("src/lib.rs", &format!("{inline}{def}{b}")),
+            ("src/b.rs", "pub fn f() { mac!(); }\n"),
+        ],
+        &[
+            ("src/lib.rs", Some(&format!("{def}{inline}{b}"))),
+            ("src/lib.rs", Some(&format!("{scoped}{def}{b}"))),
+            ("src/lib.rs", Some(&format!("{def}{scoped}{b}"))),
+        ],
+    );
+}

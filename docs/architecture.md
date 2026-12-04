@@ -97,11 +97,14 @@ On a commit the set of reference sites to re-resolve is the union of:
 
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
-   key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
-   use binding's signature is its target path, so a re-pointed `use` or re-export counts);
+   key that was added or removed, or whose visibility, kind, attributes, signature, `cfg` conditions or parent changed
+   (the kind, qualified name and ordinal of its containing item: an impl item's key is named by its self type, so moving
+   it to another impl block of that type, inherent or of another trait, changes only its parent; a Rust use binding's
+   signature is its target path, so a re-pointed `use` or re-export counts);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
-   item-level macro marker, or `use` whose target is or may be a module, crate, package or enum (its last segment is
+   item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one
+   with a glob reaches every site), or `use` whose target is or may be a module, crate, package or enum (its last segment is
    `self`, `super` or `crate`, names nothing in the graph, or names such a symbol or another binding) reaches every
    site (shortcut: a precise spread missed module aliases, package-name roots and `super::super` globs); any other
    change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
@@ -112,7 +115,9 @@ On a commit the set of reference sites to re-resolve is the union of:
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
    removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
-6. sites whose edge or candidate set targets a symbol key defined in a changed file.
+6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust this also covers a
+   `macro_rules!` definition's order among definitions of its name between two `mod x;` declarations, which no symbol
+   row holds).
 
 The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the
 test fails, the rule is widened, never the test.

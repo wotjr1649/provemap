@@ -263,8 +263,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, at commit `9f05e80` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
-  every dump equal to a full build (77.3 s). `--mutation --seeds 100` (106.3 s): each rule disabled fails a seed — rule 1
-  seed 0 op 0, rule 2 seed 28 op 5, rule 3 seed 6 op 4, rule 4 seed 0 op 11, rule 5 seed 2 op 1, rule 6 seed 16 op 8.
+  every dump equal to a full build (74.2 s). `--mutation --seeds 100` (87.8 s): each rule disabled fails a seed — rule 1
+  seed 0 op 0, rule 2 seed 0 op 16, rule 3 seed 28 op 17, rule 4 seed 3 op 6, rule 5 seed 4 op 3, rule 6 seed 0 op 12.
 - Fan-out and commit time of a definition named `new` (`edit-cost-rust rust-crawdad --name new --reps 7`, release,
   rust-crawdad `45218a6`, 2,152 sites, full build about 108 ms; median [range]):
 
@@ -278,7 +278,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Measured by the implementing subagent on the working tree of `937036c`; the lead did not rerun it. After review 1 the
   site counts are unchanged; the subagent's rerun gave slower times on a loaded machine (71/77 ms and 20/25 ms medians).
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace
-  --locked` pass (tests/rust.rs 50). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
+  --locked` pass (tests/rust.rs 54). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
 - CI: the `ci` job runs the same 50 seeds and the mutation test on rust-crawdad fetched into the runner's temporary
   directory (run linked from the pull request).
 
@@ -634,3 +634,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   engine fails its seeds 33 and 94). The new generator also found a build failure (an `ambiguous_name` edge without
   candidates), fixed with a regression test. First CI run with the corpus steps (run 47343891061, `980dcf4`): build
   1 min 51 s, fetches 9 s, 50 seeds 1 min 37 s, mutation test 6 min 23 s.
+- 2026-12-05 — PR #11 review 2 (head `eb3717f`, posted on the pull request): review 1's findings resolved; 1 blocking
+  finding (an impl item moved to another impl block of its type kept its key and compared row, so rule 2 missed it; one
+  scenario left a wrong `resolved` edge) and 1 docs finding. Fixed in `FIXSHA`: rule 2 also compares a symbol's
+  parent (architecture §3), with regression tests that failed first; the generator now meets the shape (the eb3717f
+  engine fails seeds 0, 8, 29, 35 and 37) and a rule-6-only macro-order shape.
