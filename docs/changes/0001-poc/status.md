@@ -180,7 +180,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3a
 
-- Local, at commit `3d045dd`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `decca2a`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (new: `provemap-eval` 7 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
@@ -454,6 +454,6 @@ Working handoff. Update it whenever work stops.
   the hash rule covers batch 1 (this list), and a later batch keeps the held-out flags the owner chooses. (5) Test
   scratch directories are now deleted.
 - 2026-12-04 — PR #8 review 2 (head `e7f6c36`, posted on the pull request): review 1's findings 1, 2, 4 and 5
-  resolved; 2 open, fixed in `FIXSHA`. (3) The entry limit did not bound the directories an entry's path creates; the
+  resolved; 2 open, fixed in `decca2a`. (3) The entry limit did not bound the directories an entry's path creates; the
   fetcher now also stops after 20,000 new directories or at a path longer than 1,024 bytes. (6) A fork or mirror
   serves a listed commit under another name; `fetch-candidate` now also refuses any listed `commit` or `alt_commit`.
