@@ -276,3 +276,222 @@ executes = []
 stripped = []
 reviewer = "lead agent, static read of the fetched tree"
 reviewed = 2026-12-04
+
+# TypeScript: chosen by the owner on 2026-12-05 (status.md Log) from candidates screened for a licence on the A11 list,
+# 30 to 1,500 TypeScript files, at most 2,000 files and few runtime dependencies. Nothing is installed (owner decision,
+# 2026-12-05): the oracle and provemap read the fetched tree only. The reviewer read the licence file, the file types
+# and the package.json lifecycle scripts (listed under executes; never run). The list is frozen before the TypeScript
+# extractor is written.
+
+[[corpus]]
+id = "typescript-jotai"
+language = "typescript"
+repository = "https://github.com/pmndrs/jotai"
+commit = "cee57633e01e301cf5a60226f073f9de37544d39"
+tree_digest = "ba43f81c97a233e3cdbda614341c09b6fd5cce3adc8020b32d98b530dbd4ff26"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-fluent-reader"
+language = "typescript"
+repository = "https://github.com/yang991178/fluent-reader"
+commit = "5912070309759eff37204a5046caba3c780fa4c0"
+tree_digest = "6ba1d52ee5c5264e8844d2779190349466c369862d853eec3023c0c2e58ee02e"
+licence = "BSD-3-Clause"
+held_out = true
+batch = 1
+executes = ["install_scripts"]
+stripped = ["AGENTS.md"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-swr"
+language = "typescript"
+repository = "https://github.com/vercel/swr"
+commit = "8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f"
+tree_digest = "62a9abac1cd0329a67e885fb9a024db4808ecd08cf114f42b3a7fff0008aed47"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = ["install_scripts"]
+stripped = [".npmrc"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-react-window"
+language = "typescript"
+repository = "https://github.com/bvaughn/react-window"
+commit = "095d872c99ba6dac13e9fd79e4db664802b3c940"
+tree_digest = "72d8b21975021841b6c13361ae9d6c4f13dc907d227cf8b078fc69bd81cd57a2"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-switchhosts"
+language = "typescript"
+repository = "https://github.com/oldj/SwitchHosts"
+commit = "ea0e23600d081aab824ab27a6faefeb509312b19"
+tree_digest = "be4eff3c16c2a996294f70cb12271310d860c0da01ff2820c9cd9cf2ed751e74"
+# also holds a Tauri crate (src-tauri, with build.rs); only its TypeScript is used
+licence = "Apache-2.0"
+held_out = true
+batch = 1
+executes = ["build_scripts"]
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-headlessui"
+language = "typescript"
+repository = "https://github.com/tailwindlabs/headlessui"
+commit = "eea57cf46fd6767ed1059012f7073b88eb159fba"
+tree_digest = "ae8d01a4a1a69cf7d71e9622228b24a8bc4cd848708ee9a3b4bd05d99ad4667e"
+# also holds 35 .vue files, which no extractor reads
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-yaml"
+language = "typescript"
+repository = "https://github.com/eemeli/yaml"
+commit = "528ef30d6ded4bd9f2c3521b670eb2b29d503c5c"
+tree_digest = "3a4d47eb2582b4e55f3846f80bd7e06792cdaba4fd4a5f8f19aba8cb4688c05e"
+licence = "ISC"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-tsyringe"
+language = "typescript"
+repository = "https://github.com/microsoft/tsyringe"
+commit = "78222334f49265ea2874fac2c73284345c1124d9"
+tree_digest = "dcd6d62c575d2be05346e6818e6671aa5d97583243784b09a60f9b20d4e5e582"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-class-validator"
+language = "typescript"
+repository = "https://github.com/typestack/class-validator"
+commit = "2e1a5c27dbd65b80e27fe96b49bd6e6641fa3603"
+tree_digest = "8842934714220139c737e47238f127859a38fac9d6ee3a00e6253fccda2a45bf"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-fp-ts"
+language = "typescript"
+repository = "https://github.com/gcanti/fp-ts"
+commit = "c0a6472121c67a2b083e62fcff13e7d022e39d8f"
+tree_digest = "3fa89b860dc4631e6a8c0e14afc0e12415632f1fa7da557edf41d5681345c068"
+licence = "MIT"
+held_out = true
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-vscode-languageserver-node"
+language = "typescript"
+repository = "https://github.com/microsoft/vscode-languageserver-node"
+commit = "927db667a164b4d9db60d56ed51eab1271e6d819"
+tree_digest = "0d360744c3da0bc17735e0edf66cdb0159c1f9e8066a5037947a7cee0d74c401"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = ["install_scripts"]
+stripped = ["AGENTS.md"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-mobx"
+language = "typescript"
+repository = "https://github.com/mobxjs/mobx"
+commit = "8e70a7c8688dd2bda286833b2a1ed64bd3562a72"
+tree_digest = "83819539565d626ec68293507eebc4a34209a7dcc92f1d22cfed7026da1c5038"
+licence = "MIT"
+held_out = false
+batch = 1
+executes = ["install_scripts"]
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-ky"
+language = "typescript"
+repository = "https://github.com/sindresorhus/ky"
+commit = "3541888878c4d303a8bc2ad61815f4e048f55a5d"
+tree_digest = "42405c89ca11b6b0ad9ee30405801cdc214089414c61d9d61152ca67bf293d8e"
+licence = "MIT"
+held_out = true
+batch = 1
+executes = ["install_scripts"]
+stripped = [".npmrc", "AGENTS.md"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-ts-pattern"
+language = "typescript"
+repository = "https://github.com/gvergnaud/ts-pattern"
+commit = "05e20b6698228090ed3d86039db75a81eca2a673"
+tree_digest = "75e8aa2719ca2100aee9fb68f648d8449785cd8c7be053c3c86ad16c1d480148"
+licence = "MIT"
+held_out = true
+batch = 1
+executes = []
+stripped = []
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
+
+[[corpus]]
+id = "typescript-h3"
+language = "typescript"
+repository = "https://github.com/unjs/h3"
+commit = "2f29b875617e8daf39d25118f7474fd4c24fbfe1"
+tree_digest = "8c6660e0c72b5547ec1a617141f85004005b8be09b771dc1aeb02683f94fdf78"
+# the fetcher skipped one link: docs/5.migration/0.index.md
+licence = "MIT"
+held_out = false
+batch = 1
+executes = []
+stripped = ["AGENTS.md", "CLAUDE.md"]
+reviewer = "lead agent, static read of the fetched tree"
+reviewed = 2026-12-05
