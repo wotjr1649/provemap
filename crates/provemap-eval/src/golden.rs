@@ -1,0 +1,406 @@
+//! Rust goldens (spec, "Oracle contract"): `rust-analyzer scip` on a copy of a fetched corpus, converted to one JSON
+//! line per oracle edge at a covered site, with UTF-8 byte offsets in the BOM-less file text.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::corpora::Corpus;
+use crate::kinds::Lang;
+use crate::scip::{self, DEFINITION};
+
+#[derive(Serialize)]
+pub struct Header<'a> {
+    pub corpus: &'a str,
+    pub repository: &'a str,
+    pub commit: &'a str,
+    pub tree_digest: &'a str,
+    pub oracle: String,
+    pub platform: String,
+    pub generated: &'a str,
+}
+
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord, Clone, Debug)]
+pub struct Span {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// One oracle edge: the site, its kind, and the definitions of the symbols there. `external` is set when a symbol at
+/// the site has no definition in the corpus (the standard library). A site with several symbols (a shorthand field)
+/// is one edge with all their targets.
+#[derive(Serialize, PartialEq, Debug)]
+pub struct Edge {
+    #[serde(flatten)]
+    pub site: Span,
+    pub kind: String,
+    pub method_call: bool,
+    pub targets: Vec<Span>,
+    pub external: bool,
+}
+
+/// A source file: its BOM-less text and the byte offset of each line start.
+struct Source {
+    text: String,
+    lines: Vec<usize>,
+}
+
+impl Source {
+    fn new(bytes: &[u8]) -> Result<Self> {
+        let text = String::from_utf8(
+            bytes
+                .strip_prefix(b"\xEF\xBB\xBF")
+                .unwrap_or(bytes)
+                .to_vec(),
+        )?;
+        let lines = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Ok(Self { text, lines })
+    }
+
+    /// The byte offset of a SCIP position in UTF-8 code units.
+    fn offset(&self, line: u32, col: u32) -> Result<usize> {
+        let start = *self
+            .lines
+            .get(line as usize)
+            .with_context(|| format!("line {line} is past the end"))?;
+        let at = start + col as usize;
+        if at > self.text.len() || !self.text.is_char_boundary(at) {
+            bail!("{line}:{col} is not a character boundary");
+        }
+        Ok(at)
+    }
+
+    fn span(&self, path: &str, range: &[u32]) -> Result<Span> {
+        let (sl, sc, el, ec) = match *range {
+            [l, s, e] => (l, s, l, e),
+            [sl, sc, el, ec] => (sl, sc, el, ec),
+            _ => bail!("a range has {} numbers", range.len()),
+        };
+        Ok(Span {
+            path: path.to_owned(),
+            start: self.offset(sl, sc)?,
+            end: self.offset(el, ec)?,
+        })
+    }
+}
+
+/// Converts a SCIP index of the tree at `root` into edges at covered sites, sorted by site.
+pub fn convert(index: &[u8], root: &Path, kinds: &Lang) -> Result<Vec<Edge>> {
+    let docs = scip::decode(index)?;
+    let mut sources = BTreeMap::new();
+    let mut defs: BTreeMap<String, Vec<Span>> = BTreeMap::new();
+    for d in &docs {
+        if d.encoding != 1 {
+            bail!("{}: position encoding {} is not UTF-8", d.path, d.encoding);
+        }
+        let path = d.path.replace('\\', "/");
+        let src =
+            Source::new(&fs::read(root.join(&path)).with_context(|| format!("reading {path}"))?)?;
+        for o in d.occurrences.iter().filter(|o| o.roles & DEFINITION != 0) {
+            // `local N` symbols are unique only within their document
+            defs.entry(scoped(&o.symbol, &path))
+                .or_default()
+                .push(src.span(&path, &o.range)?);
+        }
+        sources.insert(path, (src, d));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
+    let mut edges = vec![];
+    for (path, (src, d)) in &sources {
+        let tree = parser.parse(&src.text, None).context("parsing")?;
+        let mut sites: BTreeMap<Span, Vec<&str>> = BTreeMap::new();
+        for o in d.occurrences.iter().filter(|o| o.roles & DEFINITION == 0) {
+            sites
+                .entry(src.span(path, &o.range)?)
+                .or_default()
+                .push(&o.symbol);
+        }
+        for (site, symbols) in sites {
+            let Some(kind) = kinds.classify(&tree, site.start, site.end) else {
+                continue;
+            };
+            let mut targets = vec![];
+            let mut external = false;
+            for s in symbols {
+                match defs.get(&scoped(s, path)) {
+                    Some(t) => targets.extend(t.iter().cloned()),
+                    None => external = true,
+                }
+            }
+            targets.sort();
+            targets.dedup();
+            edges.push(Edge {
+                site,
+                kind: kind.kind.to_owned(),
+                method_call: kind.method_call,
+                targets,
+                external,
+            });
+        }
+    }
+    Ok(edges)
+}
+
+fn scoped(symbol: &str, path: &str) -> String {
+    if symbol.starts_with("local ") {
+        format!("{path}#{symbol}")
+    } else {
+        symbol.to_owned()
+    }
+}
+
+/// Runs `rust-analyzer scip` offline on a copy of `tree` (so that cargo cannot write into the fetched corpus) and
+/// returns the index and the oracle's version line.
+pub fn index(
+    rust_analyzer: &Path,
+    tree: &Path,
+    scratch: &Path,
+    toolchain: &str,
+) -> Result<(Vec<u8>, String)> {
+    if scratch.exists() {
+        bail!("{} exists", scratch.display());
+    }
+    let copy = scratch.join("tree");
+    let cargo_home = scratch.join("cargo-home");
+    copy_tree(tree, &copy)?;
+    fs::create_dir_all(&cargo_home)?;
+    let config = scratch.join("config.json");
+    fs::write(
+        &config,
+        r#"{"cargo":{"buildScripts":{"enable":false}},"procMacro":{"enable":false}}"#,
+    )?;
+    let out = scratch.join("index.scip");
+    let run = |args: &[&std::ffi::OsStr]| {
+        Command::new(rust_analyzer)
+            .args(args)
+            .current_dir(scratch)
+            .env("CARGO_HOME", &cargo_home)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("RUSTUP_TOOLCHAIN", toolchain)
+            .output()
+            .context("running rust-analyzer")
+    };
+    let version = run(&["--version".as_ref()])?;
+    let status = run(&[
+        "scip".as_ref(),
+        copy.as_os_str(),
+        "--output".as_ref(),
+        out.as_os_str(),
+        "--config-path".as_ref(),
+        config.as_os_str(),
+    ])?;
+    if !status.status.success() {
+        bail!(
+            "rust-analyzer scip failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
+    Ok((
+        fs::read(&out)?,
+        String::from_utf8(version.stdout)?.trim().to_owned(),
+    ))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            copy_tree(&src, &dst)?
+        } else {
+            fs::copy(&src, &dst).map(drop)?
+        }
+    }
+    Ok(())
+}
+
+/// The golden file text: the header line, then one line per edge.
+pub fn render(header: &Header, edges: &[Edge]) -> Result<String> {
+    let mut s = serde_json::to_string(header)? + "\n";
+    for e in edges {
+        s += &serde_json::to_string(e)?;
+        s.push('\n');
+    }
+    Ok(s)
+}
+
+/// `SHA256SUMS` for every `*.jsonl` under `goldens`, in `sha256sum` format with paths relative to `goldens`.
+pub fn sums(goldens: &Path) -> Result<String> {
+    let mut files = BTreeMap::new();
+    for lang in fs::read_dir(goldens)? {
+        let lang = lang?;
+        if !lang.file_type()?.is_dir() {
+            continue;
+        }
+        for f in fs::read_dir(lang.path())? {
+            let f = f?;
+            let name = f
+                .file_name()
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("a golden name is not UTF-8"))?;
+            if name.ends_with(".jsonl") {
+                let rel = format!("{}/{name}", lang.file_name().to_string_lossy());
+                files.insert(rel, Sha256::digest(fs::read(f.path())?));
+            }
+        }
+    }
+    let mut out = String::new();
+    for (rel, sum) in files {
+        let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+        writeln!(out, "{hex}  {rel}")?;
+    }
+    Ok(out)
+}
+
+/// Writes the golden of `corpus` and refreshes `SHA256SUMS`; returns the golden path and its edge count.
+pub fn write(goldens: &Path, corpus: &Corpus, header: &Header, edges: &[Edge]) -> Result<PathBuf> {
+    let dir = goldens.join(&corpus.language);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.jsonl", corpus.id));
+    fs::write(&path, render(header, edges)?)?;
+    fs::write(goldens.join("SHA256SUMS"), sums(goldens)?)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scip::tests::encode;
+
+    #[test]
+    fn the_committed_goldens_match_their_sums() {
+        let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/goldens");
+        assert_eq!(
+            sums(&goldens).unwrap(),
+            fs::read_to_string(goldens.join("SHA256SUMS")).unwrap()
+        );
+    }
+
+    #[test]
+    fn scip_occurrences_become_edges_at_covered_sites() {
+        let root =
+            std::env::temp_dir().join(format!("provemap-eval-golden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        // BOM, CRLF and a non-ASCII comment before the site: offsets are bytes in the BOM-less text
+        let lib = "\u{feff}// é\r\nmod m;\r\nfn f() { m::g(); let x = 1; x; }\r\n";
+        let m = "pub fn g() {}\nstruct S { n: u8 }\nfn h(n: u8) -> S { S { n } }\n";
+        fs::write(root.join("src/lib.rs"), lib).unwrap();
+        fs::write(root.join("src/m.rs"), m).unwrap();
+        let index = encode(&[
+            (
+                "src\\lib.rs",
+                vec![
+                    (vec![1, 4, 5], "c m/", 0),       // `m` in `mod m;`
+                    (vec![2, 9, 10], "c m/", 0),      // `m` of `m::g`
+                    (vec![2, 12, 13], "c m/g().", 0), // `g`
+                    (vec![2, 3, 4], "c f().", DEFINITION),
+                    (vec![2, 21, 22], "local 0", DEFINITION), // `x`
+                    (vec![2, 28, 29], "local 0", 0),
+                    (vec![2, 25, 26], "std i32#", 0), // an integer literal: not a covered node
+                ],
+            ),
+            (
+                "src\\m.rs",
+                vec![
+                    (vec![0, 0, 3, 0], "c m/", DEFINITION), // a module's definition spans its file
+                    (vec![0, 7, 8], "c m/g().", DEFINITION),
+                    (vec![1, 7, 8], "c m/S#", DEFINITION),
+                    (vec![1, 11, 12], "c m/S#n.", DEFINITION),
+                    (vec![2, 5, 6], "local 0", DEFINITION), // same name as lib.rs's local, another symbol
+                    (vec![2, 8, 10], "std u8#", 0),         // a primitive type: not covered
+                    (vec![2, 15, 16], "c m/S#", 0),
+                    (vec![2, 19, 20], "c m/S#", 0),
+                    (vec![2, 23, 24], "c m/S#n.", 0), // a shorthand field: the field and the local
+                    (vec![2, 23, 24], "local 0", 0),
+                    (vec![1, 14, 16], "std u8#", 0), // `u8` again, then a std type at a covered site:
+                    (vec![2, 3, 4], "std h().", 0), // the name `h` (not a definition here) has no target
+                ],
+            ),
+        ]);
+        let table = crate::kinds::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/kinds.toml"),
+        )
+        .unwrap();
+        let edges = convert(&index, &root, &table.rust).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let sp = |path: &str, start, end| Span {
+            path: path.into(),
+            start,
+            end,
+        };
+        let got: Vec<_> = edges
+            .iter()
+            .map(|e| {
+                (
+                    e.site.clone(),
+                    e.kind.as_str(),
+                    e.targets.clone(),
+                    e.external,
+                )
+            })
+            .collect();
+        let module = sp("src/m.rs", 0, m.len());
+        // lib.rs lines start at 0, 7 ("// é" is 5 bytes, then CRLF) and 15; m.rs lines at 0, 14 and 33
+        assert_eq!(
+            got,
+            [
+                (
+                    sp("src/lib.rs", 11, 12),
+                    "references",
+                    vec![module.clone()],
+                    false
+                ),
+                (sp("src/lib.rs", 24, 25), "references", vec![module], false),
+                (
+                    sp("src/lib.rs", 27, 28),
+                    "calls",
+                    vec![sp("src/m.rs", 7, 8)],
+                    false
+                ),
+                (
+                    sp("src/lib.rs", 43, 44),
+                    "references",
+                    vec![sp("src/lib.rs", 36, 37)],
+                    false
+                ),
+                (sp("src/m.rs", 36, 37), "references", vec![], true),
+                (
+                    sp("src/m.rs", 48, 49),
+                    "type_ref",
+                    vec![sp("src/m.rs", 21, 22)],
+                    false
+                ),
+                (
+                    sp("src/m.rs", 52, 53),
+                    "type_ref",
+                    vec![sp("src/m.rs", 21, 22)],
+                    false
+                ),
+                (
+                    sp("src/m.rs", 56, 57),
+                    "references",
+                    vec![sp("src/m.rs", 25, 26), sp("src/m.rs", 38, 39)],
+                    false
+                ),
+            ]
+        );
+        // a position inside a multi-byte character is refused
+        let bad = encode(&[("src\\lib.rs", vec![(vec![0, 4, 5], "c x/", 0)])]);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), lib).unwrap();
+        assert!(convert(&bad, &root, &table.rust).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
