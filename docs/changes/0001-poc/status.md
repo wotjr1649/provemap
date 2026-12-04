@@ -261,7 +261,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 ### P3d
 
-- Local, at commit `HEADSHA` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+- Local, at commit `937036c` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 541 operations,
   every dump equal to a full build (28.6 s). `--mutation --seeds 100` (104.6 s): each rule disabled fails a seed — rule 1
   seed 0 op 2, rule 2 seed 0 op 4, rule 3 seed 35 op 13, rule 4 seed 39 op 0, rule 5 seed 0 op 0, rule 6 seed 88 op 10.
