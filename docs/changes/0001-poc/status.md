@@ -4,19 +4,19 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P0) |
+| Stage | Build in progress (P0 done) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted |
-| Current step | P0 — PR #3, awaiting the owner's merge approval |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only) is in PR #4, awaiting the owner's approval |
+| Current step | Rust toolchain 1.100.1 (plan.md revision 7) — PR #4, awaiting the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #3 merges: apply the fork-approval level the owner chose (`all_external_contributors`; it changes the current `first_time_contributors`); the next status update records the owner's merge approval (quoted, with date and merge commit) and that level with its read-back; then P1. Separately, the owner allowed the Rust 1.100.1 update (Log, 2026-12-04): proposed as its own pull request. |
+| Next action | After PR #4 merges: record the owner's merge approval (quoted, with date and merge commit) as the approval of plan.md revision 7; then P1 when the owner asks. |
 
 ## Open items
 
 | ID | Item | Owner | Unblocks |
 |---|---|---|---|
 | O-1 | Windows update for MXC (D-008). When the owner says it is done: check `cmd /c ver` against the MXC requirement, then P11 starts by writing the probe procedure from the MXC documentation. Record the owner's message in the Log. | owner | P11 |
-| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 except the fork-approval level, applied after PR #3 merges (Log) | D-010 merges |
+| O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 (the fork-approval level after PR #3 merged; Log) | D-010 merges |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
 
 ## Proof
@@ -35,6 +35,14 @@ Working handoff. Update it whenever work stops.
 - CI on `50efe4f`: [run 47227666910](https://github.com/wotjr1649/provemap/actions/runs/47227666910) — `ci` (windows-2025) success, `linux`
   (ubuntu-24.04) success. Latest green run before this status commit, on `1f24f72`:
   [run 47229259035](https://github.com/wotjr1649/provemap/actions/runs/47229259035) — `ci` success, `linux` success.
+
+### Toolchain 1.100.1
+
+- Local, at commit `39bc174`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
+  1.100.1, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: the five development.md commands,
+  `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
+- CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
+  from `rust-toolchain.toml`.
 
 ## Audit history
 
@@ -125,3 +133,13 @@ Working handoff. Update it whenever work stops.
   pull-request comment): 1 minor finding — TypeScript `import X = A.B` parses as `import_alias`, outside
   `import_statement`, so its sites fell through to `references`. Fixed in `465fd12` with an `imports` rule
   `within = "import_alias"` (checked against the typescript and tsx `node-types.json`).
+- 2026-12-04 — P0 merged. Owner's merge approval, in chat, quoted: "PR #3 (head 8483f29) 병합을 승인한다" (I approve
+  merging PR #3 (head 8483f29)); quoted in a PR #3 comment, then merged with
+  `gh pr merge 3 --merge --match-head-commit 8483f29d334827656dec302267d6b399246fa132 --delete-branch`. Merge
+  commit `161c888723661b8309b6fe57bd8b0d9c0fe698ff` (2026-12-04 00:03 UTC); branch `poc/p00-workspace` deleted.
+- 2026-12-04 — O-2 completed: fork pull-request workflow approval set to `all_external_contributors` after PR #3 merged
+  with this choice recorded on `main`; read back 2026-12-04 00:03 UTC: `{"approval_policy":"all_external_contributors"}`.
+- 2026-12-04 — Owner, in chat, quoted: "Rust 1.100.1 업데이트 PR 진행해" (go ahead with the Rust 1.100.1 update pull
+  request). PR #4 pins `rust-toolchain.toml` to 1.100.1 (rustc `20ddd0171`, built 2026-11-25, installed with
+  `rustup toolchain install`) and revises plan.md to revision 7, which changes only the sentence pinning the toolchain.
+  The owner's merge approval of PR #4 is the approval of revision 7; an independent review checks it first.
