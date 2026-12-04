@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `d6f9af8`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `42eb4be`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 44 passed, including both A5
   cases, the regression tests of reviews 1–6, a deep-file test and Rust update-equals-full tests; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -587,5 +587,5 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   (architecture §3). A1 unchanged.
 - 2026-12-04 — PR #10 review 6 (head `50b1695`, posted on the pull request): review 5's findings resolved; 3 new
   blocking findings (a glob past the depth bound; the order of `macro_rules!` and `mod` items invisible to
-  invalidation; `reaches_every_site` reading only the after-row), fixed in `FIXSHA` with regression tests that failed
+  invalidation; `reaches_every_site` reading only the after-row), fixed in `42eb4be` with regression tests that failed
   first. A1 unchanged.
