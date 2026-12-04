@@ -121,24 +121,29 @@ Working handoff. Update it whenever work stops.
 
 ### P2b
 
-- Local, at commit `46ff5fa`, Windows 11 Pro x64 (10.0.26200), Intel Core Ultra 9 285H, 31 GB RAM, NTFS volume,
+- Local, at commit `c3ce3c0`, Windows 11 Pro x64 (10.0.26200), Intel Core Ultra 9 285H, 31 GB RAM, NTFS volume,
   rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset: `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (new: `watch` 6
   passed, 1 ignored — the spike; `confine` 6, `index` 6, `differential` 2, `store` 16, `smoke` 3 still pass);
   `Cargo.lock` unchanged.
 - **Latency spike** (`latency_spike_5000_files`, `cargo test --release --locked -p provemap-engine --test watch --
-  --ignored --nocapture`, at `46ff5fa`): 5,000 toy files (8 lines each, 3 `def` and 5 `use` over 2,000 names, 50 × 10
+  --ignored --nocapture`, at `c3ce3c0`): 5,000 toy files (8 lines each, 3 `def` and 5 `use` over 2,000 names, 50 × 10
   directories, fixed seed) under `target/tmp`; the real watcher with the default timing (300 ms quiet, 1,000 ms cap,
   10 s sweep); 200 single-file in-place saves, then 200 saves through a temporary file renamed over the original, each
-  timed from the end of the write (or rename) until a reader sees the new hash, 50–150 ms apart. Startup build 4.89 s.
-  Save-to-commit: in-place **p50 324.3 ms, p95 332.9 ms, max 430.1 ms**; rename **p50 325.7 ms, p95 334.8 ms,
-  max 338.0 ms** — within the 500 ms gate; the plan continues. (Earlier runs: at `dd6c060`, in-place only, p95 335.9 ms;
-  review 1 measured rename saves at `fd8bb6f` at p95 407.9 ms, before directory modifications were dropped.)
+  timed from the end of the write (or rename) until a reader sees the new hash, 50–150 ms apart. Startup build 6.63 s.
+  Save-to-commit: in-place **p50 324.2 ms, p95 333.5 ms, max 876.7 ms**; rename **p50 325.2 ms, p95 333.3 ms,
+  max 337.1 ms** — within the 500 ms gate; the plan continues. The in-place maximum is one save among 200, above the
+  1,000 ms cap of the debounce plus commit time it is not; it is consistent with a save that waited for a periodic sweep
+  in progress. (Earlier runs: at `dd6c060`, in-place only, p95 335.9 ms; at `46ff5fa`, in-place p95 332.9 ms and
+  rename p95 334.8 ms; review 1 measured rename saves at `fd8bb6f` at p95 407.9 ms, before directory modifications
+  were dropped.)
 - Watcher (`the_watcher_alone_keeps_the_graph_equal_to_a_full_build`, periodic sweep off): a save, a new file, a
   rename, a move into a new directory, a directory rename, a directory delete, a write in an ignored directory, a
-  `.gitignore` edit, a delete and a 21-file burst each reach a graph equal to a full build (about 280–300 ms each).
+  directory renamed out of an ignored name, a `.gitignore` edit, a delete and a 21-file burst each reach a graph equal
+  to a full build (about 280–300 ms each).
 - Missed events (injected events): an overflow notice runs a sweep; a `.git/HEAD` change hashes every file (a change
-  that keeps size and mtime is found) and the new `HEAD` is stored with the version
+  that keeps size and mtime is found) and the new `HEAD` is stored with the version; a `HEAD` change whose own event
+  was lost behind an overflow notice is still found
   (`overflow_head_changes_and_the_periodic_sweep_catch_missed_events`); with no event at all the periodic sweep (2 s in
   the test) brings a change in (same test); a `HEAD` changed while stopped hashes every file at startup
   (`a_head_changed_while_stopped_hashes_every_file_at_startup`); a rehash that fails on a file held without sharing
@@ -152,7 +157,9 @@ Working handoff. Update it whenever work stops.
   `overflow_head_changes_and_the_periodic_sweep_catch_missed_events`, and keeping ignored paths fails the event-filter
   test; at `46ff5fa`, clearing an owed rehash on failure fails `a_failed_rehash_is_retried_by_the_periodic_sweep`, no
   startup comparison fails `a_head_changed_while_stopped_hashes_every_file_at_startup`, and deciding directories as
-  files or keeping directory modifications fails the event-filter test.
+  files or keeping directory modifications fails the event-filter test; at `c3ce3c0`, no `HEAD` comparison before a
+  commit fails the three `HEAD` tests, and dropping rename events of directories fails
+  `the_watcher_alone_keeps_the_graph_equal_to_a_full_build`.
 - Not proven here: A3's freshness budgets (P9) and the CI runner's timing; the spike runs only when asked, as the plan
   names the development machine.
 
@@ -359,3 +366,9 @@ Working handoff. Update it whenever work stops.
   value stays current); directory events are decided as directories, and a directory's modification event is dropped
   because the entry that changed has its own event (created, removed and renamed directories are kept). The spike
   now also measures saves through a renamed temporary file.
+- 2026-12-04 — PR #7 review 2 (head `fa4995d`, posted on the pull request) resolved review 1's findings and left 2
+  open: a `HEAD` change whose own event was lost (an overflow during a large checkout) was never rehashed, because
+  every commit stored the current `HEAD`; and a directory's rename events were dropped as modifications. Fixed in
+  `c3ce3c0`: `.git/HEAD` is compared before every commit with the `HEAD` stored by the last sweep that hashed every
+  file (a rehash or the first full build), which is now the only commit that stores it, and a difference runs a
+  rehash; only content and metadata modifications of a directory are dropped, renames are kept.
