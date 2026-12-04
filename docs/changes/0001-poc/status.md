@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P3) |
+| Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P3d — branch `poc/p03d-rust`: the Rust differential test (A2) with CI on rust-crawdad, invalidation rules 3–5 for Rust, and the fan-out and commit time of `new` |
+| Current step | P4a — branch `poc/p04a-ts-corpora`: the TypeScript corpus list (spec A1: frozen and merged before the TypeScript extractor) and the oracle pin |
 | Last commit | see `git log` |
-| Next action | Finish P3d and open its pull request (it touches `.github/` and `crates/provemap-eval/`, so the owner approves the merge); then P4. |
+| Next action | Review and merge the P4a pull request (it touches `eval/` and status approval entries, so the owner approves the merge); then P4b: install the TypeScript oracle, write the LSP-to-golden converter and generate the development goldens. |
 
 ## Open items
 
@@ -281,6 +281,21 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   --locked` pass (tests/rust.rs 57). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
 - CI: the `ci` job runs the same 50 seeds and the mutation test on rust-crawdad fetched into the runner's temporary
   directory (run linked from the pull request).
+
+### P4a
+
+- Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX`
+  unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass; `the_committed_list_is_valid` checks the TypeScript held-out flags.
+- `eval/corpora.toml`: 15 TypeScript corpora (Log, 2026-12-05), each fetched with `fetch-candidate` at its pinned
+  commit through `gh api` and read statically: a licence file on the A11 list, the file types, and the `package.json`
+  lifecycle scripts (`install`, `postinstall`, `prepare`; recorded as `install_scripts` and never run). The fetcher
+  stripped `AGENTS.md` from fluent-reader, vscode-languageserver-node, ky and h3, `CLAUDE.md` from h3 and `.npmrc` from swr
+  and ky, and skipped one link in h3. SwitchHosts also holds a Tauri crate with `build.rs` (`build_scripts`; only its
+  TypeScript is used); headlessui holds 35 `.vue` files. Held out by the id-hash rule: `typescript-fluent-reader`,
+  `typescript-fp-ts`, `typescript-ky`, `typescript-switchhosts`, `typescript-ts-pattern`; their candidate copies were
+  deleted after their entries were written. The other 10 were re-fetched with `provemap-eval fetch` (digest ok), and
+  `fetch typescript-ky` without `--held-out-approved` is refused.
 
 ## Log
 
@@ -645,3 +660,23 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   qualified names of the `mod x;` declarations before it (architecture §3 rules 2 and 6), with regression tests that
   failed first; op 21 now swaps declarations around a 12-definition macro (the 81c0125 engine fails seeds 0, 5, 9, 29
   and 32).
+- 2026-12-05 — PR #11 (P3d) merged at `455a303` after the owner wrote "PR #11 (head 590c90f) 병합을 승인한다" (approve
+  merging PR #11, head 590c90f); the quote is on the pull request. P3 is complete: A1 on the development part and A2 for
+  Rust, and A5 (proof above).
+- 2026-12-05 — P4 is built in four pull requests (builder choice, as P3): P4a, the TypeScript corpus list (frozen and
+  merged before the extractor, spec A1) and the oracle pin; P4b, the LSP-to-golden converter and the development goldens;
+  P4c, the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the development part; P4d,
+  the TypeScript differential test (A2) and the invalidation rules it needs.
+- 2026-12-05 — Owner decision on npm dependencies of TypeScript corpora (AskUserQuestion; options: install nothing,
+  recommended; `npm ci --ignore-scripts` from a reviewed lockfile; only repositories with no dependencies at all):
+  "설치 안 함 (추천)" (install nothing, recommended). Corpora are fetched trees only; the oracle and provemap see the same
+  files, imports of packages get no oracle target and, like `external` answers, stay out of the recall and coverage
+  denominators (Log, 2026-12-04). Repositories with few runtime dependencies are preferred.
+- 2026-12-05 — TypeScript oracle pin: npm `typescript` 7.0.2, published 2026-07-08T15:55:18Z, the only stable 7.x
+  release and the `latest` tag (`npm view typescript time` and `dist-tags`, npm 12.2.1 on Node.js v26.13.1).
+- 2026-12-05 — Owner decision on the TypeScript corpus list (AskUserQuestion), quoted: "중소형 15개 (추천)" (15 small
+  and medium repositories, recommended). A research agent (sonnet) screened about 1,080 GitHub repositories with `gh`
+  only and verified 25 plus 17 reserves (licence, 30 to 1,500 TypeScript files, at most 2,000 files, few runtime
+  dependencies). Offered instead: 10 small ones, or all 25, whose goldens were estimated above 200 MB (Rust goldens
+  hold about 155 bytes per edge and 170 edges per file) and would need another golden format. The 15 hold about 2,470
+  TypeScript files; six have substantial TSX.
