@@ -261,7 +261,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 ### P3d
 
-- Local, at commit `HEADSHA` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+- Local, at commit `9f05e80` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
   every dump equal to a full build (77.3 s). `--mutation --seeds 100` (106.3 s): each rule disabled fails a seed — rule 1
   seed 0 op 0, rule 2 seed 28 op 5, rule 3 seed 6 op 4, rule 4 seed 0 op 11, rule 5 seed 2 op 1, rule 6 seed 16 op 8.
@@ -629,7 +629,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-04 — PR #11 review 1 (head `980dcf4`, posted on the pull request): 4 blocking incremental ≠ full findings in
   the precise Rust rule 3 (globs through module aliases, the library reached by the package name, `super::super` globs,
   re-pointed module re-exports), 1 minor (the differential could not produce those shapes) and 1 docs nit. Fixed in
-  `FIXSHA`: rules 3 and 5 for Rust re-resolve every site for module-level changes (shortcut, architecture §3); the
+  `9f05e80`: rules 3 and 5 for Rust re-resolve every site for module-level changes (shortcut, architecture §3); the
   reviewer's 10 inputs are regression tests that failed first; the generator now makes these shapes (the 980dcf4
   engine fails its seeds 33 and 94). The new generator also found a build failure (an `ambiguous_name` edge without
   candidates), fixed with a regression test. First CI run with the corpus steps (run 47343891061, `980dcf4`): build
