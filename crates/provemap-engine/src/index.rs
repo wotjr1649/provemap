@@ -214,6 +214,8 @@ impl<E: Extractor> Indexer<E> {
 
     fn sweep_with(&mut self, hash_every: bool) -> store::Result<Report> {
         let stored = self.writer.files()?;
+        // the HEAD this sweep hashes against is read first: a HEAD that changes while it runs still owes a rehash
+        let head = (hash_every || stored.is_empty()).then(|| self.head());
         let (entries, walk_skipped) = discover(&self.root)?;
         let mut skipped: Vec<(String, String)> = walk_skipped
             .into_iter()
@@ -244,7 +246,6 @@ impl<E: Extractor> Indexer<E> {
         }
         // a version records the HEAD of the last sweep that hashed every file (a rehash, or the first full build), so a
         // HEAD that differs from it still owes a rehash
-        let head = (hash_every || stored.is_empty()).then(|| self.head());
         self.apply(changes, skipped, head)
     }
 

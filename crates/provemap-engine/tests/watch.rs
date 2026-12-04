@@ -343,6 +343,62 @@ fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
     h.join().unwrap().unwrap();
 }
 
+/// The toy extractor, writing `.git/HEAD` once while a sweep extracts: a checkout that ends during a rehash.
+struct CheckoutDuringRehash {
+    head: std::path::PathBuf,
+    done: std::cell::Cell<bool>,
+}
+
+impl provemap_engine::index::Extractor for CheckoutDuringRehash {
+    fn language(&self, path: &str) -> Option<&'static str> {
+        provemap_engine::toy::Toy.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        text: &str,
+    ) -> (
+        Vec<provemap_engine::model::Symbol>,
+        Vec<provemap_engine::model::Site>,
+    ) {
+        if !self.done.replace(true) {
+            std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
+        }
+        provemap_engine::toy::Toy.extract(language, text)
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> provemap_engine::store::Result<provemap_engine::model::Edge> {
+        provemap_engine::toy::Toy.resolve(conn, site)
+    }
+}
+
+/// A rehash records the HEAD it read before hashing, so a HEAD that changed meanwhile still owes one (review 3 of
+/// PR #7).
+#[test]
+fn a_head_that_changes_during_a_rehash_still_owes_one() {
+    let base = tmp("watch_head_during");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/a\n");
+    put(&root, "a.toy", "def x\n");
+    let writer = provemap_engine::store::Writer::open(&data)
+        .unwrap()
+        .unwrap();
+    let extractor = CheckoutDuringRehash {
+        head: root.join(".git/HEAD"),
+        done: false.into(),
+    };
+    let mut ix = provemap_engine::index::Indexer::new(Root::new(&root).unwrap(), writer, extractor);
+    ix.rehash().unwrap();
+    assert_eq!(
+        ix.writer().head().unwrap().as_deref(),
+        Some("ref: refs/heads/a")
+    );
+    assert_eq!(ix.head().as_deref(), Some("ref: refs/heads/b"));
+}
+
 /// Save-to-commit latency with the toy extractor on a 5,000-file synthetic tree (plan step P2's spike; above 500 ms
 /// at p95 stops the plan for a design revision). Run on the development machine:
 /// \`cargo test --release --locked -p provemap-engine --test watch -- --ignored --nocapture\`.
