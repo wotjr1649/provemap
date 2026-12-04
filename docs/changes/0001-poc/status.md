@@ -180,7 +180,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3a
 
-- Local, at commit `a6cfc38`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `3d045dd`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (new: `provemap-eval` 7 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
@@ -443,7 +443,7 @@ Working handoff. Update it whenever work stops.
   release's published digest. A trial on a synthetic crate outside the repository, offline with an empty
   `CARGO_HOME` and build scripts and proc macros off, wrote a SCIP index with UTF-8 positions, local-variable targets
   and external `std` targets.
-- 2026-12-04 — PR #8 review 1 (head `fef8da8`, posted on the pull request): 5 findings, fixed in `FIXSHA`. (1)
+- 2026-12-04 — PR #8 review 1 (head `fef8da8`, posted on the pull request): 5 findings, fixed in `3d045dd`. (1)
   `fetch-candidate` fetched listed corpora, held-out ones included, without the approval flag; it now refuses any
   repository the list holds, by its given and its canonical GitHub name. (2) It reported an existing destination as a
   fresh fetch (empty strip list); it now refuses an existing destination. (3) The fetcher limited bytes but not entries;
