@@ -1533,6 +1533,34 @@ fn update_equals_full(name: &str, files: &[(&str, &str)], steps: &[(&str, Option
     }
 }
 
+/// A2 (rust-crawdad seed 4): a module file removed or added changes what a glob of that module imports, so every site
+/// of the modules that glob-import it, and of those that glob-import them, follows.
+#[test]
+fn globs_of_module_files_added_or_removed_update_like_full_builds() {
+    let builder = "use crate::utils;\npub(crate) use utils::*;\nstruct Record;\nfn f() { let _ = Record; }\nfn b() { let _ = Record; use utils::*; }\nfn c() { let _ = Record; use crate::utils::*; }\npub mod inner { use super::*; fn g() { let _ = Record; } }\n";
+    update_equals_full(
+        "rust_a2_crawdad_4",
+        &[
+            (
+                "src/lib.rs",
+                "compile_error!(\"x\");\nmod utils;\nmod builder;\nmod other;\n",
+            ),
+            ("src/utils.rs", "pub fn u() {}\n"),
+            ("src/builder.rs", builder),
+            (
+                "src/other.rs",
+                "use crate::builder::*;\nstruct Record;\nfn h() { let _ = Record; }\n",
+            ),
+        ],
+        &[
+            ("src/utils.rs", None),
+            ("src/utils.rs", Some("pub fn u() {}\n")),
+            (".gitignore", Some("src/utils.rs\n")),
+            (".gitignore", Some("")),
+        ],
+    );
+}
+
 /// Finding 33, the reviewer's inputs n1–n3: a type reached through a renamed import or a type alias.
 #[test]
 fn types_reached_under_other_names_update_like_full_builds() {

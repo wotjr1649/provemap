@@ -28,6 +28,22 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Spec A2 on rust-crawdad, fetched by commit with the fetcher (docs/development.md, "Corpora and oracles") into the
+      # runner's temporary directory: 50 seeds of the differential test, then the invalidator mutation test.
+      - name: Build provemap-eval
+        run: cargo build --release -p provemap-eval --locked
+      - name: Fetch rust-crawdad
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./target/release/provemap-eval fetch rust-crawdad --dest "$env:RUNNER_TEMP/corpora"
+      - name: Fetch rust-crawdad alt_commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./target/release/provemap-eval fetch rust-crawdad --alt --dest "$env:RUNNER_TEMP/corpora"
+      - name: Differential test (A2, 50 seeds)
+        run: ./target/release/provemap-eval differential-rust rust-crawdad --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Invalidator mutation test
+        run: ./target/release/provemap-eval differential-rust rust-crawdad --mutation --seeds 100 --dest "$env:RUNNER_TEMP/corpora"
       - name: Install cargo-deny
         run: cargo install --locked --version 0.22.1 cargo-deny
       - name: Licences and sources

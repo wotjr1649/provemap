@@ -1,0 +1,1005 @@
+//! The Rust differential test (spec A2, docs/architecture.md §11): seeded edit scripts of 1–20 operations on a
+//! scratch copy of a fetched corpus; after every operation the incremental graph's dump must equal a fresh full
+//! build's dump. With one invalidation rule disabled it is the invalidator mutation test.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use provemap_engine::confine::Root;
+use provemap_engine::index::{Indexer, Invalidation};
+use provemap_engine::rust::Rust;
+use provemap_engine::store::{self, Reader, Writer};
+
+/// A tree's files by relative path.
+pub type Files = BTreeMap<String, Vec<u8>>;
+
+pub fn load(dir: &Path) -> Result<Files> {
+    let mut out = Files::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+            let p = e?.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+                out.insert(rel, std::fs::read(&p)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The rules of architecture §3, by number, as [Invalidation] switches with one rule off.
+pub fn without(rule: u8) -> Invalidation {
+    let all = Invalidation::default();
+    match rule {
+        1 => Invalidation {
+            changed_files: false,
+            ..all
+        },
+        2 => Invalidation {
+            names: false,
+            ..all
+        },
+        3 => Invalidation {
+            exports: false,
+            ..all
+        },
+        4 => Invalidation {
+            inputs: false,
+            ..all
+        },
+        5 => Invalidation {
+            paths: false,
+            ..all
+        },
+        6 => Invalidation {
+            targets: false,
+            ..all
+        },
+        _ => all,
+    }
+}
+
+/// A seed whose graphs differed: kept with its scratch tree so that it can be reproduced.
+pub struct Failure {
+    pub seed: u64,
+    pub operations: Vec<String>,
+    pub difference: String,
+    pub scratch: PathBuf,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "seed {}: the incremental graph differs from a full build",
+            self.seed
+        )?;
+        for (i, op) in self.operations.iter().enumerate() {
+            writeln!(f, "  {i}: {op}")?;
+        }
+        writeln!(
+            f,
+            "first difference (- incremental, + full):\n{}",
+            self.difference
+        )?;
+        write!(f, "scratch tree kept at {}", self.scratch.display())
+    }
+}
+
+/// Failures, operations, operation kinds and the first error, as the threads of [search] collect them.
+type Found = (
+    Vec<Failure>,
+    usize,
+    BTreeMap<String, usize>,
+    Option<anyhow::Error>,
+);
+
+/// What a run of seeds found: the failing seed with the lowest number, if any, and the operations the passing seeds ran.
+pub struct Outcome {
+    pub failure: Option<Failure>,
+    pub operations: usize,
+    pub kinds: BTreeMap<String, usize>,
+}
+
+/// Runs `seeds` on `jobs` threads, each seed in its own scratch directory. Seeds are handed out in order and seeds above
+/// a failing one are skipped, so the failure reported is the lowest failing seed of the range, as a serial run finds it.
+pub fn search(
+    seeds: std::ops::Range<u64>,
+    base: &Files,
+    alt: &Files,
+    invalidation: Invalidation,
+    tag: &str,
+    jobs: usize,
+) -> Result<Outcome> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let next = AtomicU64::new(seeds.start);
+    let lowest = AtomicU64::new(u64::MAX);
+    let found: Mutex<Found> = Mutex::new((vec![], 0, BTreeMap::new(), None));
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1) {
+            s.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, SeqCst);
+                    if seed >= seeds.end || seed > lowest.load(SeqCst) {
+                        break;
+                    }
+                    let scratch = std::env::temp_dir()
+                        .join(format!("provemap-a2-{}-{tag}-{seed}", std::process::id()));
+                    let mut kinds = BTreeMap::new();
+                    let outcome = run_seed(seed, base, alt, invalidation, &scratch, &mut kinds);
+                    let mut f = found.lock().expect("no thread panics holding the lock");
+                    match outcome {
+                        Ok(Ok(n)) => {
+                            f.1 += n;
+                            for (k, v) in kinds {
+                                *f.2.entry(k).or_default() += v;
+                            }
+                        }
+                        Ok(Err(failure)) => {
+                            lowest.fetch_min(seed, SeqCst);
+                            f.0.push(failure);
+                        }
+                        Err(e) => {
+                            lowest.fetch_min(seed, SeqCst);
+                            if f.3.is_none() {
+                                f.3 = Some(e.context(format!("seed {seed}")));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let (mut failures, operations, kinds, error) = found
+        .into_inner()
+        .expect("no thread panics holding the lock");
+    if let Some(e) = error {
+        return Err(e);
+    }
+    failures.sort_by_key(|f| f.seed);
+    let mut failures = failures.into_iter();
+    let failure = failures.next();
+    for f in failures {
+        let _ = std::fs::remove_dir_all(&f.scratch);
+    }
+    Ok(Outcome {
+        failure,
+        operations,
+        kinds,
+    })
+}
+
+/// Runs one seed in `scratch`; on success the scratch directory is deleted and the operation kinds are counted.
+pub fn run_seed(
+    seed: u64,
+    base: &Files,
+    alt: &Files,
+    invalidation: Invalidation,
+    scratch: &Path,
+    kinds: &mut BTreeMap<String, usize>,
+) -> Result<std::result::Result<usize, Failure>> {
+    let _ = std::fs::remove_dir_all(scratch);
+    let (root, data, full) = (
+        scratch.join("root"),
+        scratch.join("data"),
+        scratch.join("full"),
+    );
+    for (p, bytes) in base {
+        put(&root, p, bytes)?;
+    }
+    let mut ix = Indexer::new(Root::new(&root)?, writer(&data)?, Rust);
+    ix.invalidation = invalidation;
+    ix.sweep()?;
+    let mut state = State {
+        rng: Rng(seed),
+        stash: Files::new(),
+        on_alt: false,
+        hot: vec![],
+        hot_modules: vec![],
+        hot_files: vec![],
+    };
+    let ops = 1 + state.rng.below(20);
+    let mut log = vec![];
+    for _ in 0..ops {
+        let (what, paths) = operate(&mut state, &root, base, alt)?;
+        *kinds
+            .entry(what.split(' ').next().unwrap_or("").to_string())
+            .or_default() += 1;
+        log.push(what);
+        let updated = ix.update(&paths);
+        let incremental = match updated {
+            Ok(_) => dump(&data)?,
+            Err(e) => format!("update failed: {e}"),
+        };
+        let fresh = full_dump(&root, &full)?;
+        if incremental != fresh {
+            return Ok(Err(Failure {
+                seed,
+                operations: log,
+                difference: first_difference(&incremental, &fresh),
+                scratch: scratch.to_path_buf(),
+            }));
+        }
+    }
+    drop(ix);
+    let _ = std::fs::remove_dir_all(scratch);
+    Ok(Ok(ops))
+}
+
+pub fn writer(data: &Path) -> Result<Writer> {
+    let _ = std::fs::remove_dir_all(data);
+    Writer::open(data)?.context("another writer holds the scratch data directory")
+}
+
+fn dump(data: &Path) -> Result<String> {
+    Ok(Reader::open(data)?.read(store::dump)?.value)
+}
+
+fn full_dump(root: &Path, data: &Path) -> Result<String> {
+    let mut ix = Indexer::new(Root::new(root)?, writer(data)?, Rust);
+    ix.sweep()?;
+    drop(ix);
+    dump(data)
+}
+
+fn first_difference(a: &str, b: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = String::new();
+    for l in a.iter().skip(i).take(5) {
+        out += &format!("- {l}\n");
+    }
+    for l in b.iter().skip(i).take(5) {
+        out += &format!("+ {l}\n");
+    }
+    out
+}
+
+pub fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().context("a file has a parent")?)?;
+    std::fs::write(p, bytes)?;
+    Ok(())
+}
+
+/// splitmix64, as in the toy differential test.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+}
+
+struct State {
+    rng: Rng,
+    /// Files deleted or moved away, to bring back.
+    stash: Files,
+    on_alt: bool,
+    hot: Vec<String>,
+    hot_modules: Vec<String>,
+    hot_files: Vec<String>,
+}
+
+const KEYWORDS: &[&str] = &[
+    "as",
+    "async",
+    "await",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "union",
+    "unsafe",
+    "use",
+    "where",
+    "while",
+    "macro_rules",
+];
+const ITEMS: &[&str] = &[
+    "fn",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "type",
+    "const",
+    "static",
+    "mod",
+    "macro_rules",
+];
+
+/// An item found by its keyword: its name and the bytes it spans (attributes and doc comments above it included).
+pub struct Item {
+    pub name: String,
+    pub name_at: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+fn idents(text: &str) -> Vec<(usize, &str)> {
+    let b = text.as_bytes();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let s = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((s, &text[s..i]));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn items(text: &str) -> Vec<Item> {
+    let b = text.as_bytes();
+    let ids = idents(text);
+    let mut out = vec![];
+    for w in ids.windows(2) {
+        let ((kw_at, kw), (name_at, name)) = (w[0], w[1]);
+        if !ITEMS.contains(&kw) || KEYWORDS.contains(&name) {
+            continue;
+        }
+        let between = &text[kw_at + kw.len()..name_at];
+        if !(between.trim().is_empty() || (kw == "macro_rules" && between.trim() == "!")) {
+            continue;
+        }
+        let mut start = text[..kw_at].rfind('\n').map_or(0, |i| i + 1);
+        // attributes and doc comments above
+        while start > 0 {
+            let prev = text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
+            let line = text[prev..start - 1].trim_start();
+            if line.starts_with("#[") || line.starts_with("///") {
+                start = prev;
+            } else {
+                break;
+            }
+        }
+        let mut depth = 0i32;
+        let mut end = None;
+        let mut i = name_at;
+        while i < b.len() {
+            match b[i] {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                b';' if depth <= 0 => {
+                    end = Some(i + 1);
+                    break;
+                }
+                b'{' if depth <= 0 => {
+                    let mut braces = 0;
+                    while i < b.len() {
+                        match b[i] {
+                            b'{' => braces += 1,
+                            b'}' => {
+                                braces -= 1;
+                                if braces == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    end = Some((i + 1).min(b.len()));
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some(mut end) = end else { continue };
+        if b.get(end) == Some(&b'\n') {
+            end += 1;
+        }
+        out.push(Item {
+            name: name.to_string(),
+            name_at,
+            start,
+            end,
+        });
+    }
+    out
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .filter(|i| *i <= text.len())
+        .collect()
+}
+
+const ATTRIBUTES: &[&str] = &[
+    "#[cfg(test)]",
+    "#[cfg(not(test))]",
+    "#[cfg(feature = \"alloc\")]",
+    "#[cfg(any())]",
+    "#[derive(Clone, Copy, Debug)]",
+    "#[inline]",
+    "#[macro_export]",
+    "#[macro_use]",
+    "#[allow(dead_code)]",
+    "#[path = \"utils.rs\"]",
+    "#[some_attribute]",
+];
+const IGNORES: &[&str] = &[
+    "/target",
+    "src/utils.rs",
+    "src/*.rs",
+    "!src/trie.rs",
+    "src/mptrie.rs",
+    "Src/",
+    "*.md",
+];
+const EDITIONS: &[&str] = &["2015", "2018", "2021", "2024"];
+
+/// One random operation on the tree under `root`; returns what it did and the paths a watcher would report.
+fn operate(s: &mut State, root: &Path, base: &Files, alt: &Files) -> Result<(String, Vec<String>)> {
+    let tree = load(root)?;
+    let rs: Vec<String> = tree
+        .keys()
+        .filter(|p| p.ends_with(".rs"))
+        .cloned()
+        .collect();
+    let text_of =
+        |p: &str| String::from_utf8_lossy(tree.get(p).map_or(&[][..], |v| v)).into_owned();
+    // names the corpus defines and modules it declares, so that edits hit real sites
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut modules: BTreeSet<String> = ["crate", "self", "super"].map(String::from).into();
+    for p in &rs {
+        let t = text_of(p);
+        for it in items(&t) {
+            if t[..it.name_at].trim_end().ends_with("mod") {
+                modules.insert(it.name.clone());
+            }
+            names.insert(it.name);
+        }
+    }
+    let names: Vec<String> = if names.is_empty() {
+        vec!["new".into()]
+    } else {
+        names.into_iter().collect()
+    };
+    let modules: Vec<String> = modules.into_iter().collect();
+    // a few names, modules and files per seed that edits favour, so that edits meet: an import and the definition it
+    // names, a glob and the module it imports
+    if s.hot.is_empty() {
+        for _ in 0..3 {
+            let n = s.rng.pick(&names).clone();
+            s.hot.push(n);
+        }
+        // the modules of the favoured files, so that imports and references name the files edits change
+        for _ in 0..2 {
+            if rs.is_empty() {
+                break;
+            }
+            let f = s.rng.pick(&rs).clone();
+            let stem = f
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(".rs")
+                .to_string();
+            s.hot_modules.push(if stem == "lib" || stem == "main" {
+                "crate".into()
+            } else {
+                stem
+            });
+            s.hot_files.push(f);
+        }
+    }
+    let favour = |all: &[String], hot: &[String]| -> Vec<String> {
+        let mut out = all.to_vec();
+        out.extend(hot.iter().cycle().take(all.len() * 2).cloned());
+        out
+    };
+    let names = favour(&names, &s.hot);
+    let modules = favour(&modules, &s.hot_modules);
+    let hot_rs: Vec<String> = s
+        .hot_files
+        .iter()
+        .filter(|f| tree.contains_key(*f))
+        .cloned()
+        .collect();
+    let rs = favour(&rs, &hot_rs);
+    let rng = &mut s.rng;
+    let nothing = || Ok(("nothing".to_string(), vec![]));
+    if rs.is_empty() && rng.below(2) == 0 {
+        return nothing();
+    }
+    let f = if rs.is_empty() {
+        "src/lib.rs".to_string()
+    } else {
+        rng.pick(&rs).clone()
+    };
+    let text = text_of(&f);
+    let its = items(&text);
+    let write = |f: &str, t: String| -> Result<(String, Vec<String>)> {
+        put(root, f, t.as_bytes())?;
+        Ok((String::new(), vec![f.to_string()]))
+    };
+    let labelled = |r: Result<(String, Vec<String>)>, what: String| r.map(|(_, p)| (what, p));
+    let op = rng.below(18);
+    match op {
+        // add a definition, often under a name the corpus already uses
+        0 => {
+            let n = rng.pick(&names).clone();
+            let def = match rng.below(8) {
+                0 => format!("pub fn {n}() {{}}\n"),
+                1 => format!("pub struct {n};\n"),
+                2 => format!("pub const {n}: u32 = 0;\n"),
+                3 => format!("pub mod {n} {{ pub fn new() {{}} }}\n"),
+                4 => format!("pub enum {n} {{ A, B(u8) }}\n"),
+                5 => format!("pub trait {n} {{ fn new() -> Self; }}\n"),
+                6 => format!("pub type {n} = {};\n", rng.pick(&names)),
+                _ => format!("impl {n} {{ pub fn new() -> Self {{ todo!() }} }}\n"),
+            };
+            let starts = line_starts(&text);
+            let at = *rng.pick(&starts);
+            let t = format!("{}{def}{}", &text[..at], &text[at..]);
+            labelled(write(&f, t), format!("add {} in {f}", def.trim()))
+        }
+        // remove a definition
+        1 => {
+            if its.is_empty() {
+                return nothing();
+            }
+            let it = rng.pick(&its);
+            let t = format!("{}{}", &text[..it.start], &text[it.end..]);
+            labelled(write(&f, t), format!("remove {} in {f}", it.name))
+        }
+        // rename a definition: to another name of the corpus, by case only, or to a new name
+        2 => {
+            if its.is_empty() {
+                return nothing();
+            }
+            let it = rng.pick(&its);
+            let to = match rng.below(3) {
+                0 => rng.pick(&names).clone(),
+                1 => {
+                    let mut c = it.name.chars();
+                    let first = c.next().unwrap_or('x');
+                    let flipped = if first.is_uppercase() {
+                        first.to_lowercase().collect::<String>()
+                    } else {
+                        first.to_uppercase().collect()
+                    };
+                    format!("{flipped}{}", c.as_str())
+                }
+                _ => format!("{}2", it.name),
+            };
+            let t = format!(
+                "{}{to}{}",
+                &text[..it.name_at],
+                &text[it.name_at + it.name.len()..]
+            );
+            labelled(write(&f, t), format!("rename {} to {to} in {f}", it.name))
+        }
+        // reorder two definitions
+        3 => {
+            let tops: Vec<&Item> = its
+                .iter()
+                .filter(|a| !its.iter().any(|b| b.start < a.start && a.end <= b.end))
+                .collect();
+            if tops.len() < 2 {
+                return nothing();
+            }
+            let (mut a, mut b) = (rng.pick(&tops), rng.pick(&tops));
+            if a.start > b.start {
+                std::mem::swap(&mut a, &mut b);
+            }
+            if a.end > b.start {
+                return nothing();
+            }
+            let t = format!(
+                "{}{}{}{}{}",
+                &text[..a.start],
+                &text[b.start..b.end],
+                &text[a.end..b.start],
+                &text[a.start..a.end],
+                &text[b.end..]
+            );
+            labelled(
+                write(&f, t),
+                format!("reorder {} and {} in {f}", a.name, b.name),
+            )
+        }
+        // change an import: re-point a segment, drop it, or add one
+        4 => {
+            let uses: Vec<usize> = line_starts(&text)
+                .into_iter()
+                .filter(|i| {
+                    text[*i..].trim_start().starts_with("use ")
+                        || text[*i..].trim_start().starts_with("pub use ")
+                })
+                .collect();
+            if !uses.is_empty() && rng.below(2) == 0 {
+                let at = *rng.pick(&uses);
+                let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+                let line = &text[at..end];
+                let new = if rng.below(3) == 0 {
+                    String::new()
+                } else {
+                    let ids: Vec<(usize, &str)> = idents(line)
+                        .into_iter()
+                        .filter(|(_, w)| !KEYWORDS.contains(w))
+                        .collect();
+                    if ids.is_empty() {
+                        return nothing();
+                    }
+                    let (i, w) = *rng.pick(&ids);
+                    let to = if rng.below(2) == 0 {
+                        rng.pick(&names).clone()
+                    } else {
+                        rng.pick(&modules).clone()
+                    };
+                    format!("{}{to}{}", &line[..i], &line[i + w.len()..])
+                };
+                let t = format!("{}{new}{}", &text[..at], &text[end..]);
+                labelled(
+                    write(&f, t),
+                    format!("change import {:?} to {:?} in {f}", line.trim(), new.trim()),
+                )
+            } else {
+                let line = format!("use {}::{};\n", rng.pick(&modules), rng.pick(&names));
+                let at = *rng.pick(&line_starts(&text));
+                let t = format!("{}{line}{}", &text[..at], &text[at..]);
+                labelled(write(&f, t), format!("add import {:?} in {f}", line.trim()))
+            }
+        }
+        // a renaming import or a re-export, possibly a glob
+        5 => {
+            let vis = *rng.pick(&["", "pub ", "pub(crate) "]);
+            let path = format!("{}::{}", rng.pick(&modules), rng.pick(&names));
+            let line = match rng.below(3) {
+                0 => format!("{vis}use {path} as {};\n", rng.pick(&names)),
+                1 => format!(
+                    "{vis}use {}{}::*;\n",
+                    if rng.below(2) == 0 { "crate::" } else { "" },
+                    rng.pick(&modules)
+                ),
+                _ => format!("{vis}use {path};\n"),
+            };
+            let at = *rng.pick(&line_starts(&text));
+            let t = format!("{}{line}{}", &text[..at], &text[at..]);
+            labelled(
+                write(&f, t),
+                format!("add re-export {:?} in {f}", line.trim()),
+            )
+        }
+        // add or remove an attribute or cfg
+        6 => {
+            let attrs: Vec<usize> = line_starts(&text)
+                .into_iter()
+                .filter(|i| text[*i..].trim_start().starts_with("#["))
+                .collect();
+            if !attrs.is_empty() && rng.below(2) == 0 {
+                let at = *rng.pick(&attrs);
+                let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+                let t = format!("{}{}", &text[..at], &text[end..]);
+                labelled(
+                    write(&f, t),
+                    format!("remove attribute {:?} in {f}", text[at..end].trim()),
+                )
+            } else {
+                if its.is_empty() {
+                    return nothing();
+                }
+                let it = rng.pick(&its);
+                let a = rng.pick(ATTRIBUTES);
+                let t = format!("{}{a}\n{}", &text[..it.start], &text[it.start..]);
+                labelled(
+                    write(&f, t),
+                    format!("add attribute {a} on {} in {f}", it.name),
+                )
+            }
+        }
+        // a macro_rules! definition, an item-level invocation, or an edit of either
+        7 => {
+            let n = rng.pick(&names).clone();
+            let body = match rng.below(3) {
+                0 => format!(
+                    "macro_rules! {n} {{ () => {{ pub fn {}() {{}} }}; }}\n",
+                    rng.pick(&names)
+                ),
+                1 => format!("macro_rules! {n} {{ ($x:expr) => {{ $x }}; }}\n"),
+                _ => format!("{n}! {{}}\n"),
+            };
+            let at = *rng.pick(&line_starts(&text));
+            let t = format!("{}{body}{}", &text[..at], &text[at..]);
+            labelled(write(&f, t), format!("macro {:?} in {f}", body.trim()))
+        }
+        // move a file, or rename it by case only
+        8 => {
+            if rs.is_empty() {
+                return nothing();
+            }
+            let to = if rng.below(2) == 0 {
+                let (dir, file) = f.rsplit_once('/').unwrap_or(("", &f));
+                let mut c = file.chars();
+                let first: String = c
+                    .next()
+                    .map(|c| c.to_uppercase().collect())
+                    .unwrap_or_default();
+                let flipped = format!("{first}{}", c.as_str());
+                let flipped = if flipped == file {
+                    file.to_lowercase()
+                } else {
+                    flipped
+                };
+                if dir.is_empty() {
+                    flipped
+                } else {
+                    format!("{dir}/{flipped}")
+                }
+            } else if let Some(stem) = f.strip_suffix(".rs").filter(|s| !s.ends_with("/mod")) {
+                if rng.below(2) == 0 {
+                    format!("{stem}/mod.rs")
+                } else {
+                    format!("src/{}.rs", rng.pick(&names))
+                }
+            } else {
+                format!("src/{}.rs", rng.pick(&names))
+            };
+            if to == f || tree.contains_key(&to) {
+                return nothing();
+            }
+            std::fs::create_dir_all(root.join(&to).parent().context("parent")?)?;
+            std::fs::rename(root.join(&f), root.join(&to))?;
+            s.stash.insert(f.clone(), text.into_bytes());
+            Ok((format!("move {f} to {to}"), vec![f, to]))
+        }
+        // delete a file
+        9 => {
+            if rs.is_empty() {
+                return nothing();
+            }
+            std::fs::remove_file(root.join(&f))?;
+            s.stash.insert(f.clone(), text.into_bytes());
+            Ok((format!("delete {f}"), vec![f]))
+        }
+        // bring back a file deleted or moved away
+        10 => {
+            let gone: Vec<&String> = s.stash.keys().filter(|p| !tree.contains_key(*p)).collect();
+            if gone.is_empty() {
+                return nothing();
+            }
+            let p = rng.pick(&gone).to_string();
+            put(root, &p, &s.stash[&p])?;
+            Ok((format!("restore {p}"), vec![p]))
+        }
+        // declare or drop a module
+        11 => {
+            let decls: Vec<&Item> = its
+                .iter()
+                .filter(|it| {
+                    text[it.start..it.end].trim_end().ends_with(';')
+                        && text[..it.name_at].trim_end().ends_with("mod")
+                })
+                .collect();
+            if !decls.is_empty() && rng.below(2) == 0 {
+                let it = rng.pick(&decls);
+                let t = format!("{}{}", &text[..it.start], &text[it.end..]);
+                labelled(write(&f, t), format!("drop mod {} in {f}", it.name))
+            } else {
+                let n = s
+                    .stash
+                    .keys()
+                    .chain(tree.keys())
+                    .filter_map(|p| p.strip_prefix("src/")?.strip_suffix(".rs"))
+                    .map(String::from)
+                    .collect::<Vec<_>>();
+                let n = if n.is_empty() || rng.below(3) == 0 {
+                    rng.pick(&names).clone()
+                } else {
+                    rng.pick(&n).replace("/mod", "")
+                };
+                if n.contains('/') {
+                    return nothing();
+                }
+                let line = format!("{}mod {n};\n", rng.pick(&["", "pub "]));
+                let at = *rng.pick(&line_starts(&text));
+                let t = format!("{}{line}{}", &text[..at], &text[at..]);
+                labelled(write(&f, t), format!("declare {:?} in {f}", line.trim()))
+            }
+        }
+        // the manifest: the edition or the package name
+        12 => {
+            let Some(cargo) = tree.get("Cargo.toml") else {
+                return nothing();
+            };
+            let t = String::from_utf8_lossy(cargo).into_owned();
+            let (what, t) = if rng.below(3) > 0 {
+                let e = rng.pick(EDITIONS);
+                let Some(at) = t.find("edition") else {
+                    return nothing();
+                };
+                let end = t[at..].find('\n').map_or(t.len(), |i| at + i);
+                (
+                    format!("edition {e}"),
+                    format!("{}edition = \"{e}\"{}", &t[..at], &t[end..]),
+                )
+            } else {
+                let Some(at) = t.find("\nname") else {
+                    return nothing();
+                };
+                let end = t[at + 1..].find('\n').map_or(t.len(), |i| at + 1 + i);
+                let n = rng.pick(&names).to_lowercase();
+                (
+                    format!("package name {n}"),
+                    format!("{}\nname = \"{n}\"{}", &t[..at], &t[end..]),
+                )
+            };
+            labelled(write("Cargo.toml", t), format!("manifest {what}"))
+        }
+        // the ignore file
+        13 => {
+            let t: String = IGNORES
+                .iter()
+                .filter(|_| rng.below(3) == 0)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            labelled(
+                write(".gitignore", t.clone()),
+                format!("ignore {:?}", t.trim()),
+            )
+        }
+        // switch the working tree between the corpus's two pinned commits
+        14 => {
+            let (from, to) = if s.on_alt { (alt, base) } else { (base, alt) };
+            let mut paths = vec![];
+            for p in from.keys().chain(to.keys()).collect::<BTreeSet<_>>() {
+                if from.get(p) == to.get(p) {
+                    continue;
+                }
+                match to.get(p) {
+                    Some(b) => put(root, p, b)?,
+                    None => {
+                        let _ = std::fs::remove_file(root.join(p));
+                    }
+                }
+                paths.push(p.clone());
+            }
+            s.on_alt = !s.on_alt;
+            Ok((
+                format!(
+                    "switch to the {} commit",
+                    if s.on_alt { "alt" } else { "base" }
+                ),
+                paths,
+            ))
+        }
+        // a reference to a name of the corpus, by itself or through a module path
+        15 => {
+            let n = rng.pick(&names).clone();
+            let path = match rng.below(4) {
+                0 => n,
+                1 => format!("{}::{n}", rng.pick(&modules)),
+                2 => format!("crate::{}::{n}", rng.pick(&modules)),
+                _ => format!("{}::{n}::new", rng.pick(&modules)),
+            };
+            let probe = if rng.below(2) == 0 {
+                format!("fn probe() {{ let _ = {path}; }}\n")
+            } else {
+                format!("fn probe(_: {path}) {{}}\n")
+            };
+            let at = *rng.pick(&line_starts(&text));
+            let t = format!("{}{probe}{}", &text[..at], &text[at..]);
+            labelled(write(&f, t), format!("reference {:?} in {f}", probe.trim()))
+        }
+        // drop an item-level macro invocation
+        16 => {
+            let calls: Vec<usize> = line_starts(&text)
+                .into_iter()
+                .filter(|i| {
+                    let l = text[*i..].trim_start();
+                    let id = l
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("");
+                    !id.is_empty() && id != "macro_rules" && l[id.len()..].starts_with('!')
+                })
+                .collect();
+            if calls.is_empty() {
+                return nothing();
+            }
+            let at = *rng.pick(&calls);
+            let end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+            let t = format!("{}{}", &text[..at], &text[end..]);
+            labelled(
+                write(&f, t),
+                format!("drop macro {:?} in {f}", text[at..end].trim()),
+            )
+        }
+        // raw bytes that may break parsing
+        _ => {
+            let mut bytes = tree.get(&f).cloned().unwrap_or_default();
+            let at = rng.below(bytes.len() + 1);
+            let raw: Vec<u8> = (0..1 + rng.below(3))
+                .map(|_| *rng.pick(b"{};():#!\n \xff"))
+                .collect();
+            let cut = (at + rng.below(3)).min(bytes.len());
+            bytes.splice(at..cut, raw);
+            put(root, &f, &bytes)?;
+            Ok((format!("raw bytes at {at} in {f}"), vec![f]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_span_their_attributes_and_bodies() {
+        let text = "use a::b;\n/// doc\n#[inline]\npub fn f(x: [u8; 2]) -> u8 { if x[0] > 0 { 1 } else { 0 } }\nstruct S;\nmacro_rules! m { () => {} }\nconst fn g() {}\n";
+        let found: Vec<(String, &str)> = items(text)
+            .iter()
+            .map(|it| (it.name.clone(), &text[it.start..it.end]))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "f".to_string(),
+                    "/// doc\n#[inline]\npub fn f(x: [u8; 2]) -> u8 { if x[0] > 0 { 1 } else { 0 } }\n"
+                ),
+                ("S".to_string(), "struct S;\n"),
+                ("m".to_string(), "macro_rules! m { () => {} }\n"),
+                ("g".to_string(), "const fn g() {}\n"),
+            ]
+        );
+    }
+}

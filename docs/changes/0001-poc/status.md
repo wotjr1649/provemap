@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P3) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P3c — PR #10 (the Rust extractor and binder, A1 on the development part, A5), awaiting the independent review and the owner's merge approval |
+| Current step | P3d — branch `poc/p03d-rust`: the Rust differential test (A2) with CI on rust-crawdad, invalidation rules 3–5 for Rust, and the fan-out and commit time of `new` |
 | Last commit | see `git log` |
-| Next action | Finish P3c and open its pull request; then P3d: the Rust differential test (A2), invalidation rules 3–5 for Rust, and the edit fan-out and commit time for a definition named `new`. |
+| Next action | Finish P3d and open its pull request (it touches `.github/` and `crates/provemap-eval/`, so the owner approves the merge); then P4. |
 
 ## Open items
 
@@ -257,6 +257,29 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   sites inside macro arguments (`macro_unexpanded`, 2,657), method calls without a written receiver type, and
   `cfg_unknown` sites (about 150, mainly `feature = "std"` in ct-codecs). This is the development part only;
   acceptance is decided on the held-out part at P9.
+
+
+### P3d
+
+- Local, at commit `HEADSHA` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+  rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 541 operations,
+  every dump equal to a full build (28.6 s). `--mutation --seeds 100` (104.6 s): each rule disabled fails a seed — rule 1
+  seed 0 op 2, rule 2 seed 0 op 4, rule 3 seed 35 op 13, rule 4 seed 39 op 0, rule 5 seed 0 op 0, rule 6 seed 88 op 10.
+- Fan-out and commit time of a definition named `new` (`edit-cost-rust rust-crawdad --name new --reps 7`, release,
+  rust-crawdad `45218a6`, 2,152 sites, full build about 108 ms; median [range]):
+
+  | definition | edit | sites re-resolved (edited file / elsewhere) | commit time |
+  |---|---|---|---|
+  | `builder.rs:52` `Builder::new` | signature | 840 (802 / 38) | 40.0 ms [38.7–48.5] |
+  | `builder.rs:52` `Builder::new` | rename | 840 (802 / 38) | 39.6 ms [37.0–50.2] |
+  | `mapper.rs:14` `CodeMapper::new` | signature | 160 (118 / 42) | 9.9 ms [9.4–23.5] |
+  | `mapper.rs:14` `CodeMapper::new` | rename | 244 (118 / 126) | 12.6 ms [12.0–25.8] |
+
+  Measured by the implementing subagent on the working tree before commit; the lead did not rerun it.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace
+  --locked` pass (tests/rust.rs 45). A1 on the development part is unchanged (22,214 resolved, 0 wrong).
+- CI: the `ci` job runs the same 50 seeds and the mutation test on rust-crawdad fetched into the runner's temporary
+  directory (run linked from the pull request).
 
 ## Log
 
@@ -589,3 +612,16 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   blocking findings (a glob past the depth bound; the order of `macro_rules!` and `mod` items invisible to
   invalidation; `reaches_every_site` reading only the after-row), fixed in `42eb4be` with regression tests that failed
   first. A1 unchanged.
+- 2026-12-04 — PR #10 merged (merge commit `632219f`, head `f188a1b`) after review 7 reported 0 open findings and
+  `ci` passed. Owner's approval in the session: "PR #10 (head f188a1b) 병합을 승인한다" (I approve merging PR #10, head
+  f188a1b); quoted on the pull request.
+- 2026-12-04 — Owner decision on where CI runs the Rust differential test (AskUserQuestion; options: CI fetches
+  rust-crawdad, recommended; or CI uses a synthetic in-repository corpus and the real corpus runs locally): "CI가 crawdad
+  받기 (추천)" (CI fetches crawdad, recommended). The `ci` job fetches rust-crawdad and its `alt_commit` with the
+  pinned fetcher (tree digests checked) and runs 50 seeds and the mutation test per pull request.
+- 2026-12-04 — P3d built by the same subagent under the lead's brief and checked by the lead (differential, mutation
+  test, tests and A1 rerun independently with the same results). Rules 3–5 are implemented for Rust through extractor
+  hooks (`importers`, `resolution_input`, `path_dependents`), replacing `reaches_every_site`; a crate root added or
+  removed still re-resolves every site (shortcut). The differential found one real bug (seed 4: a block-level glob of
+  a removed module file kept a stale `resolved` edge), turned into a regression test that failed first before rule 5
+  was widened.

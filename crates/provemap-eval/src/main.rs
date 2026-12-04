@@ -3,6 +3,8 @@
 
 mod a1;
 mod corpora;
+mod differential;
+mod editcost;
 mod fetch;
 mod golden;
 mod index;
@@ -80,6 +82,41 @@ enum Command {
         /// Write each mismatch as a JSON line here, for diagnosis.
         #[arg(long)]
         misses: Option<PathBuf>,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Edit fan-out and commit time for the definitions named --name in a fetched development corpus (plan step P3):
+    /// a signature change and a rename, each committed --reps times.
+    EditCostRust {
+        id: String,
+        #[arg(long, default_value = "new")]
+        name: String,
+        #[arg(long, default_value_t = 5)]
+        reps: usize,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// The Rust differential test (spec A2): seeded edit scripts on a scratch copy of a fetched development corpus and
+    /// its alt_commit; after every operation the incremental graph must equal a full build. With --mutation, the
+    /// invalidator mutation test: each invalidation rule disabled in turn must fail a seed.
+    DifferentialRust {
+        id: String,
+        #[arg(long, default_value_t = 50)]
+        seeds: u64,
+        #[arg(long, default_value_t = 0)]
+        first: u64,
+        /// Disable each rule of docs/architecture.md §3 in turn and require a failing seed among --seeds.
+        #[arg(long)]
+        mutation: bool,
+        /// With --mutation, disable only this rule.
+        #[arg(long)]
+        rule: Option<u8>,
+        /// Seeds run at once; defaults to the available parallelism.
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// With --mutation, print each failure's operations and first difference.
+        #[arg(long)]
+        verbose: bool,
         #[command(flatten)]
         paths: Paths,
     },
@@ -298,6 +335,139 @@ fn main() -> Result<()> {
             println!("\n{}", a1::report(&total, 0.50));
             if let Some(path) = misses {
                 std::fs::write(&path, miss_lines)?;
+            }
+        }
+        Command::EditCostRust {
+            id,
+            name,
+            reps,
+            paths,
+        } => {
+            let list = corpora::load(&paths.corpora)?;
+            let c = list
+                .iter()
+                .find(|c| c.id == id)
+                .with_context(|| format!("{id} is not listed"))?;
+            if c.held_out || c.language != "rust" {
+                bail!("{id} is held out or not a Rust corpus");
+            }
+            let dir = paths.dest()?.join(&id).join(&c.commit);
+            let tree = fetch::fetch(&c.repository, &c.commit, &dir)?;
+            if tree.digest != c.tree_digest {
+                bail!(
+                    "{id}: tree digest {} differs from the listed one",
+                    tree.digest
+                );
+            }
+            println!("{id}@{}", c.commit);
+            editcost::run(
+                &differential::load(&dir)?,
+                &name,
+                reps.max(1),
+                &std::env::temp_dir().join(format!("provemap-editcost-{}", std::process::id())),
+            )?;
+        }
+        Command::DifferentialRust {
+            id,
+            seeds,
+            first,
+            mutation,
+            rule,
+            jobs,
+            verbose,
+            paths,
+        } => {
+            let list = corpora::load(&paths.corpora)?;
+            let dest = paths.dest()?;
+            let c = list
+                .iter()
+                .find(|c| c.id == id)
+                .with_context(|| format!("{id} is not listed"))?;
+            if c.held_out {
+                bail!("{id} is held out: it is run only at P9 with the owner's approval (spec A2)");
+            }
+            if c.language != "rust" {
+                bail!("{id} is not a Rust corpus");
+            }
+            let (Some(alt_commit), Some(alt_digest)) = (&c.alt_commit, &c.alt_tree_digest) else {
+                bail!("{id} has no alt_commit");
+            };
+            // re-hashes the fetched trees, or fetches them
+            let mut trees = vec![];
+            for (commit, digest) in [(&c.commit, &c.tree_digest), (alt_commit, alt_digest)] {
+                let dir = dest.join(&id).join(commit);
+                let tree = fetch::fetch(&c.repository, commit, &dir)?;
+                if &tree.digest != digest {
+                    bail!(
+                        "{id}@{commit}: tree digest {} differs from the listed one",
+                        tree.digest
+                    );
+                }
+                trees.push(differential::load(&dir)?);
+            }
+            let (base, alt) = (&trees[0], &trees[1]);
+            let jobs = jobs.unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+            });
+            let started = std::time::Instant::now();
+            if mutation {
+                let mut survived = vec![];
+                for rule in rule.map_or(1..=6u8, |r| r..=r) {
+                    let found = differential::search(
+                        first..first + seeds,
+                        base,
+                        alt,
+                        differential::without(rule),
+                        &format!("rule{rule}"),
+                        jobs,
+                    )?;
+                    match found.failure {
+                        Some(f) => {
+                            let _ = std::fs::remove_dir_all(&f.scratch);
+                            println!(
+                                "rule {rule} off: seed {} fails after operation {} ({})",
+                                f.seed,
+                                f.operations.len() - 1,
+                                f.operations.last().map_or("", String::as_str)
+                            );
+                            if verbose {
+                                println!("{f}");
+                            }
+                        }
+                        None => {
+                            println!(
+                                "rule {rule} off: no seed in {first}..{} fails",
+                                first + seeds
+                            );
+                            survived.push(rule);
+                        }
+                    }
+                }
+                println!("{:.1} s on {jobs} threads", started.elapsed().as_secs_f64());
+                if !survived.is_empty() {
+                    bail!(
+                        "the mutation test missed rules {survived:?}: each disabled rule must fail a seed"
+                    );
+                }
+            } else {
+                let found = differential::search(
+                    first..first + seeds,
+                    base,
+                    alt,
+                    provemap_engine::index::Invalidation::default(),
+                    "a2",
+                    jobs,
+                )?;
+                if let Some(f) = found.failure {
+                    bail!("{f}");
+                }
+                println!(
+                    "A2 ({id}): seeds {first}..{}, {} operations, every dump equal to a full build, {:.1} s on {jobs} threads\noperations: {:?}",
+                    first + seeds,
+                    found.operations,
+                    started.elapsed().as_secs_f64(),
+                    found.kinds
+                );
             }
         }
     }
