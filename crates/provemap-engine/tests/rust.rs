@@ -186,6 +186,16 @@ impl Graph {
         assert_eq!(t, want, "{site:?}");
     }
 
+    /// Asserts that the site is not `resolved` to the given target (a wrong answer rustc does not give).
+    fn not_resolved_to(&self, site: (&str, &str), wrong: (&str, &str)) {
+        let (status, _, _, targets) = self.edge(site.0, site.1);
+        let wrong = (wrong.0.to_string(), self.pos(wrong.0, wrong.1));
+        assert!(
+            !(status == "resolved" && targets == [wrong.clone()]),
+            "{site:?} resolved to {wrong:?}"
+        );
+    }
+
     fn site_kind(&self, path: &str, needle: &str) -> String {
         let start = self.pos(path, needle);
         Reader::open(&self.data)
@@ -440,4 +450,266 @@ fn edition_2015_use_paths_start_at_the_crate_root_and_globs_respect_visibility()
         ("tests/t.rs", "^hidden /*2*/"),
         ("tests/t.rs", "pub fn ^hidden"),
     );
+}
+
+// ---- PR #10 review 1: wrong resolved edges, each a regression test
+
+/// Finding 1: rustc's method probe tries the receiver by value, then by reference, then by mutable reference, and
+/// at each step inherent methods before trait methods; it skips inherent methods the call site cannot see.
+#[test]
+fn methods_follow_receiver_adjustment_and_inherent_visibility() {
+    let src = "pub struct T;\n\
+        impl T { pub fn foo(&self) -> i32 { 1 } pub fn baz(&self) -> i32 { 1 } }\n\
+        pub trait Tr { fn foo(self) -> String; fn baz(&self) -> String; }\n\
+        impl Tr for T { fn foo(self) -> String { String::new() } fn baz(&self) -> String { String::new() } }\n\
+        pub fn f(t: T) -> String { t.foo /*1*/() }\n\
+        pub fn same(t: T) -> i32 { t.baz /*same*/() }\n\
+        pub struct U;\n\
+        impl U { pub fn bar(&mut self) -> i32 { 1 } }\n\
+        pub trait Tb { fn bar(&self) -> String; }\n\
+        impl Tb for U { fn bar(&self) -> String { String::new() } }\n\
+        pub fn g(u: U) -> String { u.bar /*2*/() }\n\
+        mod a { pub struct V; impl V { fn qux(&self) -> i32 { 1 } } }\n\
+        pub trait Tq { fn qux(&self) -> String { String::new() } }\n\
+        impl Tq for a::V {}\n\
+        pub fn h(v: &a::V) -> String { v.qux /*3*/() }\n";
+    let g = Graph::new("rust_review_f1", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "t.^foo /*1*/"), (LIB, "pub fn ^foo(&self)"));
+    g.not_resolved_to((LIB, "u.^bar /*2*/"), (LIB, "pub fn ^bar(&mut self)"));
+    g.not_resolved_to((LIB, "v.^qux /*3*/"), (LIB, "fn ^qux(&self) -> i32"));
+    // the same receiver mode: the inherent method wins
+    g.resolves((LIB, "t.^baz /*same*/"), (LIB, "pub fn ^baz(&self) -> i32"));
+}
+
+/// Siblings of finding 1: a path skips an invisible inherent item too; blanket impls, derives of external traits,
+/// attribute macros and macros in impls may bring a method that wins.
+#[test]
+fn methods_rivalled_by_blanket_impls_derives_and_macros_are_not_proven() {
+    let src = "use serde::Serialize;
+        mod a { pub struct V; impl V { fn qux(&self) -> i32 { 1 } } }
+        pub trait Tq { fn qux(&self) -> String { String::new() } }
+        impl Tq for a::V {}
+        pub fn h(v: &a::V) -> String { a::V::qux /*1*/(v) }
+        pub struct B;
+        impl B { pub fn go(&self) -> i32 { 1 } }
+        pub trait Go { fn go(self) -> String; }
+        impl<X: Clone> Go for X { fn go(self) -> String { String::new() } }
+        pub fn k(b: B) -> i32 { b.go /*2*/() }
+        #[derive(Serialize)]
+        pub struct D;
+        impl D { pub fn serialize(&mut self) -> i32 { 1 } }
+        pub fn s(d: D) -> i32 { d.serialize /*3*/() }
+        macro_rules! methods { () => { pub fn run(&self) -> String { String::new() } } }
+        pub struct M;
+        impl M { methods!(); }
+        pub trait Run { fn run(&self) -> i32; }
+        impl Run for M { fn run(&self) -> i32 { 1 } }
+        pub fn r(m: M) -> String { m.run /*4*/() }
+";
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"s\"\nedition = \"2021\"\n[dependencies]\nserde = \"1\"\n",
+        ),
+        (LIB, src),
+    ];
+    let g = Graph::new("rust_review_f1_siblings", &files);
+    g.not_resolved_to((LIB, "a::V::^qux /*1*/"), (LIB, "fn ^qux(&self) -> i32"));
+    g.not_resolved_to((LIB, "b.^go /*2*/"), (LIB, "pub fn ^go(&self)"));
+    g.not_resolved_to((LIB, "d.^serialize /*3*/"), (LIB, "pub fn ^serialize"));
+    g.not_resolved_to((LIB, "m.^run /*4*/"), (LIB, "fn ^run(&self) -> i32 { 1 }"));
+}
+
+/// Finding 2: a smart pointer reached through a field's type (or an alias, or a trait implemented for the pointer)
+/// comes before its pointee in the method probe, and an alias of a pointer names the pointer's associated items.
+#[test]
+fn smart_pointers_behind_fields_aliases_and_trait_impls_are_not_their_pointees() {
+    let src = "use std::rc::Rc;\n\
+        pub struct Foo;\n\
+        impl Foo { pub fn clone(&self) -> i32 { 1 } pub fn new(x: i32) -> Foo { Foo } pub fn hi(&self) -> i32 { 1 } }\n\
+        pub struct H { a: Rc<Foo> }\n\
+        impl H { fn d(&self) -> Rc<Foo> { self.a.clone /*1*/() } }\n\
+        pub type P = Box<Foo>;\n\
+        pub fn e() -> P { P::new /*2*/(Foo) }\n\
+        pub trait Loc { fn hi(&self) -> String; }\n\
+        impl Loc for Box<Foo> { fn hi(&self) -> String { String::new() } }\n\
+        pub fn k(b: Box<Foo>) -> String { b.hi /*3*/() }\n";
+    let g = Graph::new("rust_review_f2", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "self.a.^clone /*1*/"), (LIB, "pub fn ^clone"));
+    g.not_resolved_to((LIB, "P::^new /*2*/"), (LIB, "pub fn ^new"));
+    g.not_resolved_to((LIB, "b.^hi /*3*/"), (LIB, "pub fn ^hi(&self) -> i32"));
+}
+
+/// Finding 3: a macro in statement position may expand to items that shadow outer ones in its whole block.
+#[test]
+fn statement_macros_in_blocks_may_define_items() {
+    let src = "macro_rules! make { () => { fn helper() -> String { String::new() } struct S; impl S { fn m(&self) -> String { String::new() } } } }\n\
+        fn helper() -> i32 { 1 }\n\
+        pub struct S;\n\
+        impl S { pub fn m(&self) -> i32 { 1 } }\n\
+        pub fn f() -> String { make!(); helper /*1*/() }\n\
+        pub fn g() -> String { make!(); { helper /*2*/() } }\n\
+        pub fn k() -> String { make!(); let s: S = S; s.m /*4*/() }\n\
+        pub fn h(x: i32) -> i32 { println!(\"{}\", x); helper /*3*/() }\n";
+    let g = Graph::new("rust_review_f3", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "^helper /*1*/"), (LIB, "fn ^helper() -> i32"));
+    g.not_resolved_to((LIB, "^helper /*2*/"), (LIB, "fn ^helper() -> i32"));
+    g.not_resolved_to((LIB, "let s: ^S = S"), (LIB, "pub struct ^S"));
+    g.not_resolved_to((LIB, "s.^m /*4*/"), (LIB, "pub fn ^m"));
+    // a standard expression macro defines nothing
+    g.resolves((LIB, "^helper /*3*/"), (LIB, "fn ^helper() -> i32"));
+}
+
+/// Sibling of finding 3: an attribute macro may expand to items of its module, which shadow glob imports.
+#[test]
+fn attribute_macros_may_define_module_items() {
+    let src = "mod other { pub fn helper() -> i32 { 1 } }
+        use other::*;
+        #[gen::items]
+        pub fn base() {}
+        pub fn u() -> i32 { helper /*1*/() }
+";
+    let g = Graph::new("rust_review_f3_attr", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "^helper /*1*/"), (LIB, "pub fn ^helper"));
+}
+
+/// Finding 4: an edition inherited from the workspace, or single-quoted, is read; an unreadable one proves no path
+/// whose start depends on it.
+#[test]
+fn cargo_editions_are_read_from_workspaces_and_single_quotes() {
+    let member = |cargo: &'static str| {
+        [
+            ("m/Cargo.toml", cargo),
+            (
+                "m/src/lib.rs",
+                "mod a;\nmod foo { pub fn f() -> i32 { 1 } }\n",
+            ),
+            (
+                "m/src/a.rs",
+                "mod foo { pub fn f() -> String { String::new() } }\nuse foo::f;\npub fn g() -> String { f /*1*/() }\n",
+            ),
+        ]
+    };
+    let ws = "[workspace]\nmembers = [\"m\"]\n\n[workspace.package]\nedition = \"2021\"\n";
+    let mut files = vec![("Cargo.toml", ws)];
+    files.extend(member(
+        "[package]\nname = \"m\"\nedition.workspace = true\n",
+    ));
+    let g = Graph::new("rust_review_f4_ws", &files);
+    g.resolves(("m/src/a.rs", "use foo::^f;"), ("m/src/a.rs", "pub fn ^f"));
+    g.resolves(("m/src/a.rs", "^f /*1*/"), ("m/src/a.rs", "pub fn ^f"));
+    let g = Graph::new(
+        "rust_review_f4_quote",
+        &member("[package]\nname = 'm'\nedition = '2021'\n"),
+    );
+    g.resolves(("m/src/a.rs", "^f /*1*/"), ("m/src/a.rs", "pub fn ^f"));
+    // inherited, but no workspace says from what
+    let g = Graph::new(
+        "rust_review_f4_unknown",
+        &member("[package]\nname = \"m\"\nedition = { workspace = true }\n"),
+    );
+    g.not_resolved_to(("m/src/a.rs", "^f /*1*/"), ("m/src/lib.rs", "pub fn ^f"));
+    g.not_resolved_to(
+        ("m/src/a.rs", "use foo::^f;"),
+        ("m/src/lib.rs", "pub fn ^f"),
+    );
+    let (status, _, _, _) = g.edge("m/src/a.rs", "use foo::^f;");
+    assert_ne!(status, "resolved");
+}
+
+/// Finding 5: \`use a::b::{self}\` binds \`b\` in the type namespace only.
+#[test]
+fn a_self_import_binds_only_the_type_namespace() {
+    let src = "mod a { pub mod b {} pub fn b() -> i32 { 1 } }\n\
+        mod c { pub fn b() -> String { String::new() } }\n\
+        use a::b::{self};\n\
+        use c::*;\n\
+        pub fn f() -> String { b /*1*/() }\n";
+    let g = Graph::new("rust_review_f5", &[(LIB, src)]);
+    g.resolves((LIB, "^b /*1*/"), (LIB, "pub fn ^b() -> String"));
+}
+
+/// Finding 6: a struct with named fields is not in the value namespace.
+#[test]
+fn structs_with_named_fields_are_not_values() {
+    let src = "mod n { pub const S: i32 = 1; }\n\
+        use n::*;\n\
+        pub struct S { pub a: i32 }\n\
+        pub fn f() -> i32 { S /*1*/ }\n\
+        pub fn g() -> i32 { struct S { b: i32 } S /*2*/ }\n";
+    let g = Graph::new("rust_review_f6", &[(LIB, src)]);
+    g.resolves((LIB, "^S /*1*/"), (LIB, "const ^S"));
+    g.resolves((LIB, "^S /*2*/"), (LIB, "const ^S"));
+}
+
+/// Finding 7: a bare macro name is the \`macro_rules\` textually in scope, if any, else a path-based one.
+#[test]
+fn bare_macros_follow_textual_scope_and_imports() {
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nedition = \"2021\"\n[dependencies]\ndep = \"1\"\n",
+        ),
+        (
+            LIB,
+            "#[macro_export]\nmacro_rules! m { () => { 1 } }\nmacro_rules! twice { ($e:expr) => { $e * 2 } }\nmod k;\n",
+        ),
+        ("src/k.rs", "pub fn t() -> i32 { twice /*k*/!(1) }\n"),
+        (
+            "src/main.rs",
+            "mod x { macro_rules! m { () => { \"s\" } } }\n\
+             mod y { macro_rules! info { () => { 1 } } }\n\
+             use p::m;\n\
+             use dep::info;\n\
+             fn main() { let _: i32 = m /*1*/!(); info /*2*/!(); }\n",
+        ),
+    ];
+    let g = Graph::new("rust_review_f7", &files);
+    g.not_resolved_to(
+        ("src/main.rs", "^m /*1*/"),
+        ("src/main.rs", "macro_rules! ^m"),
+    );
+    g.not_resolved_to(
+        ("src/main.rs", "^info /*2*/"),
+        ("src/main.rs", "macro_rules! ^info"),
+    );
+    // textual scope reaches a module file declared after the definition
+    g.resolves(("src/k.rs", "^twice /*k*/"), (LIB, "macro_rules! ^twice"));
+    // a path names exported macros, wherever they are defined; a crate-root `macro_rules` may not be one
+    let src = "mod x { #[macro_export] macro_rules! m2 { () => { 1 } } }
+        macro_rules! m2 { () => { \"s\" } }
+        pub fn p() -> i32 { crate::m2 /*3*/!() }
+";
+    let g = Graph::new("rust_review_f7_path", &[(LIB, src)]);
+    g.not_resolved_to(
+        (LIB, "crate::^m2 /*3*/"),
+        (LIB, "macro_rules! ^m2 { () => { \"s\""),
+    );
+}
+
+/// Finding 8: a leading \`::\` names an extern crate (edition 2018 on), never a local module.
+#[test]
+fn a_leading_path_separator_names_an_extern_crate() {
+    let src = "mod core { pub fn f() -> i32 { 1 } }\n\
+        pub fn g() -> usize { ::core::mem::size_of::<u8>() }\n";
+    let g = Graph::new(
+        "rust_review_f8",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"q\"\nedition = \"2021\"\n",
+            ),
+            (LIB, src),
+        ],
+    );
+    g.is((LIB, "::^core::mem"), "unresolved", Some("external"), &[]);
+    // in edition 2015 the same path starts at the crate root
+    let src = "mod core { pub fn f() -> i32 { 1 } }
+pub fn g() -> i32 { ::core::f /*1*/() }
+";
+    let g = Graph::new(
+        "rust_review_f8_2015",
+        &[("Cargo.toml", "[package]\nname = \"q\"\n"), (LIB, src)],
+    );
+    g.resolves((LIB, "::core::^f /*1*/"), (LIB, "pub fn ^f"));
 }

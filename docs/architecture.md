@@ -171,12 +171,20 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls and field accesses resolve only when the receiver's type is written in the
-  source (an annotated binding or parameter, a struct literal, `self` in an impl) and the member is found on it;
-  otherwise they are `candidate` (`receiver_unknown`). Sites
+  source (an annotated binding or parameter, a struct literal, `self` in an impl), the member is found on it, and no
+  trait method could win rustc's method probe (one taking `self` another way in an impl of the type, a standard trait,
+  an external or derived trait, a blanket or `&T` impl, or any trait method behind a smart pointer); inherent items
+  the site cannot see are skipped. Otherwise they are `candidate` (`receiver_unknown` or `ambiguous_name`). Sites
   inside macro invocations or under proc-macro attributes get `macro_unexpanded`; items under `cfg` conditions that
-  provemap cannot evaluate get `cfg_unknown`.
-  - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition) and
-    `dependency` symbols; a file's crate name and edition come from the nearest one. Crate roots are `src/lib.rs`,
+  provemap cannot evaluate get `cfg_unknown`. A bare `m!` resolves to the `macro_rules` textually in scope, only when
+  no other definition or `use` of the name may apply; a lookup that passes a block with a statement macro (other than
+  a standard expression macro), a module with an item-level macro or proc-macro attribute, or an impl containing one,
+  is not `resolved`.
+  - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
+    `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
+    nearest one, an inherited edition from the nearest workspace. Without a readable edition, use paths and
+    leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree.
+    Each `#[derive]` path yields an `impl` symbol (`Trait for Type`). Crate roots are `src/lib.rs`,
     `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module paths follow the file
     layout and `mod` declarations, and a file module's `mod` symbol records the files it may load. A file that no
     crate root reaches yields no `resolved` edge.
@@ -184,9 +192,12 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     symbols (`*`; signature: the module path); resolution follows them inside the transaction, with cycle and work
     bounds. Function-local bindings are `local` symbols and generic parameters `generic` symbols (signature: the
     bounds); a site bound lexically records its binding's name start, so resolution needs no scope tree.
+    `use a::b::{self}`, `extern crate x` and `use ::x` bind the type namespace only. A struct's signature is its form
+    (`named`, `tuple`, `unit`); only tuple and unit structs are values.
   - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::`, followed
     by `.tag:value` context (inline-module scope, receiver type, field chain, impl self type and trait, macro and
-    `cfg` flags).
+    `cfg` flags, the statement macros of the blocks the first segment's lookup passes); a leading `::` is written as
+    `::`.
   - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`; macros are not
     expanded. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with `external`.
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,

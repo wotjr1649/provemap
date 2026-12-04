@@ -67,6 +67,8 @@ pub(crate) mod kind {
     /// From `Cargo.toml`: the library crate name, and each dependency name.
     pub const PACKAGE: &str = "package";
     pub const DEPENDENCY: &str = "dependency";
+    /// From `Cargo.toml`: a workspace root, with the edition members inherit in the signature.
+    pub const WORKSPACE: &str = "workspace";
 }
 
 /// What a site's qualifier carries: the path segments before the name (joined by `::`), then tags `.key:value`
@@ -89,6 +91,9 @@ pub(crate) struct Qual {
     /// The self type path of the enclosing impl (tag `self`), or the enclosing trait (tag `trait`).
     pub self_ty: Option<Vec<String>>,
     pub trait_: Option<Vec<String>>,
+    /// Statement macros of the blocks between the site and the binding its first segment finds (tag `bm`): each may
+    /// expand to an item that shadows it.
+    pub block_macros: Vec<String>,
     /// Inside a macro invocation or under a proc-macro attribute (tag `mac`).
     pub mac: bool,
     /// Under a cfg condition provemap cannot evaluate (tag `cfg`).
@@ -97,7 +102,11 @@ pub(crate) struct Qual {
 
 impl Qual {
     pub fn encode(&self) -> Option<String> {
-        let mut s = self.path.join("::");
+        // a leading `::` is an empty first segment: written as `::` so that `[""]` is not the empty path
+        let mut s = match self.path.split_first() {
+            Some((first, rest)) if first.is_empty() => format!("::{}", rest.join("::")),
+            _ => self.path.join("::"),
+        };
         let mut tag = |k: &str, v: &str| {
             s.push('.');
             s.push_str(k);
@@ -128,6 +137,9 @@ impl Qual {
         if let Some(t) = &self.trait_ {
             tag("trait", &t.join("::"));
         }
+        if !self.block_macros.is_empty() {
+            tag("bm", &self.block_macros.join("::"));
+        }
         if self.mac {
             tag("mac", "");
         }
@@ -142,8 +154,10 @@ impl Qual {
         let Some(text) = text else { return q };
         let mut parts = text.split('.');
         let segs = |v: &str| -> Vec<String> { v.split("::").map(str::to_string).collect() };
-        if let Some(p) = parts.next().filter(|p| !p.is_empty()) {
-            q.path = segs(p);
+        match parts.next() {
+            Some("::") => q.path = vec![String::new()],
+            Some(p) if !p.is_empty() => q.path = segs(p),
+            _ => {}
         }
         for part in parts {
             let (k, v) = part.split_once(':').unwrap_or((part, ""));
@@ -160,6 +174,7 @@ impl Qual {
                 "via" => q.via = segs(v),
                 "self" => q.self_ty = Some(segs(v)),
                 "trait" => q.trait_ = Some(segs(v)),
+                "bm" => q.block_macros = segs(v),
                 "mac" => q.mac = true,
                 "cfg" => q.cfg = true,
                 _ => {}
@@ -235,16 +250,30 @@ mod tests {
             via: vec!["x".into()],
             self_ty: Some(vec!["m".into(), "Bar".into()]),
             trait_: None,
+            block_macros: vec!["make".into()],
             mac: true,
             cfg: false,
         };
         let text = q.encode().unwrap();
         assert_eq!(Qual::decode(Some(&text)), q);
         let names: Vec<&str> = text.split([':', '.']).filter(|s| !s.is_empty()).collect();
-        for n in ["crate", "a", "tests", "Foo", "x", "m", "Bar"] {
+        for n in ["crate", "a", "tests", "Foo", "x", "m", "Bar", "make"] {
             assert!(names.contains(&n), "{n} in {text}");
         }
         assert_eq!(Qual::default().encode(), None);
+    }
+
+    /// PR #10 review 1, finding 8: a leading `::` (the empty first segment) survives the round trip.
+    #[test]
+    fn a_leading_path_separator_round_trips() {
+        for path in [vec![""], vec!["", "core"], vec!["", "core", "mem"]] {
+            let q = Qual {
+                path: path.iter().map(|s| s.to_string()).collect(),
+                mac: true,
+                ..Qual::default()
+            };
+            assert_eq!(Qual::decode(q.encode().as_deref()), q, "{path:?}");
+        }
     }
 
     #[test]
