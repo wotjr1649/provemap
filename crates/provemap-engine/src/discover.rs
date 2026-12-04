@@ -1,0 +1,238 @@
+//! Discovery (docs/architecture.md §3, step 1): which files under the root are indexed. The walk and the check of a
+//! single path apply the same rules, so an update by path agrees with a full walk.
+
+use crate::confine::{
+    MAX_FILE, ReadError, Refusal, Root, check_component, check_rel, fold_case, mtime_ns,
+};
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use std::collections::HashMap;
+use std::io;
+
+/// Directory and file names never indexed, compared case-insensitively.
+pub const BUILT_IN: &[&str] = &[
+    ".git",
+    "target",
+    "node_modules",
+    "bin",
+    "obj",
+    "dist",
+    "build",
+];
+
+/// A file the walk found, with the size and modification time from its directory entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub rel: String,
+    pub size: u64,
+    pub mtime_ns: i64,
+}
+
+/// A path's discovery decision, before its content is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Admitted,
+    /// Ignored by a built-in name, a nested repository or an ignore file: not reported.
+    Ignored,
+    /// Refused or skipped by the rules of §10: reported.
+    Skipped(Refusal),
+}
+
+/// Ignore rules, with each directory's `.gitignore` read once through the confined root.
+pub struct Rules<'a> {
+    root: &'a Root,
+    ignores: HashMap<String, Option<Gitignore>>,
+    exclude: Option<Gitignore>,
+}
+
+fn built_in(name: &str) -> bool {
+    let folded = fold_case(name);
+    BUILT_IN.iter().any(|b| fold_case(b) == folded)
+}
+
+fn parent(rel: &str) -> &str {
+    rel.rfind('/').map_or("", |i| &rel[..i])
+}
+
+impl<'a> Rules<'a> {
+    pub fn new(root: &'a Root) -> Rules<'a> {
+        // .git/info/exclude applies only when .git is a directory; a worktree's exclude file lies outside the root
+        let exclude = if root.exists(".git/info").unwrap_or(false) {
+            Self::load(root, "", ".git/info/exclude")
+        } else {
+            None
+        };
+        Rules {
+            root,
+            ignores: HashMap::new(),
+            exclude,
+        }
+    }
+
+    fn load(root: &Root, dir: &str, file: &str) -> Option<Gitignore> {
+        let text = match root.read(file) {
+            Ok(f) => String::from_utf8_lossy(&f.bytes).into_owned(),
+            // a missing, refused or unreadable ignore file adds no rules
+            Err(ReadError::Refused(_) | ReadError::Io(_)) => return None,
+        };
+        let base = if dir.is_empty() {
+            root.path().to_path_buf()
+        } else {
+            root.path().join(dir)
+        };
+        let mut builder = GitignoreBuilder::new(base);
+        for line in text.lines() {
+            // an invalid pattern is skipped, as git does
+            let _ = builder.add_line(None, line);
+        }
+        builder.build().ok()
+    }
+
+    fn dir_ignore(&mut self, dir: &str) -> Option<&Gitignore> {
+        if !self.ignores.contains_key(dir) {
+            let file = if dir.is_empty() {
+                ".gitignore".to_string()
+            } else {
+                format!("{dir}/.gitignore")
+            };
+            let loaded = Self::load(self.root, dir, &file);
+            self.ignores.insert(dir.to_string(), loaded);
+        }
+        self.ignores[dir].as_ref()
+    }
+
+    /// Whether ignore files exclude `rel`; the deepest matching rule wins, `.git/info/exclude` last.
+    fn ignored(&mut self, rel: &str, is_dir: bool) -> bool {
+        let abs = self.root.path().join(rel);
+        let mut dir = parent(rel);
+        loop {
+            if let Some(m) = self.dir_ignore(dir) {
+                match m.matched(&abs, is_dir) {
+                    Match::Ignore(_) => return true,
+                    Match::Whitelist(_) => return false,
+                    Match::None => {}
+                }
+            }
+            if dir.is_empty() {
+                break;
+            }
+            dir = parent(dir);
+        }
+        matches!(
+            self.exclude.as_ref().map(|m| m.matched(&abs, is_dir)),
+            Some(Match::Ignore(_))
+        )
+    }
+
+    /// The rules for one entry whose parent is admitted.
+    fn entry(&mut self, rel: &str, name: &str, is_dir: bool) -> Admission {
+        if let Err(r) = check_component(name) {
+            return Admission::Skipped(r);
+        }
+        if built_in(name) {
+            return Admission::Ignored;
+        }
+        if is_dir && self.root.exists(&format!("{rel}/.git")).unwrap_or(false) {
+            return Admission::Ignored; // a nested repository or worktree
+        }
+        if self.ignored(rel, is_dir) {
+            return Admission::Ignored;
+        }
+        Admission::Admitted
+    }
+
+    /// The decision for a file path: every ancestor directory and the file itself, as the walk decides them.
+    pub fn admit(&mut self, rel: &str) -> Admission {
+        let parts = match check_rel(rel) {
+            Ok(p) => p,
+            Err(r) => return Admission::Skipped(r),
+        };
+        for i in 0..parts.len() {
+            let path = parts[..=i].join("/");
+            let is_dir = i + 1 < parts.len();
+            match self.entry(&path, parts[i], is_dir) {
+                Admission::Admitted => {}
+                other => return other,
+            }
+            // as the walk does: a linked or placeholder directory is not entered
+            if is_dir && let Some(r) = self.root.entry_refusal(&path) {
+                return Admission::Skipped(r);
+            }
+        }
+        Admission::Admitted
+    }
+}
+
+/// Admitted files (sorted by path) and the paths skipped by §10, with reasons.
+pub type Discovery = (Vec<Entry>, Vec<(String, Refusal)>);
+
+/// Walks the root: admitted files (sorted by path) and the paths skipped by §10, with reasons.
+pub fn discover(root: &Root) -> io::Result<Discovery> {
+    let mut rules = Rules::new(root);
+    let (mut files, mut skipped) = (Vec::new(), Vec::new());
+    let mut stack = vec![String::new()];
+    while let Some(dir) = stack.pop() {
+        let abs = if dir.is_empty() {
+            root.path().to_path_buf()
+        } else {
+            root.path().join(&dir)
+        };
+        let mut entries: Vec<_> = std::fs::read_dir(&abs)?.collect::<io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                skipped.push((
+                    format!("{dir}/{}", entry.file_name().to_string_lossy()),
+                    Refusal::Syntax,
+                ));
+                continue;
+            };
+            let rel = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            // the entry's own metadata comes from the directory listing; nothing is opened
+            let meta = entry.metadata()?;
+            if let Some(r) = refusal_of(&meta) {
+                if rules.entry(&rel, &name, false) != Admission::Ignored {
+                    skipped.push((rel, r));
+                }
+                continue;
+            }
+            let is_dir = meta.is_dir();
+            match rules.entry(&rel, &name, is_dir) {
+                Admission::Ignored => {}
+                Admission::Skipped(r) => skipped.push((rel, r)),
+                Admission::Admitted if is_dir => stack.push(rel),
+                Admission::Admitted if meta.len() > MAX_FILE => {
+                    skipped.push((rel, Refusal::TooLarge))
+                }
+                Admission::Admitted => files.push(Entry {
+                    rel,
+                    size: meta.len(),
+                    mtime_ns: mtime_ns(&meta),
+                }),
+            }
+        }
+    }
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    skipped.sort();
+    Ok((files, skipped))
+}
+
+#[cfg(windows)]
+fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
+    use std::os::windows::fs::MetadataExt;
+    if meta.file_type().is_symlink() {
+        return Some(Refusal::ReparsePoint);
+    }
+    crate::confine::attribute_refusal(meta.file_attributes(), 0)
+}
+
+#[cfg(not(windows))]
+fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
+    meta.file_type()
+        .is_symlink()
+        .then_some(Refusal::ReparsePoint)
+}

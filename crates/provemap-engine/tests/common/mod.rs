@@ -1,0 +1,42 @@
+//! Helpers shared by the indexing tests.
+#![allow(dead_code)]
+
+use provemap_engine::confine::Root;
+use provemap_engine::index::Indexer;
+use provemap_engine::store::{self, Reader, Writer};
+use provemap_engine::toy::Toy;
+use std::path::{Path, PathBuf};
+
+/// A fresh directory under the target tmp dir, with a non-ASCII component.
+pub fn tmp(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("색인")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+pub fn put(root: &Path, rel: &str, bytes: impl AsRef<[u8]>) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, bytes).unwrap();
+}
+
+pub fn indexer(root: &Path, data: &Path) -> Indexer<Toy> {
+    let _ = std::fs::remove_dir_all(data);
+    let writer = Writer::open(data).unwrap().expect("lease");
+    Indexer::new(Root::new(root).unwrap(), writer, Toy)
+}
+
+pub fn dump(data: &Path) -> String {
+    Reader::open(data).unwrap().read(store::dump).unwrap().value
+}
+
+/// The dump of a fresh full build of `root` in its own data directory.
+pub fn full_dump(root: &Path, data: &Path) -> String {
+    let mut ix = indexer(root, data);
+    ix.sweep().unwrap();
+    drop(ix);
+    dump(data)
+}

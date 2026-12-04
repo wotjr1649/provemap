@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P1) |
+| Stage | Build in progress (P2) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P1 — PR #5, awaiting the independent review and the owner's merge approval |
+| Current step | P2a — PR #6, awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #5 merges: record its merge approval; then P2 when the owner asks. `fresh_paths` (§5 read your writes) is built with discovery, which hashes files. |
+| Next action | P2a (one pull request): confined filesystem module, discovery, hashing, full and incremental indexing with the toy extractor, differential harness and invalidator mutation test, `fresh_paths`, A10 confinement tests for these callers. Then P2b (second pull request): watcher, debounce, periodic sweep and the latency spike. |
 
 ## Open items
 
@@ -38,7 +38,7 @@ Working handoff. Update it whenever work stops.
 
 ### Toolchain 1.100.1
 
-- Local, at commit `39bc174`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
+- Local, at commit `ee3e171`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
   1.100.1, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: the five development.md commands,
   `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
 - CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
@@ -71,6 +71,52 @@ Working handoff. Update it whenever work stops.
 - CI on `56e2684` (before review 1): [run 47239330670](https://github.com/wotjr1649/provemap/actions/runs/47239330670) —
   `ci` success (Windows, store tests 12 passed) and `linux` success (store tests 12 passed). The `ci` check on the
   pull request's head is the merge gate.
+
+### P2a
+
+- Local, at commit `355fe56`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+  `cargo test --workspace --locked` (new: `confine` 6, `index` 6, `differential` 2 passed; `store` 16 and `smoke` 3
+  still pass) and both `cargo deny` commands pass; `Cargo.lock` unchanged.
+- A2 harness on the toy extractor (`a2_incremental_equals_full_on_50_seeds`): 50 seeds, 541 operations; after every
+  operation the incremental dump equals a fresh full build's dump. Operations run: add 77 (`def` and `use` lines),
+  remove 74, rename 26, reorder 40, write 40, delete 24, case-rename 33, move 30, raw bytes 41, re-encode 48,
+  `.gitignore` rewrite 38, `.GitIgnore` written and reported in that case 24, nested repository added or removed 28
+  (18 drew nothing to do). The dumps showed `resolved`, `candidate`, `unresolved` with `no_such_target` and with
+  `ambiguous_name`, and UTF-8, UTF-8 with BOM, UTF-16LE and unsupported encodings; the test asserts this coverage.
+- Invalidator mutation test (`invalidator_mutations_are_caught`): rule 1 off → seed 0 fails (the commit is refused:
+  a site without an edge); rule 2 off → seed 0 fails at operation 9 (dumps differ); rule 6 off → no seed fails. Rule 6
+  cannot fail with the toy language, where a site resolves by name alone, so any change of a target key adds or removes
+  a key with that name (rule 2); the test asserts that and Rust exercises rule 6 from P3. Rules 3–5 need imports,
+  resolution inputs and file paths and come with the language extractors.
+- Harness sensitivity (source change applied alone, test run, source restored): at `93733b1`, an update that does not
+  sweep after a `.gitignore` edit fails A2 at seed 0; a binary check that never fires passes A2, as expected, because
+  full and incremental builds apply it alike (`a_full_build_applies_every_discovery_rule` checks it). At `355fe56`,
+  each review-1 fix undone alone fails a test: no directory check above a read → `the_confined_read_refuses_every_hostile_path`;
+  the old sweep trigger (exact `.gitignore`, root `.git` only) → A2; no case-folded expectation for absent paths →
+  `a_deleted_file_named_in_another_case`; no re-read of hard-link siblings → `hard_links_stay_equal_to_a_full_build`. At `3da1fdf`, each review-2 fix
+  undone alone fails `spellings_and_ignored_links_stay_equal_to_a_full_build`: no stored-spelling lookup in `look` (the
+  `fresh_paths` check), a case-sensitive check for indexed files below a path, no siblings for an ignored name. At `ee3e171`, no siblings for a
+  skipped name fails `hard_links_stay_equal_to_a_full_build`.
+- A10 for the P2 callers (`tests/confine.rs`, Windows): symbolic links to a file and a directory, a directory link to
+  a UNC target, junctions inside and outside the root, names ending in a dot or space, `CON.toy`, `COM¹.toy`, `nul`,
+  an alternate data stream, `..`, UNC, `\\?\UNC`, `\\.\`, `\\?\GLOBALROOT` and pipe paths, and absolute paths outside
+  the root are refused by the confined read, absent from discovery (reported as skipped), never indexed by updates and
+  reported as skipped by `fresh_paths`; every directory below the root on a path is checked by its own directory entry
+  before anything below it is touched; `\\?\` forms of local paths, other case and backslashes resolve to the same
+  file; 8.3 aliases (in TEMP, where 8.3 names exist) resolve to long names for the read, updates and `fresh_paths`.
+  Cloud placeholders are decided from directory-entry attributes before any open (`attribute_refusal`); a test with
+  real placeholders needs a cloud folder and runs on the development machine with the later A10 work.
+- `fresh_paths` (`fresh_paths_wait_for_the_index_and_report_what_they_skip`, `a_deleted_file_named_in_another_case`):
+  an up-to-date path answers at once; a saved, unindexed change is pending (`reached: false` after 50 ms) and is
+  answered with `reached: true` once the writer commits it; a deleted file named in another case is pending while
+  the index holds it; ignored, binary, too-large and `..` paths are reported as skipped; more than 16 paths is an
+  error.
+- Hard links and spellings (`hard_links_stay_equal_to_a_full_build`, `spellings_and_ignored_links_stay_equal_to_a_full_build`,
+  Windows): a file with two names changed through one, by an update naming only that one and by a sweep, and turned
+  binary, back to text and too large through one name; a name whose
+  ignore pattern matches only another case; case-only renames there and back; a deleted directory named in another
+  case; a hard link in an ignored directory changed through that name — each update equals a full build.
 
 ## Audit history
 
@@ -204,3 +250,50 @@ Working handoff. Update it whenever work stops.
   with a corruption error, and reopen once the mark is gone. Off Windows the delete succeeds at once and a reader that
   never saw the mark keeps reading the deleted file; this is a `shortcut:` comment in `store.rs`, to handle when a
   second platform is supported. New Windows-only test `a_damaged_schema_page_is_replaced_once_readers_let_go`.
+- 2026-12-04 — PR #5 merged. Owner's merge approval, in chat, quoted: "PR #5 (head 7de1897) 병합을 승인한다" (I approve
+  merging PR #5 (head 7de1897)); quoted in a PR #5 comment, then merged with
+  `gh pr merge 5 --merge --match-head-commit 7de1897e6a070a00b8710e51a78e17797a2acb14 --delete-branch`. Merge commit
+  `3be53b6bd4e03a0088b7bb1c6f01438e4d081f11` (2026-12-04 02:21 UTC); branch `poc/p01-storage` deleted.
+- 2026-12-04 — Open risk from PR #5 review 4: replacing a damaged database whose schema page is unreadable depends on a
+  writer trying again. If every reader stays idle through the writer's 2 s wait, the writer fails and drops the lease,
+  and reads fail with the replacement error until a process takes the lease again; the 2 s lease retry of §2 comes
+  with `serve`/`index` and must be checked to finish the replacement then.
+- 2026-12-04 — P2 split into two pull requests. The agent asked with AskUserQuestion "P2를 어떤 방식으로 진행할까요?" (how
+  should P2 proceed?); the owner chose "두 PR로 분할 (추천)" (split into two pull requests (recommended)): P2a — confined
+  filesystem module, discovery, hashing, full and incremental indexing, toy extractor, differential harness, mutation
+  test, `fresh_paths`; P2b — watcher, debounce, periodic sweep, latency spike. Owner, in chat, quoted: "P2 시작해."
+  (start P2). Branch `poc/p02a-indexing` from `3be53b6`.
+- 2026-12-04 — P2a built in PR #6 (`confine`, `discover`, `index`, `toy`, `fresh` in `provemap-engine`). Readings of
+  architecture §3 and §10 the reviewer and the owner should check: (1) a file that is neither UTF-8 nor UTF-16 with a
+  BOM is stored as a path-only record (`parse_status` `unsupported_encoding`, no facts) rather than left out, so later
+  links to it can report `unsupported_encoding`; binary files and files above 4 MiB are left out and reported as
+  skipped. (2) The NUL-byte binary test does not apply to files that start with a UTF-16 byte order mark. (3) Every
+  reparse point is refused, not only symbolic links and mount points (a `shortcut:` comment in `confine.rs`). (4) A path
+  reached through a link is refused as `reparse_point` even when the link leads outside the root. (5) An update naming a
+  directory, a path with indexed files below it, a `.gitignore` or anything under `.git` runs a full stat sweep. (6) On
+  Windows an update removes an indexed path that differs from the file's canonical path only in case.
+- 2026-12-04 — PR #6 review 1 (head `6d1efb3`, posted on the pull request) found 4 open findings: a directory link
+  above a path was followed (a link to a UNC target reached the network); `update` missed the sweep for nested `.git`
+  paths, other spellings of `.gitignore` and 8.3 aliases; `fresh_paths` matched an absent path case-sensitively; a
+  file with two hard links went stale. Fixed in `355fe56`: the confined module checks each directory below the root by
+  its directory entry before touching anything below it (`read`, `exists`, `is_dir`, and `Rules::admit` as the walk
+  does); `update` sweeps when any component folds to `.git` or the last one folds to `.gitignore` after 8.3
+  resolution, or when a name with `~` no longer resolves; `fresh_paths` also expects every indexed spelling of an
+  absent path to be gone, and `update` removes them; a file with several hard links has its other in-root names read
+  too (`FindFirstFileNameW`; a name outside the root is not watched — `shortcut:` comment). Regression tests and two
+  differential operations (nested repository, `.GitIgnore`) were added.
+- 2026-12-04 — PR #6 review 2 (head `b99e1f2`, posted on the pull request) resolved review 1's findings 1–3 and left 3
+  open: hard-link siblings were not read when the changed name is ignored; the removal of other spellings could drop an
+  admitted file when the caller's spelling matched an ignore pattern only in its case (a regression of `355fe56`); a
+  deleted directory named in another case left its files. Fixed in `3da1fdf`: the confined module looks up the name
+  each directory stores (`disk_rel`, from the directory entries, nothing behind a link touched), and `look` and
+  `update` decide on it, as the walk does; the check for indexed files below a path compares case-folded keys on
+  Windows; an ignored name's admitted hard-link siblings are read. Reading (7), recorded in architecture §3 step 2 in
+  this pull request: a change made only through a hard-link name that no event or walk reaches (outside the root, or
+  ignored while provemap is stopped) is found only when an admitted name's size or mtime changes or by a sweep that
+  hashes every file — the `(size, mtime)` prefilter cannot see it. Ignore patterns match case-sensitively, as the
+  `ignore` crate does by default (Git on Windows usually sets `core.ignorecase`); full and incremental builds agree.
+- 2026-12-04 — PR #6 review 3 (head `c298ebb`, posted on the pull request) resolved review 2's findings and left 1
+  open: a hard-link name skipped as binary or too large did not read its other names. Fixed in `ee3e171` (the
+  skipped branch returns the siblings, as the ignored one does), with the cases added to
+  `hard_links_stay_equal_to_a_full_build`.
