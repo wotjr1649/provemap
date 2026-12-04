@@ -46,23 +46,28 @@ Working handoff. Update it whenever work stops.
 
 ### P1
 
-- Local, at commit `56e2684`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `0405d45`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 12 passed); `Cargo.lock`
+  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 14 passed); `Cargo.lock`
   unchanged.
 - A4 (a), in process (`a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions`): 2,000
-  committed versions while four readers queried continuously; every answer was checked against the version it read
-  (each version's symbol names, file hashes and edge targets carry the version number); about 2,500 answers per reader,
-  about 250 of them `min_version` calls with `reached` checked; constant `db_epoch`; largest WAL 4,202,432 bytes
-  (limit 256 MiB). The run that printed these numbers: `cargo test -p provemap-engine --locked --test store --
-  --nocapture` on the development machine, same commit content.
-- Mutation check of the A4 (a) test: with the reader's `BEGIN`/`COMMIT` removed (each statement then reads its own
-  snapshot), the test fails with "answer at version … mixes versions"; the source was restored and the test passes.
+  committed versions while four readers queried continuously. Each version's file hashes, symbol names and edge
+  targets carry its version number; every answer derives the version from its data alone, checks that all its data
+  agrees, and must equal the `graph_version` the answer carries. About 2,500 answers per reader, about 250 of them
+  `min_version` calls with `reached` checked; constant `db_epoch`; versions never go back; largest WAL 4,202,432
+  bytes (limit 256 MiB). These numbers come from `cargo test -p provemap-engine --locked --test store -- --nocapture`
+  at `0405d45`.
+- Mutation checks at `0405d45` (each source change applied alone, the named test run, the source restored): reader
+  without `BEGIN`/`COMMIT` → A4 (a) fails ("mixes versions"); version read in one read transaction and the query in
+  the next (`COMMIT; BEGIN` between them, review 1) → A4 (a) fails ("answer mixes versions"); `commit` ignoring a
+  failed step → `a_failed_step_keeps_the_transaction_from_committing` fails; `quick_check` result ignored →
+  `damage_past_the_first_pages_is_found_and_rebuilt` fails.
 - A4 (c) (`a4c_different_engine_ids_use_separate_directories_and_never_touch_each_other`): two engine ids on one root
   use separate directories under one repo id, hold both leases at once, and reopening one leaves the other's
   `db_epoch`, version and dump unchanged.
-- CI on `56e2684`: [run 47239330670](https://github.com/wotjr1649/provemap/actions/runs/47239330670) — `ci` success
-  (Windows, store tests 12 passed) and `linux` success (store tests 12 passed).
+- CI on `56e2684` (before review 1): [run 47239330670](https://github.com/wotjr1649/provemap/actions/runs/47239330670) —
+  `ci` success (Windows, store tests 12 passed) and `linux` success (store tests 12 passed). The `ci` check on the
+  pull request's head is the merge gate.
 
 ## Audit history
 
@@ -174,3 +179,10 @@ Working handoff. Update it whenever work stops.
   candidate set is a set of symbol keys; `names_fts` uses FTS5's trigram tokenizer, which matches only queries of three
   or more characters, so two-character names (common in Korean) need a separate lookup when search is built; a commit
   is refused while a changed file has a site without an edge or any edge targets a symbol that no longer exists.
+- 2026-12-04 — PR #5 review 1 (head `d26a17b`): 3 findings, fixed in `0405d45`. (1) The A4 (a) test did not tie an
+  answer's data to the version it carried, so a read protocol with two transactions passed; answers now derive their
+  version from their data and must equal `graph_version`. (2) A failed step left partial writes that a later
+  `commit` would commit; a `WriteTxn` now records any failed step and refuses to commit. (3) Damage outside the pages
+  `open` touches went unnoticed; the writer now runs `PRAGMA quick_check` when it opens the database and offers
+  `Writer::rebuild` for damage met later. The dump also orders candidate sets with `json_group_array(… ORDER BY …)`
+  instead of relying on subquery order.
