@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P1) |
+| Stage | Build in progress (P2) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P1 — PR #5, awaiting the independent review and the owner's merge approval |
+| Current step | P2, first part (P2a) — on branch `poc/p02a-indexing` |
 | Last commit | see `git log` |
-| Next action | After PR #5 merges: record its merge approval; then P2 when the owner asks. `fresh_paths` (§5 read your writes) is built with discovery, which hashes files. |
+| Next action | P2a (one pull request): confined filesystem module, discovery, hashing, full and incremental indexing with the toy extractor, differential harness and invalidator mutation test, `fresh_paths`, A10 confinement tests for these callers. Then P2b (second pull request): watcher, debounce, periodic sweep and the latency spike. |
 
 ## Open items
 
@@ -204,3 +204,16 @@ Working handoff. Update it whenever work stops.
   with a corruption error, and reopen once the mark is gone. Off Windows the delete succeeds at once and a reader that
   never saw the mark keeps reading the deleted file; this is a `shortcut:` comment in `store.rs`, to handle when a
   second platform is supported. New Windows-only test `a_damaged_schema_page_is_replaced_once_readers_let_go`.
+- 2026-12-04 — PR #5 merged. Owner's merge approval, in chat, quoted: "PR #5 (head 7de1897) 병합을 승인한다" (I approve
+  merging PR #5 (head 7de1897)); quoted in a PR #5 comment, then merged with
+  `gh pr merge 5 --merge --match-head-commit 7de1897e6a070a00b8710e51a78e17797a2acb14 --delete-branch`. Merge commit
+  `3be53b6bd4e03a0088b7bb1c6f01438e4d081f11` (2026-12-04 02:21 UTC); branch `poc/p01-storage` deleted.
+- 2026-12-04 — Open risk from PR #5 review 4: replacing a damaged database whose schema page is unreadable depends on a
+  writer trying again. If every reader stays idle through the writer's 2 s wait, the writer fails and drops the lease,
+  and reads fail with the replacement error until a process takes the lease again; the 2 s lease retry of §2 comes
+  with `serve`/`index` and must be checked to finish the replacement then.
+- 2026-12-04 — P2 split into two pull requests. The agent asked with AskUserQuestion "P2를 어떤 방식으로 진행할까요?" (how
+  should P2 proceed?); the owner chose "두 PR로 분할 (추천)" (split into two pull requests (recommended)): P2a — confined
+  filesystem module, discovery, hashing, full and incremental indexing, toy extractor, differential harness, mutation
+  test, `fresh_paths`; P2b — watcher, debounce, periodic sweep, latency spike. Owner, in chat, quoted: "P2 시작해."
+  (start P2). Branch `poc/p02a-indexing` from `3be53b6`.
