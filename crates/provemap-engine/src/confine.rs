@@ -244,12 +244,16 @@ impl Root {
     }
 
     /// The other names, inside the root, of a file with several hard links.
-    // shortcut: a name outside the root is not watched, so a change made through it alone goes unseen until an
-    // in-root name is read again; refuse files with such names if that case matters.
+    // shortcut: a change made only through a name no watcher event or walk reaches (outside the root, or ignored while
+    // provemap is stopped) goes unseen until an admitted name's size or mtime changes; refuse multi-link files, or
+    // exempt them from the sweep's prefilter, if that case matters.
     pub fn other_names(&self, rel: &str) -> Vec<String> {
         let Ok(parts) = check_rel(rel) else {
             return vec![];
         };
+        if self.check_dirs(&parts).is_err() {
+            return vec![];
+        }
         platform::names(&self.join(&parts))
             .into_iter()
             .filter_map(|p| self.rel_of(&p).ok())
@@ -257,12 +261,23 @@ impl Root {
             .collect()
     }
 
-    /// The long-name form of an existing relative path (8.3 aliases resolved), or `None` when it cannot be resolved.
-    pub fn long_rel(&self, rel: &str) -> Option<String> {
+    /// An existing relative path as its directories store it (on Windows: their case, long names for 8.3 aliases),
+    /// or `None` when it does not exist or runs through a reparse point or placeholder. Nothing behind a link is
+    /// touched: each directory is checked before the entries below it are looked up.
+    pub fn disk_rel(&self, rel: &str) -> Option<String> {
         let parts = check_rel(rel).ok()?;
-        self.check_dirs(&parts).ok()?;
-        self.rel_of(&platform::long_path(&self.join(&parts)).ok()?)
-            .ok()
+        let mut names = Vec::with_capacity(parts.len());
+        for i in 0..parts.len() {
+            let path = self.join(&parts[..=i]);
+            if i + 1 < parts.len() {
+                let (a, t) = platform::attributes(&path).ok()??;
+                if attribute_refusal(a, t).is_some() {
+                    return None;
+                }
+            }
+            names.push(platform::entry_name(&path).ok()??);
+        }
+        Some(names.join("/"))
     }
 
     /// Whether a relative path names an existing entry, decided without opening it.
@@ -400,6 +415,24 @@ mod platform {
 
     /// Attributes and reparse tag from the directory entry, without opening the file; `None` when it is missing.
     pub fn attributes(path: &Path) -> io::Result<Option<(u32, u32)>> {
+        Ok(find(path)?.map(|d| (d.dwFileAttributes, d.dwReserved0)))
+    }
+
+    /// The entry's name as stored in its directory (its case, its long name), or `None` when it is missing or not
+    /// valid UTF-16.
+    pub fn entry_name(path: &Path) -> io::Result<Option<String>> {
+        Ok(find(path)?.and_then(|d| {
+            let n = d
+                .cFileName
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(d.cFileName.len());
+            String::from_utf16(&d.cFileName[..n]).ok()
+        }))
+    }
+
+    /// The directory entry, read without opening the file (a link's own entry, not its target's).
+    fn find(path: &Path) -> io::Result<Option<WIN32_FIND_DATAW>> {
         let name = wide_verbatim(path);
         let mut data = WIN32_FIND_DATAW::default();
         // SAFETY: `name` is NUL-terminated and `data` is a valid WIN32_FIND_DATAW for FindExInfoBasic.
@@ -422,7 +455,7 @@ mod platform {
         }
         // SAFETY: `handle` came from FindFirstFileExW.
         unsafe { FindClose(handle) };
-        Ok(Some((data.dwFileAttributes, data.dwReserved0)))
+        Ok(Some(data))
     }
 
     fn final_path(file: &File) -> io::Result<PathBuf> {
@@ -490,7 +523,7 @@ mod platform {
         Ok(info.nNumberOfLinks)
     }
 
-    pub fn long_path(path: &Path) -> io::Result<PathBuf> {
+    fn long_path(path: &Path) -> io::Result<PathBuf> {
         let name = wide_verbatim(path);
         let mut buf = vec![0u16; 512];
         loop {
@@ -638,7 +671,14 @@ mod platform {
         Ok(file.metadata()?.nlink() as u32)
     }
 
-    pub fn long_path(path: &Path) -> io::Result<PathBuf> {
-        Ok(path.to_path_buf())
+    pub fn entry_name(path: &Path) -> io::Result<Option<String>> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }

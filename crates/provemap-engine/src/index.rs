@@ -136,6 +136,9 @@ pub fn hash(bytes: &[u8]) -> String {
 
 /// Discovery's decision for one path, then one confined read.
 pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Result<Look, std::io::Error> {
+    // decide on the name the directories store, as the walk does (ignore patterns are case-sensitive)
+    let disk = root.disk_rel(rel);
+    let rel = disk.as_deref().unwrap_or(rel);
     match rules.admit(rel) {
         Admission::Admitted => {}
         Admission::Ignored => return Ok(Look::Ignored),
@@ -237,24 +240,40 @@ impl<E: Extractor> Indexer<E> {
                 Err(r) => skipped.push((p.clone(), r.as_str().to_string())),
             }
         }
+        // indexed paths as the file system compares them, for "has indexed files below it"
+        let keys: BTreeSet<String> = stored
+            .keys()
+            .map(|k| {
+                if cfg!(windows) {
+                    fold_case(k)
+                } else {
+                    k.clone()
+                }
+            })
+            .collect();
         let sweep = rels.iter().any(|rel| {
             // an 8.3 alias is resolved first; one that no longer resolves may have named an ignore file
             let Some(long) = (if rel.contains('~') {
-                self.root.long_rel(rel)
+                self.root.disk_rel(rel)
             } else {
                 Some(rel.clone())
             }) else {
                 return true;
             };
-            let parts: Vec<String> = long.split('/').map(fold_case).collect();
+            let folded = fold_case(&long);
+            let below = if cfg!(windows) {
+                format!("{folded}/")
+            } else {
+                format!("{long}/")
+            };
             // ignore files and repository boundaries (the root's .git, nested repositories and worktrees)
-            parts.iter().any(|p| p == ".GIT")
-                || parts.last().is_some_and(|p| p == ".GITIGNORE")
+            folded.split('/').any(|p| p == ".GIT")
+                || folded.rsplit('/').next() == Some(".GITIGNORE")
                 || self.root.is_dir(rel).unwrap_or(false)
-                || stored
-                    .range(format!("{rel}/")..)
+                || keys
+                    .range(below.clone()..)
                     .next()
-                    .is_some_and(|(k, _)| k.starts_with(&format!("{rel}/")))
+                    .is_some_and(|k| k.starts_with(&below))
         });
         if sweep {
             let mut report = self.sweep()?;
@@ -281,6 +300,8 @@ impl<E: Extractor> Indexer<E> {
         changes: &mut Changes,
         skipped: &mut Vec<(String, String)>,
     ) -> store::Result<Vec<String>> {
+        let disk = self.root.disk_rel(rel);
+        let rel = disk.as_deref().unwrap_or(rel);
         let remove = |path: &str, changes: &mut Changes| {
             if stored.contains_key(path) {
                 changes.entry(path.to_string()).or_insert(None);
@@ -326,7 +347,12 @@ impl<E: Extractor> Indexer<E> {
                 changes.insert(facts.file.path.clone(), Some(facts));
                 return Ok(linked);
             }
-            Look::Absent | Look::Ignored => remove_spellings(rel, changes),
+            Look::Absent => remove_spellings(rel, changes),
+            Look::Ignored => {
+                remove_spellings(rel, changes);
+                // a hard link's admitted names changed too
+                return Ok(self.root.other_names(rel));
+            }
             Look::Skipped(reason) => {
                 skipped.push((rel.to_string(), reason.to_string()));
                 remove_spellings(rel, changes);

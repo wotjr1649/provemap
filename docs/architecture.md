@@ -58,7 +58,9 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter, then BLAKE3; the sweep after a `HEAD` change hashes every file. The
-   content hash is the truth.
+   content hash is the truth. When a file with several hard links is read under one name, its other names inside the
+   root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored
+   while provemap is stopped) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
 3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX and T-SQL; comrak for Markdown.
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts

@@ -29,6 +29,63 @@ fn hard_links_stay_equal_to_a_full_build() {
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
 }
 
+/// Review 2 of PR #6: names in another case than the directory stores, and a hard link changed through an ignored
+/// name. Each update must leave the graph a full build makes.
+#[cfg(windows)]
+#[test]
+fn spellings_and_ignored_links_stay_equal_to_a_full_build() {
+    let base = tmp("spellings");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let check = |ix: &mut provemap_engine::index::Indexer<provemap_engine::toy::Toy>,
+                 paths: &[&str],
+                 n: &str| {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        ix.update(&paths).unwrap();
+        assert_eq!(
+            dump(&data),
+            full_dump(&root, &base.join(n)),
+            "after {paths:?}"
+        );
+    };
+    // the ignore pattern matches only the lower-case spelling; the file on disk is A.toy
+    put(&root, ".gitignore", "a.toy\ngen/\n");
+    put(&root, "A.toy", "def x\n");
+    put(&root, "b.toy", "use x\nuse y\nuse z\n");
+    put(&root, "sub/c.toy", "def z\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    check(&mut ix, &["a.toy"], "f1");
+    // fresh_paths decides on the stored name too: A.toy is indexed, not ignored
+    let mut reader = Reader::open(&data).unwrap();
+    let r = Root::new(&root).unwrap();
+    let (a, f) = read_fresh(
+        &mut reader,
+        &r,
+        &["a.toy".to_string()],
+        None,
+        Duration::ZERO,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        (a.reached, f.pending.len(), f.skipped.len()),
+        (Some(true), 0, 0),
+        "{f:?}"
+    );
+    std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
+    std::fs::rename(root.join("a.toy"), root.join("A.toy")).unwrap();
+    check(&mut ix, &["A.toy", "a.toy", "a.toy", "A.toy"], "f2");
+    // a deleted directory named in another case
+    std::fs::remove_dir_all(root.join("sub")).unwrap();
+    check(&mut ix, &["SUB"], "f3");
+    // a hard link in an ignored directory, changed through that name (same size)
+    std::fs::create_dir_all(root.join("gen")).unwrap();
+    std::fs::hard_link(root.join("A.toy"), root.join("gen/h.toy")).unwrap();
+    check(&mut ix, &["gen/h.toy"], "f4");
+    std::fs::write(root.join("gen/h.toy"), "def y\n").unwrap();
+    check(&mut ix, &["gen/h.toy"], "f5");
+}
+
 /// A deleted file named in another case is still pending while the index holds it (finding 3 of the PR #6 review).
 #[cfg(windows)]
 #[test]
