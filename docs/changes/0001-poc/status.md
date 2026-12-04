@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P0 done) |
+| Stage | Build in progress (P1) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only) is in PR #4, awaiting the owner's approval |
-| Current step | Rust toolchain 1.100.1 (plan.md revision 7) — PR #4, awaiting the owner's merge approval |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
+| Current step | P1 — PR #5, awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #4 merges: record the owner's merge approval (quoted, with date and merge commit) as the approval of plan.md revision 7; then P1 when the owner asks. |
+| Next action | After PR #5 merges: record its merge approval; then P2 when the owner asks. `fresh_paths` (§5 read your writes) is built with discovery, which hashes files. |
 
 ## Open items
 
@@ -43,6 +43,34 @@ Working handoff. Update it whenever work stops.
   `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
 - CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
   from `rust-toolchain.toml`.
+
+### P1
+
+- Local, at commit `b230c09`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 16 passed); `Cargo.lock`
+  unchanged.
+- A4 (a), in process (`a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions`): 2,000
+  committed versions while four readers queried continuously. Each version's file hashes, symbol names and edge
+  targets carry its version number; every answer derives the version from its data alone, checks that all its data
+  agrees, and must equal the `graph_version` the answer carries. About 2,870 answers per reader, about 288 of them
+  `min_version` calls with `reached` checked; constant `db_epoch`; versions never go back; largest WAL 4,264,232
+  bytes (limit 256 MiB). These numbers come from `cargo test -p provemap-engine --locked --test store -- --nocapture`
+  at `b230c09`.
+- Mutation checks at `0405d45` (each source change applied alone, the named test run, the source restored): reader
+  without `BEGIN`/`COMMIT` → A4 (a) fails ("mixes versions"); version read in one read transaction and the query in
+  the next (`COMMIT; BEGIN` between them, review 1) → A4 (a) fails ("answer mixes versions"); `commit` ignoring a
+  failed step → `a_failed_step_keeps_the_transaction_from_committing` fails; `quick_check` result ignored →
+  `damage_past_the_first_pages_is_found_and_rebuilt` fails. At `868b555`: the in-place reset always failing →
+  `a_damaged_database_is_reset_while_readers_hold_it_open` fails on Windows (deleting the file a reader holds open fails
+  with OS error 32). At `b230c09`: readers ignoring the replacement mark →
+  `a_damaged_schema_page_is_replaced_once_readers_let_go` fails (Windows-only test; Linux runs the other 15).
+- A4 (c) (`a4c_different_engine_ids_use_separate_directories_and_never_touch_each_other`): two engine ids on one root
+  use separate directories under one repo id, hold both leases at once, and reopening one leaves the other's
+  `db_epoch`, version and dump unchanged.
+- CI on `56e2684` (before review 1): [run 47239330670](https://github.com/wotjr1649/provemap/actions/runs/47239330670) —
+  `ci` success (Windows, store tests 12 passed) and `linux` success (store tests 12 passed). The `ci` check on the
+  pull request's head is the merge gate.
 
 ## Audit history
 
@@ -143,3 +171,36 @@ Working handoff. Update it whenever work stops.
   request). PR #4 pins `rust-toolchain.toml` to 1.100.1 (rustc `20ddd0171`, built 2026-11-25, installed with
   `rustup toolchain install`) and revises plan.md to revision 7, which changes only the sentence pinning the toolchain.
   The owner's merge approval of PR #4 is the approval of revision 7; an independent review checks it first.
+- 2026-12-04 — PR #4 merged. Owner's approval, in chat, quoted: "PR #4 (head 379fd31) 병합과 plan.md revision 7을
+  승인한다." (I approve merging PR #4 (head 379fd31) and plan.md revision 7); quoted in a PR #4 comment, then merged
+  with `gh pr merge 4 --merge --match-head-commit 379fd311d1191f35d39adcf420e4138fd12b4c4a --delete-branch`. Merge
+  commit `ba9cbb55762e7b0bb7c9042bd459962ecd3da8a4` (2026-12-04 00:26 UTC); plan.md revision 7 is approved; branch
+  `chore/rust-1.100.1` deleted.
+- 2026-12-04 — Owner, in chat, quoted: "P1 시작해" (start P1). Branch `poc/p01-storage` from `ba9cbb5`.
+- 2026-12-04 — P1 built in PR #5: `model`, `data_dir` and `store` in `provemap-engine`, tests in
+  `crates/provemap-engine/tests/store.rs`. Design notes: edge targets live in their own table (`edge_targets`), so a
+  candidate set is a set of symbol keys; `names_fts` uses FTS5's trigram tokenizer, which matches only queries of three
+  or more characters, so two-character names (common in Korean) need a separate lookup when search is built; a commit
+  is refused while a changed file has a site without an edge or any edge targets a symbol that no longer exists.
+- 2026-12-04 — PR #5 review 1 (head `d26a17b`): 3 findings, fixed in `0405d45`. (1) The A4 (a) test did not tie an
+  answer's data to the version it carried, so a read protocol with two transactions passed; answers now derive their
+  version from their data and must equal `graph_version`. (2) A failed step left partial writes that a later
+  `commit` would commit; a `WriteTxn` now records any failed step and refuses to commit. (3) Damage outside the pages
+  `open` touches went unnoticed; the writer now runs `PRAGMA quick_check` when it opens the database and offers
+  `Writer::rebuild` for damage met later. The dump also orders candidate sets with `json_group_array(… ORDER BY …)`
+  instead of relying on subquery order.
+- 2026-12-04 — PR #5 review 2 (head `68c33d3`): the three review-1 findings verified fixed; 1 new finding, fixed in
+  `868b555`: on Windows, deleting a damaged `graph.db` fails while any reader holds it open, and `rebuild` then lost
+  the lease. The writer now empties the file in place (`writable_schema` → delete the schema rows → `VACUUM`, which
+  stays in WAL mode and reads only the schema page), falling back to deleting only when that fails (a damaged header or schema page); `rebuild` takes
+  `&mut self` and keeps the writer on error. SQLite's `SQLITE_DBCONFIG_RESET_DATABASE` + `VACUUM` was tried first and
+  fails with "database is locked" while another connection is open. New test
+  `a_damaged_database_is_reset_while_readers_hold_it_open`.
+- 2026-12-04 — PR #5 review 3 (head `de8fcf5`): finding 4 verified fixed; 1 new finding, fixed in `b230c09`: when the
+  schema page itself is damaged, the in-place reset cannot run and deleting fails on Windows while a reader holds the
+  file, and such a reader keeps answering from its page cache without noticing. The writer now writes
+  `graph.db.reset` before deleting, retries the delete for up to 2 s, and otherwise fails, leaving the mark so the next
+  writer finishes the replacement; readers check for the mark before every read, drop their connection and answer
+  with a corruption error, and reopen once the mark is gone. Off Windows the delete succeeds at once and a reader that
+  never saw the mark keeps reading the deleted file; this is a `shortcut:` comment in `store.rs`, to handle when a
+  second platform is supported. New Windows-only test `a_damaged_schema_page_is_replaced_once_readers_let_go`.
