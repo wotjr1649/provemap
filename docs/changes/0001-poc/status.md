@@ -261,7 +261,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 ### P3d
 
-- Local, at commit `9f05e80` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+- Local, at commit `7438b3a` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
   every dump equal to a full build (74.2 s). `--mutation --seeds 100` (87.8 s): each rule disabled fails a seed — rule 1
   seed 0 op 0, rule 2 seed 0 op 16, rule 3 seed 28 op 17, rule 4 seed 3 op 6, rule 5 seed 4 op 3, rule 6 seed 0 op 12.
@@ -636,6 +636,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   1 min 51 s, fetches 9 s, 50 seeds 1 min 37 s, mutation test 6 min 23 s.
 - 2026-12-05 — PR #11 review 2 (head `eb3717f`, posted on the pull request): review 1's findings resolved; 1 blocking
   finding (an impl item moved to another impl block of its type kept its key and compared row, so rule 2 missed it; one
-  scenario left a wrong `resolved` edge) and 1 docs finding. Fixed in `FIXSHA`: rule 2 also compares a symbol's
+  scenario left a wrong `resolved` edge) and 1 docs finding. Fixed in `7438b3a`: rule 2 also compares a symbol's
   parent (architecture §3), with regression tests that failed first; the generator now meets the shape (the eb3717f
   engine fails seeds 0, 8, 29, 35 and 37) and a rule-6-only macro-order shape.
