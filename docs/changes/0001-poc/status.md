@@ -46,24 +46,25 @@ Working handoff. Update it whenever work stops.
 
 ### P1
 
-- Local, at commit `868b555`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `b230c09`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 15 passed); `Cargo.lock`
+  and `cargo test --workspace --locked` pass (`crates/provemap-engine/tests/store.rs`: 16 passed); `Cargo.lock`
   unchanged.
 - A4 (a), in process (`a4a_readers_never_see_mixed_versions_while_the_writer_commits_2000_versions`): 2,000
   committed versions while four readers queried continuously. Each version's file hashes, symbol names and edge
   targets carry its version number; every answer derives the version from its data alone, checks that all its data
-  agrees, and must equal the `graph_version` the answer carries. About 2,500 answers per reader, about 250 of them
-  `min_version` calls with `reached` checked; constant `db_epoch`; versions never go back; largest WAL 4,218,912
+  agrees, and must equal the `graph_version` the answer carries. About 2,870 answers per reader, about 288 of them
+  `min_version` calls with `reached` checked; constant `db_epoch`; versions never go back; largest WAL 4,264,232
   bytes (limit 256 MiB). These numbers come from `cargo test -p provemap-engine --locked --test store -- --nocapture`
-  at `868b555`.
+  at `b230c09`.
 - Mutation checks at `0405d45` (each source change applied alone, the named test run, the source restored): reader
   without `BEGIN`/`COMMIT` → A4 (a) fails ("mixes versions"); version read in one read transaction and the query in
   the next (`COMMIT; BEGIN` between them, review 1) → A4 (a) fails ("answer mixes versions"); `commit` ignoring a
   failed step → `a_failed_step_keeps_the_transaction_from_committing` fails; `quick_check` result ignored →
   `damage_past_the_first_pages_is_found_and_rebuilt` fails. At `868b555`: the in-place reset always failing →
   `a_damaged_database_is_reset_while_readers_hold_it_open` fails on Windows (deleting the file a reader holds open fails
-  with OS error 32).
+  with OS error 32). At `b230c09`: readers ignoring the replacement mark →
+  `a_damaged_schema_page_is_replaced_once_readers_let_go` fails (Windows-only test; Linux runs the other 15).
 - A4 (c) (`a4c_different_engine_ids_use_separate_directories_and_never_touch_each_other`): two engine ids on one root
   use separate directories under one repo id, hold both leases at once, and reopening one leaves the other's
   `db_epoch`, version and dump unchanged.
@@ -191,7 +192,15 @@ Working handoff. Update it whenever work stops.
 - 2026-12-04 — PR #5 review 2 (head `68c33d3`): the three review-1 findings verified fixed; 1 new finding, fixed in
   `868b555`: on Windows, deleting a damaged `graph.db` fails while any reader holds it open, and `rebuild` then lost
   the lease. The writer now empties the file in place (`writable_schema` → delete the schema rows → `VACUUM`, which
-  stays in WAL mode and reads only the schema page), falling back to deleting only when that fails; `rebuild` takes
+  stays in WAL mode and reads only the schema page), falling back to deleting only when that fails (a damaged header or schema page); `rebuild` takes
   `&mut self` and keeps the writer on error. SQLite's `SQLITE_DBCONFIG_RESET_DATABASE` + `VACUUM` was tried first and
   fails with "database is locked" while another connection is open. New test
   `a_damaged_database_is_reset_while_readers_hold_it_open`.
+- 2026-12-04 — PR #5 review 3 (head `de8fcf5`): finding 4 verified fixed; 1 new finding, fixed in `b230c09`: when the
+  schema page itself is damaged, the in-place reset cannot run and deleting fails on Windows while a reader holds the
+  file, and such a reader keeps answering from its page cache without noticing. The writer now writes
+  `graph.db.reset` before deleting, retries the delete for up to 2 s, and otherwise fails, leaving the mark so the next
+  writer finishes the replacement; readers check for the mark before every read, drop their connection and answer
+  with a corruption error, and reopen once the mark is gone. Off Windows the delete succeeds at once and a reader that
+  never saw the mark keeps reading the deleted file; this is a `shortcut:` comment in `store.rs`, to handle when a
+  second platform is supported. New Windows-only test `a_damaged_schema_page_is_replaced_once_readers_let_go`.
