@@ -182,12 +182,18 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `a6cfc38`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-  `cargo test --workspace --locked` (new: `provemap-eval` 5 passed) and both `cargo deny` commands pass.
+  `cargo test --workspace --locked` (new: `provemap-eval` 7 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
   `Rust-Toolchain.toml`, `NuGet.Config`, a nested `AGENTS.md` and `.Claude/` in any letter case; a symbolic link is
   skipped and reported; `..`, a reserved device name (`con.rs`), an alternate data stream, a trailing dot, an entry
   outside the top directory and two paths differing only in case each fail the fetch; the tree digest ignores archive
-  order, changes with a file's content, and equals the digest of the tree already on disk.
+  order, changes with a file's content, and equals the digest of the tree already on disk; an archive with more entries
+  (of any type), a larger file or more bytes than the limits fails. `eval/corpora.toml` checks
+  (`crates/provemap-eval/src/corpora.rs`): the first batch's held-out flags must follow the hash rule, and corpora added
+  in a later batch change neither that set nor their own chosen flags; a listed repository is found in any letter case
+  and with `.git`. Live: `fetch-candidate` for the held-out `pinecrew/tini`, and for `dguo/strsim-rs` (the former name
+  that redirects to `rapidfuzz/strsim-rs`), is refused before anything is fetched. Each of these checks fails with its
+  fix undone (no entry limit; later batches in the hash rule or in its check; case-sensitive lookup).
 - `eval/corpora.toml`: 18 Rust corpora (Log, 2026-12-04), each fetched with `fetch-candidate` at its pinned commit
   through `gh api` and read statically: one `Cargo.toml`, no dependency entries in any table, no `build` key, no
   `build.rs`, no `proc_macro` use, edition 2018–2024, a licence file. Two use nightly attributes: `reregex`
@@ -437,3 +443,11 @@ Working handoff. Update it whenever work stops.
   release's published digest. A trial on a synthetic crate outside the repository, offline with an empty
   `CARGO_HOME` and build scripts and proc macros off, wrote a SCIP index with UTF-8 positions, local-variable targets
   and external `std` targets.
+- 2026-12-04 — PR #8 review 1 (head `fef8da8`, posted on the pull request): 5 findings, fixed in `FIXSHA`. (1)
+  `fetch-candidate` fetched listed corpora, held-out ones included, without the approval flag; it now refuses any
+  repository the list holds, by its given and its canonical GitHub name. (2) It reported an existing destination as a
+  fresh fetch (empty strip list); it now refuses an existing destination. (3) The fetcher limited bytes but not entries;
+  it now stops after 100,000 entries of any type. (4) Recomputing the held-out third over the whole list would let a
+  corpus the owner adds later (spec A1) move a development corpus into the held-out part; entries now carry `batch`,
+  the hash rule covers batch 1 (this list), and a later batch keeps the held-out flags the owner chooses. (5) Test
+  scratch directories are now deleted.

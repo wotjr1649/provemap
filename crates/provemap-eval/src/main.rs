@@ -110,8 +110,21 @@ fn main() -> Result<()> {
             commit,
             paths,
         } => {
+            // a listed corpus is fetched by id, so the held-out guard applies (docs/development.md)
+            let list = corpora::load(&paths.corpora)?;
+            for url in [repository.clone(), fetch::canonical(&repository)?] {
+                if let Some(c) = corpora::listed(&list, &url) {
+                    bail!("{url} is listed as {}: fetch it by id", c.id);
+                }
+            }
             let (_, name) = fetch::owner_repo(&repository)?;
             let dir = paths.dest()?.join("candidates").join(name).join(&commit);
+            if dir.exists() {
+                bail!(
+                    "{} exists: delete it or pass another --dest, so that the digest and the stripped files come from a fresh fetch",
+                    dir.display()
+                );
+            }
             let tree = fetch::fetch(&repository, &commit, &dir)?;
             println!("dir = {}", dir.display());
             println!("files = {}", tree.files);

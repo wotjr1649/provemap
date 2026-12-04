@@ -12,9 +12,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use provemap_engine::confine::{check_rel, fold_case};
 use tar::EntryType;
 
-/// Limits that stop a hostile archive from filling the disk.
-const MAX_FILE: u64 = 64 << 20;
-const MAX_TOTAL: u64 = 2 << 30;
+/// Limits that stop a hostile archive from filling the disk: bytes per file, bytes in all, and entries of any type
+/// (each creates at most one file and the directories of its path).
+#[derive(Clone, Copy)]
+struct Limits {
+    file: u64,
+    total: u64,
+    entries: usize,
+}
+
+const LIMITS: Limits = Limits {
+    file: 64 << 20,
+    total: 2 << 30,
+    entries: 100_000,
+};
 
 /// Directory and file names removed at any depth (compared case-insensitively): tool and agent configuration that
 /// must not load from a corpus.
@@ -63,6 +74,30 @@ pub fn owner_repo(url: &str) -> Result<(&str, &str)> {
     Ok((owner, repo))
 }
 
+/// The repository's current canonical URL on GitHub (renamed or transferred repositories redirect).
+pub fn canonical(repository: &str) -> Result<String> {
+    let (owner, repo) = owner_repo(repository)?;
+    let out = Command::new("gh")
+        .args([
+            "api",
+            &format!("repos/{owner}/{repo}"),
+            "--jq",
+            ".full_name",
+        ])
+        .output()
+        .context("running gh")?;
+    if !out.status.success() {
+        bail!(
+            "gh api failed for {repository}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(format!(
+        "https://github.com/{}",
+        String::from_utf8(out.stdout)?.trim()
+    ))
+}
+
 /// Fetches `commit` of `repository` into `dir`, or checks the tree already there.
 pub fn fetch(repository: &str, commit: &str, dir: &Path) -> Result<Tree> {
     let (owner, repo) = owner_repo(repository)?;
@@ -104,13 +139,20 @@ pub fn fetch(repository: &str, commit: &str, dir: &Path) -> Result<Tree> {
 
 /// Writes the archive's regular files below `dir` (an empty directory), without its top-level directory.
 pub fn extract(archive: impl Read, dir: &Path) -> Result<Tree> {
+    extract_limited(archive, dir, LIMITS)
+}
+
+fn extract_limited(archive: impl Read, dir: &Path, limits: Limits) -> Result<Tree> {
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut top: Option<String> = None;
     let mut spellings: HashMap<String, String> = HashMap::new();
     let mut files = BTreeMap::new();
     let (mut stripped, mut links) = (vec![], vec![]);
     let mut total = 0u64;
-    for entry in ar.entries()? {
+    for (count, entry) in ar.entries()?.enumerate() {
+        if count >= limits.entries {
+            bail!("the archive has more than {} entries", limits.entries);
+        }
         let mut entry = entry?;
         let kind = entry.header().entry_type();
         if matches!(
@@ -174,7 +216,7 @@ pub fn extract(archive: impl Read, dir: &Path) -> Result<Tree> {
             }
             size += n as u64;
             total += n as u64;
-            if size > MAX_FILE || total > MAX_TOTAL {
+            if size > limits.file || total > limits.total {
                 bail!("{rel}: the archive exceeds the size limits");
             }
             hasher.update(&buf[..n]);
@@ -269,11 +311,20 @@ mod tests {
         b.into_inner().unwrap().finish().unwrap()
     }
 
-    fn tmp(name: &str) -> std::path::PathBuf {
+    /// A scratch directory, deleted when dropped.
+    struct Tmp(std::path::PathBuf);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tmp(name: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!("provemap-eval-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        Tmp(d)
     }
 
     const F: EntryType = EntryType::Regular;
@@ -292,7 +343,7 @@ mod tests {
             ("o-r-1/link", EntryType::Symlink, b""),
         ];
         let d = tmp("strip");
-        let t = extract(&archive(entries)[..], &d).unwrap();
+        let t = extract(&archive(entries)[..], &d.0).unwrap();
         assert_eq!(t.files, 2);
         assert_eq!(t.links, ["link"]);
         assert_eq!(
@@ -306,21 +357,21 @@ mod tests {
             ]
         );
         assert_eq!(
-            fs::read(d.join("src").join("lib.rs")).unwrap(),
+            fs::read(d.0.join("src").join("lib.rs")).unwrap(),
             b"pub fn f() {}\n"
         );
-        assert!(!d.join(".cargo").exists() && !d.join("link").exists());
+        assert!(!d.0.join(".cargo").exists() && !d.0.join("link").exists());
         // the digest depends on paths and contents, not on the archive's order, and an existing tree gives the same
         let reordered = [entries[2], entries[1]];
         let d2 = tmp("strip2");
         assert_eq!(
-            extract(&archive(&reordered)[..], &d2).unwrap().digest,
+            extract(&archive(&reordered)[..], &d2.0).unwrap().digest,
             t.digest
         );
-        assert_eq!(existing(&d).unwrap().digest, t.digest);
+        assert_eq!(existing(&d.0).unwrap().digest, t.digest);
         let changed = [entries[1], ("o-r-1/src/lib.rs", F, b"pub fn g() {}\n")];
         assert_ne!(
-            extract(&archive(&changed)[..], &tmp("strip3"))
+            extract(&archive(&changed)[..], &tmp("strip3").0)
                 .unwrap()
                 .digest,
             t.digest
@@ -337,11 +388,47 @@ mod tests {
             "other/a.rs",
         ] {
             let a = archive(&[("o-r-1/ok.rs", F, b"x"), (bad, F, b"x")]);
-            assert!(extract(&a[..], &tmp("bad")).is_err(), "{bad} was accepted");
+            assert!(
+                extract(&a[..], &tmp("bad").0).is_err(),
+                "{bad} was accepted"
+            );
         }
         let a = archive(&[("o-r-1/Src/a.rs", F, b"x"), ("o-r-1/src/b.rs", F, b"x")]);
-        let e = extract(&a[..], &tmp("case")).unwrap_err().to_string();
+        let e = extract(&a[..], &tmp("case").0).unwrap_err().to_string();
         assert!(e.contains("differ only in case"), "{e}");
+    }
+
+    #[test]
+    fn limits_stop_large_archives() {
+        let small = Limits {
+            file: 4,
+            total: 6,
+            entries: 3,
+        };
+        let ok = archive(&[("o-r-1/a", F, b"1234"), ("o-r-1/b", F, b"12")]);
+        assert!(extract_limited(&ok[..], &tmp("lim").0, small).is_ok());
+        for (bad, why) in [
+            (archive(&[("o-r-1/a", F, b"12345")]), "size"),
+            (
+                archive(&[("o-r-1/a", F, b"1234"), ("o-r-1/b", F, b"123")]),
+                "size",
+            ),
+            // entries of every type count, skipped ones included
+            (
+                archive(&[
+                    ("o-r-1/", EntryType::Directory, b""),
+                    ("o-r-1/a", F, b""),
+                    ("o-r-1/l", EntryType::Symlink, b""),
+                    ("o-r-1/b", F, b""),
+                ]),
+                "entries",
+            ),
+        ] {
+            let e = extract_limited(&bad[..], &tmp("lim").0, small)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains(why), "{e}");
+        }
     }
 
     #[test]
