@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `585fbc2`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `13778be`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 32 passed, including both A5
   cases, the regression tests of reviews 1–3 and a deep-file test; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -569,7 +569,7 @@ rust (whole)        22281    1.0000  0.9998    26359   0.8453   0.9890    1.3903
 - 2026-12-04 — PR #10 review 3 (head `c295e52`, posted on the pull request): review 2's findings resolved; 7 new
   blocking findings (imports and statements under unevaluated `cfg`; inherent impls for one instantiation; `pub(in
   path)`; block items shadowing module items in block imports and bounds; identifier patterns that name constants;
-  stack overflow and cubic time on deeply nested files) and 1 minor (an architecture clause), fixed in `FIXSHA` with
+  stack overflow and cubic time on deeply nested files) and 1 minor (an architecture clause), fixed in `13778be` with
   regression tests that failed first. The pattern rule is strict: a local is not `resolved` while an item-level macro
   in its module could define a constant of that name, which costs about 330 resolved references (whole-Rust recall
   0.8579 → 0.8453; about 298 of them in num-bigint-simple).
