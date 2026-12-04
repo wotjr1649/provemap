@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub trait Extractor {
     /// The language of a path, or `None` for a file indexed as a path only.
     fn language(&self, path: &str) -> Option<&'static str>;
-    /// Definitions and reference sites: a pure function of the language and the text.
-    fn extract(&self, language: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
+    /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
+    /// (architecture §3 step 4).
+    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
 }
@@ -33,7 +34,8 @@ pub struct Invalidation {
     /// Rule 1: all sites in changed, added or deleted files.
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
-    /// removed, or whose visibility, kind or attributes changed.
+    /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
+    /// target path, so a re-pointed re-export counts).
     pub names: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
@@ -389,7 +391,7 @@ impl<E: Extractor> Indexer<E> {
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 let (symbols, sites) = language
-                    .map(|l| self.extractor.extract(l, &text))
+                    .map(|l| self.extractor.extract(l, &f.rel, &text))
                     .unwrap_or_default();
                 (encoding, "ok", symbols, sites)
             }
@@ -515,16 +517,16 @@ impl<E: Extractor> Indexer<E> {
     }
 }
 
-type SymbolRow = (String, Option<String>, String);
+type SymbolRow = (String, Option<String>, String, Option<String>);
 
-/// Symbol keys of the given files, with what rule 2 compares: name, visibility and attributes.
+/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
     conn: &Connection,
     paths: &[String],
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
@@ -534,7 +536,7 @@ fn symbol_rows(
                     qualified_name: r.get(2)?,
                     ordinal: r.get(3)?,
                 },
-                (r.get(4)?, r.get(5)?, r.get(6)?),
+                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
             ))
         })?;
         for row in rows {

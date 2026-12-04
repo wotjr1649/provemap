@@ -97,7 +97,8 @@ On a commit the set of reference sites to re-resolve is the union of:
 
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
-   key that was added or removed, or whose visibility, kind, attributes or `cfg` conditions changed;
+   key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
+   use binding's signature is its target path, so a re-pointed `use` or re-export counts);
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
@@ -169,9 +170,25 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 ## 7. Language rules
 
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
-  and type paths resolve. Method calls on values need type inference and are `candidate` (`receiver_unknown`). Sites
+  and type paths resolve. Method calls and field accesses resolve only when the receiver's type is written in the
+  source (an annotated binding or parameter, a struct literal, `self` in an impl) and the member is found on it;
+  otherwise they are `candidate` (`receiver_unknown`). Sites
   inside macro invocations or under proc-macro attributes get `macro_unexpanded`; items under `cfg` conditions that
   provemap cannot evaluate get `cfg_unknown`.
+  - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition) and
+    `dependency` symbols; a file's crate name and edition come from the nearest one. Crate roots are `src/lib.rs`,
+    `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module paths follow the file
+    layout and `mod` declarations, and a file module's `mod` symbol records the files it may load. A file that no
+    crate root reaches yields no `resolved` edge.
+  - Use declarations are `use` symbols (name: the bound name; signature: the target path as written) and `use_glob`
+    symbols (`*`; signature: the module path); resolution follows them inside the transaction, with cycle and work
+    bounds. Function-local bindings are `local` symbols and generic parameters `generic` symbols (signature: the
+    bounds); a site bound lexically records its binding's name start, so resolution needs no scope tree.
+  - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::`, followed
+    by `.tag:value` context (inline-module scope, receiver type, field chain, impl self type and trait, macro and
+    `cfg` flags).
+  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`; macros are not
+    expanded. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with `external`.
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
   the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
   Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are

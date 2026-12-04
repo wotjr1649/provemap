@@ -2,7 +2,8 @@
 #![allow(dead_code)]
 
 use provemap_engine::confine::Root;
-use provemap_engine::index::Indexer;
+use provemap_engine::index::{Extractor, Indexer};
+use provemap_engine::rust::Rust;
 use provemap_engine::store::{self, Reader, Writer};
 use provemap_engine::toy::Toy;
 use std::path::{Path, PathBuf};
@@ -24,9 +25,17 @@ pub fn put(root: &Path, rel: &str, bytes: impl AsRef<[u8]>) {
 }
 
 pub fn indexer(root: &Path, data: &Path) -> Indexer<Toy> {
+    indexer_with(root, data, Toy)
+}
+
+pub fn rust_indexer(root: &Path, data: &Path) -> Indexer<Rust> {
+    indexer_with(root, data, Rust)
+}
+
+fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
     let _ = std::fs::remove_dir_all(data);
     let writer = Writer::open(data).unwrap().expect("lease");
-    Indexer::new(Root::new(root).unwrap(), writer, Toy)
+    Indexer::new(Root::new(root).unwrap(), writer, extractor)
 }
 
 pub fn dump(data: &Path) -> String {
@@ -36,6 +45,14 @@ pub fn dump(data: &Path) -> String {
 /// The dump of a fresh full build of `root` in its own data directory.
 pub fn full_dump(root: &Path, data: &Path) -> String {
     let mut ix = indexer(root, data);
+    ix.sweep().unwrap();
+    drop(ix);
+    dump(data)
+}
+
+/// The same with the Rust extractor.
+pub fn rust_full_dump(root: &Path, data: &Path) -> String {
+    let mut ix = rust_indexer(root, data);
     ix.sweep().unwrap();
     drop(ix);
     dump(data)

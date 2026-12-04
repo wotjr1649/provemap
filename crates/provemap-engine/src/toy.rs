@@ -20,7 +20,7 @@ impl Extractor for Toy {
         path.ends_with(".toy").then_some("toy")
     }
 
-    fn extract(&self, _language: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
+    fn extract(&self, _language: &str, _path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         let (mut symbols, mut sites) = (Vec::new(), Vec::new());
         let mut offset = 0usize;
         for line in text.split_inclusive('\n') {
