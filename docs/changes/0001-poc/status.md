@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `0230ee5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `585fbc2`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 24 passed, including both A5
   cases and the regression tests of reviews 1 and 2; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -563,6 +563,6 @@ rust (whole)        22614    1.0000  0.9998    26359   0.8579   0.9890    1.4123
 - 2026-12-04 — Owner decision on Rust method calls (AskUserQuestion; options: always `candidate`; keep resolving with a
   written receiver type and fix each case; resolve only when no same-named trait method exists anywhere): "항상
   candidate로 (추천)" (always candidate, recommended) — as the approved architecture first said. Method calls are never
-  `resolved`; field accesses still resolve with a written receiver type when the field is visible. Fixed in `FIXSHA`,
+  `resolved`; field accesses still resolve with a written receiver type when the field is visible. Fixed in `585fbc2`,
   with regression tests that failed first for findings 9–17 (including path lookups `T::f` through trait impls). A1 on
   the development part: 22,614 resolved edges, 0 wrong; whole-Rust recall 0.8579.
