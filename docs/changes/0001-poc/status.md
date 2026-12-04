@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P2) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P2a — PR #6, awaiting the independent review and the owner's merge approval |
+| Current step | P2b — PR #7, awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | P2a (one pull request): confined filesystem module, discovery, hashing, full and incremental indexing with the toy extractor, differential harness and invalidator mutation test, `fresh_paths`, A10 confinement tests for these callers. Then P2b (second pull request): watcher, debounce, periodic sweep and the latency spike. |
+| Next action | After PR #7 merges, P2 is done: start P3 (plan.md row P3) when the owner asks. |
 
 ## Open items
 
@@ -17,6 +17,7 @@ Working handoff. Update it whenever work stops.
 |---|---|---|---|
 | O-1 | Windows update for MXC (D-008). When the owner says it is done: check `cmd /c ver` against the MXC requirement, then P11 starts by writing the probe procedure from the MXC documentation. Record the owner's message in the Log. | owner | P11 |
 | O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 (the fork-approval level after PR #3 merged; Log) | D-010 merges |
+| O-4 | Reparse points: every reparse point is refused during the PoC (owner decision, 2026-12-04, Log). With the A10 cloud-folder test, on a machine with a OneDrive folder, narrow the refusal by tag (refuse name surrogates and unknown tags; allow cloud and deduplication tags, placeholders still skipped by attributes) and verify reads of hydrated cloud files. | agent; needs a machine with a cloud folder | A10 |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
 
 ## Proof
@@ -117,6 +118,54 @@ Working handoff. Update it whenever work stops.
   binary, back to text and too large through one name; a name whose
   ignore pattern matches only another case; case-only renames there and back; a deleted directory named in another
   case; a hard link in an ignored directory changed through that name — each update equals a full build.
+
+### P2b
+
+- Local, at commit `9fc76cc`, Windows 11 Pro x64 (10.0.26200), Intel Core Ultra 9 285H, 31 GB RAM, NTFS volume,
+  rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (new: `watch` 7
+  passed, 1 ignored — the spike; `confine` 6, `index` 6, `differential` 2, `store` 16, `smoke` 3 still pass);
+  `Cargo.lock` unchanged.
+- **Latency spike** (`latency_spike_5000_files`, `cargo test --release --locked -p provemap-engine --test watch --
+  --ignored --nocapture`, at `c3ce3c0`): 5,000 toy files (8 lines each, 3 `def` and 5 `use` over 2,000 names, 50 × 10
+  directories, fixed seed) under `target/tmp`; the real watcher with the default timing (300 ms quiet, 1,000 ms cap,
+  10 s sweep); 200 single-file in-place saves, then 200 saves through a temporary file renamed over the original, each
+  timed from the end of the write (or rename) until a reader sees the new hash, 50–150 ms apart. Startup build 6.63 s.
+  Save-to-commit: in-place **p50 324.2 ms, p95 333.5 ms, max 876.7 ms**; rename **p50 325.2 ms, p95 333.3 ms,
+  max 337.1 ms** — within the 500 ms gate; the plan continues. The in-place maximum is a single save among 200; its cause
+  was not measured (a save that arrives while a periodic sweep runs waits for it); review 3 saw an in-place maximum of
+  1,358 ms at `0c1d113` (p95 334.4 ms). The spike is bound to `c3ce3c0`; `9fc76cc` changes only when a sweep reads
+  `HEAD`, which no save in the spike runs. (Earlier runs: at `dd6c060`, in-place only, p95 335.9 ms; at `46ff5fa`, in-place p95 332.9 ms and
+  rename p95 334.8 ms; review 1 measured rename saves at `fd8bb6f` at p95 407.9 ms, before directory modifications
+  were dropped.)
+- Watcher (`the_watcher_alone_keeps_the_graph_equal_to_a_full_build`, periodic sweep off): a save, a new file, a
+  rename, a move into a new directory, a directory rename, a directory delete, a write in an ignored directory, a
+  directory renamed out of an ignored name, a `.gitignore` edit, a delete and a 21-file burst each reach a graph equal
+  to a full build (about 280–300 ms each).
+- Missed events (injected events): an overflow notice runs a sweep; a `.git/HEAD` change hashes every file (a change
+  that keeps size and mtime is found) and the new `HEAD` is stored with the version; a `HEAD` change whose own event
+  was lost behind an overflow notice is still found
+  (`overflow_head_changes_and_the_periodic_sweep_catch_missed_events`); with no event at all the periodic sweep (2 s in
+  the test) brings a change in (same test); a `HEAD` changed while stopped hashes every file at startup
+  (`a_head_changed_while_stopped_hashes_every_file_at_startup`); a rehash that fails on a file held without sharing
+  stays owed and the periodic sweep completes it (`a_failed_rehash_is_retried_by_the_periodic_sweep`, Windows); a
+  rehash records the `HEAD` it read before hashing, so a checkout that ends during it still owes a rehash
+  (`a_head_that_changes_during_a_rehash_still_owes_one`).
+- Event filter and debounce (`ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer`,
+  `debounce_waits_for_quiet_and_caps_the_delay`): ignored paths and directories (decided as directories), nested
+  repositories' files, git's own files and modifications of directories are dropped; `.git/HEAD`, `.git/info/exclude`,
+  nested `.git`, `.gitignore` and 8.3 aliases are kept.
+- Sensitivity (source change applied alone, `watch` tests run, source restored): at `dd6c060`, a HEAD change that runs
+  a stat sweep instead of hashing every file, an ignored overflow notice and no periodic sweep each fail
+  `overflow_head_changes_and_the_periodic_sweep_catch_missed_events`, and keeping ignored paths fails the event-filter
+  test; at `46ff5fa`, clearing an owed rehash on failure fails `a_failed_rehash_is_retried_by_the_periodic_sweep`, no
+  startup comparison fails `a_head_changed_while_stopped_hashes_every_file_at_startup`, and deciding directories as
+  files or keeping directory modifications fails the event-filter test; at `c3ce3c0`, no `HEAD` comparison before a
+  commit fails the three `HEAD` tests, and dropping rename events of directories fails
+  `the_watcher_alone_keeps_the_graph_equal_to_a_full_build`; at `9fc76cc`, reading `HEAD` after hashing fails
+  `a_head_that_changes_during_a_rehash_still_owes_one`.
+- Not proven here: A3's freshness budgets (P9) and the CI runner's timing; the spike runs only when asked, as the plan
+  names the development machine.
 
 ## Audit history
 
@@ -297,3 +346,36 @@ Working handoff. Update it whenever work stops.
   open: a hard-link name skipped as binary or too large did not read its other names. Fixed in `ee3e171` (the
   skipped branch returns the siblings, as the ignored one does), with the cases added to
   `hard_links_stay_equal_to_a_full_build`.
+- 2026-12-04 — PR #6 merged into `main` as `09deb66` (head `675b6a0`) after the owner's approval in the session:
+  "PR #6 (head 675b6a0) 병합을 승인한다" (quoted on the pull request). P2a is done.
+- 2026-12-04 — Owner decision on reparse points (an AskUserQuestion answer, asked after a web search and a local
+  check): the question set out that WOF-compressed files no longer appear as reparse points on Windows 11 (checked on
+  this machine), that deduplication is Windows Server only, that files and directories in OneDrive folders keep a
+  cloud tag after download, that architecture §10 names only symbolic-link and mount-point tags, and that no cloud
+  folder exists on this machine. Options: keep the refusal now and narrow it at the A10 cloud test (recommended);
+  narrow it by tag now; keep it for good. Answer: "지금 유지, A10 때 좁힘 (추천)". Recorded as O-4 and in
+  architecture §10 (in PR #7).
+- 2026-12-04 — Owner: "결정후 P2b 진행하자." P2b built in PR #7 (`watch` in `provemap-engine`, `Indexer::rehash` and
+  `Indexer::head`, `HEAD` stored with each version). Readings: events naming root `.git` internals other than
+  `HEAD` and `info/exclude` are dropped as git's own churn; an overflow notice or a watcher error runs a sweep; an I/O
+  error during a commit (a file another process holds without sharing) is retried by the next periodic sweep
+  (`shortcut:` comment); a worktree's `.git` file is not followed, so its `HEAD` is not stored (`shortcut:` comment;
+  `gitdir:` comes with its A10 caller). Architecture §3's hard-link sentence now says events for ignored paths are
+  dropped (§4), so a change made only through an ignored name is found as that sentence describes.
+- 2026-12-04 — PR #7 review 1 (head `fd8bb6f`, posted on the pull request) found 3 open findings: a `HEAD` change
+  whose rehash failed on an I/O error was then served only by stat sweeps; a `HEAD` changed while stopped was not
+  treated as a change; directory events were admitted as files, so a write into a `logs/`-ignored directory armed the
+  timer and swept. Fixed in `46ff5fa`: a rehash stays owed until one succeeds; at startup the `HEAD` stored with the last
+  version is compared with `.git/HEAD` (a commit now also records a `HEAD` change with no file change, so the stored
+  value stays current); directory events are decided as directories, and a directory's modification event is dropped
+  because the entry that changed has its own event (created, removed and renamed directories are kept). The spike
+  now also measures saves through a renamed temporary file.
+- 2026-12-04 — PR #7 review 2 (head `fa4995d`, posted on the pull request) resolved review 1's findings and left 2
+  open: a `HEAD` change whose own event was lost (an overflow during a large checkout) was never rehashed, because
+  every commit stored the current `HEAD`; and a directory's rename events were dropped as modifications. Fixed in
+  `c3ce3c0`: `.git/HEAD` is compared before every commit with the `HEAD` stored by the last sweep that hashed every
+  file (a rehash or the first full build), which is now the only commit that stores it, and a difference runs a
+  rehash; only content and metadata modifications of a directory are dropped, renames are kept.
+- 2026-12-04 — PR #7 review 3 (head `0c1d113`, posted on the pull request) resolved review 2's findings and left 1
+  open: a rehash stored the `HEAD` it read after hashing, so a checkout that ended during it was recorded as done.
+  Fixed in `9fc76cc`: the sweep reads `HEAD` before it walks and hashes, and stores that value.

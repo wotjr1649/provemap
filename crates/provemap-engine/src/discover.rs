@@ -143,13 +143,22 @@ impl<'a> Rules<'a> {
 
     /// The decision for a file path: every ancestor directory and the file itself, as the walk decides them.
     pub fn admit(&mut self, rel: &str) -> Admission {
+        self.admit_as(rel, false)
+    }
+
+    /// The decision for a directory path, as the walk decides whether to enter it.
+    pub fn admit_dir(&mut self, rel: &str) -> Admission {
+        self.admit_as(rel, true)
+    }
+
+    fn admit_as(&mut self, rel: &str, last_is_dir: bool) -> Admission {
         let parts = match check_rel(rel) {
             Ok(p) => p,
             Err(r) => return Admission::Skipped(r),
         };
         for i in 0..parts.len() {
             let path = parts[..=i].join("/");
-            let is_dir = i + 1 < parts.len();
+            let is_dir = i + 1 < parts.len() || last_is_dir;
             match self.entry(&path, parts[i], is_dir) {
                 Admission::Admitted => {}
                 other => return other,

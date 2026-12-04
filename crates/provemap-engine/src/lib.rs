@@ -9,3 +9,4 @@ pub mod index;
 pub mod model;
 pub mod store;
 pub mod toy;
+pub mod watch;

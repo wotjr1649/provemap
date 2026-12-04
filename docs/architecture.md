@@ -59,8 +59,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter, then BLAKE3; the sweep after a `HEAD` change hashes every file. The
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
-   root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored
-   while provemap is stopped) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
+   root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
+   §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
 3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX and T-SQL; comrak for Markdown.
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
@@ -264,7 +264,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   device paths (`\\?\` forms of local paths are normalised first), alternate data streams, path components ending in
   a dot or space, and reserved device names (stem before the first dot, case-insensitive: `CON`, `PRN`, `AUX`, `NUL`,
   `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`, `CONIN$`, `CONOUT$`); compare component-wise and
-  case-insensitively after resolving 8.3 names.
+  case-insensitively after resolving 8.3 names. During the proof of concept every reparse point is refused (owner
+  decision, 2026-12-04, recorded in `docs/changes/0001-poc/status.md`): files and directories of cloud-synced folders
+  such as OneDrive keep a cloud tag after download and are skipped as `reparse_point`. The A10 cloud-folder test
+  narrows this by tag (refuse name surrogates and unknown tags, allow cloud and deduplication tags) and verifies it.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
   U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise

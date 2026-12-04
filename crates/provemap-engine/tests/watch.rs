@@ -1,0 +1,493 @@
+//! Change detection (architecture §4; plan step P2): debounce, the event filter, the watcher, overflow and periodic
+//! sweeps, and the latency spike.
+
+mod common;
+
+use common::{dump, full_dump, indexer, put, tmp};
+use provemap_engine::confine::Root;
+use provemap_engine::discover::Rules;
+use provemap_engine::store::{Reader, StoreError};
+use provemap_engine::watch::{Pending, Signal, Timing, classify, run, watch};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[test]
+fn debounce_waits_for_quiet_and_caps_the_delay() {
+    let t = Timing::default();
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    let mut p = Pending::default();
+    assert!(p.is_empty() && p.due(&t).is_none());
+    p.add(Signal::Path("a.toy".into()), t0);
+    assert_eq!(p.due(&t), Some(t0 + ms(300)));
+    p.add(Signal::Path("b.toy".into()), t0 + ms(200));
+    assert_eq!(p.due(&t), Some(t0 + ms(500)));
+    // events every 200 ms never let it go quiet; the first event bounds the wait
+    p.add(Signal::Path("a.toy".into()), t0 + ms(900));
+    assert_eq!(p.due(&t), Some(t0 + ms(1000)));
+    assert_eq!(p.paths.len(), 2);
+}
+
+#[test]
+fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
+    let base = tmp("watch_classify");
+    let root = base.join("root");
+    put(&root, ".gitignore", "logs/\n*.log\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "nested/.git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def a\n");
+    put(&root, "logs/x.toy", "def a\n");
+    put(&root, "src/y.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c = |rel: &str| classify(&r, &mut rules, &r.path().join(rel), false);
+    let path = |p: &str| Some(Signal::Path(p.to_string()));
+    assert_eq!(c("logs/x.toy"), None);
+    assert_eq!(c("debug.log"), None);
+    assert_eq!(c("node_modules/m/index.js"), None);
+    assert_eq!(c("nested/n.toy"), None);
+    // directories are decided as directories: `logs/` ignores the directory itself (review 1 of PR #7)
+    assert_eq!(c("logs"), None);
+    assert_eq!(c("nested"), None);
+    assert_eq!(c("src"), path("src"));
+    assert_eq!(c(".git/objects/ab/cdef"), None);
+    assert_eq!(c(".git/index"), None);
+    assert_eq!(c(".git/HEAD"), Some(Signal::Head));
+    assert_eq!(c(".git/info/exclude"), Some(Signal::Sweep));
+    assert_eq!(c(".git"), Some(Signal::Sweep));
+    // these change what discovery admits, so the update decides (and sweeps)
+    assert_eq!(c("nested/.git"), path("nested/.git"));
+    assert_eq!(c("nested/.git/HEAD"), path("nested/.git/HEAD"));
+    assert_eq!(c("logs/.gitignore"), path("logs/.gitignore"));
+    assert_eq!(c("GITIGN~1"), path("GITIGN~1"));
+    assert_eq!(c("a.toy"), path("a.toy"));
+    assert_eq!(c("new/b.toy"), path("new/b.toy"));
+    if cfg!(windows) {
+        assert_eq!(c(".GIT/head"), Some(Signal::Head));
+    }
+    // the root itself (renamed or deleted)
+    assert_eq!(
+        classify(&r, &mut rules, r.path(), false),
+        Some(Signal::Sweep)
+    );
+    // a directory's modification only says an entry inside changed, which has its own event
+    assert_eq!(classify(&r, &mut rules, &r.path().join("src"), true), None);
+    assert_eq!(
+        classify(&r, &mut rules, &r.path().join("a.toy"), true),
+        Some(Signal::Path("a.toy".into()))
+    );
+}
+
+/// Runs a closure's indexing loop on a thread until \`stop\` is set.
+fn spawn(
+    f: impl FnOnce(&AtomicBool) -> Result<(), StoreError> + Send + 'static,
+) -> (Arc<AtomicBool>, JoinHandle<Result<(), StoreError>>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    (stop, std::thread::spawn(move || f(&s)))
+}
+
+/// Waits until the index dump equals \`want\`; returns how long that took.
+fn wait_for(data: &Path, want: &str, limit: Duration) -> Duration {
+    let t0 = Instant::now();
+    loop {
+        if Reader::open(data).is_ok_and(|_| true) && dump(data) == want {
+            return t0.elapsed();
+        }
+        assert!(
+            t0.elapsed() < limit,
+            "not equal to a full build after {limit:?}:\n{}",
+            dump(data)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_built(data: &Path) {
+    let t0 = Instant::now();
+    while !Reader::open(data)
+        .is_ok_and(|mut r| r.read(|_| Ok(())).is_ok_and(|a| a.graph_version > 0))
+    {
+        assert!(t0.elapsed() < Duration::from_secs(20), "no startup build");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_watcher_alone_keeps_the_graph_equal_to_a_full_build() {
+    let base = tmp("watch_live");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".gitignore", "logs/\n*.bak\n");
+    put(&root, "a.toy", "def x\nuse y\n");
+    put(&root, "b.toy", "def y\nuse x\n");
+    put(&root, "sub/c.toy", "def z\nuse x\n");
+    // no periodic sweep: only events may bring the changes in
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| watch(&mut indexer(&r2, &d2), &timing, stop));
+    wait_built(&data);
+    let step = |what: &str, f: &dyn Fn()| {
+        f();
+        let want = full_dump(&root, &base.join("full"));
+        let took = wait_for(&data, &want, Duration::from_secs(10));
+        eprintln!("{what}: {took:?}");
+    };
+    step("save", &|| put(&root, "a.toy", "def x\ndef w\nuse y\n"));
+    step("new file", &|| put(&root, "d.toy", "use w\n"));
+    step("rename", &|| {
+        std::fs::rename(root.join("d.toy"), root.join("e.toy")).unwrap()
+    });
+    step("move into a new directory", &|| {
+        std::fs::create_dir_all(root.join("deep/er")).unwrap();
+        std::fs::rename(root.join("e.toy"), root.join("deep/er/e.toy")).unwrap();
+    });
+    step("directory rename", &|| {
+        std::fs::rename(root.join("deep"), root.join("moved")).unwrap()
+    });
+    step("directory delete", &|| {
+        std::fs::remove_dir_all(root.join("sub")).unwrap()
+    });
+    step("ignored write", &|| {
+        put(&root, "logs/l.toy", "def ignored\n")
+    });
+    step("ignored directory write", &|| {
+        put(&root, "pkg.bak/p.toy", "def p\n")
+    });
+    // the new name of a renamed directory is kept (review 2 of PR #7)
+    step("directory rename out of an ignored name", &|| {
+        std::fs::rename(root.join("pkg.bak"), root.join("pkg")).unwrap()
+    });
+    step(".gitignore edit", &|| put(&root, ".gitignore", "a.toy\n"));
+    step("delete", &|| {
+        std::fs::remove_file(root.join("b.toy")).unwrap()
+    });
+    step("burst", &|| {
+        for i in 0..20 {
+            put(
+                &root,
+                &format!("burst/f{i}.toy"),
+                format!("def f{i}\nuse x\n"),
+            );
+        }
+        put(&root, "a.toy", "def x\n");
+    });
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+#[test]
+fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
+    let base = tmp("watch_missed");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let timing = Timing {
+        sweep_every: Duration::from_secs(2),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &rx, &timing, stop));
+    wait_built(&data);
+    let full = |n: &str| full_dump(&root, &base.join(n));
+
+    // an overflow notice: the changes behind it are found by a sweep
+    put(&root, "c.toy", "def y\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    ))
+    .unwrap();
+    let took = wait_for(&data, &full("f1"), Duration::from_millis(1500));
+    eprintln!("overflow: {took:?}");
+
+    // a HEAD change hashes every file: here a change that keeps size and mtime, which a stat sweep cannot see
+    let a = root.join("a.toy");
+    let mtime = std::fs::metadata(&a).unwrap().modified().unwrap();
+    std::fs::write(&a, "def z\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Any).add_path(root.join(".git").join("HEAD"))
+    ))
+    .unwrap();
+    let took = wait_for(&data, &full("f2"), Duration::from_millis(1500));
+    eprintln!("HEAD change: {took:?}");
+    let head = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT value FROM meta WHERE key = 'head'", [], |r| {
+                    r.get::<_, String>(0)
+                })?,
+            )
+        })
+        .unwrap()
+        .value;
+    assert_eq!(head, "ref: refs/heads/topic");
+
+    // a HEAD change whose own event was lost in an overflow (review 2 of PR #7)
+    rewrite_keeping_stats(&root.join("a.toy"), "def w\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/other\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    ))
+    .unwrap();
+    let took = wait_for(&data, &full("f2b"), Duration::from_millis(1500));
+    eprintln!("HEAD change behind an overflow: {took:?}");
+
+    // no event at all: the periodic sweep brings the change in
+    put(&root, "d.toy", "use z\n");
+    let took = wait_for(&data, &full("f3"), Duration::from_secs(4));
+    eprintln!("periodic sweep: {took:?}");
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// Sets a file's content while keeping its size and modification time, so only a sweep that hashes every file sees it.
+fn rewrite_keeping_stats(path: &Path, text: &str) {
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+}
+
+/// A HEAD that changed while provemap was stopped is a HEAD change (review 1 of PR #7).
+#[test]
+fn a_head_changed_while_stopped_hashes_every_file_at_startup() {
+    let base = tmp("watch_head_stopped");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
+    let want = full_dump(&root, &base.join("full"));
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| {
+        let writer = provemap_engine::store::Writer::open(&d2).unwrap().unwrap();
+        let mut ix = provemap_engine::index::Indexer::new(
+            Root::new(&r2).unwrap(),
+            writer,
+            provemap_engine::toy::Toy,
+        );
+        run(
+            &mut ix,
+            &rx,
+            &Timing {
+                sweep_every: Duration::from_secs(3600),
+                ..Timing::default()
+            },
+            stop,
+        )
+    });
+    wait_for(&data, &want, Duration::from_secs(5));
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// A rehash that fails (a file held without sharing) stays owed until one succeeds (review 1 of PR #7).
+#[cfg(windows)]
+#[test]
+fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let base = tmp("watch_head_locked");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    put(&root, "lock.toy", "def l\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let timing = Timing {
+        sweep_every: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &rx, &timing, stop));
+    wait_built(&data);
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("lock.toy"))
+        .unwrap();
+    rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Any).add_path(root.join(".git").join("HEAD"))
+    ))
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(lock);
+    let want = full_dump(&root, &base.join("full"));
+    wait_for(&data, &want, Duration::from_secs(4));
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// The toy extractor, writing `.git/HEAD` once while a sweep extracts: a checkout that ends during a rehash.
+struct CheckoutDuringRehash {
+    head: std::path::PathBuf,
+    done: std::cell::Cell<bool>,
+}
+
+impl provemap_engine::index::Extractor for CheckoutDuringRehash {
+    fn language(&self, path: &str) -> Option<&'static str> {
+        provemap_engine::toy::Toy.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        text: &str,
+    ) -> (
+        Vec<provemap_engine::model::Symbol>,
+        Vec<provemap_engine::model::Site>,
+    ) {
+        if !self.done.replace(true) {
+            std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
+        }
+        provemap_engine::toy::Toy.extract(language, text)
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> provemap_engine::store::Result<provemap_engine::model::Edge> {
+        provemap_engine::toy::Toy.resolve(conn, site)
+    }
+}
+
+/// A rehash records the HEAD it read before hashing, so a HEAD that changed meanwhile still owes one (review 3 of
+/// PR #7).
+#[test]
+fn a_head_that_changes_during_a_rehash_still_owes_one() {
+    let base = tmp("watch_head_during");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/a\n");
+    put(&root, "a.toy", "def x\n");
+    let writer = provemap_engine::store::Writer::open(&data)
+        .unwrap()
+        .unwrap();
+    let extractor = CheckoutDuringRehash {
+        head: root.join(".git/HEAD"),
+        done: false.into(),
+    };
+    let mut ix = provemap_engine::index::Indexer::new(Root::new(&root).unwrap(), writer, extractor);
+    ix.rehash().unwrap();
+    assert_eq!(
+        ix.writer().head().unwrap().as_deref(),
+        Some("ref: refs/heads/a")
+    );
+    assert_eq!(ix.head().as_deref(), Some("ref: refs/heads/b"));
+}
+
+/// Save-to-commit latency with the toy extractor on a 5,000-file synthetic tree (plan step P2's spike; above 500 ms
+/// at p95 stops the plan for a design revision). Run on the development machine:
+/// \`cargo test --release --locked -p provemap-engine --test watch -- --ignored --nocapture\`.
+#[test]
+#[ignore = "latency spike: run explicitly, in release"]
+fn latency_spike_5000_files() {
+    const FILES: usize = 5000;
+    const EDITS: usize = 200;
+    let base = tmp("watch_spike");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let mut seed = 0x5eed_u64;
+    let mut next = move |n: usize| {
+        seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    };
+    let text = |next: &mut dyn FnMut(usize) -> usize| -> String {
+        (0..8)
+            .map(|i| format!("{} n{}\n", if i < 3 { "def" } else { "use" }, next(2000)))
+            .collect()
+    };
+    let paths: Vec<String> = (0..FILES)
+        .map(|i| format!("d{:02}/s{:02}/f{i:04}.toy", i % 50, (i / 50) % 10))
+        .collect();
+    for p in &paths {
+        put(&root, p, text(&mut next));
+    }
+    let (r2, d2) = (root.clone(), data.clone());
+    let t0 = Instant::now();
+    let (stop, h) = spawn(move |stop| watch(&mut indexer(&r2, &d2), &Timing::default(), stop));
+    wait_built(&data);
+    eprintln!("startup build of {FILES} files: {:?}", t0.elapsed());
+    let mut reader = Reader::open(&data).unwrap();
+    let mut gate = true;
+    // an in-place save, and an editor's save through a temporary file renamed over the original
+    for rename in [false, true] {
+        let mut lat = Vec::with_capacity(EDITS);
+        for _ in 0..EDITS {
+            let p = paths[next(FILES)].clone();
+            let body = text(&mut next);
+            let want = provemap_engine::index::hash(body.as_bytes());
+            if rename {
+                let tmp = root.join(format!("{p}.tmp"));
+                std::fs::write(&tmp, &body).unwrap();
+                std::fs::rename(&tmp, root.join(&p)).unwrap();
+            } else {
+                std::fs::write(root.join(&p), &body).unwrap();
+            }
+            let saved = Instant::now();
+            loop {
+                let have = reader
+                    .read(|c| {
+                        Ok(
+                            c.query_row("SELECT hash FROM files WHERE path = ?1", [&p], |r| {
+                                r.get::<_, String>(0)
+                            })?,
+                        )
+                    })
+                    .unwrap()
+                    .value;
+                if have == want {
+                    break;
+                }
+                assert!(
+                    saved.elapsed() < Duration::from_secs(30),
+                    "{p} never committed"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            lat.push(saved.elapsed());
+            std::thread::sleep(Duration::from_millis(50 + next(100) as u64));
+        }
+        lat.sort();
+        let at = |q: f64| lat[((lat.len() as f64 * q).ceil() as usize).saturating_sub(1)];
+        eprintln!(
+            "save-to-commit over {EDITS} {} saves: p50 {:?}, p95 {:?}, max {:?}",
+            if rename { "rename" } else { "in-place" },
+            at(0.5),
+            at(0.95),
+            lat[lat.len() - 1]
+        );
+        gate &= at(0.95) <= Duration::from_millis(500);
+    }
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+    assert!(
+        gate,
+        "p95 above 500 ms: the plan stops for a design revision"
+    );
+}
