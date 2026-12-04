@@ -356,6 +356,8 @@ impl<E: Extractor> Indexer<E> {
             Look::Skipped(reason) => {
                 skipped.push((rel.to_string(), reason.to_string()));
                 remove_spellings(rel, changes);
+                // a hard link's other names now hold the same binary or too-large content
+                return Ok(self.root.other_names(rel));
             }
         }
         Ok(vec![])

@@ -27,6 +27,16 @@ fn hard_links_stay_equal_to_a_full_build() {
     std::fs::write(root.join("h.toy"), "def x\ndef z\n").unwrap();
     ix.sweep().unwrap();
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+    // the content becomes binary, then too large, through one name (review 3 of PR #6)
+    std::fs::write(root.join("a.toy"), "de\0x\ndef z\n").unwrap();
+    ix.update(&["a.toy".to_string()]).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full3")));
+    std::fs::write(root.join("a.toy"), "def x\ndef z\n").unwrap();
+    ix.update(&["a.toy".to_string()]).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full4")));
+    std::fs::write(root.join("a.toy"), vec![b'x'; (4 << 20) + 1]).unwrap();
+    ix.update(&["a.toy".to_string()]).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full5")));
 }
 
 /// Review 2 of PR #6: names in another case than the directory stores, and a hard link changed through an ignored
