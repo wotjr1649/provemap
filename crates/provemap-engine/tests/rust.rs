@@ -196,6 +196,12 @@ impl Graph {
         );
     }
 
+    /// Asserts that the site is not `resolved` at all.
+    fn not_resolved(&self, site: (&str, &str)) {
+        let (status, reason, _, targets) = self.edge(site.0, site.1);
+        assert_ne!(status, "resolved", "{site:?}: {reason:?} {targets:?}");
+    }
+
     fn site_kind(&self, path: &str, needle: &str) -> String {
         let start = self.pos(path, needle);
         Reader::open(&self.data)
@@ -314,7 +320,7 @@ fn modules_use_trees_re_exports_and_the_crate_name_resolve() {
 }
 
 #[test]
-fn associated_items_fields_and_methods_resolve_from_known_types() {
+fn associated_items_and_fields_resolve_from_known_types() {
     let src = "pub trait Shape { type Unit; fn area(&self) -> u32; fn twice(&self) -> u32 { self.area /*1*/() * 2 } }\n\
         pub struct Square { pub side: u32 }\n\
         pub enum Kind { Small, Big { size: u32 } }\n\
@@ -328,7 +334,17 @@ fn associated_items_fields_and_methods_resolve_from_known_types() {
         \x20   s.grow /*8*/(); s.area /*9*/() + b.side /*10*/ + t.side /*11*/ + t.nothing /*12*/() + Kind::Small /*13*/ as u32\n\
         }\n";
     let g = Graph::new("rust_members", &[(LIB, src)]);
-    g.resolves((LIB, "self.^area /*1*/"), (LIB, "fn ^area(&self) -> u32;"));
+    // a method call is only a candidate (owner decision, 2026-12-04): the methods of that name
+    let areas = [
+        (LIB, "fn ^area(&self) -> u32;"),
+        (LIB, "fn ^area(&self) -> Self::Unit"),
+    ];
+    g.is(
+        (LIB, "self.^area /*1*/"),
+        "candidate",
+        Some("receiver_unknown"),
+        &areas,
+    );
     g.resolves((LIB, "^side /*2*/"), (LIB, "pub fn new(^side"));
     g.resolves((LIB, "self.^side /*3*/"), (LIB, "pub ^side: u32"));
     g.resolves((LIB, "Kind::^Big /*4*/"), (LIB, "^Big {"));
@@ -336,10 +352,17 @@ fn associated_items_fields_and_methods_resolve_from_known_types() {
     // an associated type named through a trait impl is the trait's declaration
     g.resolves((LIB, "Self::^Unit /*6*/"), (LIB, "type ^Unit;"));
     g.resolves((LIB, "Square::^new /*7*/"), (LIB, "pub fn ^new"));
-    g.resolves((LIB, "s.^grow /*8*/"), (LIB, "pub fn ^grow"));
-    g.resolves(
+    g.is(
+        (LIB, "s.^grow /*8*/"),
+        "candidate",
+        Some("receiver_unknown"),
+        &[(LIB, "pub fn ^grow")],
+    );
+    g.is(
         (LIB, "s.^area /*9*/"),
-        (LIB, "fn ^area(&self) -> Self::Unit"),
+        "candidate",
+        Some("receiver_unknown"),
+        &areas,
     );
     g.resolves((LIB, "b.^side /*10*/"), (LIB, "pub ^side: u32"));
     // without a known receiver type, every member of the name is a candidate
@@ -477,8 +500,17 @@ fn methods_follow_receiver_adjustment_and_inherent_visibility() {
     g.not_resolved_to((LIB, "t.^foo /*1*/"), (LIB, "pub fn ^foo(&self)"));
     g.not_resolved_to((LIB, "u.^bar /*2*/"), (LIB, "pub fn ^bar(&mut self)"));
     g.not_resolved_to((LIB, "v.^qux /*3*/"), (LIB, "fn ^qux(&self) -> i32"));
-    // the same receiver mode: the inherent method wins
-    g.resolves((LIB, "t.^baz /*same*/"), (LIB, "pub fn ^baz(&self) -> i32"));
+    // a method call is a candidate even when the inherent method would win (owner decision, 2026-12-04)
+    g.is(
+        (LIB, "t.^baz /*same*/"),
+        "candidate",
+        Some("receiver_unknown"),
+        &[
+            (LIB, "pub fn ^baz(&self) -> i32"),
+            (LIB, "fn ^baz(&self) -> String;"),
+            (LIB, "fn ^baz(&self) -> String {"),
+        ],
+    );
 }
 
 /// Siblings of finding 1: a path skips an invisible inherent item too; blanket impls, derives of external traits,
@@ -712,4 +744,168 @@ pub fn g() -> i32 { ::core::f /*1*/() }
         &[("Cargo.toml", "[package]\nname = \"q\"\n"), (LIB, src)],
     );
     g.resolves((LIB, "::core::^f /*1*/"), (LIB, "pub fn ^f"));
+}
+
+// ---- PR #10 review 2
+
+/// Findings 9–13 and the owner's decision of 2026-12-04: a method call is never \`resolved\`, whatever its receiver
+/// (standard traits' provided methods, trait receivers, macro-made impls and trait bodies, impls through aliases or
+/// renamed imports, and traits in scope may all win rustc's probe).
+#[test]
+fn method_calls_are_never_resolved() {
+    let src = "use ext::Ext;\n\
+        pub struct T;\n\
+        impl Iterator for T { type Item = i32; fn next(&mut self) -> Option<i32> { None } }\n\
+        impl T { pub fn last(&self) -> String { String::new() } }\n\
+        pub fn f9(t: T) -> Option<i32> { t.last /*9*/() }\n\
+        pub trait Tr: Iterator { fn last(&self) -> String; fn x(self) -> Option<Self::Item> where Self: Sized { self.last /*10a*/() } }\n\
+        pub trait Tq { fn foo(&self) -> i32; fn bar(self) -> String where Self: Sized { self.foo /*10b*/() } }\n\
+        pub trait Ex2 { fn foo(self) -> String; }\n\
+        impl<X: Tq> Ex2 for X { fn foo(self) -> String { String::new() } }\n\
+        pub trait Tm { fn m(self) -> String; }\n\
+        macro_rules! make_impl { ($t:ty) => { impl Tm for $t { fn m(self) -> String { String::new() } } } }\n\
+        pub struct S;\n\
+        impl S { pub fn m(&self) -> i32 { 1 } }\n\
+        make_impl!(S);\n\
+        pub fn h11(s: S) -> String { s.m /*11*/() }\n\
+        pub struct Sa;\n\
+        pub type Al = Sa;\n\
+        impl Sa { pub fn n(&self) -> i32 { 1 } }\n\
+        pub trait Ta { fn n(self) -> String; }\n\
+        impl Ta for Al { fn n(self) -> String { String::new() } }\n\
+        pub fn r12(s: Sa) -> String { s.n /*12*/() }\n\
+        mod a { pub trait Tg { fn go(&self) -> i32; } impl Tg for super::G { fn go(&self) -> i32 { 1 } } }\n\
+        pub struct G;\n\
+        pub fn f13(g: G) -> String { g.go /*13*/() }\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"r\"\nedition = \"2021\"\n[dependencies]\next = \"1\"\n",
+        ),
+        (LIB, src),
+    ];
+    let g = Graph::new("rust_review2_methods", &files);
+    for site in [
+        "t.^last /*9*/",
+        "self.^last /*10a*/",
+        "self.^foo /*10b*/",
+        "s.^m /*11*/",
+        "s.^n /*12*/",
+        "g.^go /*13*/",
+    ] {
+        g.not_resolved((LIB, site));
+    }
+    let (status, reason, _, _) = g.edge(LIB, "s.^m /*11*/");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("receiver_unknown"))
+    );
+}
+
+/// Siblings of findings 11–13 in path lookup: inherent items win \`T::f\`, but a trait item reached through a type
+/// path is not proven (the trait may be out of scope, and a macro-made or aliased inherent impl may win).
+#[test]
+fn trait_items_through_type_paths_are_not_proven() {
+    let src = "use ext::Ext;\n\
+        mod a { pub trait Tg { fn go(&self) -> i32; } impl Tg for super::G { fn go(&self) -> i32 { 1 } } }\n\
+        pub struct G;\n\
+        pub fn f13(g: G) -> String { G::go /*13*/(&g) }\n\
+        pub trait Tm { fn m(&self) -> String; const C: i32; }\n\
+        macro_rules! inherent { ($t:ty) => { impl $t { pub fn m(&self) -> i32 { 1 } pub const C: i32 = 1; } } }\n\
+        pub struct S;\n\
+        impl Tm for S { fn m(&self) -> String { String::new() } const C: i32 = 2; }\n\
+        inherent!(S);\n\
+        pub fn h11(s: S) -> i32 { S::m /*11*/(&s) + S::C /*11c*/ }\n\
+        pub struct Sa;\n\
+        pub type Al = Sa;\n\
+        impl Al { pub fn n(&self) -> i32 { 1 } }\n\
+        pub trait Ta { fn n(&self) -> String; }\n\
+        impl Ta for Sa { fn n(&self) -> String { String::new() } }\n\
+        pub fn r12(s: Sa) -> i32 { Sa::n /*12*/(&s) }\n\
+        impl S { pub fn new() -> S { S } }\n\
+        pub fn k() -> S { S::new /*inherent*/() }\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"r\"\nedition = \"2021\"\n[dependencies]\next = \"1\"\n",
+        ),
+        (LIB, src),
+    ];
+    let g = Graph::new("rust_review2_paths", &files);
+    // whatever trait item it would name, none is proven
+    for site in [
+        "G::^go /*13*/",
+        "S::^m /*11*/",
+        "S::^C /*11c*/",
+        "Sa::^n /*12*/",
+    ] {
+        g.not_resolved((LIB, site));
+    }
+    g.resolves((LIB, "S::^new /*inherent*/"), (LIB, "pub fn ^new"));
+}
+
+/// Finding 14: a struct-like variant is a type only.
+#[test]
+fn struct_like_variants_are_not_values() {
+    let src = "pub enum E { V { a: i32 }, W(i32) }\n\
+        mod n { pub const V: i32 = 1; }\n\
+        use E::V;\n\
+        use n::*;\n\
+        pub fn f() -> i32 { V /*1*/ }\n\
+        pub fn g() -> i32 { use E::*; use n::*; V /*2*/ }\n\
+        pub fn h() -> E { E::W /*3*/(1) }\n";
+    let g = Graph::new("rust_review2_f14", &[(LIB, src)]);
+    g.resolves((LIB, "^V /*1*/"), (LIB, "pub const ^V"));
+    g.not_resolved_to((LIB, "^V /*2*/"), (LIB, "^V { a"));
+    g.resolves((LIB, "E::^W /*3*/"), (LIB, "^W(i32)"));
+}
+
+/// Finding 15: in edition 2015, \`use ::x\` imports \`crate::x\` in every namespace.
+#[test]
+fn a_2015_leading_separator_import_binds_every_namespace() {
+    let src = "pub fn helper() -> i32 { 1 }\n\
+        mod other { pub fn helper() -> String { String::new() } }\n\
+        mod m { use ::helper; use other::*; pub fn f() -> i32 { helper /*1*/() } }\n";
+    let g = Graph::new(
+        "rust_review2_f15",
+        &[("Cargo.toml", "[package]\nname = \"o\"\n"), (LIB, src)],
+    );
+    g.resolves((LIB, "^helper /*1*/"), (LIB, "pub fn ^helper() -> i32"));
+    // with no edition known, the 2015 and 2018 readings differ
+    let g = Graph::new("rust_review2_f15_unknown", &[(LIB, src)]);
+    g.not_resolved((LIB, "^helper /*1*/"));
+}
+
+/// Finding 16: a field the site cannot see is skipped by rustc's field lookup (which goes on through \`Deref\`).
+#[test]
+fn fields_the_site_cannot_see_are_not_resolved() {
+    let src = "mod a {\n\
+        pub struct Inner { pub x: String }\n\
+        pub struct V { x: i32, pub inner: Inner }\n\
+        impl std::ops::Deref for V { type Target = Inner; fn deref(&self) -> &Inner { &self.inner } }\n\
+        pub fn own(v: &V) -> i32 { v.x /*own*/ }\n\
+        }\n\
+        pub fn h(v: &a::V) -> &String { &v.x /*1*/ }\n\
+        pub fn k(v: &a::V) -> &String { &v.inner.x /*2*/ }\n";
+    let g = Graph::new("rust_review2_f16", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "v.^x /*1*/"), (LIB, "^x: i32"));
+    g.resolves((LIB, "v.^x /*own*/"), (LIB, "^x: i32"));
+    g.resolves((LIB, "v.inner.^x /*2*/"), (LIB, "pub ^x: String"));
+}
+
+/// Finding 17: a statement macro given a name may bind it anew (\`tokio::pin!(x)\`).
+#[test]
+fn statement_macros_may_rebind_locals() {
+    let src = "macro_rules! rebind { ($i:ident) => { let $i = String::new(); } }\n\
+        pub struct P { pub a: i32 }\n\
+        pub struct Q { pub a: String }\n\
+        macro_rules! to_q { ($i:ident) => { let $i = Q { a: String::new() }; } }\n\
+        pub fn f() -> String { let x = 1; let _ = x /*before*/; rebind!(x); x /*1*/ }\n\
+        pub fn g() -> String { let p: P = P { a: 1 }; to_q!(p); p.a /*2*/ }\n\
+        pub fn h(y: i32) -> i32 { println!(\"{}\", y); y /*3*/ }\n";
+    let g = Graph::new("rust_review2_f17", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let ^x = 1"));
+    g.not_resolved_to((LIB, "p.^a /*2*/"), (LIB, "pub ^a: i32"));
+    g.resolves((LIB, "^x /*before*/"), (LIB, "let ^x = 1"));
+    g.resolves((LIB, "^y /*3*/"), (LIB, "pub fn h(^y"));
 }

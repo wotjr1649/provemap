@@ -52,8 +52,9 @@ struct Scope {
     barrier: Barrier,
     binds: Vec<Bind>,
     globs: Vec<u32>,
-    /// Names of macros invoked in statement position in this block: they may expand to items of the block.
-    macros: Vec<String>,
+    /// Macros invoked in statement position in this block (name, start byte, identifiers of the token tree): they may
+    /// expand to items of the block, or to a `let` of an identifier passed to them.
+    macros: Vec<(String, u32, Vec<String>)>,
 }
 
 #[derive(Clone)]
@@ -206,8 +207,6 @@ struct Attrs<'t> {
     proc_macro: bool,
     /// The first proc-macro attribute's path: it may expand to any items.
     proc_attr: Option<Node<'t>>,
-    /// The paths a `derive` names (text, last segment): each implements a trait for the item.
-    derives: Vec<(String, Node<'t>)>,
     path: Option<String>,
 }
 
@@ -453,19 +452,31 @@ impl<'a> Ex<'a> {
         (None, globs)
     }
 
-    /// The statement macros of the blocks a lookup of the name passes before it finds a binding: each may define an
-    /// item of that name.
-    fn block_macros(&self, name: &str, ns: Ns) -> Vec<String> {
+    /// The statement macros that may change what a name at byte `site` means: those of the blocks its lookup passes
+    /// before it finds a binding (each may define an item of that name), and those between the binding and the site in
+    /// the binding's block that are given the name (each may `let` it anew, as `tokio::pin!(x)` does).
+    fn block_macros(&self, name: &str, ns: Ns, site: u32) -> Vec<String> {
         let mut out = vec![];
         let mut items_only = false;
         for s in self.scopes.iter().rev() {
-            if s.binds
+            let found = s
+                .binds
                 .iter()
-                .any(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local))
-            {
+                .rev()
+                .find(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local));
+            if let Some(b) = found {
+                let after = |at: u32| !b.local || at > b.at;
+                out.extend(
+                    s.macros
+                        .iter()
+                        .filter(|(_, at, ids)| {
+                            after(*at) && *at < site && ids.iter().any(|i| i == name)
+                        })
+                        .map(|m| m.0.clone()),
+                );
                 break;
             }
-            out.extend(s.macros.iter().cloned());
+            out.extend(s.macros.iter().map(|m| m.0.clone()));
             match s.barrier {
                 Barrier::Module => break,
                 Barrier::Item => items_only = true,
@@ -546,7 +557,6 @@ impl<'a> Ex<'a> {
                 let name = self.text(p).rsplit("::").next().unwrap_or("").to_string();
                 self.add_symbol(kind::MACRO_ITEMS, &name, span(p), p, None, None);
             }
-            self.derives(n, &a.derives);
             self.cfg.truncate(cfg_len);
             self.mac = mac;
             return;
@@ -596,24 +606,6 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// A `derive` implements its trait for the type: an impl symbol per derive (`Trait for Type`), so that resolution
-    /// sees the trait's methods may apply.
-    fn derives(&mut self, n: Node, derives: &[(String, Node)]) {
-        let Some(name) = n.child_by_field_name("name") else {
-            return;
-        };
-        let id = self.ident(name);
-        let ty = if self.in_body {
-            "_".to_string()
-        } else {
-            id.clone()
-        };
-        for (path, last) in derives {
-            let sig = format!("{path} for {ty}");
-            self.add_symbol(kind::IMPL, &id, span(*last), *last, Some(sig), None);
-        }
-    }
-
     /// A macro invocation in item position (at the top of a file or module, possibly as an expression statement).
     fn item_level(&self, n: Node) -> bool {
         let p = n
@@ -637,26 +629,6 @@ impl<'a> Ex<'a> {
                 let inner = tokens.get(1..tokens.len().saturating_sub(1)).unwrap_or(&[]);
                 if eval_cfg(inner).0 != Some(true) {
                     a.cfg.push(format!("cfg{}", tokens.concat()));
-                }
-            }
-            "derive" => {
-                let mut toks = vec![];
-                if let Some(t) = args {
-                    flatten(t, &mut toks);
-                }
-                let mut path: Vec<Node> = vec![];
-                for t in toks.into_iter().chain([at]) {
-                    match t.kind() {
-                        "identifier" => path.push(t),
-                        "::" => {}
-                        _ => {
-                            if let Some(&last) = path.last() {
-                                let text: Vec<&str> = path.iter().map(|p| self.text(*p)).collect();
-                                a.derives.push((text.join("::"), last));
-                            }
-                            path.clear();
-                        }
-                    }
                 }
             }
             "path" => {
@@ -788,7 +760,8 @@ impl<'a> Ex<'a> {
             let (b, globs) = self.lookup(&first.text, first_ns);
             q.at = b.map(|b| b.at);
             q.globs = globs;
-            q.block_macros = self.block_macros(&first.text, first_ns);
+            let at = first.node.map_or(0, |n| n.start_byte() as u32);
+            q.block_macros = self.block_macros(&first.text, first_ns, at);
             if first_ns == Ns::Macro {
                 // a macro call is a statement macro of its own block
                 q.block_macros.retain(|m| m != &first.text);
@@ -934,7 +907,7 @@ impl<'a> Ex<'a> {
                 q.self_ty = self.self_ty.clone();
                 q.trait_ = self.trait_.clone();
             } else if let Some(first) = r.first() {
-                q.block_macros = self.block_macros(first, Ns::Type);
+                q.block_macros = self.block_macros(first, Ns::Type, u32::MAX);
             }
             q.recv = Some(r);
             q.via = via;
@@ -954,6 +927,7 @@ impl<'a> Ex<'a> {
             return;
         };
         let method = edge_kind(f) == EdgeKind::Calls;
+        // a statement macro that may bind the receiver's variable anew is among those the type path's lookup passes
         let q = self.recv_qual(value.and_then(|v| self.receiver(v)));
         let name = self.ident(f);
         self.site(f, if method { role::METHOD } else { role::FIELD }, &name, q);
@@ -1096,13 +1070,28 @@ impl<'a> Ex<'a> {
                 "macro_invocation" => Some(*k),
                 _ => None,
             };
-            let name = m.and_then(|m| m.child_by_field_name("macro"));
-            if let (Some(name), Some(s)) = (name, self.scopes.last_mut()) {
-                let text = self.src[name.byte_range()]
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or("");
-                s.macros.push(text.trim_start_matches("r#").to_string());
+            let Some((m, name)) = m.and_then(|m| Some((m, m.child_by_field_name("macro")?))) else {
+                continue;
+            };
+            let text = self.src[name.byte_range()]
+                .rsplit("::")
+                .next()
+                .unwrap_or("");
+            let mut toks = vec![];
+            for tt in named(m).into_iter().filter(|c| c.kind() == "token_tree") {
+                flatten(tt, &mut toks);
+            }
+            let ids = toks
+                .iter()
+                .filter(|t| t.kind() == "identifier")
+                .map(|t| self.ident(*t))
+                .collect();
+            if let Some(s) = self.scopes.last_mut() {
+                s.macros.push((
+                    text.trim_start_matches("r#").to_string(),
+                    m.start_byte() as u32,
+                    ids,
+                ));
             }
         }
         // a block's items and use bindings are visible in all of it
@@ -1604,7 +1593,9 @@ impl<'a> Ex<'a> {
                 continue;
             };
             let vid = self.ident(vn);
-            let vidx = self.add_symbol(kind::VARIANT, &vid, span(vn), v, None, vis.clone());
+            // the signature is its form: a struct-like (`named`) variant is a type only
+            let form = Some(struct_form(v).to_string());
+            let vidx = self.add_symbol(kind::VARIANT, &vid, span(vn), v, form, vis.clone());
             let p = self.enter(vidx, &vid, Barrier::None);
             if let Some(b) = v.child_by_field_name("body") {
                 self.fields(b);
@@ -1645,10 +1636,6 @@ impl<'a> Ex<'a> {
         let name_span = last.and_then(|s| s.node).or(ty).map_or(span(n), span);
         let idx = self.add_symbol(kind::IMPL, &id, name_span, n, None, None);
         let parent = self.enter(idx, &id, Barrier::Item);
-        // under a proc-macro attribute, the impl's items are not all written
-        if self.mac {
-            self.add_symbol(kind::MACRO_ITEMS, &id, name_span, n, None, None);
-        }
         self.generics(n);
         // after the impl's generics are bound, so that a blanket impl's self type is not taken for a named type
         let self_path = ty.and_then(|t| self.type_path(t));
@@ -1925,8 +1912,8 @@ impl<'a> Ex<'a> {
     }
 }
 
-/// How a struct is written: `named` (braced fields), `tuple` or `unit`. Only the last two define a value (a
-/// constructor) besides the type.
+/// How a struct or variant is written: `named` (braced fields), `tuple` or `unit`. Only the last two define a value
+/// (a constructor) besides the type.
 fn struct_form(n: Node) -> &'static str {
     match n.child_by_field_name("body").map(|b| b.kind()) {
         Some("field_declaration_list") => "named",

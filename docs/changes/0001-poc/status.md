@@ -231,8 +231,8 @@ Working handoff. Update it whenever work stops.
 
 - Local, at commit `0230ee5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
-  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 18 passed, including both A5
-  cases and the regression tests of review 1; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
+  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 24 passed, including both A5
+  cases and the regression tests of reviews 1 and 2; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
 - A5 (`crates/provemap-engine/tests/rust.rs`): two functions `f` in modules `a` and `b`; a file switches
   `use a::f as g` to `use b::f as g`, saves, then deletes the call, once with the import and call in one file and
   once with the import re-exported from another module. After each save the old edge is gone, the new edge points at
@@ -242,18 +242,18 @@ Working handoff. Update it whenever work stops.
 
 ```
 group            resolved precision  wilson   oracle   recall coverage mean cand  ext agree
-calls                1325    1.0000  0.9971     1408   0.9411   0.9815    1.1905     0.8688
-calls (method)       1415    1.0000  0.9973     3086   0.4585   0.7369    1.8196     0.2279
+calls                1317    1.0000  0.9971     1408   0.9354   0.9815    1.1690     0.8688
+calls (method)          0         -  0.0000     3086   0.0000   0.6666    1.6683     0.0000
 implements             99    1.0000  0.9626       99   1.0000   1.0000         -     0.8350
 imports              2280    1.0000  0.9983     2309   0.9874   0.9887    1.0000     0.9690
-references          15413    1.0000  0.9998    19023   0.8102   0.9878    1.2473     0.5951
+references          15410    1.0000  0.9998    19023   0.8101   0.9878    1.2506     0.5951
 type_ref             3508    1.0000  0.9989     3520   0.9966   0.9983    1.0000     0.8109
-rust (whole)        24040    1.0000  0.9998    26359   0.8583   0.9890    1.3770     0.5871
+rust (whole)        22614    1.0000  0.9998    26359   0.8579   0.9890    1.4123     0.5205
 ```
 
-  0 wrong `resolved` edges among 24,040; 0 `resolved` edges at sites the kind table does not cover. Every gate holds
+  0 wrong `resolved` edges among 22,614; 0 `resolved` edges at sites the kind table does not cover. Every gate holds
   for Rust as a whole and for `calls` (path-qualified), `imports` and `type_ref`; `implements` (99 resolved edges)
-  is reported only. Method calls are reported apart (recall 0.46: no type inference). The remaining misses are mostly
+  is reported only. Method calls are reported apart and are never `resolved` (owner decision, Log). The remaining misses are mostly
   sites inside macro arguments (`macro_unexpanded`, 2,657), method calls without a written receiver type, and
   `cfg_unknown` sites (about 150, mainly `feature = "std"` in ct-codecs). This is the development part only;
   acceptance is decided on the held-out part at P9.
@@ -556,3 +556,13 @@ rust (whole)        24040    1.0000  0.9998    26359   0.8583   0.9890    1.3770
   the qualifier). Each became a regression test that failed before its fix (checked in a detached worktree at
   `214d7c4`), and siblings of each were fixed with tests; fixed in `0230ee5`. A1 on the development part: 24,040
   resolved edges, still 0 wrong; whole-Rust recall 0.8655 → 0.8583.
+- 2026-12-04 — PR #10 review 2 (head `ed9f02d`, posted on the pull request): review 1's 8 findings resolved; 9 new
+  blocking findings, 6 of them wrong method-call targets where rustc's method probe picks another method (provided
+  methods of standard traits, trait receivers, macro-generated impls, impls through aliases, traits out of scope), and 1
+  minor (stale numbers in the pull-request description, since removed from it).
+- 2026-12-04 — Owner decision on Rust method calls (AskUserQuestion; options: always `candidate`; keep resolving with a
+  written receiver type and fix each case; resolve only when no same-named trait method exists anywhere): "항상
+  candidate로 (추천)" (always candidate, recommended) — as the approved architecture first said. Method calls are never
+  `resolved`; field accesses still resolve with a written receiver type when the field is visible. Fixed in `FIXSHA`,
+  with regression tests that failed first for findings 9–17 (including path lookups `T::f` through trait impls). A1 on
+  the development part: 22,614 resolved edges, 0 wrong; whole-Rust recall 0.8579.

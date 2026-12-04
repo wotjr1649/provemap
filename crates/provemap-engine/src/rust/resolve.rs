@@ -46,31 +46,6 @@ impl Sym {
         segs
     }
 
-    /// How a method takes `self`: `value`, `ref` or `mut`; none for an explicit `self: T` or no `self`.
-    fn self_mode(&self) -> Option<&'static str> {
-        if !self.has_self_param() {
-            return None;
-        }
-        let sig = self.signature.as_deref().unwrap_or("");
-        let first = sig[sig.find('(')? + 1..]
-            .split([',', ')'])
-            .next()
-            .unwrap_or("")
-            .trim();
-        if first.contains(':') {
-            return None;
-        }
-        let words: Vec<&str> = first
-            .split(|c: char| c.is_whitespace() || c == '&')
-            .filter(|w| !w.is_empty() && !w.starts_with('\''))
-            .collect();
-        Some(match (first.starts_with('&'), words.as_slice()) {
-            (false, _) => "value",
-            (true, ["mut", "self"]) => "mut",
-            (true, _) => "ref",
-        })
-    }
-
     fn has_self_param(&self) -> bool {
         let sig = self.signature.as_deref().unwrap_or("");
         let Some(open) = sig.find('(') else {
@@ -174,10 +149,10 @@ fn ns_ok(s: &Sym, ns: Ns) -> bool {
         Ns::Value => {
             matches!(
                 k,
-                kind::FN | kind::CONST | kind::STATIC | kind::VARIANT | kind::LOCAL
+                kind::FN | kind::CONST | kind::STATIC | kind::LOCAL
             ) || (k == kind::GENERIC && s.signature.as_deref() == Some("const"))
                 // a unit or tuple struct's constructor; a struct with named fields is a type only
-                || (k == kind::STRUCT && s.signature.as_deref() != Some("named"))
+                || (matches!(k, kind::STRUCT | kind::VARIANT) && s.signature.as_deref() != Some("named"))
         }
         Ns::Macro => k == kind::MACRO,
     }
@@ -288,88 +263,6 @@ const STD_MACROS: &[&str] = &[
     "PartialEq",
     "PartialOrd",
 ];
-/// How a standard trait method takes `self`, for the names in `STD_TRAIT_METHODS` (none: not one, or unknown).
-fn std_mode(name: &str) -> Option<&'static str> {
-    match name {
-        "add" | "sub" | "mul" | "div" | "rem" | "neg" | "not" | "shl" | "shr" | "bitand"
-        | "bitor" | "bitxor" | "into" | "into_iter" | "try_into" | "max" | "min" | "clamp"
-        | "call_once" => Some("value"),
-        "add_assign" | "sub_assign" | "mul_assign" | "div_assign" | "as_mut" | "borrow_mut"
-        | "deref_mut" | "index_mut" | "next" | "next_back" | "extend" | "write" | "write_fmt"
-        | "write_str" | "flush" | "read" | "call_mut" | "clone_from" | "drop" => Some("mut"),
-        "as_ref" | "borrow" | "clone" | "cmp" | "deref" | "eq" | "ne" | "fmt" | "hash"
-        | "index" | "len" | "size_hint" | "partial_cmp" | "lt" | "le" | "gt" | "ge"
-        | "to_owned" | "to_string" | "call" => Some("ref"),
-        _ => None,
-    }
-}
-
-/// Standard traits by name: an impl of another external trait may bring methods of any name.
-const STD_TRAITS: &[&str] = &[
-    "AsMut",
-    "AsRef",
-    "Borrow",
-    "BorrowMut",
-    "Clone",
-    "Copy",
-    "Debug",
-    "Default",
-    "Deref",
-    "DerefMut",
-    "Display",
-    "DoubleEndedIterator",
-    "Drop",
-    "Eq",
-    "Error",
-    "ExactSizeIterator",
-    "Extend",
-    "From",
-    "FromIterator",
-    "FromStr",
-    "Hash",
-    "Hasher",
-    "Index",
-    "IndexMut",
-    "Into",
-    "IntoIterator",
-    "Iterator",
-    "Ord",
-    "PartialEq",
-    "PartialOrd",
-    "Send",
-    "Sync",
-    "ToOwned",
-    "ToString",
-    "TryFrom",
-    "TryInto",
-    "Unpin",
-    "Write",
-    "Read",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "Neg",
-    "Not",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
-    "BitAnd",
-    "BitOr",
-    "BitXor",
-    "Shl",
-    "Shr",
-    "Sum",
-    "Product",
-    "Future",
-    "Fn",
-    "FnMut",
-    "FnOnce",
-];
-
 /// Standard macros that expand to an expression or statement, never to items.
 const EXPRESSION_MACROS: &[&str] = &[
     "assert",
@@ -394,73 +287,6 @@ const EXPRESSION_MACROS: &[&str] = &[
     "writeln",
 ];
 const EXTERN_CRATES: &[&str] = &["std", "core", "alloc", "proc_macro", "test"];
-/// Methods of standard traits: a crate trait method with one of these names may lose to the standard one.
-const STD_TRAIT_METHODS: &[&str] = &[
-    "add",
-    "add_assign",
-    "as_mut",
-    "as_ref",
-    "borrow",
-    "borrow_mut",
-    "clone",
-    "clone_from",
-    "cmp",
-    "default",
-    "deref",
-    "deref_mut",
-    "div",
-    "div_assign",
-    "drop",
-    "eq",
-    "extend",
-    "fmt",
-    "from",
-    "from_iter",
-    "from_str",
-    "hash",
-    "index",
-    "index_mut",
-    "into",
-    "into_iter",
-    "max",
-    "min",
-    "mul",
-    "mul_assign",
-    "ne",
-    "neg",
-    "next",
-    "next_back",
-    "not",
-    "partial_cmp",
-    "read",
-    "rem",
-    "shl",
-    "shr",
-    "sub",
-    "sub_assign",
-    "to_owned",
-    "to_string",
-    "try_from",
-    "try_into",
-    "write",
-    "write_fmt",
-    "write_str",
-    "flush",
-    "len",
-    "size_hint",
-    "bitand",
-    "bitor",
-    "bitxor",
-    "lt",
-    "le",
-    "gt",
-    "ge",
-    "clamp",
-    "call",
-    "call_mut",
-    "call_once",
-    "poll",
-];
 
 /// Where a file sits in the module forest.
 #[derive(Clone, Debug, Default)]
@@ -594,16 +420,27 @@ impl R<'_> {
             return Ok(None);
         }
         let segs = split(s.signature.as_deref().unwrap_or(""));
-        // `use a::b::{self}`, `extern crate x` and `use ::x` bind a module or crate: the type namespace only
-        let type_only =
-            segs.last().is_some_and(|l| l == "self") || (segs.len() == 2 && segs[0].is_empty());
-        if type_only && matches!(ns, Ns::Value | Ns::Macro) {
+        let value = matches!(ns, Ns::Value | Ns::Macro);
+        // `use a::b::{self}` binds a module or type: the type namespace only
+        if value && segs.last().is_some_and(|l| l == "self") {
+            return Ok(None);
+        }
+        // `extern crate x` and `use ::x` bind a crate from edition 2018; in 2015 `::x` is `crate::x`, in every
+        // namespace
+        let crate_only = segs.len() == 2 && segs[0].is_empty();
+        let edition_2015 = self.file_ctx(&from.file)?.edition_2015;
+        if value && crate_only && edition_2015 == Some(false) {
             return Ok(None);
         }
         self.active.borrow_mut().push(s.key.clone());
         let r = self.use_path(from, &segs, ns, &Qual::default());
         self.active.borrow_mut().pop();
-        r.map(Some)
+        let r = r?;
+        Ok(Some(if value && crate_only && edition_2015.is_none() {
+            agree(Res::default(), r)
+        } else {
+            r
+        }))
     }
 
     fn syms(&self, sql: &str, params: impl rusqlite::Params) -> store::Result<Vec<Sym>> {
@@ -1074,7 +911,7 @@ impl R<'_> {
                         res.add(self.in_module(&sm, name, ns, Some(importer), seen)?);
                     }
                 }
-                Def::Sym(e) if e.kind() == kind::ENUM => res.add(self.variant(&e, name)?),
+                Def::Sym(e) if e.kind() == kind::ENUM => res.add(self.variant(&e, name, ns)?),
                 // a name may come from an external glob; with nothing else found it is external
                 Def::External | Def::Unknown => res.doubt = res.doubt.or(Some(Reason::External)),
                 Def::Sym(_) => {}
@@ -1256,7 +1093,7 @@ impl R<'_> {
         }
     }
 
-    fn variant(&self, e: &Sym, name: &str) -> store::Result<Res> {
+    fn variant(&self, e: &Sym, name: &str, ns: Ns) -> store::Result<Res> {
         let sql = format!(
             "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'variant' AND qualified_name = ?2"
         );
@@ -1265,6 +1102,7 @@ impl R<'_> {
             defs: self
                 .syms(&sql, [e.path(), &q])?
                 .into_iter()
+                .filter(|v| ns_ok(v, ns))
                 .map(Def::Sym)
                 .collect(),
             doubt: None,
@@ -1301,13 +1139,13 @@ impl R<'_> {
                 Ok(out)
             }
             kind::ENUM => {
-                let v = self.variant(t, name)?;
+                let v = self.variant(t, name, ns)?;
                 if !v.defs.is_empty() {
                     return Ok(v);
                 }
-                self.impl_items(t, name, ns, false, from)
+                self.impl_items(t, name, ns, from)
             }
-            kind::STRUCT | kind::UNION => self.impl_items(t, name, ns, false, from),
+            kind::STRUCT | kind::UNION => self.impl_items(t, name, ns, from),
             kind::TRAIT => self.trait_items(t, name, ns),
             kind::GENERIC => self.bound_items(t, name, ns),
             kind::LOCAL | kind::TYPE => Ok(Res::of(Def::Unknown)),
@@ -1380,41 +1218,17 @@ impl R<'_> {
         Ok(out)
     }
 
-    /// Associated items named `name` of a type: inherent ones the site can see first, then those of its trait impls and
-    /// the traits' provided items. A trait item is not a proof when a standard trait, an external trait the type
-    /// implements or a blanket impl may have a method of that name. For a method call, an inherent method is not a
-    /// proof when a trait method of the name takes `self` another way (rustc's probe tries the receiver by value, then
-    /// by reference, then by mutable reference, inherent before trait at each step).
-    fn impl_items(
-        &self,
-        t: &Sym,
-        name: &str,
-        ns: Ns,
-        method: bool,
-        from: &Module,
-    ) -> store::Result<Res> {
+    /// Associated items named `name` of a type, as a path (`T::f`) finds them: an inherent item the site can see wins;
+    /// otherwise the items of its trait impls and the traits' provided items. A trait's value item is not a proof (its
+    /// trait may be out of scope, and an inherent impl a macro or an alias writes may win); an associated type is the
+    /// trait's declaration.
+    fn impl_items(&self, t: &Sym, name: &str, ns: Ns, from: &Module) -> store::Result<Res> {
         let sql = format!(
             "SELECT {COLS} FROM symbols WHERE name = ?1 AND path = ?2 AND parent_kind = 'impl' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
         );
-        let keep = |s: &Sym| {
-            (ns_ok(s, ns) || (ns == Ns::Type && s.kind() == kind::TYPE))
-                && (!method || s.has_self_param())
-        };
+        let keep = |s: &Sym| ns_ok(s, ns) || (ns == Ns::Type && s.kind() == kind::TYPE);
         let (mut inherent, mut traits) = (Res::default(), Res::default());
-        let mut foreign = false;
-        let mut unseen = false;
         for (i, tr) in self.impls_of(t)? {
-            unseen |= self.exists(
-                "SELECT 1 FROM symbols WHERE kind = 'macro_items' AND path = ?1 AND parent_kind = 'impl' AND parent_qualified_name = ?2 AND parent_ordinal = ?3",
-                rusqlite::params![i.path(), i.key.qualified_name, i.key.ordinal],
-            )?;
-            if let Some(tr) = &tr
-                && tr.defs.iter().any(|d| !matches!(d, Def::Sym(_)))
-            {
-                let last = i.signature.as_deref().and_then(|s| s.split(" for ").next());
-                let last = last.and_then(|p| p.rsplit("::").next()).unwrap_or("");
-                foreign |= !STD_TRAITS.contains(&last);
-            }
             let items: Vec<Sym> = self
                 .syms(
                     &sql,
@@ -1450,18 +1264,7 @@ impl R<'_> {
                     for d in tr.defs {
                         match d {
                             Def::Sym(ts) if ts.kind() == kind::TRAIT => {
-                                let provided = self.trait_items(&ts, name, ns)?;
-                                traits.add(Res {
-                                    defs: provided
-                                        .defs
-                                        .into_iter()
-                                        .filter(|d| {
-                                            !method
-                                                || matches!(d, Def::Sym(s) if s.has_self_param())
-                                        })
-                                        .collect(),
-                                    doubt: None,
-                                });
+                                traits.add(self.trait_items(&ts, name, ns)?);
                             }
                             _ => {}
                         }
@@ -1469,7 +1272,7 @@ impl R<'_> {
                 }
             }
         }
-        // rustc's probe skips inherent items the site cannot see
+        // rustc skips inherent items the site cannot see
         let mut seen = Res::default();
         for d in inherent.defs {
             if let Def::Sym(s) = &d
@@ -1479,107 +1282,12 @@ impl R<'_> {
             }
         }
         if !seen.defs.is_empty() {
-            if method && self.method_rivals(&seen, &traits, name, foreign)? {
-                seen.add(traits);
-                seen.doubt = Some(Reason::AmbiguousName);
-            }
-            // a macro in an impl may define a rival item
-            if unseen {
-                seen.doubt = seen.doubt.or(Some(Reason::MacroUnexpanded));
-            }
             return Ok(seen);
         }
-        if unseen {
-            traits.doubt = Some(Reason::MacroUnexpanded);
-        }
-        if !traits.defs.is_empty()
-            && (STD_TRAIT_METHODS.contains(&name) || foreign || self.blanket_item(name, None)?)
-        {
+        if !traits.defs.is_empty() && ns != Ns::Type {
             traits.doubt = Some(Reason::AmbiguousName);
         }
         Ok(traits)
-    }
-
-    /// Whether a trait method may win the probe over the inherent method(s) found: one taking `self` another way, in
-    /// an impl of the type, a standard trait, an external trait the type implements, or a blanket impl.
-    fn method_rivals(
-        &self,
-        inherent: &Res,
-        traits: &Res,
-        name: &str,
-        foreign: bool,
-    ) -> store::Result<bool> {
-        let modes: BTreeSet<Option<&str>> = inherent
-            .defs
-            .iter()
-            .map(|d| match d {
-                Def::Sym(s) => s.self_mode(),
-                _ => None,
-            })
-            .collect();
-        let [Some(mode)] = modes.into_iter().collect::<Vec<_>>()[..] else {
-            return Ok(true);
-        };
-        let other = |d: &Def| !matches!(d, Def::Sym(s) if s.self_mode() == Some(mode));
-        Ok(foreign
-            || traits.defs.iter().any(other)
-            || (STD_TRAIT_METHODS.contains(&name) && std_mode(name) != Some(mode))
-            || self.blanket_item(name, Some(mode))?)
-    }
-
-    /// Whether an impl for a generic or reference type (self type `_` or `&`) has or provides a method `name`
-    /// (taking `self` other than `mode`, when given and the impl is for a bare type parameter).
-    fn blanket_item(&self, name: &str, mode: Option<&str>) -> store::Result<bool> {
-        let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE kind = 'impl' AND (signature LIKE '% for _' OR signature LIKE '% for &')"
-        );
-        let items = format!(
-            "SELECT {COLS} FROM symbols WHERE name = ?1 AND path = ?2 AND kind = 'fn' AND parent_kind = 'impl' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
-        );
-        for i in self.syms(&sql, [])? {
-            let sig = i.signature.clone().unwrap_or_default();
-            let (tr, ty) = sig.rsplit_once(" for ").unwrap_or(("", ""));
-            let mut found: Vec<Sym> = self.syms(
-                &items,
-                rusqlite::params![name, i.path(), i.key.qualified_name, i.key.ordinal],
-            )?;
-            for d in self
-                .path(&self.module_of(&i)?, &split(tr), Ns::Type, &Qual::default())?
-                .defs
-            {
-                if let Def::Sym(t) = d
-                    && t.kind() == kind::TRAIT
-                {
-                    found.extend(
-                        self.trait_items(&t, name, Ns::Value)?
-                            .defs
-                            .into_iter()
-                            .filter_map(|d| match d {
-                                Def::Sym(s) => Some(s),
-                                _ => None,
-                            }),
-                    );
-                }
-            }
-            let rival = |s: &Sym| {
-                s.has_self_param() && (ty == "&" || mode.is_none() || s.self_mode() != mode)
-            };
-            if found.iter().any(rival) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether any trait, or any trait impl, of the graph has a method of this name.
-    fn trait_method_named(&self, name: &str) -> store::Result<bool> {
-        self.exists(
-            "SELECT 1 FROM symbols s JOIN symbols p ON p.path = s.path AND p.kind = s.parent_kind
-              AND p.qualified_name = s.parent_qualified_name AND p.ordinal = s.parent_ordinal
-             WHERE s.name = ?1 AND s.kind = 'fn'
-              AND (p.kind = 'trait' OR (p.kind = 'impl' AND p.signature LIKE '% for %'))",
-            [name],
-        )
     }
 
     fn macro_count(&self, name: &str) -> store::Result<u32> {
@@ -1621,10 +1329,10 @@ impl R<'_> {
         Ok((inner, true))
     }
 
-    /// The type a receiver path and its field chain name, and whether a smart pointer was crossed on the way.
-    fn receiver(&self, from: &Module, q: &Qual) -> store::Result<Option<(Res, bool)>> {
+    /// The type a receiver path and its field chain name (fields behind a smart pointer are its pointee's).
+    fn receiver(&self, from: &Module, q: &Qual) -> store::Result<Option<Res>> {
         let Some(recv) = &q.recv else { return Ok(None) };
-        let (mut cur, mut pointer) = self.type_of(from, recv, q)?;
+        let (mut cur, _) = self.type_of(from, recv, q)?;
         for f in &q.via {
             let mut next = Res {
                 defs: vec![],
@@ -1633,16 +1341,15 @@ impl R<'_> {
             for d in &cur.defs {
                 match d {
                     Def::Sym(s) => {
-                        for fs in self.fields(s, f)?.defs {
+                        for fs in self.fields(s, f, from)?.defs {
                             match fs {
                                 Def::Sym(field) => match &field.signature {
                                     Some(ty) => {
                                         // the field's type is written in the module of its struct
                                         let owner = self.module_of(&field)?;
-                                        let (t, p) =
-                                            self.type_of(&owner, &split(ty), &Qual::default())?;
-                                        pointer |= p;
-                                        next.add(t)
+                                        next.add(
+                                            self.type_of(&owner, &split(ty), &Qual::default())?.0,
+                                        )
                                     }
                                     None => next.add(Res::of(Def::Unknown)),
                                 },
@@ -1655,24 +1362,26 @@ impl R<'_> {
             }
             cur = next;
         }
-        Ok(Some((cur, pointer)))
+        Ok(Some(cur))
     }
 
-    fn fields(&self, t: &Sym, name: &str) -> store::Result<Res> {
+    /// A field of a type as rustc's field lookup finds it from `from`: a field the site cannot see is skipped and the
+    /// lookup goes on through `Deref`, which the rules do not follow (`Unknown`).
+    fn fields(&self, t: &Sym, name: &str, from: &Module) -> store::Result<Res> {
         match t.kind() {
             kind::STRUCT | kind::UNION | kind::VARIANT => {
                 let sql = format!(
                     "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'field' AND qualified_name = ?2"
                 );
                 let q = format!("{}::{name}", t.key.qualified_name);
-                Ok(Res {
-                    defs: self
-                        .syms(&sql, [t.path(), &q])?
-                        .into_iter()
-                        .map(Def::Sym)
-                        .collect(),
-                    doubt: None,
-                })
+                let mut out = Res::default();
+                for f in self.syms(&sql, [t.path(), &q])? {
+                    // a variant's fields are as visible as its enum
+                    let seen = t.kind() == kind::VARIANT
+                        || self.visible(&f, &self.module_of(&f)?, Some(from))?;
+                    out.add(Res::of(if seen { Def::Sym(f) } else { Def::Unknown }));
+                }
+                Ok(out)
             }
             kind::TYPE => {
                 let (target, _) = self.alias(t)?;
@@ -1682,7 +1391,7 @@ impl R<'_> {
                 };
                 for d in target.defs {
                     match d {
-                        Def::Sym(s) => out.add(self.fields(&s, name)?),
+                        Def::Sym(s) => out.add(self.fields(&s, name, from)?),
                         other => out.add(Res::of(other)),
                     }
                 }
@@ -1692,29 +1401,18 @@ impl R<'_> {
         }
     }
 
-    /// A field access or method call: from the receiver's type when the rules know it, else the members of that name.
+    /// A field access from the receiver's type when the rules know it. A method call is never proven (owner decision,
+    /// 2026-12-04): its candidates are the methods of that name. Without a known receiver type, every member of that
+    /// name is a candidate.
     fn member(&self, from: &Module, name: &str, q: &Qual, method: bool) -> store::Result<Res> {
-        if let Some((recv, behind)) = self.receiver(from, q)? {
+        if !method && let Some(recv) = self.receiver(from, q)? {
             let mut out = Res {
                 defs: vec![],
                 doubt: recv.doubt,
             };
-            // behind a smart pointer, trait methods of the pointer itself come first
-            if method
-                && behind
-                && (STD_TRAIT_METHODS.contains(&name) || self.trait_method_named(name)?)
-            {
-                out.doubt = Some(Reason::AmbiguousName);
-            }
             for d in &recv.defs {
                 match d {
-                    Def::Sym(s) if method && s.kind() == kind::TRAIT => {
-                        out.add(self.trait_items(s, name, Ns::Value)?)
-                    }
-                    Def::Sym(s) if method => {
-                        out.add(self.impl_items(s, name, Ns::Value, true, from)?)
-                    }
-                    Def::Sym(s) => out.add(self.fields(s, name)?),
+                    Def::Sym(s) => out.add(self.fields(s, name, from)?),
                     other => out.add(Res::of(other.clone())),
                 }
             }
