@@ -95,6 +95,26 @@ fn reset_db(conn: &Connection) -> Result<()> {
     Ok(conn.execute_batch("VACUUM")?)
 }
 
+/// Present while the writer replaces a damaged database; readers drop their connection and answer with an error.
+const RESET_MARK: &str = "graph.db.reset";
+
+/// Deletes a database SQLite cannot reset. Windows refuses to delete a file a reader holds open, and a reader may
+/// keep answering from its page cache without noticing the damage, so the mark tells readers to let go; the writer
+/// waits up to [`MAX_WAIT`] for them and otherwise fails, keeping the mark so the next writer finishes the job.
+// shortcut: off Windows the delete succeeds at once and a reader that never saw the mark keeps reading the deleted
+// file; Windows is the product platform, so this is handled when another platform is supported.
+fn replace_db(dir: &Path) -> Result<()> {
+    std::fs::write(dir.join(RESET_MARK), b"")?;
+    let deadline = Instant::now() + MAX_WAIT;
+    while let Err(e) = delete_db(dir) {
+        if Instant::now() >= deadline {
+            return Err(e);
+        }
+        std::thread::sleep(POLL);
+    }
+    Ok(())
+}
+
 /// Deletes graph.db and its WAL files; a missing file is fine.
 fn delete_db(dir: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
@@ -177,19 +197,27 @@ impl Writer {
         let Some(lease) = Lease::try_acquire(dir)? else {
             return Ok(None);
         };
+        if dir.join(RESET_MARK).exists() {
+            // a replacement of a damaged database was interrupted: finish it
+            replace_db(dir)?;
+        }
         let conn = match Self::open_db(dir) {
             Err(e) if is_corrupt(&e) => {
                 let raw = Connection::open(db_path(dir))?;
                 raw.busy_timeout(BUSY)?;
-                // Deleting is the fallback for a file SQLite cannot even reset (a damaged header).
+                // Replacing is the fallback when SQLite cannot even read the schema (a damaged header or schema page).
                 if reset_db(&raw).is_err() {
                     drop(raw);
-                    delete_db(dir)?;
+                    replace_db(dir)?;
                 }
                 Self::open_db(dir)?
             }
             other => other?,
         };
+        match std::fs::remove_file(dir.join(RESET_MARK)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         Ok(Some(Writer {
             conn,
             dir: dir.to_path_buf(),
@@ -568,37 +596,67 @@ pub struct Answer<T> {
 
 /// A read-only connection. Each read runs in one read transaction that reads the version first.
 pub struct Reader {
-    conn: Connection,
+    dir: PathBuf,
+    /// Dropped after an error that says the file is damaged, so the writer can replace the file (Windows refuses to
+    /// delete a file that is open); the next read opens it again.
+    conn: Option<Connection>,
+}
+
+fn connect(dir: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        db_path(dir),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
+}
+
+/// `BEGIN` → read `db_epoch` and `graph_version` → `query` → `COMMIT`: one answer never mixes versions.
+fn read_on<T>(
+    conn: &Connection,
+    query: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<Answer<T>> {
+    conn.execute_batch("BEGIN")?;
+    let answer = read_version(conn).and_then(|(db_epoch, graph_version)| {
+        Ok(Answer {
+            db_epoch,
+            graph_version,
+            reached: None,
+            value: query(conn)?,
+        })
+    });
+    let end = conn.execute_batch(if answer.is_ok() { "COMMIT" } else { "ROLLBACK" });
+    let answer = answer?;
+    end?;
+    Ok(answer)
 }
 
 impl Reader {
     pub fn open(dir: &Path) -> Result<Reader> {
-        let conn = Connection::open_with_flags(
-            db_path(dir),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(BUSY)?;
-        conn.pragma_update(None, "query_only", true)?;
-        Ok(Reader { conn })
+        Ok(Reader {
+            dir: dir.to_path_buf(),
+            conn: Some(connect(dir)?),
+        })
     }
 
-    /// `BEGIN` → read `db_epoch` and `graph_version` → `query` → `COMMIT`: one answer never mixes versions.
+    /// One read in one read transaction (see [`read_on`]).
     pub fn read<T>(&mut self, query: impl FnOnce(&Connection) -> Result<T>) -> Result<Answer<T>> {
-        self.conn.execute_batch("BEGIN")?;
-        let answer = read_version(&self.conn).and_then(|(db_epoch, graph_version)| {
-            Ok(Answer {
-                db_epoch,
-                graph_version,
-                reached: None,
-                value: query(&self.conn)?,
-            })
-        });
-        let end = self
-            .conn
-            .execute_batch(if answer.is_ok() { "COMMIT" } else { "ROLLBACK" });
-        let answer = answer?;
-        end?;
-        Ok(answer)
+        if self.dir.join(RESET_MARK).exists() {
+            self.conn = None;
+            return Err(StoreError::Corrupt(
+                "the writer is replacing a damaged database".into(),
+            ));
+        }
+        let conn = match &self.conn {
+            Some(conn) => conn,
+            None => self.conn.insert(connect(&self.dir)?),
+        };
+        let answer = read_on(conn, query);
+        if matches!(&answer, Err(e) if is_corrupt(e)) {
+            self.conn = None;
+        }
+        answer
     }
 
     /// Like `read`, but first polls for up to `wait` (at most [`MAX_WAIT`]) until `min` is reached. A

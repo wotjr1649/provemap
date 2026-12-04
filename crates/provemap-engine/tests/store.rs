@@ -737,3 +737,45 @@ fn a_damaged_database_is_reset_while_readers_hold_it_open() {
     assert_ne!(a.db_epoch, fresh);
     assert_eq!((a.graph_version, a.value), (0, 0));
 }
+
+/// Windows only: elsewhere deleting an open file succeeds and the reader is not asked to let go (see `replace_db`).
+#[cfg(windows)]
+#[test]
+fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
+    let d = dir("schema_page");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let epoch = w.db_epoch().unwrap();
+    for _ in 0..5 {
+        commit_version(&mut w);
+    }
+    drop(w);
+    let mut r = Reader::open(&d).unwrap();
+    assert_eq!(r.read(facts_version).unwrap().value, 5);
+    // damage the schema b-tree on page 1, past the 100-byte header, while the reader holds the file open
+    let mut bytes = std::fs::read(d.join("graph.db")).unwrap();
+    bytes[100..4096].fill(0x5a);
+    std::fs::write(d.join("graph.db"), bytes).unwrap();
+    // the reader does not notice: its page cache still holds the schema
+    assert_eq!(r.read(facts_version).unwrap().value, 5);
+
+    // the schema cannot be reset and the open file cannot be deleted: the writer marks the file and gives up
+    let started = Instant::now();
+    let Err(e) = Writer::open(&d) else {
+        panic!("the writer must not open while the reader holds the damaged file");
+    };
+    assert!(started.elapsed() < Duration::from_secs(4), "{e}");
+    assert!(d.join("graph.db.reset").exists());
+
+    // the reader sees the mark, lets go and answers with a corruption error
+    let e = r.read(facts_version).unwrap_err();
+    assert!(store::is_corrupt(&e), "{e}");
+
+    // the next writer finishes the replacement; the reader then reads the new database
+    let mut w = Writer::open(&d).unwrap().expect("replaced");
+    assert!(!d.join("graph.db.reset").exists());
+    let fresh = w.db_epoch().unwrap();
+    assert_ne!(fresh, epoch);
+    commit_version(&mut w);
+    let a = r.read(facts_version).unwrap();
+    assert_eq!((a.db_epoch, a.graph_version, a.value), (fresh, 1, 1));
+}
