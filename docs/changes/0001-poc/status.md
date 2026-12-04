@@ -261,7 +261,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 ### P3d
 
-- Local, at commit `7438b3a` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
+- Local, at commit `de6449f` (rustc 1.100.1, Windows 11 Pro x86_64, release `provemap-eval`, 4 threads): `differential-rust
   rust-crawdad --seeds 50` (commit `45218a6` and `alt_commit` `ba78d3a`, digests checked): seeds 0..50, 566 operations,
   every dump equal to a full build (81.7 s). `--mutation --seeds 100` (119.1 s): each rule disabled fails a seed — rule 1
   seed 0 op 0, rule 2 seed 0 op 16, rule 3 seed 28 op 17, rule 4 seed 3 op 6, rule 5 seed 4 op 3, rule 6 seed 0 op 12.
@@ -641,7 +641,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   engine fails seeds 0, 8, 29, 35 and 37) and a rule-6-only macro-order shape.
 - 2026-12-05 — PR #11 review 3 (head `81c0125`, posted on the pull request): review 2's findings resolved; 1 blocking
   finding (reordering `mod x;` declarations around a `macro_rules!` changed its textual scope unseen; rule 6 cannot
-  reach an `ambiguous_name` edge stored with a count and no targets). Fixed in `FIXSHA`: a macro's signature lists the
+  reach an `ambiguous_name` edge stored with a count and no targets). Fixed in `de6449f`: a macro's signature lists the
   qualified names of the `mod x;` declarations before it (architecture §3 rules 2 and 6), with regression tests that
   failed first; op 21 now swaps declarations around a 12-definition macro (the 81c0125 engine fails seeds 0, 5, 9, 29
   and 32).
