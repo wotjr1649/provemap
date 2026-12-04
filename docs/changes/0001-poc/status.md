@@ -180,7 +180,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3a
 
-- Local, at commit `HEADSHA`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `a6cfc38`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo test --workspace --locked` (new: `provemap-eval` 5 passed) and both `cargo deny` commands pass.
 - Fetcher tests (`crates/provemap-eval/src/fetch.rs`, on synthetic archives): the strip list removes `.cargo/`,
