@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `732a6a5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `d6f9af8`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 41 passed, including both A5
   cases, the regression tests of reviews 1–5, a deep-file test and Rust update-equals-full tests; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -582,6 +582,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-04 — PR #10 review 5 (head `66441b3`, posted on the pull request): review 4's findings resolved; 4 new
   blocking findings (shorthand field patterns past the depth bound; the implicit `Sized` bound of impl parameters;
   incremental ≠ full through renamed imports and aliases, and when an item-level macro is added) and 1 minor (linear
-  scans), fixed in `FIXSHA` with regression tests that failed first. A new `Extractor::reaches_every_site` hook lets
+  scans), fixed in `d6f9af8` with regression tests that failed first. A new `Extractor::reaches_every_site` hook lets
   Rust re-resolve every site for changes that reach sites by names they do not write, until P3d implements rules 3–5
   (architecture §3). A1 unchanged.
