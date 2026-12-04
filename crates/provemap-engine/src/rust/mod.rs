@@ -98,6 +98,10 @@ pub(crate) struct Qual {
     pub mac: bool,
     /// Under a cfg condition provemap cannot evaluate (tag `cfg`).
     pub cfg: bool,
+    /// The name is a single-identifier pattern, or bound by one, that is a path when a constant, static, unit struct
+    /// or unit variant of that name is in scope there: `true` when the module's lookup decides (tag `pat`), `false`
+    /// when a block binding or glob of unknown kind leaves it open (tag `patx`).
+    pub pat: Option<bool>,
 }
 
 impl Qual {
@@ -146,6 +150,11 @@ impl Qual {
         if self.cfg {
             tag("cfg", "");
         }
+        match self.pat {
+            Some(true) => tag("pat", ""),
+            Some(false) => tag("patx", ""),
+            None => {}
+        }
         (!s.is_empty()).then_some(s)
     }
 
@@ -177,6 +186,8 @@ impl Qual {
                 "bm" => q.block_macros = segs(v),
                 "mac" => q.mac = true,
                 "cfg" => q.cfg = true,
+                "pat" => q.pat = Some(true),
+                "patx" => q.pat = Some(false),
                 _ => {}
             }
         }
@@ -253,9 +264,15 @@ mod tests {
             block_macros: vec!["make".into()],
             mac: true,
             cfg: false,
+            pat: Some(false),
         };
         let text = q.encode().unwrap();
         assert_eq!(Qual::decode(Some(&text)), q);
+        let p = Qual {
+            pat: Some(true),
+            ..Qual::default()
+        };
+        assert_eq!(Qual::decode(p.encode().as_deref()), p);
         let names: Vec<&str> = text.split([':', '.']).filter(|s| !s.is_empty()).collect();
         for n in ["crate", "a", "tests", "Foo", "x", "m", "Bar", "make"] {
             assert!(names.contains(&n), "{n} in {text}");

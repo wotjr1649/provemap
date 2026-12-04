@@ -174,35 +174,47 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
   `ambiguous_name` and the count above 10. A field access resolves only when the receiver's type is written in the
   source (an annotated binding or parameter, a struct literal, `self` in an impl) and the field is visible from the
-  site; otherwise it is `candidate` (`receiver_unknown`). `T::f` resolves to an inherent item visible from the site;
-  a trait's value item reached through a type path is `candidate` (`ambiguous_name`); an associated type is the
-  trait's declaration. Sites
-  inside macro invocations or under proc-macro attributes get `macro_unexpanded`; items under `cfg` conditions that
-  provemap cannot evaluate get `cfg_unknown`. A bare `m!` resolves to the `macro_rules` textually in scope, only when
-  no other definition or `use` of the name may apply; a lookup that passes a block with a statement macro (other than
-  a standard expression macro), a module with an item-level macro or proc-macro attribute, or an impl containing one,
-  is not `resolved`.
+  site; otherwise it is `candidate` (`receiver_unknown`). `T::f` resolves to a visible inherent item of an impl whose
+  self-type arguments are its own distinct parameters covering all of the type's parameters; an item of an inherent
+  impl for some instantiations (`impl Foo<i32>`, or `impl Foo` when `Foo` has a defaulted parameter) is `candidate`
+  with the trait items, a trait's value item reached through a type path is `candidate` (`ambiguous_name`), and an
+  associated type is the trait's declaration. `pub(in path)` is visible inside that path only; a visibility path that
+  does not resolve to an ancestor module leaves the site unproven.
+  - Sites inside macro invocations or under proc-macro attributes get `macro_unexpanded`. A bare `m!` resolves to the
+    `macro_rules` textually in scope, only when no other definition or `use` of the name may apply; a lookup that
+    passes a block with a statement macro (other than a standard expression macro) or a module with an item-level macro
+    or proc-macro attribute is not `resolved`.
+  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`. Items, statements,
+    match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
+    is followed but proves nothing. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with
+    `external`.
   - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
     `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
     nearest one, an inherited edition from the nearest workspace. Without a readable edition, use paths and
-    leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree. Crate roots are `src/lib.rs`,
-    `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module paths follow the file
-    layout and `mod` declarations, and a file module's `mod` symbol records the files it may load. A file that no
-    crate root reaches yields no `resolved` edge.
+    leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree. Crate
+    roots are `src/lib.rs`, `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module
+    paths follow the file layout and `mod` declarations, and a file module's `mod` symbol records the files it may
+    load. A file that no crate root reaches yields no `resolved` edge.
   - Use declarations are `use` symbols (name: the bound name; signature: the target path as written) and `use_glob`
     symbols (`*`; signature: the module path); resolution follows them inside the transaction, with cycle and work
-    bounds. Function-local bindings are `local` symbols and generic parameters `generic` symbols (signature: the
-    bounds); a site bound lexically records its binding's name start, so resolution needs no scope tree.
-    `use a::b::{self}` and `extern crate x` bind the type namespace only, and so does `use ::x` from edition 2018 (in
-    2015 it is `crate::x` in every namespace). The signature of a struct or variant is its form (`named`, `tuple`,
-    `unit`); only tuple and unit forms are values.
-  - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::`, followed
-    by `.tag:value` context (inline-module scope, receiver type, field chain, impl self type and trait, macro and
-    `cfg` flags, the statement macros of the blocks the first segment's lookup passes, and those between a local binding and the
-    site whose tokens name it); a leading `::` is written as
-    `::`.
-  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`; macros are not
-    expanded. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with `external`.
+    bounds. `use a::b::{self}` and `extern crate x` bind the type namespace only, and so does `use ::x` from edition
+    2018 (in 2015 it is `crate::x` in every namespace). A path written in a block (a use path or a generic bound) whose
+    first segment the block binds, or may get from a block glob, records that binding as a first signature segment
+    (`@<name start>`, then `+<glob>` per block glob); a block's items, imports and globs are in view of all its use
+    paths.
+  - Function-local bindings are `local` symbols and generic parameters `generic` symbols (signature: the bounds); a
+    site bound lexically records its binding's name start, so resolution needs no scope tree. The signature of a struct
+    or variant is its form (`named`, `tuple`, `unit`); only tuple and unit forms are values. A single-identifier
+    pattern is a path when a constant, static, unit struct or unit variant of that name is in scope there, as rustc
+    decides by name: a local or function found first in the enclosing blocks makes it a binding, a block constant or
+    struct makes it a path, and otherwise the name is looked up in the module, and a use of the binding is `resolved`
+    only when that lookup finds no such item and has no doubt. `mut`, `ref` and `x @` patterns are always bindings.
+  - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::` (a leading
+    `::` is written as `::`), followed by `.tag:value` context: inline-module scope, receiver type, field chain, impl
+    self type and trait, macro and `cfg` flags, the statement macros of the blocks the first segment's lookup passes
+    and those between a local binding and the site whose tokens name it, and the pattern reading.
+  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols), paths longer than 32
+    segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
   the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
   Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are

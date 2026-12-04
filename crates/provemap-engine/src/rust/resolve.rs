@@ -303,12 +303,19 @@ struct R<'c> {
     conn: &'c Connection,
     files: RefCell<std::collections::HashMap<String, FileCtx>>,
     work: Cell<u32>,
+    /// Nested path and module lookups in progress (`MAX_NESTING`).
+    nesting: Cell<u32>,
+    /// A visibility the rules could not decide was taken as visible: the answer is not a proof.
+    unsure: Cell<bool>,
     /// Use and glob symbols being followed: met again, they bind nothing (import cycles).
     active: RefCell<Vec<SymbolKey>>,
 }
 
 /// The most lookups one resolution may take (use chains, globs, aliases): beyond it the site is not proven.
 const MAX_WORK: u32 = 4096;
+/// The most lookups nested in one another (a chain of re-exports or globs): beyond it the site is not proven, so that
+/// no chain can exhaust the stack.
+const MAX_NESTING: u32 = 64;
 
 pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
     let (edge, r) = site
@@ -322,6 +329,8 @@ pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
         conn,
         files: RefCell::default(),
         work: Cell::new(0),
+        nesting: Cell::new(0),
+        unsure: Cell::new(false),
         active: RefCell::new(vec![]),
     };
     let from = Module {
@@ -361,6 +370,9 @@ pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
             } else {
                 rs.path(&from, &segs, ns, &q)?
             };
+            if let Some(check) = q.pat.filter(|_| segs.len() == 1) {
+                res = rs.pattern(&from, &site.name, &q, res, check)?;
+            }
             // a path names a macro by `#[macro_export]` (placed at the crate root wherever it is written) or a use
             // binding; which `macro_rules` are exported is not recorded, so a name several define is not proven
             if ns == Ns::Macro && rs.macro_count(&site.name)? > 1 {
@@ -395,8 +407,9 @@ pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
             }
         }
     }
-    // a lookup cut short by the work bound may have skipped a rival (an impl whose self type it could not resolve)
-    if edge.status == Status::Resolved && rs.work.get() > MAX_WORK {
+    // a lookup cut short by the work bound may have skipped a rival (an impl whose self type it could not resolve);
+    // a visibility the rules could not decide may hide one
+    if edge.status == Status::Resolved && (rs.work.get() > MAX_WORK || rs.unsure.get()) {
         edge.status = Status::Candidate;
         edge.reason = Some(Reason::AmbiguousName);
     }
@@ -414,12 +427,23 @@ impl R<'_> {
         self.work.get() > MAX_WORK
     }
 
-    /// Follows a use or glob symbol's path, unless that symbol is already being followed.
+    /// Follows a use or glob symbol's path, unless that symbol is already being followed. A use under a cfg condition
+    /// provemap cannot evaluate may not exist: what it finds is not a proof.
     fn follow(&self, s: &Sym, from: &Module, ns: Ns) -> store::Result<Option<Res>> {
+        let mut r = self.follow_path(s, from, ns)?;
+        if s.attributes != "[]"
+            && let Some(r) = r.as_mut()
+        {
+            r.doubt = r.doubt.or(Some(Reason::CfgUnknown));
+        }
+        Ok(r)
+    }
+
+    fn follow_path(&self, s: &Sym, from: &Module, ns: Ns) -> store::Result<Option<Res>> {
         if self.active.borrow().contains(&s.key) {
             return Ok(None);
         }
-        let segs = split(s.signature.as_deref().unwrap_or(""));
+        let (lex, segs) = lexical(s.signature.as_deref().unwrap_or(""));
         let value = matches!(ns, Ns::Value | Ns::Macro);
         // `use a::b::{self}` binds a module or type: the type namespace only
         if value && segs.last().is_some_and(|l| l == "self") {
@@ -433,7 +457,7 @@ impl R<'_> {
             return Ok(None);
         }
         self.active.borrow_mut().push(s.key.clone());
-        let r = self.use_path(from, &segs, ns, &Qual::default());
+        let r = self.use_path(from, &segs, ns, &lex);
         self.active.borrow_mut().pop();
         let r = r?;
         Ok(Some(if value && crate_only && edition_2015.is_none() {
@@ -677,12 +701,14 @@ impl R<'_> {
         let Some(root) = self.crate_root(from)?.filter(|_| !keyword) else {
             return self.path(from, segs, ns, q);
         };
+        // in edition 2015 a use path is the crate root's, which no block binding reaches
+        let root_q = Qual::default();
         match self.file_ctx(&from.file)?.edition_2015 {
-            Some(true) => self.path(&root, segs, ns, q),
+            Some(true) => self.path(&root, segs, ns, &root_q),
             Some(false) => self.path(from, segs, ns, q),
             None => Ok(agree(
                 self.path(from, segs, ns, q)?,
-                self.path(&root, segs, ns, q)?,
+                self.path(&root, segs, ns, &root_q)?,
             )),
         }
     }
@@ -828,7 +854,21 @@ impl R<'_> {
                 None => Ok(false),
             },
             Some("pub") => Ok(true),
-            // pub(crate), pub(in path): the same crate
+            // pub(in path), stored without spaces: within that module, an ancestor of the owner
+            Some(v) if v.starts_with("pub(in") => {
+                let p = v["pub(in".len()..].trim_end_matches(')');
+                let target = self.use_path(owner, &split(p), Ns::Type, &Qual::default())?;
+                match target.defs.as_slice() {
+                    [Def::Module(m)] if target.doubt.is_none() && self.is_within(owner, m)? => {
+                        self.is_within(from, m)
+                    }
+                    _ => {
+                        self.unsure.set(true);
+                        Ok(true)
+                    }
+                }
+            }
+            // pub(crate): the same crate
             Some(v) if v.starts_with("pub") && v != "pub(self)" => {
                 Ok(self.crate_root(from)?.is_some()
                     && self.crate_root(from)? == self.crate_root(owner)?)
@@ -840,6 +880,31 @@ impl R<'_> {
     /// A name in one module: its items and use bindings, then its glob imports. `from` is the importing module when
     /// the lookup goes through a glob (visibility applies), `None` for an explicit path.
     fn in_module(
+        &self,
+        m: &Module,
+        name: &str,
+        ns: Ns,
+        from: Option<&Module>,
+        seen: &mut BTreeSet<Module>,
+    ) -> store::Result<Res> {
+        self.nested(|| self.in_module_at(m, name, ns, from, seen))
+    }
+
+    /// Runs one nested lookup; beyond `MAX_NESTING` it finds nothing and the site is not proven.
+    fn nested(&self, f: impl FnOnce() -> store::Result<Res>) -> store::Result<Res> {
+        if self.nesting.get() >= MAX_NESTING {
+            return Ok(Res {
+                defs: vec![],
+                doubt: Some(Reason::NoSuchTarget),
+            });
+        }
+        self.nesting.set(self.nesting.get() + 1);
+        let r = f();
+        self.nesting.set(self.nesting.get() - 1);
+        r
+    }
+
+    fn in_module_at(
         &self,
         m: &Module,
         name: &str,
@@ -996,6 +1061,10 @@ impl R<'_> {
 
     /// A path from a module; `q` carries the site's lexical facts (bindings of the first segment, the self type).
     fn path(&self, from: &Module, segs: &[String], ns: Ns, q: &Qual) -> store::Result<Res> {
+        self.nested(|| self.path_at(from, segs, ns, q))
+    }
+
+    fn path_at(&self, from: &Module, segs: &[String], ns: Ns, q: &Qual) -> store::Result<Res> {
         if self.deeper() || segs.is_empty() {
             return Ok(Res {
                 defs: vec![],
@@ -1119,6 +1188,10 @@ impl R<'_> {
 
     /// `T::name`: a variant, a trait's item, or an associated item of the type's impls.
     fn assoc(&self, t: &Sym, name: &str, ns: Ns, from: &Module) -> store::Result<Res> {
+        self.nested(|| self.assoc_at(t, name, ns, from))
+    }
+
+    fn assoc_at(&self, t: &Sym, name: &str, ns: Ns, from: &Module) -> store::Result<Res> {
         match t.kind() {
             kind::TYPE if t.signature.is_some() => {
                 let (target, pointer) = self.alias(t)?;
@@ -1158,7 +1231,8 @@ impl R<'_> {
         let sig = g.signature.as_deref().unwrap_or("");
         let mut out = Res::default();
         for b in sig.split(" + ").filter(|b| !b.is_empty() && *b != "const") {
-            let tr = self.path(&self.module_of(g)?, &split(b), Ns::Type, &Qual::default())?;
+            let (lex, segs) = lexical(b);
+            let tr = self.path(&self.module_of(g)?, &segs, Ns::Type, &lex)?;
             for d in tr.defs {
                 if let Def::Sym(t) = d
                     && t.kind() == kind::TRAIT
@@ -1191,8 +1265,10 @@ impl R<'_> {
         })
     }
 
-    /// Impls in the graph whose self type resolves to `t`, with their trait when they have one.
-    fn impls_of(&self, t: &Sym) -> store::Result<Vec<(Sym, Option<Res>)>> {
+    /// Impls in the graph whose self type resolves to `t`, with their trait when they have one, and whether an inherent
+    /// impl covers only some instantiations of `t` (`impl Foo<i32>`, or `impl Foo` when `Foo` has a defaulted
+    /// parameter).
+    fn impls_of(&self, t: &Sym) -> store::Result<Vec<(Sym, Option<Res>, bool)>> {
         let sql = format!("SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'impl'");
         let mut out = vec![];
         for i in self.syms(&sql, [&t.name])? {
@@ -1204,18 +1280,38 @@ impl R<'_> {
             if ty == "_" || ty == "&" {
                 continue;
             }
+            // `<k>`: `k` arguments, each a distinct parameter of the impl; `<..>`: anything else
+            let (ty, args) = match ty.split_once('<') {
+                Some((p, a)) => (p.to_string(), Some(a.trim_end_matches('>').to_string())),
+                None => (ty, None),
+            };
             let m = self.module_of(&i)?;
             let self_ty = self.path(&m, &split(&ty), Ns::Type, &Qual::default())?;
             if self_ty.defs != [Def::Sym(t.clone())] {
                 continue;
             }
+            let partial = match args.as_deref() {
+                None => false,
+                Some(k) => k.parse::<u32>().ok() != Some(self.generic_count(t)?),
+            };
             let tr = match tr {
                 Some(p) => Some(self.path(&m, &split(&p), Ns::Type, &Qual::default())?),
                 None => None,
             };
-            out.push((i, tr));
+            out.push((i, tr, partial));
         }
         Ok(out)
+    }
+
+    /// The type and const parameters a type declares.
+    fn generic_count(&self, t: &Sym) -> store::Result<u32> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT COUNT(*) FROM symbols WHERE path = ?1 AND kind = 'generic' AND parent_kind = ?2 AND parent_qualified_name = ?3 AND parent_ordinal = ?4",
+        )?;
+        Ok(stmt.query_row(
+            rusqlite::params![t.path(), t.kind(), t.key.qualified_name, t.key.ordinal],
+            |r| r.get(0),
+        )?)
     }
 
     /// Associated items named `name` of a type, as a path (`T::f`) finds them: an inherent item the site can see wins;
@@ -1228,7 +1324,8 @@ impl R<'_> {
         );
         let keep = |s: &Sym| ns_ok(s, ns) || (ns == Ns::Type && s.kind() == kind::TYPE);
         let (mut inherent, mut traits) = (Res::default(), Res::default());
-        for (i, tr) in self.impls_of(t)? {
+        let mut partial = vec![];
+        for (i, tr, part) in self.impls_of(t)? {
             let items: Vec<Sym> = self
                 .syms(
                     &sql,
@@ -1238,10 +1335,15 @@ impl R<'_> {
                 .filter(keep)
                 .collect();
             match tr {
-                None => inherent.add(Res {
-                    defs: items.into_iter().map(Def::Sym).collect(),
-                    doubt: None,
-                }),
+                None => {
+                    if part {
+                        partial.extend(items.iter().map(|s| s.key.clone()));
+                    }
+                    inherent.add(Res {
+                        defs: items.into_iter().map(Def::Sym).collect(),
+                        doubt: None,
+                    })
+                }
                 Some(tr) if !items.is_empty() => {
                     for it in items {
                         if it.kind() != kind::TYPE {
@@ -1281,6 +1383,16 @@ impl R<'_> {
                 seen.add(Res::of(d));
             }
         }
+        // an impl for some instantiations: the site's may be another, whose trait items it then finds
+        if seen
+            .defs
+            .iter()
+            .any(|d| matches!(d, Def::Sym(s) if partial.contains(&s.key)))
+        {
+            seen.add(traits);
+            seen.doubt = Some(Reason::AmbiguousName);
+            return Ok(seen);
+        }
         if !seen.defs.is_empty() {
             return Ok(seen);
         }
@@ -1288,6 +1400,49 @@ impl R<'_> {
             traits.doubt = Some(Reason::AmbiguousName);
         }
         Ok(traits)
+    }
+
+    /// A name a single-identifier pattern binds (or the pattern's own name, when `q.at` is none): rustc reads the
+    /// pattern as a path when the name, looked up without the binding, is a constant, static, unit struct or unit
+    /// variant, and as a binding otherwise. `res` is the binding (a local symbol); with `check` false a block binding
+    /// or glob of unknown kind was in the way, and both readings stay.
+    fn pattern(
+        &self,
+        from: &Module,
+        name: &str,
+        q: &Qual,
+        res: Res,
+        check: bool,
+    ) -> store::Result<Res> {
+        let local = |r: &Res| matches!(r.defs.as_slice(), [Def::Sym(s)] if s.kind() == kind::LOCAL);
+        if q.at.is_some() && !local(&res) {
+            // a block glob or item nearer than the binding answered
+            return Ok(res);
+        }
+        let binding = if q.at.is_some() { res } else { Res::default() };
+        let path = self.scope(from, name, Ns::Value, &Qual::default())?;
+        // functions (and locals) are not patterns; anything else of the value namespace is, or is an error
+        let is_path =
+            |d: &Def| !matches!(d, Def::Sym(s) if matches!(s.kind(), kind::FN | kind::LOCAL));
+        let known = check && path.doubt.is_none();
+        if known && !path.defs.iter().any(is_path) {
+            return Ok(binding);
+        }
+        if known && path.defs.iter().all(|d| matches!(d, Def::Sym(_))) {
+            return Ok(path);
+        }
+        let doubt = path.doubt;
+        let mut out = binding;
+        out.add(Res {
+            defs: path.defs.into_iter().filter(is_path).collect(),
+            doubt: None,
+        });
+        out.doubt = Some(if out.defs.is_empty() {
+            doubt.unwrap_or(Reason::NoSuchTarget)
+        } else {
+            Reason::AmbiguousName
+        });
+        Ok(out)
     }
 
     fn macro_count(&self, name: &str) -> store::Result<u32> {
@@ -1368,6 +1523,10 @@ impl R<'_> {
     /// A field of a type as rustc's field lookup finds it from `from`: a field the site cannot see is skipped and the
     /// lookup goes on through `Deref`, which the rules do not follow (`Unknown`).
     fn fields(&self, t: &Sym, name: &str, from: &Module) -> store::Result<Res> {
+        self.nested(|| self.fields_at(t, name, from))
+    }
+
+    fn fields_at(&self, t: &Sym, name: &str, from: &Module) -> store::Result<Res> {
         match t.kind() {
             kind::STRUCT | kind::UNION | kind::VARIANT => {
                 let sql = format!(
@@ -1516,6 +1675,24 @@ impl R<'_> {
         }
         Ok(r)
     }
+}
+
+/// A signature path and the lexical start it records: a first segment `@<name start>+<glob>...` says the path
+/// starts from a block binding (and block globs), as a site's `at` and `g` tags do.
+fn lexical(path: &str) -> (Qual, Vec<String>) {
+    let mut segs = split(path);
+    let mut q = Qual::default();
+    if let Some(lex) = segs
+        .first()
+        .and_then(|s| s.strip_prefix('@'))
+        .map(str::to_string)
+    {
+        let mut parts = lex.split('+');
+        q.at = parts.next().and_then(|a| a.parse().ok());
+        q.globs = parts.filter_map(|g| g.parse().ok()).collect();
+        segs.remove(0);
+    }
+    (q, segs)
 }
 
 /// Two readings of one path (as under an unknown edition): one answer when they agree, else both, not proven.

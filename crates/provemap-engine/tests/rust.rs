@@ -900,12 +900,312 @@ fn statement_macros_may_rebind_locals() {
         pub struct P { pub a: i32 }\n\
         pub struct Q { pub a: String }\n\
         macro_rules! to_q { ($i:ident) => { let $i = Q { a: String::new() }; } }\n\
-        pub fn f() -> String { let x = 1; let _ = x /*before*/; rebind!(x); x /*1*/ }\n\
+        pub fn f() -> String { let mut x = 1; x += 1; let _ = x /*before*/; rebind!(x); x /*1*/ }\n\
         pub fn g() -> String { let p: P = P { a: 1 }; to_q!(p); p.a /*2*/ }\n\
         pub fn h(y: i32) -> i32 { println!(\"{}\", y); y /*3*/ }\n";
     let g = Graph::new("rust_review2_f17", &[(LIB, src)]);
-    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let ^x = 1"));
+    g.not_resolved_to((LIB, "^x /*1*/"), (LIB, "let mut ^x = 1"));
     g.not_resolved_to((LIB, "p.^a /*2*/"), (LIB, "pub ^a: i32"));
-    g.resolves((LIB, "^x /*before*/"), (LIB, "let ^x = 1"));
+    g.resolves((LIB, "^x /*before*/"), (LIB, "let mut ^x = 1"));
     g.resolves((LIB, "^y /*3*/"), (LIB, "pub fn h(^y"));
+}
+
+/// Finding 19: a use or glob import under a cfg condition provemap cannot evaluate is not followed as unconditional.
+#[test]
+fn imports_under_unknown_cfg_are_not_proven() {
+    let src = "mod a { pub fn f() -> i32 { 1 } pub fn only() -> i32 { 1 } }\n\
+        mod b { pub fn f() -> String { String::new() } }\n\
+        use b::*;\n\
+        #[cfg(feature = \"x\")] use a::f;\n\
+        pub fn g() -> String { f /*1*/() }\n\
+        mod my { pub struct String; }\n\
+        #[cfg(feature = \"x\")] use my::String;\n\
+        pub fn h(_s: String /*2*/) {}\n\
+        pub fn k() -> String { #[cfg(feature = \"x\")] use a::f; f /*3*/() }\n\
+        mod c { #[cfg(feature = \"x\")] use super::a::*; pub fn q() -> i32 { only /*4*/() } }\n\
+        pub fn m() -> i32 { #[cfg(feature = \"x\")] use a::*; only /*5*/() }\n\
+        pub fn n() -> i32 { use a::*; only /*6*/() }\n";
+    let g = Graph::new("rust_review3_f19", &[(LIB, src)]);
+    let af = (LIB, "pub fn ^f() -> i32");
+    g.not_resolved_to((LIB, "^f /*1*/"), af);
+    g.not_resolved_to((LIB, "_s: ^String /*2*/"), (LIB, "pub struct ^String;"));
+    g.not_resolved_to((LIB, "^f /*3*/"), af);
+    g.not_resolved((LIB, "^only /*4*/"));
+    g.not_resolved((LIB, "^only /*5*/"));
+    g.resolves((LIB, "^only /*6*/"), (LIB, "pub fn ^only"));
+}
+
+/// Finding 20: cfg conditions on statements, enum variants, fields and match arms are read: a conditional binding
+/// or item proves nothing.
+#[test]
+fn statements_variants_and_fields_under_unknown_cfg_are_not_proven() {
+    let src = "pub fn c() -> i32 { let v = 1; #[cfg(feature = \"x\")] let v = \"s\"; let w = v /*1*/; w }\n\
+        pub struct P { pub a: i32 }\n\
+        pub struct Q { pub a: String }\n\
+        pub fn d() -> i32 { let p = P { a: 1 }; #[cfg(feature = \"x\")] let p = Q { a: String::new() }; p.a /*2*/ }\n\
+        pub fn inner() {}\n\
+        pub fn e() -> i32 { #[cfg(feature = \"x\")] { inner /*3*/(); } 1 }\n\
+        pub enum E { #[cfg(feature = \"x\")] V, W }\n\
+        pub fn f() -> E { E::V /*4*/ }\n\
+        pub struct S { #[cfg(feature = \"x\")] pub x: i32, pub y: i32 }\n\
+        pub fn s(v: S) -> i32 { v.x /*5*/ }\n\
+        pub fn m(x: i32) -> i32 { match x { #[cfg(feature = \"x\")] 1 => { inner /*6*/(); 1 } _ => 0 } }\n\
+        pub fn t(v: S) -> i32 { inner /*7*/(); v.y /*8*/ }\n";
+    let g = Graph::new("rust_review3_f20", &[(LIB, src)]);
+    g.not_resolved_to((LIB, "^v /*1*/"), (LIB, "let ^v = \"s\""));
+    g.not_resolved_to((LIB, "p.^a /*2*/"), (LIB, "pub ^a: String"));
+    for site in ["^inner /*3*/", "E::^V /*4*/", "v.^x /*5*/", "^inner /*6*/"] {
+        g.not_resolved((LIB, site));
+    }
+    g.resolves((LIB, "^inner /*7*/"), (LIB, "pub fn ^inner"));
+    g.resolves((LIB, "v.^y /*8*/"), (LIB, "pub ^y: i32"));
+}
+
+/// Finding 21: an inherent impl for some instantiations of a type (`impl Foo<i32>`, or `impl Bar` with a default
+/// parameter) does not prove `T::f` for every instantiation.
+#[test]
+fn inherent_impls_for_one_instantiation_are_not_proofs() {
+    let src = "pub struct Foo<T>(pub T);\n\
+        impl Foo<i32> { pub fn f() -> i32 { 1 } }\n\
+        pub trait Tf { fn f() -> String; }\n\
+        impl Tf for Foo<u32> { fn f() -> String { String::new() } }\n\
+        pub fn n3() -> String { Foo::<u32>::f /*1*/() }\n\
+        pub type A = Foo<u32>;\n\
+        pub fn n3b() -> String { A::f /*2*/() }\n\
+        pub struct Bar<T = i32>(pub T);\n\
+        impl Bar { pub fn g() -> i32 { 1 } }\n\
+        pub trait Tg { fn g() -> String; }\n\
+        impl Tg for Bar<u32> { fn g() -> String { String::new() } }\n\
+        pub fn n3c() -> String { Bar::<u32>::g /*3*/() }\n\
+        pub struct Gen<T, U>(pub T, pub U);\n\
+        impl<X, Y> Gen<Y, X> { pub fn h() -> i32 { 1 } }\n\
+        pub fn n3d() -> i32 { Gen::<u8, u16>::h /*4*/() }\n\
+        impl<X> Gen<X, X> { pub fn same() -> i32 { 1 } }\n\
+        pub fn n3e() -> i32 { Gen::<u8, u8>::same /*5*/() }\n";
+    let g = Graph::new("rust_review3_f21", &[(LIB, src)]);
+    let inherent = (LIB, "pub fn ^f() -> i32");
+    g.not_resolved_to((LIB, "::^f /*1*/"), inherent);
+    g.not_resolved_to((LIB, "A::^f /*2*/"), inherent);
+    g.not_resolved_to((LIB, "::^g /*3*/"), (LIB, "pub fn ^g() -> i32"));
+    g.resolves((LIB, "::^h /*4*/"), (LIB, "pub fn ^h"));
+    g.not_resolved((LIB, "::^same /*5*/"));
+}
+
+/// Finding 22: `pub(in path)` is visible only inside that path.
+#[test]
+fn restricted_visibility_follows_its_path() {
+    let src = "pub struct S;\n\
+        pub mod a {\n\
+        impl super::S { pub(in crate::a) fn qux() -> i32 { 1 } }\n\
+        pub fn inside() -> i32 { super::S::qux /*in*/() }\n\
+        }\n\
+        pub trait Tq { fn qux() -> String; }\n\
+        impl Tq for S { fn qux() -> String { String::new() } }\n\
+        pub fn n4() -> String { S::qux /*1*/() }\n\
+        pub mod m {\n\
+        pub struct Inner { pub x: String }\n\
+        pub struct V { pub(in crate::m) x: i32, pub inner: Inner }\n\
+        impl std::ops::Deref for V { type Target = Inner; fn deref(&self) -> &Inner { &self.inner } }\n\
+        pub fn own(v: &V) -> i32 { v.x /*own*/ }\n\
+        }\n\
+        pub fn h(v: &m::V) -> &String { &v.x /*2*/ }\n";
+    let g = Graph::new("rust_review3_f22", &[(LIB, src)]);
+    let qux = (LIB, "pub(in crate::a) fn ^qux");
+    g.not_resolved_to((LIB, "S::^qux /*1*/"), qux);
+    g.resolves((LIB, "S::^qux /*in*/"), qux);
+    let x = (LIB, "pub(in crate::m) ^x");
+    g.not_resolved_to((LIB, "v.^x /*2*/"), x);
+    g.resolves((LIB, "v.^x /*own*/"), x);
+}
+
+/// Finding 23: block-level import paths, generic bounds and type paths start from the block's own items and globs.
+#[test]
+fn block_level_imports_and_bounds_see_block_items() {
+    let src = "pub enum E { A, B }\n\
+        pub fn n5() -> i32 { enum E { A, B, } use E::*; let _ = B /*1*/; 1 }\n\
+        pub trait B6 { fn f() -> i32; }\n\
+        pub fn n5c() -> String { trait B6 { fn f() -> String; } impl B6 for () { fn f() -> String { String::new() } } fn inner<T: B6>() -> String { T::f /*2*/() } inner::<()>() }\n\
+        pub enum K { P, Q }\n\
+        pub fn n5d() -> i32 { enum K { P, Q, } use K::P as Z; let _ = Z /*3*/; 1 }\n\
+        pub struct Inner { pub x: i32 }\n\
+        mod gm { pub struct Inner { pub x: String } }\n\
+        pub fn n5e() -> String { use gm::*; let i: Inner = Inner { x: String::new() }; i.x /*4*/ }\n\
+        pub fn n5g() -> i32 { use K::*; enum K { P, Q, R } let _ = R /*6*/; 1 }\n\
+        pub mod km { pub enum K { Q, P } }\n\
+        pub fn n5h() -> i32 { use K::Q as W; use km::K; let _ = W /*7*/; 1 }\n\
+        pub fn n5f() -> String { trait B6 { fn f() -> String ; } fn inner<T>() -> String where T: B6 { T::f /*5*/() } String::new() }\n";
+    let cargo = (
+        "Cargo.toml",
+        "[package]\nname = \"b\"\nedition = \"2021\"\n",
+    );
+    let g = Graph::new("rust_review3_f23", &[cargo, (LIB, src)]);
+    g.not_resolved_to((LIB, "^B /*1*/"), (LIB, "pub enum E { A, ^B }"));
+    g.not_resolved_to((LIB, "use ^E::*"), (LIB, "pub enum ^E"));
+    g.not_resolved_to((LIB, "T::^f /*2*/"), (LIB, "fn ^f() -> i32;"));
+    g.not_resolved_to((LIB, "^Z /*3*/"), (LIB, "pub enum K { ^P"));
+    g.not_resolved_to((LIB, "i.^x /*4*/"), (LIB, "pub ^x: i32"));
+    // with the block's items in view they resolve
+    g.resolves((LIB, "^B /*1*/"), (LIB, "enum E { A, ^B, }"));
+    g.resolves(
+        (LIB, "T::^f /*2*/"),
+        (LIB, "trait B6 { fn ^f() -> String; }"),
+    );
+    g.resolves((LIB, "^Z /*3*/"), (LIB, "enum K { ^P, Q, }"));
+    g.resolves((LIB, "T::^f /*5*/"), (LIB, "fn ^f() -> String ; }"));
+    // a block's items and imports are in view of all its use paths, whatever their order
+    g.resolves((LIB, "^R /*6*/"), (LIB, "Q, ^R }"));
+    g.resolves((LIB, "^W /*7*/"), (LIB, "km { pub enum K { ^Q"));
+    // in edition 2015 a use path starts at the crate root: with the edition unknown, both readings stay
+    let g = Graph::new("rust_review3_f23_unknown", &[(LIB, src)]);
+    g.not_resolved((LIB, "^B /*1*/"));
+}
+
+/// Finding 24: an identifier pattern is a path when a constant, static, unit struct or unit variant of that name is in
+/// scope, whatever its letter case.
+#[test]
+fn identifier_patterns_that_name_constants_are_paths() {
+    let src = "#[allow(non_upper_case_globals)] pub const zero: i32 = 0;\n\
+        pub fn n6(x: i32) -> &'static i32 { match x { zero => &zero /*1*/, _ => &1 } }\n\
+        pub struct Unit;\n\
+        pub fn n6b() -> &'static Unit { let Unit = Unit; &Unit /*2*/ }\n\
+        pub fn n6c(y: i32) -> i32 { let w = y; w /*3*/ }\n\
+        pub fn n6d(o: Option<i32>) -> i32 { match o { None => 0, Some(v) => v /*4*/ } }\n\
+        #[allow(non_upper_case_globals)]\n\
+        pub fn n6e(x: i32) -> i32 { const one: i32 = 1; match x { one => one /*5*/, _ => 0 } }\n\
+        pub fn n6f(x: i32) -> i32 { use self::zero as z; match x { z => z /*6*/, _ => 1 } }\n\
+        pub fn n6g(x: i32) -> i32 { let mut m = x; m += 1; m /*7*/ }\n\
+        mod mm { macro_rules! mk { () => { pub const k: i32 = 1; } } mk!(); pub fn f(x: i32) -> i32 { match x { k => k /*8*/, _ => 0 } } }\n";
+    let g = Graph::new("rust_review3_f24", &[(LIB, src)]);
+    let zero = (LIB, "pub const ^zero");
+    g.not_resolved_to((LIB, "&^zero /*1*/"), (LIB, "{ ^zero =>"));
+    g.not_resolved_to((LIB, "&^Unit /*2*/"), (LIB, "let ^Unit"));
+    g.not_resolved_to((LIB, "^one /*5*/"), (LIB, "{ ^one =>"));
+    g.not_resolved_to((LIB, "^z /*6*/"), (LIB, "{ ^z =>"));
+    g.resolves((LIB, "&^zero /*1*/"), zero);
+    g.resolves((LIB, "&^Unit /*2*/"), (LIB, "pub struct ^Unit"));
+    g.resolves((LIB, "^w /*3*/"), (LIB, "let ^w"));
+    g.resolves((LIB, "^v /*4*/"), (LIB, "Some(^v)"));
+    g.resolves((LIB, "^one /*5*/"), (LIB, "const ^one"));
+    g.resolves((LIB, "^m /*7*/"), (LIB, "let mut ^m"));
+    // an item-level macro may define a constant of that name
+    g.not_resolved((LIB, "^k /*8*/"));
+}
+
+/// Finding 25: deep but valid files are indexed without overflowing the stack, in about linear time; sites nested too
+/// deep for the walk are left out, and the rest still resolve.
+#[test]
+fn deep_files_are_indexed_without_overflow() {
+    let mut src = String::from(
+        "pub fn target() -> i32 { 1 }\npub fn chain(x: i32) -> i32 {\nif x == 0 { target() }",
+    );
+    for i in 1..2000 {
+        src.push_str(&format!(" else if x == {i} {{ target() + {i} }}"));
+    }
+    src.push_str(" else { 0 }\n}\n");
+    let n = 5000;
+    src.push_str(&format!(
+        "pub fn parens() -> i32 {{ {}target(){} }}\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    ));
+    src.push_str(&format!(
+        "pub fn blocks() -> i32 {{ {}target(){} }}\n",
+        "{".repeat(n),
+        "}".repeat(n)
+    ));
+    src.push_str(&format!(
+        "pub fn sum() -> i32 {{ target(){} }}\n",
+        " + 1".repeat(n)
+    ));
+    src.push_str(&format!(
+        "pub fn macro_args() {{ m!({}x{}); }}\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    ));
+    src.push_str(&format!(
+        "pub fn path() {{ let _ = a{}; }}\n",
+        "::a".repeat(n)
+    ));
+    src.push_str("pub struct Node { pub next: Option<Box<Node>>, pub v: i32 }\n");
+    src.push_str(&format!(
+        "pub fn fields(n: Node) -> i32 {{ n{}.v }}\n",
+        ".next".repeat(n)
+    ));
+    src.push_str(&format!(
+        "pub fn pattern() {{ let {}x{} = 1; }}\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    ));
+    src.push_str(&format!("pub type Deep = {}i32;\n", "&".repeat(n)));
+    src.push_str(&format!(
+        "pub type Nest = {}i32{};\n",
+        "Vec<".repeat(n),
+        ">".repeat(n)
+    ));
+    src.push_str(&format!(
+        "{}{}\n",
+        "pub fn nest() { ".repeat(n),
+        " }".repeat(n)
+    ));
+    src.push_str(&format!(
+        "{}{}\n",
+        "pub mod nest { ".repeat(n),
+        " }".repeat(n)
+    ));
+    src.push_str(&format!("use {}x{};\n", "a::{".repeat(n), "}".repeat(n)));
+    src.push_str("pub fn last() -> i32 { target /*last*/() }\n");
+    let started = std::time::Instant::now();
+    let g = Graph::new("rust_review3_f25", &[(LIB, &src)]);
+    g.resolves((LIB, "^target /*last*/"), (LIB, "pub fn ^target"));
+    g.resolves((LIB, "{ ^target() }"), (LIB, "pub fn ^target"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// Finding 25: long chains of re-exports, globs and aliases are resolved without overflowing the stack; past the
+/// nesting bound a site is not proven.
+#[test]
+fn long_import_chains_do_not_overflow() {
+    let n = 3000;
+    let mut src = String::from("pub mod m0 { pub fn f() -> i32 { 1 } }\npub use m0::f as f0;\n");
+    for i in 1..n {
+        src.push_str(&format!("pub use self::f{} as f{i};\n", i - 1));
+    }
+    src.push_str(&format!(
+        "pub fn g() -> i32 {{ f{} /*far*/() + f3 /*near*/() }}\n",
+        n - 1
+    ));
+    for i in 1..n {
+        src.push_str(&format!(
+            "pub mod g{i} {{ pub use super::{}::*; }}\n",
+            if i == 1 {
+                "m0".to_string()
+            } else {
+                format!("g{}", i - 1)
+            }
+        ));
+    }
+    src.push_str(&format!(
+        "pub fn h() -> i32 {{ g{}::f /*glob far*/() + g3::f /*glob near*/() }}\n",
+        n - 1
+    ));
+    src.push_str("pub struct S;\nimpl S { pub fn new() -> S { S } }\npub type A0 = S;\n");
+    for i in 1..n {
+        src.push_str(&format!("pub type A{i} = A{};\n", i - 1));
+    }
+    src.push_str(&format!(
+        "pub fn k() -> S {{ A{}::new /*alias far*/(); A3::new /*alias near*/() }}\n",
+        n - 1
+    ));
+    let g = Graph::new("rust_review3_f25_chain", &[(LIB, &src)]);
+    let f = (LIB, "pub fn ^f()");
+    g.not_resolved((LIB, &format!("^f{} /*far*/", n - 1)));
+    g.resolves((LIB, "^f3 /*near*/"), f);
+    g.not_resolved((LIB, "::^f /*glob far*/"));
+    g.resolves((LIB, "::^f /*glob near*/"), f);
+    g.not_resolved((LIB, "::^new /*alias far*/"));
+    g.resolves((LIB, "::^new /*alias near*/"), (LIB, "pub fn ^new"));
 }

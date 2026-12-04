@@ -31,11 +31,51 @@ struct Bind {
     name: String,
     ns: Ns,
     at: u32,
-    /// A local variable: invisible inside nested items.
-    local: bool,
+    /// The kind of symbol bound (`local`, `fn`, `const`, `use`, ...); a local is invisible inside nested items.
+    kind: &'static str,
     /// A local's declared (or struct-literal) type path, for fields and methods on it.
     ty: Option<Vec<String>>,
+    /// Declared under a cfg condition provemap cannot evaluate.
+    cfg: bool,
+    /// A single-identifier pattern that may be a path to a constant instead of a binding.
+    pat: Option<Pat>,
 }
+
+impl Bind {
+    fn new(name: String, ns: Ns, at: u32, kind: &'static str) -> Bind {
+        Bind {
+            name,
+            ns,
+            at,
+            kind,
+            ty: None,
+            cfg: false,
+            pat: None,
+        }
+    }
+
+    fn local(&self) -> bool {
+        self.kind == kind::LOCAL
+    }
+}
+
+/// How resolution reads a single-identifier pattern that may be a path (`Qual::pat`).
+#[derive(Clone, Debug)]
+struct Pat {
+    /// The name looked up in the module decides; otherwise a block binding or glob of unknown kind leaves it open.
+    check: bool,
+    /// No local symbol was recorded: uses of the name resolve as paths.
+    ghost: bool,
+    /// Statement macros of the enclosing blocks, which may define a constant of that name.
+    macros: Vec<String>,
+}
+
+/// How deep the walk goes (nested nodes, patterns and use trees): deeper code has no sites and defines nothing, so
+/// that no file can exhaust the stack.
+const MAX_DEPTH: u32 = 128;
+/// How many links of a type or receiver expression are followed (`&&T`, `Box<Box<T>>`, `a.b.c`), and how many
+/// segments a path may have to get sites.
+const MAX_LINKS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Barrier {
@@ -93,6 +133,11 @@ pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         mac: false,
         cfg: vec![],
         no_bind: false,
+        depth: 0,
+        in_use: false,
+        callee: None,
+        implements: None,
+        prebind: false,
     };
     let root = tree.root_node();
     if is_crate_root(path) {
@@ -136,59 +181,22 @@ fn span(n: Node) -> Span {
     }
 }
 
-fn holds<'t>(p: Option<Node<'t>>, kind: &str, field: &str, child: Node) -> Option<Node<'t>> {
-    p.filter(|p| {
-        p.kind() == kind
-            && p.child_by_field_name(field)
-                .is_some_and(|c| c.id() == child.id())
-    })
-}
-
-/// The edge kind of a site node, as eval/kinds.toml classifies it.
-fn edge_kind(n: Node) -> EdgeKind {
-    let mut a = n.parent();
-    while let Some(p) = a {
-        if matches!(p.kind(), "use_declaration" | "extern_crate_declaration") {
-            return EdgeKind::Imports;
+/// The name node a path or field expression ends in: the identifier a call or an impl's trait names.
+fn last_name(mut n: Node) -> Node {
+    for (kind, field) in [
+        ("generic_function", "function"),
+        ("generic_type", "type"),
+        ("scoped_identifier", "name"),
+        ("scoped_type_identifier", "name"),
+        ("field_expression", "field"),
+    ] {
+        if n.kind() == kind
+            && let Some(c) = n.child_by_field_name(field)
+        {
+            n = c;
         }
-        a = p.parent();
     }
-    let (mut c, mut p) = (n, n.parent());
-    match n.kind() {
-        "type_identifier" => {
-            if let Some(s) = holds(p, "scoped_type_identifier", "name", c) {
-                (c, p) = (s, s.parent());
-            }
-            if let Some(g) = holds(p, "generic_type", "type", c) {
-                (c, p) = (g, g.parent());
-            }
-            if holds(p, "impl_item", "trait", c).is_some() {
-                EdgeKind::Implements
-            } else {
-                EdgeKind::TypeRef
-            }
-        }
-        "identifier" | "field_identifier" => {
-            let field = n.kind() == "field_identifier";
-            if field {
-                let Some(f) = holds(p, "field_expression", "field", c) else {
-                    return EdgeKind::References;
-                };
-                (c, p) = (f, f.parent());
-            } else if let Some(s) = holds(p, "scoped_identifier", "name", c) {
-                (c, p) = (s, s.parent());
-            }
-            if let Some(g) = holds(p, "generic_function", "function", c) {
-                (c, p) = (g, g.parent());
-            }
-            if holds(p, "call_expression", "function", c).is_some() {
-                EdgeKind::Calls
-            } else {
-                EdgeKind::References
-            }
-        }
-        _ => EdgeKind::References,
-    }
+    n
 }
 
 fn ns_match(have: Ns, want: Ns) -> bool {
@@ -379,6 +387,16 @@ struct Ex<'a> {
     cfg: Vec<String>,
     /// In a later alternative of an or-pattern: its bindings repeat the first alternative's.
     no_bind: bool,
+    /// Nesting of the walk (`MAX_DEPTH`).
+    depth: u32,
+    /// Inside a `use` declaration: its sites are imports.
+    in_use: bool,
+    /// The name node the innermost call being walked calls, and the trait name of the impl being walked (edge kinds
+    /// `calls` and `implements`).
+    callee: Option<usize>,
+    implements: Option<usize>,
+    /// Binding a block's use declarations before any is walked: bindings and globs only, no sites or symbols.
+    prebind: bool,
 }
 
 impl<'a> Ex<'a> {
@@ -417,13 +435,28 @@ impl<'a> Ex<'a> {
         self.symbols.len() - 1
     }
 
+    /// The edge kind of a site node, as eval/kinds.toml classifies it.
+    fn edge_kind(&self, n: Node) -> EdgeKind {
+        if self.in_use {
+            EdgeKind::Imports
+        } else if self.callee == Some(n.id()) {
+            EdgeKind::Calls
+        } else if self.implements == Some(n.id()) {
+            EdgeKind::Implements
+        } else if n.kind() == "type_identifier" {
+            EdgeKind::TypeRef
+        } else {
+            EdgeKind::References
+        }
+    }
+
     fn site(&mut self, n: Node, role: &str, name: &str, mut q: Qual) {
         q.scope = self.modules.clone();
         q.mac |= self.mac;
-        q.cfg = !self.cfg.is_empty();
+        q.cfg |= !self.cfg.is_empty();
         self.sites.push(Site {
             span: span(n),
-            kind: format!("{}.{role}", edge_kind(n).as_str()),
+            kind: format!("{}.{role}", self.edge_kind(n).as_str()),
             name: name.into(),
             qualifier: q.encode(),
         });
@@ -431,14 +464,19 @@ impl<'a> Ex<'a> {
 
     /// The innermost binding of a name, and the block-level globs searched before it.
     fn lookup(&self, name: &str, ns: Ns) -> (Option<&Bind>, Vec<u32>) {
+        self.find(name, ns, false)
+    }
+
+    /// `lookup`, skipping locals when `items` (a use path or a bound names items only).
+    fn find(&self, name: &str, ns: Ns, items: bool) -> (Option<&Bind>, Vec<u32>) {
         let mut globs = vec![];
-        let mut items_only = false;
+        let mut items_only = items;
         for s in self.scopes.iter().rev() {
             if let Some(b) = s
                 .binds
                 .iter()
                 .rev()
-                .find(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local))
+                .find(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local()))
             {
                 return (Some(b), globs);
             }
@@ -463,9 +501,9 @@ impl<'a> Ex<'a> {
                 .binds
                 .iter()
                 .rev()
-                .find(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local));
+                .find(|b| b.name == name && ns_match(b.ns, ns) && !(items_only && b.local()));
             if let Some(b) = found {
-                let after = |at: u32| !b.local || at > b.at;
+                let after = |at: u32| !b.local() || at > b.at;
                 out.extend(
                     s.macros
                         .iter()
@@ -518,50 +556,89 @@ impl<'a> Ex<'a> {
         self.parent = parent;
     }
 
+    /// Counts one level of nesting; false (and nothing is walked) beyond `MAX_DEPTH`.
+    fn descend(&mut self) -> bool {
+        if self.depth >= MAX_DEPTH {
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
     fn children(&mut self, n: Node) {
-        for c in named(n) {
-            self.node(c);
+        let kids = named(n);
+        // items of a module, impl or trait, where a macro call may expand to items
+        let top = matches!(n.kind(), "source_file" | "declaration_list");
+        for i in 0..kids.len() {
+            self.visit(&kids, i, top);
         }
     }
 
-    fn node(&mut self, n: Node) {
-        if ITEM_KINDS.contains(&n.kind()) || (n.kind() == "macro_invocation" && self.item_level(n))
-        {
-            let mut a = Attrs::default();
-            let holder = if n.kind() == "macro_invocation" {
-                n.parent()
-                    .filter(|p| p.kind() == "expression_statement")
-                    .unwrap_or(n)
-            } else {
-                n
-            };
-            let mut prev = holder.prev_named_sibling();
-            while let Some(p) = prev {
-                match p.kind() {
-                    "attribute_item" => {
-                        if let Some(at) = p.named_child(0) {
-                            self.attribute(at, &mut a);
-                        }
+    /// The outer attributes written before `kids[i]` (items, statements, variants, fields: siblings of the node).
+    fn outer_attrs<'t>(&self, kids: &[Node<'t>], i: usize) -> Attrs<'t> {
+        let mut a = Attrs::default();
+        for p in kids[..i].iter().rev() {
+            match p.kind() {
+                "attribute_item" => {
+                    if let Some(at) = p.named_child(0) {
+                        self.attribute(at, &mut a);
                     }
-                    "line_comment" | "block_comment" => {}
-                    _ => break,
                 }
-                prev = p.prev_named_sibling();
+                "line_comment" | "block_comment" => {}
+                _ => break,
             }
-            let (cfg_len, mac) = (self.cfg.len(), self.mac);
-            self.cfg.extend(a.cfg);
-            self.mac |= a.proc_macro;
-            self.item(n, a.path);
+        }
+        a
+    }
+
+    /// Visits `kids[i]` under its outer attributes; `top` when the kids are items of a module, impl or trait.
+    fn visit(&mut self, kids: &[Node], i: usize, top: bool) {
+        let n = kids[i];
+        if matches!(
+            n.kind(),
+            "attribute_item" | "line_comment" | "block_comment"
+        ) || !self.descend()
+        {
+            return;
+        }
+        let a = self.outer_attrs(kids, i);
+        // `m!(...);` at item level is an expression statement around the call
+        let item_macro = match n.kind() {
+            "macro_invocation" if top => Some(n),
+            "expression_statement" if top => {
+                n.named_child(0).filter(|m| m.kind() == "macro_invocation")
+            }
+            _ => None,
+        };
+        let (cfg_len, mac) = (self.cfg.len(), self.mac);
+        self.cfg.extend(a.cfg);
+        self.mac |= a.proc_macro;
+        if ITEM_KINDS.contains(&n.kind()) || item_macro.is_some() {
+            self.item(item_macro.unwrap_or(n), a.path);
             // a proc-macro attribute may expand to any items of the module
             if let Some(p) = a.proc_attr {
                 let name = self.text(p).rsplit("::").next().unwrap_or("").to_string();
                 self.add_symbol(kind::MACRO_ITEMS, &name, span(p), p, None, None);
             }
-            self.cfg.truncate(cfg_len);
-            self.mac = mac;
+        } else {
+            self.dispatch(n);
+        }
+        self.cfg.truncate(cfg_len);
+        self.mac = mac;
+        self.depth -= 1;
+    }
+
+    fn node(&mut self, n: Node) {
+        if !self.descend() {
             return;
         }
+        self.dispatch(n);
+        self.depth -= 1;
+    }
+
+    fn dispatch(&mut self, n: Node) {
         match n.kind() {
+            k if ITEM_KINDS.contains(&k) => self.item(n, None),
             "attribute_item"
             | "inner_attribute_item"
             | "line_comment"
@@ -579,12 +656,20 @@ impl<'a> Ex<'a> {
             "let_declaration" => self.let_decl(n),
             "closure_expression" => self.closure(n),
             "if_expression" | "while_expression" => self.conditional(n),
+            "call_expression" => {
+                let callee = n.child_by_field_name("function").map(|f| last_name(f).id());
+                let outer = std::mem::replace(&mut self.callee, callee);
+                self.children(n);
+                self.callee = outer;
+            }
+            "binary_expression" => self.binary(n),
             "for_expression" => self.for_loop(n),
             "match_expression" => self.match_expr(n),
             "identifier" | "scoped_identifier" => self.path(n, Ns::Value),
-            // a bare type argument may name a constant (`Modulo<PRIME>`)
-            "type_identifier" if n.parent().is_some_and(|p| p.kind() == "type_arguments") => {
-                self.path(n, Ns::Any)
+            "type_arguments" => {
+                for a in named(n) {
+                    self.type_arg(a);
+                }
             }
             "type_identifier" | "scoped_type_identifier" => self.path(n, Ns::Type),
             "generic_type" | "generic_type_with_turbofish" => self.generic_type(n),
@@ -606,13 +691,29 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// A macro invocation in item position (at the top of a file or module, possibly as an expression statement).
-    fn item_level(&self, n: Node) -> bool {
-        let p = n
-            .parent()
-            .filter(|p| p.kind() != "expression_statement")
-            .or_else(|| n.parent()?.parent());
-        p.is_some_and(|p| matches!(p.kind(), "source_file" | "declaration_list"))
+    /// A type argument; a bare name may be a constant (`Modulo<PRIME>`).
+    fn type_arg(&mut self, a: Node) {
+        if a.kind() == "type_identifier" {
+            self.path(a, Ns::Any);
+        } else {
+            self.node(a);
+        }
+    }
+
+    /// `a + b + c` nests to the left: walked as a list, not by recursion.
+    fn binary(&mut self, n: Node) {
+        let mut rights = vec![];
+        let mut cur = n;
+        while cur.kind() == "binary_expression"
+            && let Some(l) = cur.child_by_field_name("left")
+        {
+            rights.extend(cur.child_by_field_name("right"));
+            cur = l;
+        }
+        self.node(cur);
+        for r in rights.into_iter().rev() {
+            self.node(r);
+        }
     }
 
     fn attribute<'t>(&self, at: Node<'t>, a: &mut Attrs<'t>) {
@@ -677,7 +778,9 @@ impl<'a> Ex<'a> {
             "use_declaration" => {
                 let vis = self.visibility(n);
                 if let Some(arg) = n.child_by_field_name("argument") {
+                    let outer = std::mem::replace(&mut self.in_use, true);
                     self.use_tree(arg, &[], &vis);
+                    self.in_use = outer;
                 }
             }
             "extern_crate_declaration" => self.extern_crate(n),
@@ -692,50 +795,83 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// Path segments of a path node; generic arguments and qualified types met on the way go to `extra`.
+    /// Path segments of a path node; generic arguments and qualified types met on the way go to `extra`. Paths nest
+    /// to the left (`a::b` holds `a`), so the walk goes down a loop and the names come out reversed.
     fn segments<'t>(&self, n: Node<'t>, extra: &mut Vec<Node<'t>>) -> Vec<Seg<'t>> {
-        let seg = |text: String, node| vec![Seg { text, node }];
-        match n.kind() {
-            "identifier" | "type_identifier" => seg(self.ident(n), Some(n)),
-            "self" | "super" | "crate" => seg(n.kind().into(), None),
-            "metavariable" => seg(self.text(n).into(), None),
-            "scoped_identifier" | "scoped_type_identifier" => {
-                let mut out = match n.child_by_field_name("path") {
-                    None => seg(String::new(), None),
-                    Some(p) => self.segments(p, extra),
-                };
-                if let Some(name) = n.child_by_field_name("name") {
-                    out.extend(self.segments(name, extra));
-                }
-                out
-            }
-            "generic_type" | "generic_type_with_turbofish" => {
-                if let Some(a) = n.child_by_field_name("type_arguments") {
-                    extra.push(a);
-                }
-                match n.child_by_field_name("type") {
-                    Some(t) => self.segments(t, extra),
-                    None => seg("?".into(), None),
-                }
-            }
-            "bracketed_type" => match n.named_child(0) {
-                Some(q) if q.kind() == "qualified_type" => {
-                    extra.extend(q.child_by_field_name("type"));
-                    match q.child_by_field_name("alias") {
-                        Some(a) => self.segments(a, extra),
-                        None => seg("?".into(), None),
+        let mut rev: Vec<Seg<'t>> = vec![];
+        let mut cur = n;
+        loop {
+            match cur.kind() {
+                "scoped_identifier" | "scoped_type_identifier" => {
+                    if let Some(name) = cur.child_by_field_name("name") {
+                        rev.push(self.segment(name, extra));
+                    }
+                    match cur.child_by_field_name("path") {
+                        Some(p) => cur = p,
+                        None => {
+                            rev.push(Seg {
+                                text: String::new(),
+                                node: None,
+                            });
+                            break;
+                        }
                     }
                 }
-                inner => {
-                    extra.extend(inner);
-                    seg("?".into(), None)
+                "generic_type" | "generic_type_with_turbofish" => {
+                    if let Some(a) = cur.child_by_field_name("type_arguments") {
+                        extra.push(a);
+                    }
+                    match cur.child_by_field_name("type") {
+                        Some(t) => cur = t,
+                        None => {
+                            rev.push(self.segment(cur, &mut vec![]));
+                            break;
+                        }
+                    }
                 }
-            },
-            _ => {
-                extra.push(n);
-                seg("?".into(), None)
+                "bracketed_type" => match cur.named_child(0) {
+                    Some(q) if q.kind() == "qualified_type" => {
+                        extra.extend(q.child_by_field_name("type"));
+                        match q.child_by_field_name("alias") {
+                            Some(a) => cur = a,
+                            None => {
+                                rev.push(self.segment(q, &mut vec![]));
+                                break;
+                            }
+                        }
+                    }
+                    inner => {
+                        extra.extend(inner);
+                        rev.push(self.segment(cur, &mut vec![]));
+                        break;
+                    }
+                },
+                _ => {
+                    rev.push(self.segment(cur, extra));
+                    break;
+                }
             }
         }
+        rev.reverse();
+        rev
+    }
+
+    /// One segment of a path: a name, a keyword, or `?` for anything else (which goes to `extra`).
+    fn segment<'t>(&self, n: Node<'t>, extra: &mut Vec<Node<'t>>) -> Seg<'t> {
+        let (text, node) = match n.kind() {
+            "identifier" | "type_identifier" => (self.ident(n), Some(n)),
+            "self" | "super" | "crate" => (n.kind().into(), None),
+            "metavariable" => (self.text(n).into(), None),
+            "generic_type"
+            | "generic_type_with_turbofish"
+            | "bracketed_type"
+            | "qualified_type" => ("?".into(), None),
+            _ => {
+                extra.push(n);
+                ("?".into(), None)
+            }
+        };
+        Seg { text, node }
     }
 
     fn path(&mut self, n: Node, ns: Ns) {
@@ -762,6 +898,14 @@ impl<'a> Ex<'a> {
             q.globs = globs;
             let at = first.node.map_or(0, |n| n.start_byte() as u32);
             q.block_macros = self.block_macros(&first.text, first_ns, at);
+            // a pattern's name that may be a constant: resolution reads it (a ghost has no symbol: a path)
+            if let Some(p) = b.and_then(|b| b.pat.as_ref()).filter(|_| segs.len() == 1) {
+                q.pat = Some(p.check);
+                q.block_macros.extend(p.macros.iter().cloned());
+                if p.ghost {
+                    q.at = None;
+                }
+            }
             if first_ns == Ns::Macro {
                 // a macro call is a statement macro of its own block
                 q.block_macros.retain(|m| m != &first.text);
@@ -773,6 +917,10 @@ impl<'a> Ex<'a> {
     /// Sites for the segments of a path from index `from`: the last in `ns` (or `role`), the others as modules or
     /// types.
     fn emit_path(&mut self, segs: &[Seg], ns: Ns, role: Option<&str>, from: usize) {
+        // each site carries the segments before it: a path longer than any real one would cost quadratic space
+        if segs.len() > MAX_LINKS as usize {
+            return;
+        }
         let q = self.path_qual(segs, ns);
         for (i, s) in segs.iter().enumerate().skip(from) {
             let Some(node) = s.node else { continue };
@@ -799,8 +947,15 @@ impl<'a> Ex<'a> {
     /// A type path a receiver or struct literal names, when resolution can follow it from the module: plain paths
     /// whose first segment is not bound in a block or to a generic parameter.
     fn type_path(&self, t: Node) -> Option<Vec<String>> {
+        self.type_path_in(t, 0)
+    }
+
+    fn type_path_in(&self, t: Node, links: u32) -> Option<Vec<String>> {
+        if links > MAX_LINKS {
+            return None;
+        }
+        let t = strip_refs_only(t);
         match t.kind() {
-            "reference_type" => self.type_path(t.child_by_field_name("type")?),
             // Box<T>, Rc<T>, Arc<T>: the pointer's path, `*`, then T's (fields and most methods are T's)
             "generic_type"
                 if self
@@ -814,7 +969,7 @@ impl<'a> Ex<'a> {
                 let mut p =
                     self.free_path(&self.segments(t.child_by_field_name("type")?, &mut vec![]))?;
                 p.push("*".into());
-                p.extend(self.type_path(*arg)?);
+                p.extend(self.type_path_in(*arg, links + 1)?);
                 Some(p)
             }
             "type_identifier"
@@ -835,8 +990,12 @@ impl<'a> Ex<'a> {
         }
         if first.text == "Self" {
             self.self_ty.as_ref().or(self.trait_.as_ref())?;
-        } else if first.node.is_some() && self.lookup(&first.text, Ns::Type).0.is_some() {
-            return None;
+        } else if first.node.is_some() {
+            // bound in a block, or maybe brought in by a block's glob: the module does not see it
+            let (b, globs) = self.lookup(&first.text, Ns::Type);
+            if b.is_some() || !globs.is_empty() {
+                return None;
+            }
         }
         Some(segs.iter().map(|s| s.text.clone()).collect())
     }
@@ -874,6 +1033,13 @@ impl<'a> Ex<'a> {
 
     /// The type of a receiver expression as a path and the fields followed from it.
     fn receiver(&self, v: Node) -> Option<(Vec<String>, Vec<String>)> {
+        self.receiver_in(v, 0)
+    }
+
+    fn receiver_in(&self, v: Node, links: u32) -> Option<(Vec<String>, Vec<String>)> {
+        if links > MAX_LINKS {
+            return None;
+        }
         match v.kind() {
             "self" => (self.self_ty.is_some() || self.trait_.is_some())
                 .then(|| (vec!["Self".into()], vec![])),
@@ -882,19 +1048,21 @@ impl<'a> Ex<'a> {
                 if !globs.is_empty() {
                     return None;
                 }
-                b?.ty.clone().map(|t| (t, vec![]))
+                // a binding under an unknown cfg may not exist
+                b.filter(|b| !b.cfg)?.ty.clone().map(|t| (t, vec![]))
             }
             "field_expression" => {
                 let f = v
                     .child_by_field_name("field")
                     .filter(|f| f.kind() == "field_identifier")?;
-                let (r, mut via) = self.receiver(v.child_by_field_name("value")?)?;
+                let (r, mut via) = self.receiver_in(v.child_by_field_name("value")?, links + 1)?;
                 via.push(self.ident(f));
                 Some((r, via))
             }
-            "parenthesized_expression" | "reference_expression" => self.receiver(
+            "parenthesized_expression" | "reference_expression" => self.receiver_in(
                 v.child_by_field_name("value")
                     .or_else(|| v.named_child(0))?,
+                links + 1,
             ),
             _ => None,
         }
@@ -926,7 +1094,7 @@ impl<'a> Ex<'a> {
         else {
             return;
         };
-        let method = edge_kind(f) == EdgeKind::Calls;
+        let method = self.callee == Some(f.id());
         // a statement macro that may bind the receiver's variable anew is among those the type path's lookup passes
         let q = self.recv_qual(value.and_then(|v| self.receiver(v)));
         let name = self.ident(f);
@@ -1014,6 +1182,7 @@ impl<'a> Ex<'a> {
             }];
             let mut j = i;
             while j >= 2
+                && segs.len() <= MAX_LINKS as usize
                 && text(j - 1) == "::"
                 && matches!(
                     toks[j - 2].kind(),
@@ -1045,7 +1214,7 @@ impl<'a> Ex<'a> {
                 "::" => (Ns::Type, role::TYPE),
                 _ => (Ns::Any, role::ANY),
             };
-            if name != "Self" {
+            if name != "Self" && segs.len() <= MAX_LINKS as usize {
                 let mut q = self.path_qual(&segs, ns);
                 q.path = segs[..segs.len() - 1]
                     .iter()
@@ -1094,36 +1263,46 @@ impl<'a> Ex<'a> {
                 ));
             }
         }
-        // a block's items and use bindings are visible in all of it
+        // a block's items, use bindings and globs are visible in all of it, its use paths included
         for k in &kids {
-            if k.kind() == "use_declaration" {
-                self.node(*k);
-                continue;
-            }
-            if !ITEM_KINDS.contains(&k.kind()) {
+            if k.kind() == "use_declaration" || !ITEM_KINDS.contains(&k.kind()) {
                 continue;
             }
             let Some(name) = k.child_by_field_name("name") else {
                 continue;
             };
-            let ns = match k.kind() {
-                "function_item" | "const_item" | "static_item" => Ns::Value,
-                "macro_definition" => Ns::Macro,
-                "struct_item" if struct_form(*k) != "named" => Ns::Any,
-                "struct_item" | "union_item" => Ns::Type,
-                _ => Ns::Type,
+            let (ns, kind) = match k.kind() {
+                "function_item" => (Ns::Value, kind::FN),
+                "const_item" => (Ns::Value, kind::CONST),
+                "static_item" => (Ns::Value, kind::STATIC),
+                "macro_definition" => (Ns::Macro, kind::MACRO),
+                "struct_item" if struct_form(*k) != "named" => (Ns::Any, kind::STRUCT),
+                "struct_item" => (Ns::Type, kind::STRUCT),
+                "mod_item" => (Ns::Type, kind::MOD),
+                _ => (Ns::Type, kind::TYPE),
             };
-            self.bind(Bind {
-                name: self.ident(name),
+            self.bind(Bind::new(
+                self.ident(name),
                 ns,
-                at: name.start_byte() as u32,
-                local: false,
-                ty: None,
-            });
+                name.start_byte() as u32,
+                kind,
+            ));
         }
-        for k in kids {
-            if k.kind() != "use_declaration" {
-                self.node(k);
+        self.prebind = true;
+        for k in kids.iter().filter(|k| k.kind() == "use_declaration") {
+            if let Some(arg) = k.child_by_field_name("argument") {
+                self.use_tree(arg, &[], &None);
+            }
+        }
+        self.prebind = false;
+        for (i, k) in kids.iter().enumerate() {
+            if k.kind() == "use_declaration" {
+                self.visit(&kids, i, false);
+            }
+        }
+        for i in 0..kids.len() {
+            if kids[i].kind() != "use_declaration" {
+                self.visit(&kids, i, false);
             }
         }
         self.in_body = in_body;
@@ -1144,7 +1323,14 @@ impl<'a> Ex<'a> {
         });
         if let Some(p) = n.child_by_field_name("pattern") {
             let mut binds = vec![];
-            self.pattern(p, alt.is_some(), known, &mut binds);
+            // `let mut x`: the `mut` makes `x` a binding
+            let mutable = named(n).iter().any(|c| c.kind() == "mutable_specifier");
+            if mutable && p.kind() == "identifier" {
+                let name = self.ident(p);
+                self.binding(p, &name, known, None, &mut binds);
+            } else {
+                self.pattern(p, alt.is_some(), known, &mut binds);
+            }
             for b in binds {
                 self.bind(b);
             }
@@ -1156,7 +1342,7 @@ impl<'a> Ex<'a> {
         let mut binds = vec![];
         if let Some(ps) = n.child_by_field_name("parameters") {
             for p in named(ps) {
-                self.param(p, &mut binds);
+                self.param(p, true, &mut binds);
             }
         }
         for b in binds {
@@ -1170,7 +1356,7 @@ impl<'a> Ex<'a> {
         self.pop_scope();
     }
 
-    fn param(&mut self, p: Node, binds: &mut Vec<Bind>) {
+    fn param(&mut self, p: Node, closure: bool, binds: &mut Vec<Bind>) {
         match p.kind() {
             "parameter" => {
                 let ty = p.child_by_field_name("type");
@@ -1179,7 +1365,13 @@ impl<'a> Ex<'a> {
                 }
                 let known = ty.and_then(|t| self.type_path(t));
                 if let Some(pat) = p.child_by_field_name("pattern") {
-                    self.pattern(pat, false, known, binds);
+                    let mutable = named(p).iter().any(|c| c.kind() == "mutable_specifier");
+                    if mutable && pat.kind() == "identifier" {
+                        let name = self.ident(pat);
+                        self.binding(pat, &name, known, None, binds);
+                    } else {
+                        self.pattern(pat, false, known, binds);
+                    }
                 }
             }
             "self_parameter" | "attribute_item" | "line_comment" | "block_comment" => {
@@ -1190,9 +1382,7 @@ impl<'a> Ex<'a> {
                 }
             }
             "variadic_parameter" => {}
-            _ if p.parent().is_some_and(|x| x.kind() == "closure_parameters") => {
-                self.pattern(p, false, None, binds)
-            }
+            _ if closure => self.pattern(p, false, None, binds),
             _ => self.node(p),
         }
     }
@@ -1221,20 +1411,31 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// An `if` or `while`; an `else if` chain is walked as a loop, not by recursion.
     fn conditional(&mut self, n: Node) {
-        let Some(cond) = n.child_by_field_name("condition") else {
-            return self.children(n);
-        };
-        self.push_scope(Barrier::None);
-        self.condition(cond);
-        for f in ["consequence", "body"] {
-            if let Some(c) = n.child_by_field_name(f) {
-                self.node(c);
+        let mut n = n;
+        loop {
+            let Some(cond) = n.child_by_field_name("condition") else {
+                return self.children(n);
+            };
+            self.push_scope(Barrier::None);
+            self.condition(cond);
+            for f in ["consequence", "body"] {
+                if let Some(c) = n.child_by_field_name(f) {
+                    self.node(c);
+                }
             }
-        }
-        self.pop_scope();
-        if let Some(a) = n.child_by_field_name("alternative") {
-            self.node(a);
+            self.pop_scope();
+            let Some(alt) = n.child_by_field_name("alternative") else {
+                return;
+            };
+            match named(alt)
+                .into_iter()
+                .find(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            {
+                Some(next) if next.kind() == "if_expression" => n = next,
+                _ => return self.node(alt),
+            }
         }
     }
 
@@ -1264,6 +1465,17 @@ impl<'a> Ex<'a> {
             return;
         };
         for arm in named(body).into_iter().filter(|a| a.kind() == "match_arm") {
+            let mut a = Attrs::default();
+            for at in named(arm)
+                .into_iter()
+                .filter(|c| c.kind() == "attribute_item")
+            {
+                if let Some(at) = at.named_child(0) {
+                    self.attribute(at, &mut a);
+                }
+            }
+            let cfg_len = self.cfg.len();
+            self.cfg.extend(a.cfg);
             self.push_scope(Barrier::None);
             if let Some(mp) = arm.child_by_field_name("pattern") {
                 let guard = mp.child_by_field_name("condition");
@@ -1285,23 +1497,38 @@ impl<'a> Ex<'a> {
                 self.node(v);
             }
             self.pop_scope();
+            self.cfg.truncate(cfg_len);
         }
     }
 
-    /// Bindings of a pattern go to `out`; paths in it become sites. In a refutable pattern an identifier that starts
-    /// with an uppercase letter is read as a constant or unit variant, not a binding.
+    /// Bindings of a pattern go to `out`; paths in it become sites.
     fn pattern(&mut self, n: Node, refutable: bool, ty: Option<Vec<String>>, out: &mut Vec<Bind>) {
+        if !self.descend() {
+            return;
+        }
+        self.pattern_at(n, refutable, ty, out);
+        self.depth -= 1;
+    }
+
+    fn pattern_at(
+        &mut self,
+        n: Node,
+        refutable: bool,
+        ty: Option<Vec<String>>,
+        out: &mut Vec<Bind>,
+    ) {
         match n.kind() {
             "identifier" => {
                 let name = self.ident(n);
-                if refutable && starts_upper(&name) {
-                    return self.path(n, Ns::Value);
-                }
-                self.binding(n, &name, ty, out);
+                self.ident_pattern(n, &name, ty, false, out);
             }
+            // `mut x`, `ref x`: always a binding
             "mut_pattern" | "ref_pattern" => {
                 for c in named(n) {
-                    if c.kind() != "mutable_specifier" {
+                    if c.kind() == "identifier" {
+                        let name = self.ident(c);
+                        self.binding(c, &name, ty.clone(), None, out);
+                    } else if c.kind() != "mutable_specifier" {
                         self.pattern(c, refutable, ty.clone(), out);
                     }
                 }
@@ -1311,7 +1538,7 @@ impl<'a> Ex<'a> {
                 for (i, c) in kids.into_iter().enumerate() {
                     if i == 0 && c.kind() == "identifier" {
                         let name = self.ident(c);
-                        self.binding(c, &name, None, out);
+                        self.binding(c, &name, None, None, out);
                     } else {
                         self.pattern(c, refutable, None, out);
                     }
@@ -1358,7 +1585,8 @@ impl<'a> Ex<'a> {
                     self.site(name, role::FIELD, &id, q);
                     match fp.child_by_field_name("pattern") {
                         Some(p) => self.pattern(p, refutable, None, out),
-                        None => self.binding(name, &id, None, out),
+                        // `S { x }` is `S { x: x }`
+                        None => self.ident_pattern(name, &id, None, true, out),
                     }
                 }
             }
@@ -1374,14 +1602,81 @@ impl<'a> Ex<'a> {
         }
     }
 
-    fn binding(&mut self, n: Node, name: &str, ty: Option<Vec<String>>, out: &mut Vec<Bind>) {
+    /// A single-identifier pattern. rustc reads it as a path when the name, looked up where the pattern is, is a
+    /// constant, static, unit struct or unit variant, else as a binding. A local or function found first in the blocks
+    /// around decides for a binding, and a block constant or struct for a path; else resolution decides from the
+    /// module (`Pat`). A capitalised name (`None`, `MAX`) is then recorded as a path site and no local symbol;
+    /// any other as a local symbol; either way its uses are proven only by resolution's reading. `shorthand`: the
+    /// field name of `S { x }`, which is not a path site.
+    fn ident_pattern(
+        &mut self,
+        n: Node,
+        name: &str,
+        ty: Option<Vec<String>>,
+        shorthand: bool,
+        out: &mut Vec<Bind>,
+    ) {
+        let (b, globs) = self.lookup(name, Ns::Value);
+        let (found, check) = (b.map(|b| b.kind), b.is_none() && globs.is_empty());
+        // an outer pattern binding of the name: this one reads the same way
+        let outer = b.filter(|b| b.local()).map(|b| b.pat.clone());
+        match (found, &outer) {
+            (_, Some(None)) | (Some(kind::FN), _) => {
+                return self.binding(n, name, ty, None, out);
+            }
+            (Some(kind::CONST | kind::STATIC | kind::STRUCT | kind::GENERIC), _) if !shorthand => {
+                return self.path(n, Ns::Value);
+            }
+            _ => {}
+        }
+        let ghost = !shorthand && starts_upper(name);
+        let pat = match outer.flatten() {
+            Some(p) => Pat { ghost, ..p },
+            None => Pat {
+                check,
+                ghost,
+                macros: self.block_macros(name, Ns::Value, n.start_byte() as u32),
+            },
+        };
+        if !pat.ghost {
+            return self.binding(n, name, ty, Some(pat), out);
+        }
+        let mut q = self.path_qual(
+            &[Seg {
+                text: name.into(),
+                node: Some(n),
+            }],
+            Ns::Value,
+        );
+        q.pat = Some(pat.check);
+        q.block_macros.extend(pat.macros.iter().cloned());
+        self.site(n, role::VALUE, name, q);
+        if !self.no_bind {
+            let mut g = Bind::new(name.into(), Ns::Value, n.start_byte() as u32, kind::LOCAL);
+            g.pat = Some(pat);
+            out.push(g);
+        }
+    }
+
+    fn binding(
+        &mut self,
+        n: Node,
+        name: &str,
+        ty: Option<Vec<String>>,
+        pat: Option<Pat>,
+        out: &mut Vec<Bind>,
+    ) {
         if self.no_bind {
             // a later alternative of an or-pattern names the first alternative's binding
             if let Some(b) = out.iter().rev().find(|b| b.name == name) {
-                let q = Qual {
+                let mut q = Qual {
                     at: Some(b.at),
                     ..Qual::default()
                 };
+                if let Some(p) = &b.pat {
+                    q.pat = Some(p.check);
+                    q.block_macros = p.macros.clone();
+                }
                 self.site(n, role::VALUE, name, q);
             }
             return;
@@ -1394,13 +1689,11 @@ impl<'a> Ex<'a> {
             ty.as_ref().map(|t| t.join("::")),
             None,
         );
-        out.push(Bind {
-            name: name.into(),
-            ns: Ns::Value,
-            at: n.start_byte() as u32,
-            local: true,
-            ty,
-        });
+        let mut b = Bind::new(name.into(), Ns::Value, n.start_byte() as u32, kind::LOCAL);
+        b.ty = ty;
+        b.cfg = !self.cfg.is_empty();
+        b.pat = pat;
+        out.push(b);
     }
 
     fn generics(&mut self, n: Node) {
@@ -1430,13 +1723,7 @@ impl<'a> Ex<'a> {
                 (!b.is_empty()).then(|| b.join(" + "))
             };
             self.add_symbol(kind::GENERIC, &id, span(name), *p, sig, None);
-            self.bind(Bind {
-                name: id,
-                ns,
-                at: name.start_byte() as u32,
-                local: false,
-                ty: None,
-            });
+            self.bind(Bind::new(id, ns, name.start_byte() as u32, kind::GENERIC));
         }
         for p in params {
             for f in ["bounds", "default_type", "type", "value"] {
@@ -1493,13 +1780,7 @@ impl<'a> Ex<'a> {
                     "type_identifier" | "scoped_type_identifier" | "generic_type"
                 )
             })
-            .map(|t| {
-                self.segments(t, &mut vec![])
-                    .iter()
-                    .map(|s| s.text.clone())
-                    .collect::<Vec<_>>()
-                    .join("::")
-            })
+            .map(|t| self.lexical_path(&self.segments(t, &mut vec![])))
             .collect()
     }
 
@@ -1521,7 +1802,7 @@ impl<'a> Ex<'a> {
         let mut binds = vec![];
         if let Some(ps) = n.child_by_field_name("parameters") {
             for p in named(ps) {
-                self.param(p, &mut binds);
+                self.param(p, false, &mut binds);
             }
         }
         for b in binds {
@@ -1535,7 +1816,11 @@ impl<'a> Ex<'a> {
     }
 
     fn fields(&mut self, body: Node) {
-        for c in named(body) {
+        let kids = named(body);
+        for (i, &c) in kids.iter().enumerate() {
+            let cfg_len = self.cfg.len();
+            let a = self.outer_attrs(&kids, i);
+            self.cfg.extend(a.cfg);
             match c.kind() {
                 "field_declaration" => {
                     let ty = c.child_by_field_name("type");
@@ -1551,6 +1836,7 @@ impl<'a> Ex<'a> {
                 }
                 _ => self.node(c),
             }
+            self.cfg.truncate(cfg_len);
         }
     }
 
@@ -1585,13 +1871,17 @@ impl<'a> Ex<'a> {
         let parent = self.enter(idx, &id, Barrier::Item);
         self.generics(n);
         self.rest(n, &["where_clause"]);
-        for v in n.child_by_field_name("body").map(named).unwrap_or_default() {
+        let variants = n.child_by_field_name("body").map(named).unwrap_or_default();
+        for (i, &v) in variants.iter().enumerate() {
             if v.kind() != "enum_variant" {
                 continue;
             }
             let Some(vn) = v.child_by_field_name("name") else {
                 continue;
             };
+            let cfg_len = self.cfg.len();
+            let a = self.outer_attrs(&variants, i);
+            self.cfg.extend(a.cfg);
             let vid = self.ident(vn);
             // the signature is its form: a struct-like (`named`) variant is a type only
             let form = Some(struct_form(v).to_string());
@@ -1602,6 +1892,7 @@ impl<'a> Ex<'a> {
             }
             self.rest(v, &["value"]);
             self.leave(p);
+            self.cfg.truncate(cfg_len);
         }
         self.leave(parent);
     }
@@ -1655,9 +1946,13 @@ impl<'a> Ex<'a> {
         };
         let sig = match &trait_path {
             Some(t) => format!("{} for {self_text}", t.join("::")),
+            None if self_text != "_" && self_text != "&" => {
+                format!("{self_text}{}", self.instantiation(n))
+            }
             None => self_text,
         };
         self.symbols[idx].signature = Some(sig);
+        self.implements = tr.map(|t| last_name(t).id());
         self.rest(n, &["trait", "type", "where_clause"]);
         let ctx = (self.self_ty.take(), self.trait_.take());
         if !self.in_body {
@@ -1669,6 +1964,41 @@ impl<'a> Ex<'a> {
         }
         (self.self_ty, self.trait_) = ctx;
         self.leave(parent);
+    }
+
+    /// Which instantiations of its self type an inherent impl covers, as `<k>` when its `k` type arguments are the
+    /// impl's own distinct parameters (all of them, if `k` is the type's parameter count), or `<..>` when they are
+    /// not (`impl Foo<i32>`): its items then do not prove `Foo::item`.
+    fn instantiation(&self, n: Node) -> String {
+        let own: Vec<&str> = n
+            .child_by_field_name("type_parameters")
+            .map(named)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| matches!(p.kind(), "type_parameter" | "const_parameter"))
+            .filter_map(|p| p.child_by_field_name("name"))
+            .map(|p| self.text(p))
+            .collect();
+        let Some(args) = n
+            .child_by_field_name("type")
+            .filter(|t| t.kind() == "generic_type")
+            .and_then(|t| t.child_by_field_name("type_arguments"))
+        else {
+            return "<0>".into();
+        };
+        let mut seen = vec![];
+        for a in named(args) {
+            match a.kind() {
+                "lifetime" | "line_comment" | "block_comment" => {}
+                "type_identifier"
+                    if own.contains(&self.text(a)) && !seen.contains(&self.text(a)) =>
+                {
+                    seen.push(self.text(a));
+                }
+                _ => return "<..>".into(),
+            }
+        }
+        format!("<{}>", seen.len())
     }
 
     fn module(&mut self, n: Node, path_attr: Option<String>) {
@@ -1791,6 +2121,14 @@ impl<'a> Ex<'a> {
     /// A use tree under the segments in `prefix`: a site per path segment, a use binding per name it binds and a glob
     /// symbol per `*`.
     fn use_tree<'t>(&mut self, t: Node<'t>, prefix: &[Seg<'t>], vis: &Option<String>) {
+        if !self.descend() {
+            return;
+        }
+        self.use_tree_at(t, prefix, vis);
+        self.depth -= 1;
+    }
+
+    fn use_tree_at<'t>(&mut self, t: Node<'t>, prefix: &[Seg<'t>], vis: &Option<String>) {
         let full = |ex: &Self, p: Node<'t>| {
             let mut s = prefix.to_vec();
             s.extend(ex.segments(p, &mut vec![]));
@@ -1813,22 +2151,19 @@ impl<'a> Ex<'a> {
             "use_wildcard" => {
                 let p = named(t).into_iter().next();
                 let segs = p.map_or_else(|| prefix.to_vec(), |p| full(self, p));
-                self.use_sites(&segs, prefix.len(), false);
                 let star = Span {
                     start: t.end_byte() as u32 - 1,
                     end: t.end_byte() as u32,
                 };
-                let path = segs
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                self.add_symbol(kind::USE_GLOB, "*", star, t, Some(path), vis.clone());
-                if self.in_body
-                    && let Some(s) = self.scopes.last_mut()
-                {
-                    s.globs.push(star.start);
+                if self.prebind {
+                    if let Some(s) = self.scopes.last_mut() {
+                        s.globs.push(star.start);
+                    }
+                    return;
                 }
+                self.use_sites(&segs, prefix.len(), false);
+                let path = self.lexical_path(&segs);
+                self.add_symbol(kind::USE_GLOB, "*", star, t, Some(path), vis.clone());
             }
             "scoped_use_list" => {
                 let segs = t
@@ -1866,15 +2201,45 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// The block binding (and the block globs searched before it) that the first segment of an item path written in
+    /// a block names: block items shadow the module's.
+    fn lexical(&self, segs: &[Seg]) -> Option<(Option<u32>, Vec<u32>)> {
+        let first = segs.first().filter(|f| f.node.is_some() && self.in_body)?;
+        let ns = if segs.len() > 1 { Ns::Type } else { Ns::Any };
+        let (b, globs) = self.find(&first.text, ns, true);
+        (b.is_some() || !globs.is_empty()).then(|| (b.map(|b| b.at), globs))
+    }
+
+    /// A path as a signature: segments joined by `::`, after a first segment `@<name start>+<glob>...` when it starts
+    /// from a block (`lexical`).
+    fn lexical_path(&self, segs: &[Seg]) -> String {
+        let mut out: Vec<String> = segs.iter().map(|s| s.text.clone()).collect();
+        if let Some((at, globs)) = self.lexical(segs) {
+            let mut lex = format!("@{}", at.map_or(String::new(), |a| a.to_string()));
+            for g in globs {
+                lex.push_str(&format!("+{g}"));
+            }
+            out.insert(0, lex);
+        }
+        out.join("::")
+    }
+
     fn use_sites(&mut self, segs: &[Seg], from: usize, terminal: bool) {
+        if self.prebind || segs.len() > MAX_LINKS as usize {
+            return;
+        }
+        let lex = self.lexical(segs);
         for (i, s) in segs.iter().enumerate().skip(from) {
             let Some(node) = s.node else { continue };
             if s.text == "Self" {
                 continue;
             }
             let last = terminal && i + 1 == segs.len();
+            let (at, globs) = lex.clone().unwrap_or_default();
             let q = Qual {
                 path: segs[..i].iter().map(|s| s.text.clone()).collect(),
+                at,
+                globs,
                 ..Qual::default()
             };
             self.site(node, if last { role::ANY } else { role::TYPE }, &s.text, q);
@@ -1889,26 +2254,18 @@ impl<'a> Ex<'a> {
         segs: &[Seg],
         vis: &Option<String>,
     ) {
-        let path = segs
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<Vec<_>>()
-            .join("::");
         let ns = if segs.last().is_some_and(|s| s.text == "self") {
             Ns::Type
         } else {
             Ns::Any
         };
-        self.add_symbol(kind::USE, name, at, item, Some(path), vis.clone());
-        if self.in_body {
-            self.bind(Bind {
-                name: name.into(),
-                ns,
-                at: at.start,
-                local: false,
-                ty: None,
-            });
+        // a block's use bindings are bound before its use paths are read (`prebind`)
+        if self.prebind {
+            self.bind(Bind::new(name.into(), ns, at.start, kind::USE));
+            return;
         }
+        let path = self.lexical_path(segs);
+        self.add_symbol(kind::USE, name, at, item, Some(path), vis.clone());
     }
 }
 
@@ -1922,24 +2279,48 @@ fn struct_form(n: Node) -> &'static str {
     }
 }
 
-fn strip_refs(t: Node) -> Node {
+fn strip_refs_only(mut t: Node) -> Node {
+    while t.kind() == "reference_type"
+        && let Some(inner) = t.child_by_field_name("type")
+    {
+        t = inner;
+    }
+    t
+}
+
+fn strip_refs(mut t: Node) -> Node {
+    while t.kind() == "reference_type"
+        && let Some(inner) = t.child_by_field_name("type")
+    {
+        t = inner;
+    }
     match t.kind() {
-        "reference_type" => t.child_by_field_name("type").map_or(t, strip_refs),
         "generic_type" => t.child_by_field_name("type").unwrap_or(t),
         _ => t,
     }
 }
 
-/// The tokens of a token tree, nested trees flattened.
+/// The tokens of a token tree, nested trees flattened (without recursion: trees may nest deeply).
 fn flatten<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
     let mut c = n.walk();
-    for ch in n.children(&mut c) {
+    if !c.goto_first_child() {
+        return;
+    }
+    loop {
+        let ch = c.node();
         if ch.kind() == "token_tree" {
-            flatten(ch, out);
+            if c.goto_first_child() {
+                continue;
+            }
         } else if ch.child_count() == 0
             || matches!(ch.kind(), "identifier" | "self" | "super" | "crate")
         {
             out.push(ch);
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() || c.node().id() == n.id() {
+                return;
+            }
         }
     }
 }
