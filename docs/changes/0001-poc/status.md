@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P4a — branch `poc/p04a-ts-corpora`: the TypeScript corpus list (spec A1: frozen and merged before the TypeScript extractor) and the oracle pin |
+| Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
 | Last commit | see `git log` |
-| Next action | Review and merge the P4a pull request (it touches `eval/` and status approval entries, so the owner approves the merge); then P4b: install the TypeScript oracle, write the LSP-to-golden converter and generate the development goldens. |
+| Next action | Finish P4b and open its pull request (it touches `crates/provemap-eval/` and `docs/development.md`, so the owner approves the merge); then P4c. |
 
 ## Open items
 
@@ -680,3 +680,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   dependencies). Offered instead: 10 small ones, or all 25, whose goldens were estimated above 200 MB (Rust goldens
   hold about 155 bytes per edge and 170 edges per file) and would need another golden format. The 15 hold about 2,470
   TypeScript files; six have substantial TSX.
+- 2026-12-05 — PR #12 (P4a) merged at `fe9c63c` after the owner wrote "PR #12 (head 75c70b1) 병합을 승인한다" (approve
+  merging PR #12, head 75c70b1); the quote is on the pull request. The TypeScript corpus list is frozen.
+- 2026-12-05 — Development machine, for the TypeScript oracle (P4b): npm `typescript` 7.0.2 installed outside the
+  repository under `%LOCALAPPDATA%\provemap-eval\tools\typescript-7.0.2` with `npm install --ignore-scripts` (npm 12.2.1,
+  Node.js v26.13.1): 2 packages, `typescript` and `@typescript/typescript-win32-x64` (the native `tsc.exe`). `tsc
+  --version` prints "Version 7.0.2"; `tsc.exe --lsp --help` lists `-stdio`, `-pipe` and `-socket`, so the spec's
+  `tsc --lsp --stdio` applies as written.
