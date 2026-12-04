@@ -229,7 +229,7 @@ Working handoff. Update it whenever work stops.
 
 ### P3c
 
-- Local, at commit `13778be`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+- Local, at commit `732a6a5`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
   with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
   and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 37 passed, including both A5
   cases, the regression tests of reviews 1–4, a deep-file test and a Rust update-equals-full test; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
@@ -575,7 +575,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   0.8579 → 0.8453; about 298 of them in num-bigint-simple).
 - 2026-12-04 — PR #10 review 4 (head `eff23d2`, posted on the pull request): review 3's findings resolved; 4 new
   blocking findings (bounded inherent impls; code past the depth bound shadowing names; `cfg`'d items deciding
-  identifier patterns; incremental ≠ full when a type's parameter count changes), fixed in `FIXSHA` with regression
+  identifier patterns; incremental ≠ full when a type's parameter count changes), fixed in `732a6a5` with regression
   tests that failed first. Fixing the last one exposed that a changed Rust glob or `mod` declaration was invisible to
   rules 1, 2 and 6; until P3d implements rules 3 and 5, such a change re-resolves every site (architecture §3). Calls
   recall 0.9354 → 0.8878 (bounded inherent impls such as `impl<T: Ord> Node<T>` are no longer proofs).
