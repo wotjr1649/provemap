@@ -1,0 +1,48 @@
+# cargo-deny configuration: docs/changes/0001-poc/plan.md ("deny.toml"), spec A11, docs/architecture.md §10.
+# Run as docs/development.md says: `cargo deny check licenses sources` and
+# `cargo deny --workspace --exclude provemap-eval check bans` (the bans apply to the product crates only).
+
+[licenses]
+# The A11 allow-list. Any other licence fails and is a question for the owner, never a silent addition.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "Unlicense",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# The three grammar repositories; Cargo.toml pins each by commit (`rev`), and CI checks the resolved commits.
+allow-git = [
+    "https://github.com/wotjr1649/tree-sitter-rust",
+    "https://github.com/wotjr1649/tree-sitter-typescript",
+    "https://github.com/wotjr1649/tree-sitter-mssql",
+]
+
+[bans]
+# Two windows-sys lines are expected.
+multiple-versions = "warn"
+# Network client crates: the product makes no network calls (architecture §10).
+deny = [
+    { crate = "reqwest", reason = "network client; the product makes no network calls" },
+    { crate = "hyper", reason = "network client; the product makes no network calls" },
+    { crate = "h2", reason = "network client; the product makes no network calls" },
+    { crate = "ureq", reason = "network client; the product makes no network calls" },
+    { crate = "attohttpc", reason = "network client; the product makes no network calls" },
+    { crate = "minreq", reason = "network client; the product makes no network calls" },
+    { crate = "isahc", reason = "network client; the product makes no network calls" },
+    { crate = "curl", reason = "network client; the product makes no network calls" },
+    { crate = "native-tls", reason = "network client; the product makes no network calls" },
+    { crate = "rustls", reason = "network client; the product makes no network calls" },
+    { crate = "tungstenite", reason = "network client; the product makes no network calls" },
+    { crate = "quinn", reason = "network client; the product makes no network calls" },
+]

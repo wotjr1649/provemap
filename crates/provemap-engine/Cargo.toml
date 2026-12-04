@@ -1,0 +1,28 @@
+[package]
+name = "provemap-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-mssql.workspace = true
+tree-check.workspace = true
+comrak.workspace = true
+rusqlite.workspace = true
+notify.workspace = true
+blake3.workspace = true
+oxc_resolver.workspace = true
+ignore.workspace = true
+fs4.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rayon.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
