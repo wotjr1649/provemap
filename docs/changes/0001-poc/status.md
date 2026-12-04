@@ -4,12 +4,12 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P0 done) |
+| Stage | Build in progress (P1) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only) is in PR #4, awaiting the owner's approval |
-| Current step | Rust toolchain 1.100.1 (plan.md revision 7) — PR #4, awaiting the owner's merge approval |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
+| Current step | P1 — storage, on branch `poc/p01-storage` |
 | Last commit | see `git log` |
-| Next action | After PR #4 merges: record the owner's merge approval (quoted, with date and merge commit) as the approval of plan.md revision 7; then P1 when the owner asks. |
+| Next action | Build P1 (plan.md row P1): schema, `db_epoch`, engine-id directory, identity, write and read protocols, `min_version`/`wait_ms`, writer lease, canonical dump; proof A4 (a) and (c) with in-process readers. |
 
 ## Open items
 
@@ -143,3 +143,9 @@ Working handoff. Update it whenever work stops.
   request). PR #4 pins `rust-toolchain.toml` to 1.100.1 (rustc `20ddd0171`, built 2026-11-25, installed with
   `rustup toolchain install`) and revises plan.md to revision 7, which changes only the sentence pinning the toolchain.
   The owner's merge approval of PR #4 is the approval of revision 7; an independent review checks it first.
+- 2026-12-04 — PR #4 merged. Owner's approval, in chat, quoted: "PR #4 (head 379fd31) 병합과 plan.md revision 7을
+  승인한다." (I approve merging PR #4 (head 379fd31) and plan.md revision 7); quoted in a PR #4 comment, then merged
+  with `gh pr merge 4 --merge --match-head-commit 379fd311d1191f35d39adcf420e4138fd12b4c4a --delete-branch`. Merge
+  commit `ba9cbb55762e7b0bb7c9042bd459962ecd3da8a4` (2026-12-04 00:26 UTC); plan.md revision 7 is approved; branch
+  `chore/rust-1.100.1` deleted.
+- 2026-12-04 — Owner, in chat, quoted: "P1 시작해" (start P1). Branch `poc/p01-storage` from `ba9cbb5`.
