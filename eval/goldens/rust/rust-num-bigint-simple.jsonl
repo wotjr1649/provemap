@@ -1179,7 +1179,7 @@
 {"path":"src/lib.rs","start":24483,"end":24493,"kind":"references","method_call":false,"targets":[{"path":"src/lib.rs","start":16956,"end":16966}],"external":false}
 {"path":"src/lib.rs","start":24495,"end":24498,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"src/lib.rs","start":24505,"end":24514,"kind":"references","method_call":false,"targets":[],"external":true}
-{"path":"tests/add.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":24531}],"external":false}
+{"path":"tests/add.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":0}],"external":false}
 {"path":"tests/add.rs","start":56,"end":62,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":205,"end":211}],"external":false}
 {"path":"tests/add.rs","start":70,"end":74,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"tests/add.rs","start":100,"end":109,"kind":"references","method_call":false,"targets":[],"external":true}
@@ -1205,7 +1205,7 @@
 {"path":"tests/add.rs","start":476,"end":484,"kind":"references","method_call":false,"targets":[{"path":"src/lib.rs","start":10279,"end":10287}],"external":false}
 {"path":"tests/add.rs","start":492,"end":503,"kind":"references","method_call":false,"targets":[{"path":"src/lib.rs","start":9879,"end":9890}],"external":false}
 {"path":"tests/add.rs","start":505,"end":513,"kind":"references","method_call":false,"targets":[{"path":"src/lib.rs","start":10279,"end":10287}],"external":false}
-{"path":"tests/ops.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":24531}],"external":false}
+{"path":"tests/ops.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":0}],"external":false}
 {"path":"tests/ops.rs","start":56,"end":62,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":205,"end":211}],"external":false}
 {"path":"tests/ops.rs","start":133,"end":136,"kind":"type_ref","method_call":false,"targets":[{"path":"tests/ops.rs","start":118,"end":121}],"external":false}
 {"path":"tests/ops.rs","start":417,"end":421,"kind":"calls","method_call":true,"targets":[{"path":"tests/ops.rs","start":146,"end":150}],"external":false}
@@ -1484,7 +1484,7 @@
 {"path":"tests/ops.rs","start":4251,"end":4260,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"tests/ops.rs","start":4262,"end":4263,"kind":"references","method_call":false,"targets":[{"path":"tests/ops.rs","start":4171,"end":4172}],"external":false}
 {"path":"tests/ops.rs","start":4265,"end":4266,"kind":"references","method_call":false,"targets":[{"path":"tests/ops.rs","start":763,"end":764}],"external":false}
-{"path":"tests/print.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":24531}],"external":false}
+{"path":"tests/print.rs","start":37,"end":54,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":0,"end":0}],"external":false}
 {"path":"tests/print.rs","start":56,"end":62,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":205,"end":211}],"external":false}
 {"path":"tests/print.rs","start":70,"end":74,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"tests/print.rs","start":93,"end":100,"kind":"references","method_call":false,"targets":[],"external":true}

@@ -94,10 +94,16 @@ impl Source {
 }
 
 /// Converts a SCIP index of the tree at `root` into edges at covered sites, sorted by site.
+///
+/// rust-analyzer gives a file module (`mod x;` with `x.rs` or `x/mod.rs`) a definition spanning that file; its name
+/// span (docs/architecture.md: the identifier token) is the name in `mod x;`, so that name becomes the module's
+/// target and is not a site itself. A crate root (`src/lib.rs` named by a test or an example) has no name token; its
+/// name span is the empty span at the start of its file (owner decision 2026-12-04, docs/architecture.md §3).
 pub fn convert(index: &[u8], root: &Path, kinds: &Lang) -> Result<Vec<Edge>> {
     let docs = scip::decode(index)?;
     let mut sources = BTreeMap::new();
     let mut defs: BTreeMap<String, Vec<Span>> = BTreeMap::new();
+    let mut files = BTreeMap::new();
     for d in &docs {
         if d.encoding != 1 {
             bail!("{}: position encoding {} is not UTF-8", d.path, d.encoding);
@@ -111,44 +117,83 @@ pub fn convert(index: &[u8], root: &Path, kinds: &Lang) -> Result<Vec<Edge>> {
                 .or_default()
                 .push(src.span(&path, &o.range)?);
         }
+        files.insert(path.clone(), src.text.len());
         sources.insert(path, (src, d));
     }
+    let whole_file = |s: &Span| s.start == 0 && files.get(&s.path) == Some(&s.end);
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_rust::LANGUAGE.into())?;
-    let mut edges = vec![];
+    let mut sites = vec![];
+    let mut declared: BTreeMap<String, Vec<Span>> = BTreeMap::new();
     for (path, (src, d)) in &sources {
         let tree = parser.parse(&src.text, None).context("parsing")?;
-        let mut sites: BTreeMap<Span, Vec<&str>> = BTreeMap::new();
+        let mut here: BTreeMap<Span, Vec<String>> = BTreeMap::new();
         for o in d.occurrences.iter().filter(|o| o.roles & DEFINITION == 0) {
-            sites
-                .entry(src.span(path, &o.range)?)
+            here.entry(src.span(path, &o.range)?)
                 .or_default()
-                .push(&o.symbol);
+                .push(scoped(&o.symbol, path));
         }
-        for (site, symbols) in sites {
-            let Some(kind) = kinds.classify(&tree, site.start, site.end) else {
-                continue;
-            };
-            let mut targets = vec![];
-            let mut external = false;
-            for s in symbols {
-                match defs.get(&scoped(s, path)) {
-                    Some(t) => targets.extend(t.iter().cloned()),
-                    None => external = true,
+        for (site, symbols) in here {
+            let file_module = symbols
+                .iter()
+                .any(|s| defs.get(s).is_some_and(|t| t.iter().any(whole_file)));
+            if file_module && is_mod_name(&tree, &site) {
+                for s in symbols {
+                    declared.entry(s).or_default().push(site.clone());
                 }
+                continue;
             }
-            targets.sort();
-            targets.dedup();
-            edges.push(Edge {
-                site,
-                kind: kind.kind.to_owned(),
-                method_call: kind.method_call,
-                targets,
-                external,
-            });
+            if let Some(kind) = kinds.classify(&tree, site.start, site.end) {
+                sites.push((site, kind, symbols));
+            }
         }
     }
+    let mut edges = vec![];
+    for (site, kind, symbols) in sites {
+        let mut targets = vec![];
+        let mut external = false;
+        for s in &symbols {
+            let Some(t) = defs.get(s) else {
+                external = true;
+                continue;
+            };
+            for span in t {
+                match declared.get(s) {
+                    Some(names) if whole_file(span) => targets.extend(names.iter().cloned()),
+                    // a crate root has no name token: its name span is the empty span at the start of its file
+                    None if whole_file(span) => targets.push(Span {
+                        path: span.path.clone(),
+                        start: 0,
+                        end: 0,
+                    }),
+                    _ => targets.push(span.clone()),
+                }
+            }
+        }
+        targets.sort();
+        targets.dedup();
+        edges.push(Edge {
+            site,
+            kind: kind.kind.to_owned(),
+            method_call: kind.method_call,
+            targets,
+            external,
+        });
+    }
     Ok(edges)
+}
+
+/// Whether `site` is the name of a `mod x;` item.
+fn is_mod_name(tree: &tree_sitter::Tree, site: &Span) -> bool {
+    tree.root_node()
+        .named_descendant_for_byte_range(site.start, site.end)
+        .filter(|n| n.start_byte() == site.start && n.end_byte() == site.end)
+        .and_then(|n| Some((n, n.parent()?)))
+        .is_some_and(|(n, p)| {
+            p.kind() == "mod_item"
+                && p.child_by_field_name("name")
+                    .is_some_and(|c| c.id() == n.id())
+        })
 }
 
 fn scoped(symbol: &str, path: &str) -> String {
@@ -292,12 +337,15 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("provemap-eval-golden-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        let _cleanup = crate::fetch::tests::Tmp(root.clone());
         fs::create_dir_all(root.join("src")).unwrap();
         // BOM, CRLF and a non-ASCII comment before the site: offsets are bytes in the BOM-less text
         let lib = "\u{feff}// é\r\nmod m;\r\nfn f() { m::g(); let x = 1; x; }\r\n";
         let m = "pub fn g() {}\nstruct S { n: u8 }\nfn h(n: u8) -> S { S { n } }\n";
         fs::write(root.join("src/lib.rs"), lib).unwrap();
         fs::write(root.join("src/m.rs"), m).unwrap();
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(root.join("tests/t.rs"), "use k::m;\n").unwrap();
         let index = encode(&[
             (
                 "src\\lib.rs",
@@ -309,6 +357,7 @@ mod tests {
                     (vec![2, 21, 22], "local 0", DEFINITION), // `x`
                     (vec![2, 28, 29], "local 0", 0),
                     (vec![2, 25, 26], "std i32#", 0), // an integer literal: not a covered node
+                    (vec![0, 0, 3, 0], "c crate/", DEFINITION), // the crate root: its whole file, no `mod`
                 ],
             ),
             (
@@ -328,13 +377,16 @@ mod tests {
                     (vec![2, 3, 4], "std h().", 0), // the name `h` (not a definition here) has no target
                 ],
             ),
+            (
+                "tests\\t.rs",
+                vec![(vec![0, 4, 5], "c crate/", 0), (vec![0, 7, 8], "c m/", 0)],
+            ),
         ]);
         let table = crate::kinds::load(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/kinds.toml"),
         )
         .unwrap();
         let edges = convert(&index, &root, &table.rust).unwrap();
-        fs::remove_dir_all(&root).unwrap();
         let sp = |path: &str, start, end| Span {
             path: path.into(),
             start,
@@ -351,18 +403,17 @@ mod tests {
                 )
             })
             .collect();
-        let module = sp("src/m.rs", 0, m.len());
+        let module = sp("src/lib.rs", 11, 12); // the name in `mod m;`
         // lib.rs lines start at 0, 7 ("// é" is 5 bytes, then CRLF) and 15; m.rs lines at 0, 14 and 33
         assert_eq!(
             got,
             [
                 (
-                    sp("src/lib.rs", 11, 12),
+                    sp("src/lib.rs", 24, 25),
                     "references",
                     vec![module.clone()],
                     false
                 ),
-                (sp("src/lib.rs", 24, 25), "references", vec![module], false),
                 (
                     sp("src/lib.rs", 27, 28),
                     "calls",
@@ -394,6 +445,18 @@ mod tests {
                     vec![sp("src/m.rs", 25, 26), sp("src/m.rs", 38, 39)],
                     false
                 ),
+                (
+                    sp("tests/t.rs", 4, 5),
+                    "imports",
+                    vec![sp("src/lib.rs", 0, 0)],
+                    false
+                ),
+                (
+                    sp("tests/t.rs", 7, 8),
+                    "imports",
+                    vec![module.clone()],
+                    false
+                ),
             ]
         );
         // a position inside a multi-byte character is refused
@@ -401,6 +464,5 @@ mod tests {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("src/lib.rs"), lib).unwrap();
         assert!(convert(&bad, &root, &table.rust).is_err());
-        fs::remove_dir_all(&root).unwrap();
     }
 }

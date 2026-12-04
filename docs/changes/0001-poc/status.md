@@ -215,15 +215,17 @@ Working handoff. Update it whenever work stops.
   `cargo test --workspace --locked` (`provemap-eval`: 12 passed) and both `cargo deny` commands pass.
 - Converter tests (`crates/provemap-eval/src/scip.rs`, `golden.rs`, `kinds.rs`, on hand-encoded SCIP indexes): a BOM,
   CRLF and a two-byte character before a site give the right byte offsets; a position inside a character fails;
-  `local N` symbols are matched within their document only; a module's definition spans its file; a shorthand field
-  site has the field and the local as targets; a symbol without a definition marks the edge `external`; sites at
+  `local N` symbols are matched within their document only; a file module's target is the name in its `mod x;`,
+  which is not a site; a crate root's target is the empty span at the start of its file; a shorthand field site has
+  the field and the local as targets; a symbol without a definition marks the edge `external`; sites at
   uncovered node types (literals, primitive types) are dropped; each Rust rule of `eval/kinds.toml` that the test
   source reaches gives its kind; `eval/goldens/SHA256SUMS` equals the sums of the committed goldens.
 - Goldens of the 12 development corpora, 2026-12-04: `golden-rust` with rust-analyzer
   `0.3.3130-standalone (37721d1413 2026-11-22)` (release `2026-11-23`), toolchain `1.100.1-x86_64-pc-windows-msvc`,
-  on the fetched trees (digests re-checked): 45,469 edges at covered sites. Every site and every target that is
-  not a whole file is an identifier in the source text, and outside `imports` a target's name equals the site's
-  (45,469 edges checked by a script, 0 mismatches). A second run into another directory gave the same `SHA256SUMS`.
+  on the fetched trees (digests re-checked): 45,231 edges at covered sites. Every site and every target except 19
+  crate-root targets (empty spans) is an identifier in the source text, 1,472 targets are names in `mod x;`, no target
+  spans a whole file, and outside `imports` a target's name equals the site's (all 45,231 edges checked by a script,
+  0 mismatches). A second run into another directory gave the same `SHA256SUMS`.
 
 ## Log
 
@@ -486,3 +488,11 @@ Working handoff. Update it whenever work stops.
   as a direct dependency, recommended). `sha2 = "=0.11.1"` (published 2026-10-12, MIT OR Apache-2.0) was already in
   `Cargo.lock` through `rmcp`, so no package is added; `provemap-eval` also uses the pinned `tree-sitter` and
   `tree-sitter-rust` to classify sites with `eval/kinds.toml`.
+- 2026-12-04 — PR #9 review 1 (head `4ed28c2`, posted on the pull request): 1 open finding, fixed in `FIXSHA`: file
+  modules had whole-file targets, but edge identity uses name spans. A file module's target is now the name in its
+  `mod x;` (which is no longer a site), as docs/architecture.md §3 defines name spans (the identifier token). 19 edges
+  name a crate root (`use itree::…` in tests and examples), which has no name token.
+- 2026-12-04 — Owner decision on the crate root's name span (AskUserQuestion; options: the empty span at the start of
+  the root file, dropping those edges from the goldens with a count, or keeping the whole-file span): "루트 파일 시작의
+  빈 span (추천)" (the empty span at the start of the root file, recommended). Recorded in docs/architecture.md §3; the
+  goldens use it, and provemap's crate-root symbols must use it too (P3c).

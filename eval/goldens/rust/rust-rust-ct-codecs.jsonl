@@ -1,5 +1,5 @@
 {"corpus":"rust-rust-ct-codecs","repository":"https://github.com/jedisct1/rust-ct-codecs","commit":"dccc0295332fcb84ca6214b4d8e806463041903d","tree_digest":"23e48249dfe9e4eb063ed8b00fb85aff2e972ac5f0ce3feaa77e0f9df87f538b","oracle":"rust-analyzer 0.3.3130-standalone (37721d1413 2026-11-22) (scip; toolchain 1.100.1-x86_64-pc-windows-msvc; build scripts and proc macros off)","platform":"windows-x86_64","generated":"2026-12-04"}
-{"path":"src/base32.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/error.rs","start":0,"end":1297}],"external":false}
+{"path":"src/base32.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3193,"end":3198}],"external":false}
 {"path":"src/base32.rs","start":33,"end":40,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":6028,"end":6035}],"external":false}
 {"path":"src/base32.rs","start":42,"end":49,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3488,"end":3495}],"external":false}
 {"path":"src/base32.rs","start":75,"end":81,"kind":"references","method_call":false,"targets":[],"external":true}
@@ -709,7 +709,7 @@
 {"path":"src/base32.rs","start":18738,"end":18751,"kind":"references","method_call":false,"targets":[{"path":"src/lib.rs","start":7486,"end":7499}],"external":false}
 {"path":"src/base32.rs","start":18766,"end":18770,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"src/base32.rs","start":18772,"end":18778,"kind":"references","method_call":false,"targets":[],"external":true}
-{"path":"src/base64.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/error.rs","start":0,"end":1297}],"external":false}
+{"path":"src/base64.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3193,"end":3198}],"external":false}
 {"path":"src/base64.rs","start":33,"end":40,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":6028,"end":6035}],"external":false}
 {"path":"src/base64.rs","start":42,"end":49,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3488,"end":3495}],"external":false}
 {"path":"src/base64.rs","start":75,"end":81,"kind":"references","method_call":false,"targets":[],"external":true}
@@ -1359,7 +1359,7 @@
 {"path":"src/error.rs","start":1212,"end":1224,"kind":"references","method_call":false,"targets":[{"path":"src/error.rs","start":913,"end":925}],"external":false}
 {"path":"src/error.rs","start":1228,"end":1233,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"src/error.rs","start":1235,"end":1236,"kind":"references","method_call":false,"targets":[{"path":"src/error.rs","start":1034,"end":1035}],"external":false}
-{"path":"src/hex.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/error.rs","start":0,"end":1297}],"external":false}
+{"path":"src/hex.rs","start":11,"end":16,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3193,"end":3198}],"external":false}
 {"path":"src/hex.rs","start":33,"end":40,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":6028,"end":6035}],"external":false}
 {"path":"src/hex.rs","start":42,"end":49,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3488,"end":3495}],"external":false}
 {"path":"src/hex.rs","start":1313,"end":1320,"kind":"implements","method_call":false,"targets":[{"path":"src/lib.rs","start":3488,"end":3495}],"external":false}
@@ -1501,14 +1501,10 @@
 {"path":"src/hex.rs","start":5857,"end":5866,"kind":"references","method_call":false,"targets":[],"external":true}
 {"path":"src/hex.rs","start":5868,"end":5871,"kind":"references","method_call":false,"targets":[{"path":"src/hex.rs","start":5577,"end":5580}],"external":false}
 {"path":"src/hex.rs","start":5873,"end":5877,"kind":"references","method_call":false,"targets":[{"path":"src/hex.rs","start":5802,"end":5806}],"external":false}
-{"path":"src/lib.rs","start":3169,"end":3175,"kind":"references","method_call":false,"targets":[{"path":"src/base32.rs","start":0,"end":18785}],"external":false}
-{"path":"src/lib.rs","start":3181,"end":3187,"kind":"references","method_call":false,"targets":[{"path":"src/base64.rs","start":0,"end":16352}],"external":false}
-{"path":"src/lib.rs","start":3193,"end":3198,"kind":"references","method_call":false,"targets":[{"path":"src/error.rs","start":0,"end":1297}],"external":false}
-{"path":"src/lib.rs","start":3204,"end":3207,"kind":"references","method_call":false,"targets":[{"path":"src/hex.rs","start":0,"end":5882}],"external":false}
-{"path":"src/lib.rs","start":3218,"end":3224,"kind":"imports","method_call":false,"targets":[{"path":"src/base32.rs","start":0,"end":18785}],"external":false}
-{"path":"src/lib.rs","start":3237,"end":3243,"kind":"imports","method_call":false,"targets":[{"path":"src/base64.rs","start":0,"end":16352}],"external":false}
-{"path":"src/lib.rs","start":3256,"end":3261,"kind":"imports","method_call":false,"targets":[{"path":"src/error.rs","start":0,"end":1297}],"external":false}
-{"path":"src/lib.rs","start":3274,"end":3277,"kind":"imports","method_call":false,"targets":[{"path":"src/hex.rs","start":0,"end":5882}],"external":false}
+{"path":"src/lib.rs","start":3218,"end":3224,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3169,"end":3175}],"external":false}
+{"path":"src/lib.rs","start":3237,"end":3243,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3181,"end":3187}],"external":false}
+{"path":"src/lib.rs","start":3256,"end":3261,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3193,"end":3198}],"external":false}
+{"path":"src/lib.rs","start":3274,"end":3277,"kind":"imports","method_call":false,"targets":[{"path":"src/lib.rs","start":3204,"end":3207}],"external":false}
 {"path":"src/lib.rs","start":3889,"end":3895,"kind":"type_ref","method_call":false,"targets":[],"external":true}
 {"path":"src/lib.rs","start":3903,"end":3908,"kind":"type_ref","method_call":false,"targets":[{"path":"src/error.rs","start":247,"end":252}],"external":false}
 {"path":"src/lib.rs","start":4318,"end":4323,"kind":"type_ref","method_call":false,"targets":[],"external":true}
