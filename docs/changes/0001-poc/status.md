@@ -38,7 +38,7 @@ Working handoff. Update it whenever work stops.
 
 ### Toolchain 1.100.1
 
-- Local, at commit `3da1fdf`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
+- Local, at commit `ee3e171`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`) and cargo
   1.100.1, cargo-deny 0.22.1, cargo run with `CC`/`CXX` unset: the five development.md commands,
   `scripts/check-git-revs.ps1` and `git diff --exit-code Cargo.lock` all pass; `Cargo.lock` is unchanged.
 - CI on `39bc174`: [run 47233799642](https://github.com/wotjr1649/provemap/actions/runs/47233799642) — `ci` success, `linux` success; both runners used 1.100.1
@@ -96,7 +96,8 @@ Working handoff. Update it whenever work stops.
   the old sweep trigger (exact `.gitignore`, root `.git` only) → A2; no case-folded expectation for absent paths →
   `a_deleted_file_named_in_another_case`; no re-read of hard-link siblings → `hard_links_stay_equal_to_a_full_build`. At `3da1fdf`, each review-2 fix
   undone alone fails `spellings_and_ignored_links_stay_equal_to_a_full_build`: no stored-spelling lookup in `look` (the
-  `fresh_paths` check), a case-sensitive check for indexed files below a path, no siblings for an ignored name.
+  `fresh_paths` check), a case-sensitive check for indexed files below a path, no siblings for an ignored name. At `ee3e171`, no siblings for a
+  skipped name fails `hard_links_stay_equal_to_a_full_build`.
 - A10 for the P2 callers (`tests/confine.rs`, Windows): symbolic links to a file and a directory, a directory link to
   a UNC target, junctions inside and outside the root, names ending in a dot or space, `CON.toy`, `COM¹.toy`, `nul`,
   an alternate data stream, `..`, UNC, `\\?\UNC`, `\\.\`, `\\?\GLOBALROOT` and pipe paths, and absolute paths outside
@@ -112,7 +113,8 @@ Working handoff. Update it whenever work stops.
   the index holds it; ignored, binary, too-large and `..` paths are reported as skipped; more than 16 paths is an
   error.
 - Hard links and spellings (`hard_links_stay_equal_to_a_full_build`, `spellings_and_ignored_links_stay_equal_to_a_full_build`,
-  Windows): a file with two names changed through one, by an update naming only that one and by a sweep; a name whose
+  Windows): a file with two names changed through one, by an update naming only that one and by a sweep, and turned
+  binary, back to text and too large through one name; a name whose
   ignore pattern matches only another case; case-only renames there and back; a deleted directory named in another
   case; a hard link in an ignored directory changed through that name — each update equals a full build.
 
@@ -291,3 +293,7 @@ Working handoff. Update it whenever work stops.
   ignored while provemap is stopped) is found only when an admitted name's size or mtime changes or by a sweep that
   hashes every file — the `(size, mtime)` prefilter cannot see it. Ignore patterns match case-sensitively, as the
   `ignore` crate does by default (Git on Windows usually sets `core.ignorecase`); full and incremental builds agree.
+- 2026-12-04 — PR #6 review 3 (head `c298ebb`, posted on the pull request) resolved review 2's findings and left 1
+  open: a hard-link name skipped as binary or too large did not read its other names. Fixed in `ee3e171` (the
+  skipped branch returns the siblings, as the ignored one does), with the cases added to
+  `hard_links_stay_equal_to_a_full_build`.
