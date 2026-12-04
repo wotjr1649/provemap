@@ -132,9 +132,8 @@ Working handoff. Update it whenever work stops.
   10 s sweep); 200 single-file in-place saves, then 200 saves through a temporary file renamed over the original, each
   timed from the end of the write (or rename) until a reader sees the new hash, 50–150 ms apart. Startup build 6.63 s.
   Save-to-commit: in-place **p50 324.2 ms, p95 333.5 ms, max 876.7 ms**; rename **p50 325.2 ms, p95 333.3 ms,
-  max 337.1 ms** — within the 500 ms gate; the plan continues. The in-place maximum is one save among 200, above the
-  1,000 ms cap of the debounce plus commit time it is not; it is consistent with a save that waited for a periodic sweep
-  in progress. (Earlier runs: at `dd6c060`, in-place only, p95 335.9 ms; at `46ff5fa`, in-place p95 332.9 ms and
+  max 337.1 ms** — within the 500 ms gate; the plan continues. The in-place maximum is a single save among 200; its cause
+  was not measured (a save that arrives while a periodic sweep runs waits for it). (Earlier runs: at `dd6c060`, in-place only, p95 335.9 ms; at `46ff5fa`, in-place p95 332.9 ms and
   rename p95 334.8 ms; review 1 measured rename saves at `fd8bb6f` at p95 407.9 ms, before directory modifications
   were dropped.)
 - Watcher (`the_watcher_alone_keeps_the_graph_equal_to_a_full_build`, periodic sweep off): a save, a new file, a
