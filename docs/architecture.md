@@ -97,7 +97,13 @@ On a commit the set of reference sites to re-resolve is the union of:
 
 1. all sites in changed, added or deleted files;
 2. sites anywhere whose looked-up name, or any segment of its qualified form, equals the last name segment of a symbol
-   key that was added or removed, or whose visibility, kind, attributes or `cfg` conditions changed;
+   key that was added or removed, or whose visibility, kind, attributes, signature or `cfg` conditions changed (a Rust
+   use binding's signature is its target path, so a re-pointed `use` or re-export counts); and every site of the language when
+   its extractor says the change reaches sites by names they do not write (`Extractor::reaches_every_site`). For Rust,
+   until rules 3–5 are implemented, that covers a `.rs` or `Cargo.toml` file added or removed; a changed glob, `mod`,
+   crate root, package, workspace or dependency; an item-level macro marker before or after the change; a struct, enum or union whose form or
+   generic parameters changed; and any changed name that a `use`, type alias, generic bound, impl or field type writes
+   under a different name of its own;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`);
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
@@ -169,9 +175,60 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 ## 7. Language rules
 
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
-  and type paths resolve. Method calls on values need type inference and are `candidate` (`receiver_unknown`). Sites
-  inside macro invocations or under proc-macro attributes get `macro_unexpanded`; items under `cfg` conditions that
-  provemap cannot evaluate get `cfg_unknown`.
+  and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
+  methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
+  `ambiguous_name` and the count above 10. A field access resolves only when the receiver's type is written in the
+  source (an annotated binding or parameter, a struct literal, `self` in an impl) and the field is visible from the
+  site; otherwise it is `candidate` (`receiver_unknown`). `T::f` resolves to a visible inherent item of an impl whose
+  self-type arguments are its own distinct parameters covering all of the type's parameters; an item of an inherent
+  impl for some instantiations (`impl Foo<i32>`, or `impl Foo` when `Foo` has a defaulted parameter) is `candidate`
+  with the trait items, a trait's value item reached through a type path is `candidate` (`ambiguous_name`), and an
+  associated type is the trait's declaration. An inherent impl covers every instantiation only when its self type's
+  arguments are distinct own parameters matching the type's parameter count, its own type parameters have no bounds
+  other than `?Sized` and lifetimes, and it has no `where` clause; when the type relaxes a parameter with `?Sized`
+  (`<n?>`), the impl must relax all of its own (`<k?>`). Struct, union and enum signatures end with `<n>`, the number
+  of type and const parameters (omitted for none), and with `?` when one may be unsized. `pub(in path)` is visible inside that path only; a visibility path that
+  does not resolve to an ancestor module leaves the site unproven.
+  - Sites inside macro invocations or under proc-macro attributes get `macro_unexpanded`. A bare `m!` resolves to the
+    `macro_rules` textually in scope, only when no other definition or `use` of the name may apply; a lookup that
+    passes a block with a statement macro (other than a standard expression macro) or a module with an item-level macro
+    or proc-macro attribute is not `resolved`. A `macro_rules!` symbol's signature is the number of `mod x;`
+    declarations before it in its file, so moving it across one (or one across it) re-resolves the sites of that name.
+  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`. Items, statements,
+    match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
+    is followed but proves nothing. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with
+    `external`.
+  - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
+    `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
+    nearest one, an inherited edition from the nearest workspace. Without a readable edition, use paths and
+    leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree. Crate
+    roots are `src/lib.rs`, `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module
+    paths follow the file layout and `mod` declarations, and a file module's `mod` symbol records the files it may
+    load. A file that no crate root reaches yields no `resolved` edge.
+  - Use declarations are `use` symbols (name: the bound name; signature: the target path as written) and `use_glob`
+    symbols (`*`; signature: the module path); resolution follows them inside the transaction, with cycle and work
+    bounds. `use a::b::{self}` and `extern crate x` bind the type namespace only, and so does `use ::x` from edition
+    2018 (in 2015 it is `crate::x` in every namespace). A path written in a block (a use path or a generic bound) whose
+    first segment the block binds, or may get from a block glob, records that binding as a first signature segment
+    (`@<name start>`, then `+<glob>` per block glob); a block's items, imports and globs are in view of all its use
+    paths.
+  - Function-local bindings are `local` symbols and generic parameters `generic` symbols (signature: the bounds); a
+    site bound lexically records its binding's name start, so resolution needs no scope tree. The signature of a struct
+    or variant is its form (`named`, `tuple`, `unit`); only tuple and unit forms are values. A single-identifier
+    pattern is a path when a constant, static, unit struct or unit variant of that name is in scope there, as rustc
+    decides by name: a local or function found first in the enclosing blocks makes it a binding, a block constant or
+    struct makes it a path, and otherwise the name is looked up in the module, and a use of the binding is `resolved`
+    only when that lookup finds no such item and has no doubt. `mut`, `ref` and `x @` patterns are always bindings. An item, import or binding under an unknown `cfg` (or in a
+    `cfg`'d module file) does not decide the reading; the pattern stays undecided.
+  - A site's `name` is the looked-up last segment and its `qualifier` the preceding segments joined by `::` (a leading
+    `::` is written as `::`), followed by `.tag:value` context: inline-module scope, receiver type, field chain, impl
+    self type and trait, macro and `cfg` flags, the statement macros of the blocks the first segment's lookup passes
+    and those between a local binding and the site whose tokens name it, and the pattern reading.
+  - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols, but the identifiers of every
+    kind written there, shorthand field patterns and metavariables included, mark the enclosing scope with a pseudo statement macro and the module with one `macro_items` symbol per name,
+    signature `deep`, so lookups of those names through them are not `resolved`; a glob import there may bind any name,
+    so it marks the scope and the module for every name), paths longer than 32
+    segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
   the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
   Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are

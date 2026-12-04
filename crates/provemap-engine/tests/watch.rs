@@ -356,6 +356,7 @@ impl provemap_engine::index::Extractor for CheckoutDuringRehash {
     fn extract(
         &self,
         language: &str,
+        path: &str,
         text: &str,
     ) -> (
         Vec<provemap_engine::model::Symbol>,
@@ -364,7 +365,7 @@ impl provemap_engine::index::Extractor for CheckoutDuringRehash {
         if !self.done.replace(true) {
             std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
         }
-        provemap_engine::toy::Toy.extract(language, text)
+        provemap_engine::toy::Toy.extract(language, path, text)
     }
     fn resolve(
         &self,

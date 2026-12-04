@@ -1,9 +1,11 @@
 //! Development-only evaluation tool: oracle comparisons, the differential test and latency measurements
 //! (docs/architecture.md §2). Not shipped.
 
+mod a1;
 mod corpora;
 mod fetch;
 mod golden;
+mod index;
 mod kinds;
 mod scip;
 
@@ -63,6 +65,21 @@ enum Command {
         goldens: PathBuf,
         #[arg(long, default_value = "eval/kinds.toml")]
         kinds: PathBuf,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Index fetched development corpora with provemap's Rust extractor and compare its edges with their goldens
+    /// (spec A1); held-out corpora are refused (P9).
+    A1Rust {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long, default_value = "eval/goldens")]
+        goldens: PathBuf,
+        #[arg(long, default_value = "eval/kinds.toml")]
+        kinds: PathBuf,
+        /// Write each mismatch as a JSON line here, for diagnosis.
+        #[arg(long)]
+        misses: Option<PathBuf>,
         #[command(flatten)]
         paths: Paths,
     },
@@ -210,6 +227,77 @@ fn main() -> Result<()> {
                 };
                 let path = golden::write(&goldens, c, &header, &edges)?;
                 println!("{id}: {} edges: {}", edges.len(), path.display());
+            }
+        }
+        Command::A1Rust {
+            ids,
+            goldens,
+            kinds,
+            misses,
+            paths,
+        } => {
+            let list = corpora::load(&paths.corpora)?;
+            let table = kinds::load(&kinds)?;
+            let dest = paths.dest()?;
+            let mut total = std::collections::BTreeMap::<String, a1::Counts>::new();
+            let mut miss_lines = String::new();
+            for id in &ids {
+                let c = list
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .with_context(|| format!("{id} is not listed"))?;
+                if c.held_out {
+                    bail!(
+                        "{id} is held out: it is evaluated only at P9 with the owner's approval (spec A1)"
+                    );
+                }
+                let tree_dir = dest.join(id).join(&c.commit);
+                let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
+                if tree.digest != c.tree_digest {
+                    bail!(
+                        "{id}: tree digest {} differs from the listed one",
+                        tree.digest
+                    );
+                }
+                let oracle = a1::golden(
+                    &std::fs::read_to_string(goldens.join(&c.language).join(format!("{id}.jsonl")))
+                        .with_context(|| format!("reading the golden of {id}"))?,
+                )?;
+                let edges = index::rust_edges(&tree_dir)?;
+                let mut parsed = std::collections::BTreeMap::new();
+                let mut classify = |path: &str, start: usize, end: usize| {
+                    let (text, tree) = parsed
+                        .entry(path.to_owned())
+                        .or_insert_with(|| index::parse(&tree_dir, path));
+                    let tree = tree.as_ref()?;
+                    let _ = text;
+                    table
+                        .rust
+                        .classify(tree, start, end)
+                        .map(|k| (k.kind.to_owned(), k.method_call))
+                };
+                let (groups, found) = a1::compare(&oracle, &edges, &mut classify);
+                for m in &found {
+                    miss_lines += &serde_json::to_string(&serde_json::json!({
+                        "corpus": id, "group": m.group, "what": m.what,
+                        "site": m.provemap.map(|e| (&e.path, e.start, e.end)).or(m.oracle.map(|o| (&o.path, o.start, o.end))),
+                        "provemap": m.provemap.map(|e| serde_json::json!({"status": e.status, "reason": e.reason, "targets": e.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()})),
+                        "oracle": m.oracle.map(|o| o.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()),
+                    }))?;
+                    miss_lines.push('\n');
+                }
+                println!(
+                    "{id}: {} provemap edges, {} oracle edges",
+                    edges.len(),
+                    oracle.len()
+                );
+                for (g, n) in groups {
+                    total.entry(g).or_default().add(&n);
+                }
+            }
+            println!("\n{}", a1::report(&total, 0.50));
+            if let Some(path) = misses {
+                std::fs::write(&path, miss_lines)?;
             }
         }
     }

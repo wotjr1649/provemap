@@ -12,10 +12,28 @@ use std::collections::{BTreeMap, BTreeSet};
 pub trait Extractor {
     /// The language of a path, or `None` for a file indexed as a path only.
     fn language(&self, path: &str) -> Option<&'static str>;
-    /// Definitions and reference sites: a pure function of the language and the text.
-    fn extract(&self, language: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
+    /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
+    /// (architecture §3 step 4).
+    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
+    /// Whether a commit re-resolves every site: the changed symbol keys, and the files added or removed, reach sites
+    /// rules 1, 2 and 6 do not find. The graph is as it is inside the write transaction, after the change.
+    fn reaches_every_site(
+        &self,
+        _conn: &Connection,
+        _changed: &[SymbolChange],
+        _files: &[String],
+    ) -> store::Result<bool> {
+        Ok(false)
+    }
+}
+
+/// A symbol key that was added (no `before`), removed (no `after`) or changed, with what rule 2 compares.
+pub struct SymbolChange<'a> {
+    pub key: &'a SymbolKey,
+    pub before: Option<&'a SymbolRow>,
+    pub after: Option<&'a SymbolRow>,
 }
 
 /// A stored reference site.
@@ -33,7 +51,9 @@ pub struct Invalidation {
     /// Rule 1: all sites in changed, added or deleted files.
     pub changed_files: bool,
     /// Rule 2: sites whose name, or a segment of its qualifier, equals the name of a symbol key that was added or
-    /// removed, or whose visibility, kind or attributes changed.
+    /// removed, or whose visibility, kind, attributes or signature changed (a Rust use binding's signature is its
+    /// target path, so a re-pointed re-export counts); every site when the extractor says the change reaches sites no rule
+    /// finds (`Extractor::reaches_every_site`).
     pub names: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
@@ -389,7 +409,7 @@ impl<E: Extractor> Indexer<E> {
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 let (symbols, sites) = language
-                    .map(|l| self.extractor.extract(l, &text))
+                    .map(|l| self.extractor.extract(l, &f.rel, &text))
                     .unwrap_or_default();
                 (encoding, "ok", symbols, sites)
             }
@@ -439,6 +459,18 @@ impl<E: Extractor> Indexer<E> {
             tx.set_head(h.as_deref())?;
         }
         let before = symbol_rows(tx.conn(), &paths)?;
+        // files added or removed
+        let mut files = vec![];
+        for (path, change) in &changes {
+            let known: bool = tx.conn().query_row(
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
+                [path],
+                |r| r.get(0),
+            )?;
+            if change.is_none() || !known {
+                files.push(path.clone());
+            }
+        }
         for (path, change) in &changes {
             match change {
                 Some(facts) => tx.replace_file(facts)?,
@@ -447,11 +479,24 @@ impl<E: Extractor> Indexer<E> {
         }
         let after = symbol_rows(tx.conn(), &paths)?;
         let mut names = BTreeSet::new();
-        for (key, row) in before.iter().chain(after.iter()) {
-            if before.get(key) != after.get(key) {
-                names.insert(row.0.clone());
+        let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
+        let mut changed = vec![];
+        for key in keys {
+            let (b, a) = (before.get(key), after.get(key));
+            if b != a {
+                names.extend(b.into_iter().chain(a).map(|r| r.0.clone()));
+                changed.push(SymbolChange {
+                    key,
+                    before: b,
+                    after: a,
+                });
             }
         }
+        let every = rules.names
+            && (!changed.is_empty() || !files.is_empty())
+            && self
+                .extractor
+                .reaches_every_site(tx.conn(), &changed, &files)?;
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         let conn = tx.conn();
         if rules.changed_files {
@@ -464,7 +509,14 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
-        if rules.names && !names.is_empty() {
+        if rules.names && every {
+            load_sites(
+                conn,
+                "SELECT path, start, end, kind, name, qualifier FROM sites",
+                [],
+                &mut sites,
+            )?;
+        } else if rules.names && !names.is_empty() {
             for n in &names {
                 load_sites(
                     conn,
@@ -515,16 +567,17 @@ impl<E: Extractor> Indexer<E> {
     }
 }
 
-type SymbolRow = (String, Option<String>, String);
+/// What rule 2 compares of a symbol key: name, visibility, attributes and signature.
+pub type SymbolRow = (String, Option<String>, String, Option<String>);
 
-/// Symbol keys of the given files, with what rule 2 compares: name, visibility and attributes.
+/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
     conn: &Connection,
     paths: &[String],
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
@@ -534,7 +587,7 @@ fn symbol_rows(
                     qualified_name: r.get(2)?,
                     ordinal: r.get(3)?,
                 },
-                (r.get(4)?, r.get(5)?, r.get(6)?),
+                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
             ))
         })?;
         for row in rows {

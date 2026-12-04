@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P3) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P3b — PR #9 (the SCIP-to-golden converter and the Rust goldens of the development part), awaiting the independent review and the owner's merge approval |
+| Current step | P3c — PR #10 (the Rust extractor and binder, A1 on the development part, A5), awaiting the independent review and the owner's merge approval |
 | Last commit | see `git log` |
-| Next action | After PR #9 merges: P3c, the Rust extractor and binder (A1 on the development part, A2 for Rust, A5, the fan-out of `new`). |
+| Next action | Finish P3c and open its pull request; then P3d: the Rust differential test (A2), invalidation rules 3–5 for Rust, and the edit fan-out and commit time for a definition named `new`. |
 
 ## Open items
 
@@ -226,6 +226,37 @@ Working handoff. Update it whenever work stops.
   crate-root targets (empty spans) is an identifier in the source text, 1,472 targets are names in `mod x;`, no target
   spans a whole file, and outside `imports` a target's name equals the site's (all 45,231 edges checked by a script,
   0 mismatches). A second run into another directory gave the same `SHA256SUMS`.
+
+### P3c
+
+- Local, at commit `42eb4be`, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run
+  with `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`
+  and `cargo test --workspace --locked` pass (new: `crates/provemap-engine/tests/rust.rs` 44 passed, including both A5
+  cases, the regression tests of reviews 1–6, a deep-file test and Rust update-equals-full tests; `provemap-eval` 15 passed); the differential test and its invalidator mutation test still pass.
+- A5 (`crates/provemap-engine/tests/rust.rs`): two functions `f` in modules `a` and `b`; a file switches
+  `use a::f as g` to `use b::f as g`, saves, then deletes the call, once with the import and call in one file and
+  once with the import re-exported from another module. After each save the old edge is gone, the new edge points at
+  the right definition and name span, and the dump equals a full build.
+- A1 on the development part (12 corpora, goldens of P3b, `provemap-eval a1-rust`; oracle `external` answers outside
+  the recall and coverage denominators, Log 2026-12-04):
+
+```
+group            resolved precision  wilson   oracle   recall coverage mean cand  ext agree
+calls                1250    1.0000  0.9969     1408   0.8878   0.9815    1.0870     0.8688
+calls (method)          0         -  0.0000     3086   0.0000   0.6666    1.6683     0.0000
+implements             99    1.0000  0.9626       99   1.0000   1.0000         -     0.8350
+imports              2280    1.0000  0.9983     2309   0.9874   0.9887    1.0000     0.9690
+references          15078    1.0000  0.9997    19023   0.7926   0.9878    1.2288     0.5951
+type_ref             3507    1.0000  0.9989     3520   0.9963   0.9980    1.0000     0.8109
+rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862     0.5205
+```
+
+  0 wrong `resolved` edges among 22,214; 0 `resolved` edges at sites the kind table does not cover. Every gate holds
+  for Rust as a whole and for `calls` (path-qualified), `imports` and `type_ref`; `implements` (99 resolved edges)
+  is reported only. Method calls are reported apart and are never `resolved` (owner decision, Log). The remaining misses are mostly
+  sites inside macro arguments (`macro_unexpanded`, 2,657), method calls without a written receiver type, and
+  `cfg_unknown` sites (about 150, mainly `feature = "std"` in ct-codecs). This is the development part only;
+  acceptance is decided on the held-out part at P9.
 
 ## Log
 
@@ -498,3 +529,63 @@ Working handoff. Update it whenever work stops.
   goldens use it, and provemap's crate-root symbols must use it too (P3c).
 - 2026-12-04 — PR #9 review 2 (head `8cf242d`, posted on the pull request): review 1's finding resolved; 1 open, fixed
   in the next commit: a shell warning had been written into two commit references in this file.
+- 2026-12-04 — PR #9 (P3b) merged at `6547cd8` after the owner wrote "PR #9 (head 302db1a) 병합을 승인한다" (approve
+  merging PR #9, head 302db1a); the quote is on the pull request.
+- 2026-12-04 — Owner decision on how oracle `external` answers count in A1 (AskUserQuestion). The development goldens
+  have external answers at 67% of `implements` sites, 51% of path-qualified calls, 47% of `type_ref`, 34% of
+  `imports` and 30% overall (method calls apart); provemap does not index the standard library, so with them in the
+  recall denominator `implements` (at most 0.33) and path-qualified calls (at most 0.49) could never reach the 0.50
+  floor. Options: leave them out of the recall and coverage denominators but count a `resolved` edge there as wrong;
+  keep them in the denominator and count `unresolved` with `external` as a hit; or revise the spec. Answer: "분모 제외 +
+  정밀도엔 포함 (추천)" (out of the denominators, counted in precision, recommended). This is a reading of the spec's
+  "oracle edges" as answers with a target, recorded here without a spec revision; agreement with external answers is
+  reported only. `provemap-eval a1-rust` implements it.
+- 2026-12-04 — P3 continues in two more pull requests (builder choice): P3c, the Rust extractor and binder with A1 on
+  the development part and A5; P3d, the Rust differential test (A2), the invalidation rules it needs, and the fan-out
+  of `new`. `Extractor::extract` now also takes the root-relative path (architecture §3 step 4 already defines
+  extraction as a function of the file's bytes and path).
+- 2026-12-04 — P3c built by a subagent (opus) under the lead's brief and checked by the lead: the A1 table was rerun
+  independently with the same result. Invalidation rule 2 now also compares a symbol's signature (a Rust use binding's
+  signature is its target path), without which A5's re-export case keeps the old edge; docs/architecture.md §3 and §7
+  say so. Rules 3–5 for Rust (use chains, module structure and `Cargo.toml`, types reached indirectly) are left to
+  P3d with the differential test.
+- 2026-12-04 — PR #10 review 1 (head `214d7c4`, posted on the pull request): 8 blocking findings, each a wrong
+  `resolved` edge in a snippet the development corpora do not exercise (method probe order and inherent visibility; a
+  smart pointer reached through a field; statement macros defining items in a block; inherited and single-quoted
+  editions; `use x::{self}` namespaces; structs with named fields as values; bare `m!` scope; a leading `::` lost in
+  the qualifier). Each became a regression test that failed before its fix (checked in a detached worktree at
+  `214d7c4`), and siblings of each were fixed with tests; fixed in `0230ee5`. A1 on the development part: 24,040
+  resolved edges, still 0 wrong; whole-Rust recall 0.8655 → 0.8583.
+- 2026-12-04 — PR #10 review 2 (head `ed9f02d`, posted on the pull request): review 1's 8 findings resolved; 9 new
+  blocking findings, 6 of them wrong method-call targets where rustc's method probe picks another method (provided
+  methods of standard traits, trait receivers, macro-generated impls, impls through aliases, traits out of scope), and 1
+  minor (stale numbers in the pull-request description, since removed from it).
+- 2026-12-04 — Owner decision on Rust method calls (AskUserQuestion; options: always `candidate`; keep resolving with a
+  written receiver type and fix each case; resolve only when no same-named trait method exists anywhere): "항상
+  candidate로 (추천)" (always candidate, recommended) — as the approved architecture first said. Method calls are never
+  `resolved`; field accesses still resolve with a written receiver type when the field is visible. Fixed in `585fbc2`,
+  with regression tests that failed first for findings 9–17 (including path lookups `T::f` through trait impls). A1 on
+  the development part: 22,614 resolved edges, 0 wrong; whole-Rust recall 0.8579.
+- 2026-12-04 — PR #10 review 3 (head `c295e52`, posted on the pull request): review 2's findings resolved; 7 new
+  blocking findings (imports and statements under unevaluated `cfg`; inherent impls for one instantiation; `pub(in
+  path)`; block items shadowing module items in block imports and bounds; identifier patterns that name constants;
+  stack overflow and cubic time on deeply nested files) and 1 minor (an architecture clause), fixed in `13778be` with
+  regression tests that failed first. The pattern rule is strict: a local is not `resolved` while an item-level macro
+  in its module could define a constant of that name, which costs about 330 resolved references (whole-Rust recall
+  0.8579 → 0.8453; about 298 of them in num-bigint-simple).
+- 2026-12-04 — PR #10 review 4 (head `eff23d2`, posted on the pull request): review 3's findings resolved; 4 new
+  blocking findings (bounded inherent impls; code past the depth bound shadowing names; `cfg`'d items deciding
+  identifier patterns; incremental ≠ full when a type's parameter count changes), fixed in `732a6a5` with regression
+  tests that failed first. Fixing the last one exposed that a changed Rust glob or `mod` declaration was invisible to
+  rules 1, 2 and 6; until P3d implements rules 3 and 5, such a change re-resolves every site (architecture §3). Calls
+  recall 0.9354 → 0.8878 (bounded inherent impls such as `impl<T: Ord> Node<T>` are no longer proofs).
+- 2026-12-04 — PR #10 review 5 (head `66441b3`, posted on the pull request): review 4's findings resolved; 4 new
+  blocking findings (shorthand field patterns past the depth bound; the implicit `Sized` bound of impl parameters;
+  incremental ≠ full through renamed imports and aliases, and when an item-level macro is added) and 1 minor (linear
+  scans), fixed in `d6f9af8` with regression tests that failed first. A new `Extractor::reaches_every_site` hook lets
+  Rust re-resolve every site for changes that reach sites by names they do not write, until P3d implements rules 3–5
+  (architecture §3). A1 unchanged.
+- 2026-12-04 — PR #10 review 6 (head `50b1695`, posted on the pull request): review 5's findings resolved; 3 new
+  blocking findings (a glob past the depth bound; the order of `macro_rules!` and `mod` items invisible to
+  invalidation; `reaches_every_site` reading only the after-row), fixed in `42eb4be` with regression tests that failed
+  first. A1 unchanged.

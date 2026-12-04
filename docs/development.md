@@ -91,7 +91,10 @@ version rule as dependencies.
   with an empty `CARGO_HOME`. Rust goldens: `cargo run -p provemap-eval --locked -- golden-rust <id>...
   --rust-analyzer <path> --toolchain <rustup toolchain> --generated <date>` re-checks each fetched tree's digest, runs
   `rust-analyzer scip` on a temporary copy (cargo may write `Cargo.lock` there) with build scripts and proc macros off,
-  writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks. It refuses
+  writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks.
+  `cargo run -p provemap-eval --locked -- a1-rust <id>... [--misses <file>]` indexes fetched development corpora with
+  the Rust extractor and prints spec A1's table and gates (held-out corpora are refused); oracle `external` answers are
+  left out of the recall and coverage denominators and count against precision (status.md Log, 2026-12-04). It refuses
   held-out corpora; their goldens are generated at P9. A golden's first line is its header (corpus, repository, commit,
   tree digest, oracle version and settings, platform, date); each further line is one oracle edge at a site the kind
   table covers: the site's path and UTF-8 byte span in the BOM-less text, its kind and whether it is a method call, the
