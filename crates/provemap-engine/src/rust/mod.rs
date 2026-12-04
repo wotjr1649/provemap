@@ -59,23 +59,25 @@ impl Extractor for Rust {
         }
         let mut names = std::collections::BTreeSet::new();
         for c in changed {
-            let Some(row) = c.after.or(c.before) else {
-                continue;
-            };
             let k = c.key.kind.as_str();
-            if row.0 == "*"
-                || matches!(
-                    k,
-                    kind::MOD | kind::CRATE | kind::PACKAGE | kind::WORKSPACE | kind::DEPENDENCY
-                )
-                || (k == kind::MACRO_ITEMS && row.3.as_deref() != Some(extract::DEEP_SIG))
-                || (matches!(k, kind::STRUCT | kind::ENUM | kind::UNION)
-                    && c.before.is_some()
-                    && c.after.is_some())
+            if matches!(
+                k,
+                kind::MOD | kind::CRATE | kind::PACKAGE | kind::WORKSPACE | kind::DEPENDENCY
+            ) || (matches!(k, kind::STRUCT | kind::ENUM | kind::UNION)
+                && c.before.is_some()
+                && c.after.is_some())
             {
                 return Ok(true);
             }
-            names.insert(row.0.as_str());
+            // the row before and the row after: either may be the one that reaches every site
+            for row in c.before.into_iter().chain(c.after) {
+                if row.0 == "*"
+                    || (k == kind::MACRO_ITEMS && row.3.as_deref() != Some(extract::DEEP_SIG))
+                {
+                    return Ok(true);
+                }
+                names.insert(row.0.as_str());
+            }
         }
         let mut stmt = conn.prepare_cached(
             "SELECT name, signature FROM symbols WHERE kind IN ('use', 'type', 'generic', 'impl', 'field') AND signature IS NOT NULL",

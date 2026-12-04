@@ -1611,3 +1611,107 @@ fn item_macros_update_like_full_builds() {
         ],
     );
 }
+
+/// Finding 36: a glob import past the depth bound may bind any name: the sites it may shadow are not proven.
+#[test]
+fn globs_past_the_depth_bound_prove_nothing() {
+    let src = format!(
+        "pub mod e {{ pub fn f() -> String {{ String::new() }} }} pub fn f() -> i32 {{ 1 }} pub fn g() -> String {{ use crate::{}e::*{}; f() }}\n",
+        "{".repeat(200),
+        "}".repeat(200)
+    );
+    let g = Graph::new("rust_review6_f36", &[(LIB, &src)]);
+    g.not_resolved_to((LIB, "; ^f() }"), (LIB, "pub fn ^f() -> i32"));
+    // siblings: a glob in a use list, and a module-level glob past the bound
+    let src = format!(
+        "pub mod e {{ pub fn f() -> String {{ String::new() }} }} pub fn f() -> i32 {{ 1 }} pub fn g() -> String {{ use crate::{}e::{{*}}{}; f() }}
+",
+        "{".repeat(200),
+        "}".repeat(200)
+    );
+    let g = Graph::new("rust_review6_f36_list", &[(LIB, &src)]);
+    g.not_resolved_to((LIB, "; ^f() }"), (LIB, "pub fn ^f() -> i32"));
+    let src = format!(
+        "pub mod e {{ pub fn f() -> String {{ String::new() }} }} pub mod n {{ pub fn f() -> i32 {{ 1 }} }} use n::*; use crate::{}e::*{}; pub fn g() -> i32 {{ f() }}
+",
+        "{".repeat(200),
+        "}".repeat(200)
+    );
+    let g = Graph::new("rust_review6_f36_module", &[(LIB, &src)]);
+    g.not_resolved((LIB, "{ ^f() }"));
+}
+
+/// Finding 37: textual macro scope follows the order of `macro_rules!` and `mod` items in a declaring file.
+#[test]
+fn macro_order_updates_like_full_builds() {
+    update_equals_full(
+        "rust_review6_f37",
+        &[
+            (
+                "src/lib.rs",
+                "macro_rules! mm { () => { 1 } }\npub mod a;\n",
+            ),
+            (
+                "src/a.rs",
+                "pub mod r;\nmacro_rules! mm { () => { \"s\" } }\n",
+            ),
+            ("src/a/r.rs", "pub fn r1() -> i32 { mm!() }\n"),
+        ],
+        &[
+            (
+                "src/a.rs",
+                Some("macro_rules! mm { () => { \"s\" } }\npub mod r;\n"),
+            ),
+            (
+                "src/a.rs",
+                Some("pub mod r;\nmacro_rules! mm { () => { \"s\" } }\n"),
+            ),
+            // sibling: a macro in a function body, after and before the module declaration
+            (
+                "src/a.rs",
+                Some("pub mod r;\nfn z() { macro_rules! mm { () => { \"s\" } } }\n"),
+            ),
+            (
+                "src/a.rs",
+                Some("fn z() { macro_rules! mm { () => { \"s\" } } }\npub mod r;\n"),
+            ),
+            (
+                "src/a.rs",
+                Some("pub mod r;\nfn z() { macro_rules! mm { () => { \"s\" } } }\n"),
+            ),
+        ],
+    );
+}
+
+/// Finding 38: an item-level macro marker replaced by a depth-bound marker of the same name, or the reverse, changes
+/// what every name of the module may mean.
+#[test]
+fn item_macro_markers_replaced_by_deep_ones_update_like_full_builds() {
+    let deep = format!(
+        "pub use crate::d::*;\npub fn zz() {{ let _ = {}make!(){}; }}\n",
+        "(".repeat(200),
+        ")".repeat(200)
+    );
+    let files = |m: &'static str| {
+        [
+            ("src/lib.rs", "pub mod c;\npub mod d;\npub mod m;\n"),
+            ("src/d.rs", "pub fn bar() -> i32 { 1 }\n"),
+            ("src/m.rs", m),
+            (
+                "src/c.rs",
+                "use crate::m::*;\npub fn h() -> i32 { bar() }\npub fn g() -> i32 { crate::m::bar() }\n",
+            ),
+        ]
+    };
+    update_equals_full(
+        "rust_review6_f38_replace",
+        &files("pub use crate::d::*;\nmake!();\n"),
+        &[("src/m.rs", Some(&deep))],
+    );
+    let both = format!("make!();\n{deep}");
+    update_equals_full(
+        "rust_review6_f38_remove",
+        &files(Box::leak(both.into_boxed_str())),
+        &[("src/m.rs", Some(&deep))],
+    );
+}

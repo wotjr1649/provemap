@@ -101,7 +101,7 @@ On a commit the set of reference sites to re-resolve is the union of:
    use binding's signature is its target path, so a re-pointed `use` or re-export counts); and every site of the language when
    its extractor says the change reaches sites by names they do not write (`Extractor::reaches_every_site`). For Rust,
    until rules 3–5 are implemented, that covers a `.rs` or `Cargo.toml` file added or removed; a changed glob, `mod`,
-   crate root, package, workspace or dependency; an item-level macro marker; a struct, enum or union whose form or
+   crate root, package, workspace or dependency; an item-level macro marker before or after the change; a struct, enum or union whose form or
    generic parameters changed; and any changed name that a `use`, type alias, generic bound, impl or field type writes
    under a different name of its own;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
@@ -192,7 +192,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   - Sites inside macro invocations or under proc-macro attributes get `macro_unexpanded`. A bare `m!` resolves to the
     `macro_rules` textually in scope, only when no other definition or `use` of the name may apply; a lookup that
     passes a block with a statement macro (other than a standard expression macro) or a module with an item-level macro
-    or proc-macro attribute is not `resolved`.
+    or proc-macro attribute is not `resolved`. A `macro_rules!` symbol's signature is the number of `mod x;`
+    declarations before it in its file, so moving it across one (or one across it) re-resolves the sites of that name.
   - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`. Items, statements,
     match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
     is followed but proves nothing. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with
@@ -225,7 +226,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     and those between a local binding and the site whose tokens name it, and the pattern reading.
   - Extraction walks at most 128 nested levels (deeper code yields no sites and no symbols, but the identifiers of every
     kind written there, shorthand field patterns and metavariables included, mark the enclosing scope with a pseudo statement macro and the module with one `macro_items` symbol per name,
-    signature `deep`, so lookups of those names through them are not `resolved`), paths longer than 32
+    signature `deep`, so lookups of those names through them are not `resolved`; a glob import there may bind any name,
+    so it marks the scope and the module for every name), paths longer than 32
     segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
 - **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
   the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.

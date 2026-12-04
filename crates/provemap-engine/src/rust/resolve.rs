@@ -3,7 +3,7 @@
 //! target; anything a rule cannot see (unexpanded macros, unevaluated cfg, receiver types) makes it `candidate` or
 //! `unresolved`.
 
-use super::extract::{DEEP_SIG, Ns, role};
+use super::extract::{ANY, DEEP_SIG, Ns, role};
 use super::{Qual, kind, module_prefix, qualified};
 use crate::index::SiteRow;
 use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
@@ -846,7 +846,7 @@ impl R<'_> {
         Ok(found.iter().any(|(q, n, sig)| {
             q.strip_prefix(at.as_str())
                 .is_some_and(|rest| !rest.contains("::"))
-                && (sig.as_deref() != Some(DEEP_SIG) || n == name)
+                && (sig.as_deref() != Some(DEEP_SIG) || n == name || n == ANY)
         }))
     }
 

@@ -74,6 +74,8 @@ struct Pat {
 /// How deep the walk goes (nested nodes, patterns and use trees): deeper code has no sites and defines nothing, so
 /// that no file can exhaust the stack.
 const MAX_DEPTH: u32 = 128;
+/// The id of code past the depth bound that may bind any name (it holds a glob import).
+pub(super) const ANY: &str = "*";
 /// The pseudo statement macro, and the `macro_items` signature, that mark code past the depth bound.
 pub(super) const DEEP: &str = "#deep";
 pub(super) const DEEP_SIG: &str = "deep";
@@ -143,6 +145,7 @@ pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         implements: None,
         prebind: false,
         deep: HashSet::new(),
+        file_mods: 0,
     };
     let root = tree.root_node();
     if is_crate_root(path) {
@@ -404,6 +407,8 @@ struct Ex<'a> {
     prebind: bool,
     /// Qualified names of the `macro_items` symbols code past the depth bound added.
     deep: HashSet<String>,
+    /// `mod x;` declarations walked so far.
+    file_mods: u32,
 }
 
 impl<'a> Ex<'a> {
@@ -516,8 +521,7 @@ impl<'a> Ex<'a> {
                         .iter()
                         .filter(|(m, at, ids)| {
                             // code past the depth bound may bind anywhere in the scope
-                            (m == DEEP || (after(*at) && *at < site))
-                                && ids.binary_search_by(|i| i.as_str().cmp(name)).is_ok()
+                            (m == DEEP || (after(*at) && *at < site)) && names(ids, name)
                         })
                         .map(|m| m.0.clone()),
                 );
@@ -526,9 +530,7 @@ impl<'a> Ex<'a> {
             out.extend(
                 s.macros
                     .iter()
-                    .filter(|(m, _, ids)| {
-                        m != DEEP || ids.binary_search_by(|i| i.as_str().cmp(name)).is_ok()
-                    })
+                    .filter(|(m, _, ids)| m != DEEP || names(ids, name))
                     .map(|m| m.0.clone()),
             );
             match s.barrier {
@@ -596,6 +598,9 @@ impl<'a> Ex<'a> {
                 ids.push(self.ident(x));
             } else if x.kind() == "metavariable" {
                 ids.push(self.text(x).trim_start_matches('$').to_string());
+            } else if x.kind() == "use_wildcard" {
+                // a glob binds names it does not write: any name
+                ids.push(ANY.into());
             }
             if c.goto_first_child() {
                 continue;
@@ -844,7 +849,9 @@ impl<'a> Ex<'a> {
             "macro_definition" => {
                 if let Some(name) = n.child_by_field_name("name") {
                     let id = self.ident(name);
-                    self.add_symbol(kind::MACRO, &id, span(name), n, None, None);
+                    // which `mod x;` declarations it comes before decides the files it is in textual scope in
+                    let after = Some(self.file_mods.to_string());
+                    self.add_symbol(kind::MACRO, &id, span(name), n, after, None);
                 }
             }
             "use_declaration" => {
@@ -2123,6 +2130,7 @@ impl<'a> Ex<'a> {
         let Some(body) = n.child_by_field_name("body") else {
             let files = self.module_files(&id, path_attr.as_deref());
             self.add_symbol(kind::MOD, &id, span(name), n, Some(files), vis);
+            self.file_mods += 1;
             return;
         };
         let idx = self.add_symbol(kind::MOD, &id, span(name), n, None, vis);
@@ -2432,6 +2440,13 @@ fn relaxes_sized(n: Node) -> bool {
             }
         }
     }
+}
+
+/// Whether sorted macro or depth-bound ids may bind `name`.
+fn names(ids: &[String], name: &str) -> bool {
+    [name, ANY]
+        .iter()
+        .any(|n| ids.binary_search_by(|i| i.as_str().cmp(n)).is_ok())
 }
 
 fn strip_refs_only(mut t: Node) -> Node {
