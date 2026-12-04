@@ -415,7 +415,9 @@ impl<E: Extractor> Indexer<E> {
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
-        if changes.is_empty() {
+        let head = self.head();
+        // a version records the HEAD it was built from, so a HEAD change alone also commits
+        if changes.is_empty() && self.writer.head()? == head {
             return Ok(Report {
                 version: None,
                 changed: vec![],
@@ -424,7 +426,6 @@ impl<E: Extractor> Indexer<E> {
         }
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
-        let head = self.head();
         let mut tx = self.writer.begin()?;
         tx.set_head(head.as_deref())?;
         let before = symbol_rows(tx.conn(), &paths)?;

@@ -294,6 +294,16 @@ impl Writer {
         Ok(read_version(&self.conn)?.1)
     }
 
+    /// The git `HEAD` stored with the current version.
+    pub fn head(&self) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'head'", [], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
     /// Starts a write transaction (`BEGIN IMMEDIATE`). Dropping it uncommitted rolls it back.
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;

@@ -5,7 +5,7 @@ use crate::confine::{Root, fold_case};
 use crate::discover::{Admission, Rules};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
-use notify::{Event, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,7 +82,10 @@ impl Pending {
 
 /// Decides what an event path asks for. Paths discovery ignores are dropped here, before they arm the timer, except
 /// those that change the rules: ignore files, nested repositories, the root's `.git/info/exclude` and `HEAD`.
-pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path) -> Option<Signal> {
+///
+/// `modified` is true for a modification event: on a directory it only says that an entry inside changed, which has
+/// its own event, so it is dropped (a created, removed or renamed directory is kept: its contents have no events).
+pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool) -> Option<Signal> {
     // a name that is not UTF-8, the root itself or a path the confined module refuses: a sweep decides
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
         return Some(Signal::Sweep);
@@ -102,7 +105,16 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path) -> Option<Signa
     {
         return Some(Signal::Path(rel));
     }
-    match rules.admit(&rel) {
+    let is_dir = root.is_dir(&rel).unwrap_or(false);
+    if is_dir && modified {
+        return None;
+    }
+    let admission = if is_dir {
+        rules.admit_dir(&rel)
+    } else {
+        rules.admit(&rel)
+    };
+    match admission {
         Admission::Ignored => None,
         _ => Some(Signal::Path(rel)),
     }
@@ -132,58 +144,74 @@ pub fn run<E: Extractor>(
 ) -> store::Result<()> {
     let root = Root::new(ix.root().path())?;
     let mut rules = Rules::new(&root);
+    // a HEAD that differs from the one stored with the last version (changed while provemap was stopped) is a change
     let mut head = ix.head();
-    ix.sweep()?;
+    let mut rehash_owed = ix.writer().head()? != head;
     let mut last_sweep = Instant::now();
     let mut pending = Pending::default();
+    let mut startup = true;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let next = pending
-            .due(timing)
-            .unwrap_or(last_sweep + timing.sweep_every)
-            .min(now + STOP_POLL);
-        match events.recv_timeout(next.saturating_duration_since(now)) {
-            Ok(Ok(event)) if !event.need_rescan() => {
-                for p in &event.paths {
-                    if let Some(signal) = classify(&root, &mut rules, p) {
-                        pending.add(signal, Instant::now());
+        let mut sweep = startup;
+        startup = false;
+        if !sweep {
+            let next = pending
+                .due(timing)
+                .unwrap_or(last_sweep + timing.sweep_every)
+                .min(now + STOP_POLL);
+            match events.recv_timeout(next.saturating_duration_since(now)) {
+                Ok(Ok(event)) if !event.need_rescan() => {
+                    let modified = matches!(event.kind, EventKind::Modify(_));
+                    for p in &event.paths {
+                        if let Some(signal) = classify(&root, &mut rules, p, modified) {
+                            pending.add(signal, Instant::now());
+                        }
                     }
                 }
-            }
-            // an overflow (ERROR_NOTIFY_ENUM_DIR) or a watcher error: events were lost
-            Ok(_) => pending.add(Signal::Sweep, Instant::now()),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(StoreError::Invalid("the watcher stopped".into()));
+                // an overflow (ERROR_NOTIFY_ENUM_DIR) or a watcher error: events were lost
+                Ok(_) => pending.add(Signal::Sweep, Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(StoreError::Invalid("the watcher stopped".into()));
+                }
             }
         }
         let now = Instant::now();
-        let result = if pending.due(timing).is_some_and(|d| d <= now) {
+        let mut paths = Vec::new();
+        if pending.due(timing).is_some_and(|d| d <= now) {
             let work = std::mem::take(&mut pending);
-            let new_head = if work.head { ix.head() } else { head.clone() };
-            let result = if new_head != head {
-                head = new_head;
-                last_sweep = now;
-                ix.rehash()
-            } else if work.sweep {
-                last_sweep = now;
-                ix.sweep()
-            } else {
-                ix.update(&work.paths.into_iter().collect::<Vec<_>>())
-            };
-            rules = Rules::new(&root);
-            result
+            if work.head {
+                let h = ix.head();
+                if h != head {
+                    head = h;
+                    rehash_owed = true;
+                }
+            }
+            sweep |= work.sweep || rehash_owed;
+            paths = work.paths.into_iter().collect();
         } else if pending.is_empty() && now >= last_sweep + timing.sweep_every {
-            last_sweep = now;
-            rules = Rules::new(&root);
-            ix.sweep()
-        } else {
+            sweep = true;
+        }
+        if !sweep && paths.is_empty() {
             continue;
+        }
+        let result = if sweep {
+            last_sweep = now;
+            // the rehash stays owed until one succeeds; a stat sweep cannot see what a checkout left with old stats
+            if rehash_owed { ix.rehash() } else { ix.sweep() }
+        } else {
+            ix.update(&paths)
         };
+        rules = Rules::new(&root);
         match result {
-            Ok(_) => {}
+            Ok(_) => {
+                if sweep {
+                    rehash_owed = false;
+                }
+            }
             // shortcut: a file another process holds without sharing fails the whole update or sweep; the next
-            // periodic sweep retries it. Report such files as skipped if that delays other changes in practice.
+            // periodic sweep retries it (and an owed rehash). Report such files as skipped if that delays other
+            // changes in practice.
             Err(StoreError::Io(_)) => last_sweep = Instant::now(),
             Err(e) => return Err(e),
         }

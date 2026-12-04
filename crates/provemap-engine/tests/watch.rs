@@ -39,14 +39,20 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
     put(&root, ".git/HEAD", "ref: refs/heads/main\n");
     put(&root, "nested/.git/HEAD", "ref: refs/heads/main\n");
     put(&root, "a.toy", "def a\n");
+    put(&root, "logs/x.toy", "def a\n");
+    put(&root, "src/y.toy", "def a\n");
     let r = Root::new(&root).unwrap();
     let mut rules = Rules::new(&r);
-    let mut c = |rel: &str| classify(&r, &mut rules, &r.path().join(rel));
+    let mut c = |rel: &str| classify(&r, &mut rules, &r.path().join(rel), false);
     let path = |p: &str| Some(Signal::Path(p.to_string()));
     assert_eq!(c("logs/x.toy"), None);
     assert_eq!(c("debug.log"), None);
     assert_eq!(c("node_modules/m/index.js"), None);
     assert_eq!(c("nested/n.toy"), None);
+    // directories are decided as directories: `logs/` ignores the directory itself (review 1 of PR #7)
+    assert_eq!(c("logs"), None);
+    assert_eq!(c("nested"), None);
+    assert_eq!(c("src"), path("src"));
     assert_eq!(c(".git/objects/ab/cdef"), None);
     assert_eq!(c(".git/index"), None);
     assert_eq!(c(".git/HEAD"), Some(Signal::Head));
@@ -63,7 +69,16 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
         assert_eq!(c(".GIT/head"), Some(Signal::Head));
     }
     // the root itself (renamed or deleted)
-    assert_eq!(classify(&r, &mut rules, r.path()), Some(Signal::Sweep));
+    assert_eq!(
+        classify(&r, &mut rules, r.path(), false),
+        Some(Signal::Sweep)
+    );
+    // a directory's modification only says an entry inside changed, which has its own event
+    assert_eq!(classify(&r, &mut rules, &r.path().join("src"), true), None);
+    assert_eq!(
+        classify(&r, &mut rules, &r.path().join("a.toy"), true),
+        Some(Signal::Path("a.toy".into()))
+    );
 }
 
 /// Runs a closure's indexing loop on a thread until \`stop\` is set.
@@ -223,6 +238,94 @@ fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
     h.join().unwrap().unwrap();
 }
 
+/// Sets a file's content while keeping its size and modification time, so only a sweep that hashes every file sees it.
+fn rewrite_keeping_stats(path: &Path, text: &str) {
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+}
+
+/// A HEAD that changed while provemap was stopped is a HEAD change (review 1 of PR #7).
+#[test]
+fn a_head_changed_while_stopped_hashes_every_file_at_startup() {
+    let base = tmp("watch_head_stopped");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
+    let want = full_dump(&root, &base.join("full"));
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| {
+        let writer = provemap_engine::store::Writer::open(&d2).unwrap().unwrap();
+        let mut ix = provemap_engine::index::Indexer::new(
+            Root::new(&r2).unwrap(),
+            writer,
+            provemap_engine::toy::Toy,
+        );
+        run(
+            &mut ix,
+            &rx,
+            &Timing {
+                sweep_every: Duration::from_secs(3600),
+                ..Timing::default()
+            },
+            stop,
+        )
+    });
+    wait_for(&data, &want, Duration::from_secs(5));
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// A rehash that fails (a file held without sharing) stays owed until one succeeds (review 1 of PR #7).
+#[cfg(windows)]
+#[test]
+fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let base = tmp("watch_head_locked");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    put(&root, "lock.toy", "def l\n");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let timing = Timing {
+        sweep_every: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &rx, &timing, stop));
+    wait_built(&data);
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("lock.toy"))
+        .unwrap();
+    rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
+    tx.send(Ok(
+        notify::Event::new(notify::EventKind::Any).add_path(root.join(".git").join("HEAD"))
+    ))
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(lock);
+    let want = full_dump(&root, &base.join("full"));
+    wait_for(&data, &want, Duration::from_secs(4));
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
 /// Save-to-commit latency with the toy extractor on a 5,000-file synthetic tree (plan step P2's spike; above 500 ms
 /// at p95 stops the plan for a design revision). Run on the development machine:
 /// \`cargo test --release --locked -p provemap-engine --test watch -- --ignored --nocapture\`.
@@ -258,48 +361,60 @@ fn latency_spike_5000_files() {
     wait_built(&data);
     eprintln!("startup build of {FILES} files: {:?}", t0.elapsed());
     let mut reader = Reader::open(&data).unwrap();
-    let mut lat = Vec::with_capacity(EDITS);
-    for _ in 0..EDITS {
-        let p = paths[next(FILES)].clone();
-        let body = text(&mut next);
-        let want = provemap_engine::index::hash(body.as_bytes());
-        std::fs::write(root.join(&p), &body).unwrap();
-        let saved = Instant::now();
-        loop {
-            let have = reader
-                .read(|c| {
-                    Ok(
-                        c.query_row("SELECT hash FROM files WHERE path = ?1", [&p], |r| {
-                            r.get::<_, String>(0)
-                        })?,
-                    )
-                })
-                .unwrap()
-                .value;
-            if have == want {
-                break;
+    let mut gate = true;
+    // an in-place save, and an editor's save through a temporary file renamed over the original
+    for rename in [false, true] {
+        let mut lat = Vec::with_capacity(EDITS);
+        for _ in 0..EDITS {
+            let p = paths[next(FILES)].clone();
+            let body = text(&mut next);
+            let want = provemap_engine::index::hash(body.as_bytes());
+            if rename {
+                let tmp = root.join(format!("{p}.tmp"));
+                std::fs::write(&tmp, &body).unwrap();
+                std::fs::rename(&tmp, root.join(&p)).unwrap();
+            } else {
+                std::fs::write(root.join(&p), &body).unwrap();
             }
-            assert!(
-                saved.elapsed() < Duration::from_secs(30),
-                "{p} never committed"
-            );
-            std::thread::sleep(Duration::from_millis(1));
+            let saved = Instant::now();
+            loop {
+                let have = reader
+                    .read(|c| {
+                        Ok(
+                            c.query_row("SELECT hash FROM files WHERE path = ?1", [&p], |r| {
+                                r.get::<_, String>(0)
+                            })?,
+                        )
+                    })
+                    .unwrap()
+                    .value;
+                if have == want {
+                    break;
+                }
+                assert!(
+                    saved.elapsed() < Duration::from_secs(30),
+                    "{p} never committed"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            lat.push(saved.elapsed());
+            std::thread::sleep(Duration::from_millis(50 + next(100) as u64));
         }
-        lat.push(saved.elapsed());
-        std::thread::sleep(Duration::from_millis(50 + next(100) as u64));
+        lat.sort();
+        let at = |q: f64| lat[((lat.len() as f64 * q).ceil() as usize).saturating_sub(1)];
+        eprintln!(
+            "save-to-commit over {EDITS} {} saves: p50 {:?}, p95 {:?}, max {:?}",
+            if rename { "rename" } else { "in-place" },
+            at(0.5),
+            at(0.95),
+            lat[lat.len() - 1]
+        );
+        gate &= at(0.95) <= Duration::from_millis(500);
     }
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
-    lat.sort();
-    let at = |q: f64| lat[((lat.len() as f64 * q).ceil() as usize).saturating_sub(1)];
-    eprintln!(
-        "save-to-commit over {EDITS} single-file saves: p50 {:?}, p95 {:?}, max {:?}",
-        at(0.5),
-        at(0.95),
-        lat[lat.len() - 1]
-    );
     assert!(
-        at(0.95) <= Duration::from_millis(500),
+        gate,
         "p95 above 500 ms: the plan stops for a design revision"
     );
 }
