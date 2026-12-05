@@ -5,14 +5,14 @@
 //! declaration (several declarations of one merged symbol count as one, except overloads, whose call tsc decides by the
 //! arguments); a member of any other receiver is `candidate` among the members of that name.
 
-use super::extract::{NS, TYPE, VALUE, meanings};
+use super::extract::{MAX_DECLS, NS, TYPE, VALUE, meanings};
 use super::modules::{IndexFs, Modules};
 use super::{Qual, kind, role, vis};
 use crate::index::SiteRow;
 use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The most lookups one site's resolution may take (imports, re-exports, barrels, members); beyond it the site is
@@ -20,6 +20,9 @@ use std::sync::Arc;
 const MAX_WORK: u32 = 4096;
 /// The most lookups nested in one another (a chain of re-exports or base classes).
 const MAX_NESTING: u32 = 64;
+/// The most calls followed through functions that wrap another (`wraps:`) when deciding whether a call may be a guard;
+/// past it the call is taken to be one.
+const MAX_GUARD_DEPTH: u32 = 8;
 /// More possible targets than this is `unresolved` with `ambiguous_name` (architecture §6).
 const MAX_CANDIDATES: usize = 10;
 /// The same for the members of a name whose receiver no rule follows, which match by name only: a larger set says
@@ -103,6 +106,8 @@ struct Res {
     why: Option<Reason>,
     /// The receiver is unknown: the caller falls back to the members of that name.
     unknown: bool,
+    /// The keys of `defs`, for [Res::add].
+    seen: HashSet<SymbolKey>,
 }
 
 impl Res {
@@ -128,8 +133,11 @@ impl Res {
     }
 
     fn add(&mut self, other: Res) {
+        if self.seen.len() != self.defs.len() {
+            self.seen = self.defs.iter().map(|d| d.key.clone()).collect();
+        }
         for d in other.defs {
-            if !self.defs.contains(&d) {
+            if self.seen.insert(d.key.clone()) {
                 self.defs.push(d);
             }
         }
@@ -146,7 +154,8 @@ pub(super) struct World {
     stamp: (usize, u64),
     modules: Modules,
     files: HashMap<String, Arc<FileSyms>>,
-    exports: HashMap<(String, String), Res>,
+    /// What a module exports under a name, with the work it took and how deep it nested ([R::export_of]).
+    exports: HashMap<(String, String), (Res, u32, u32)>,
     by_name: HashMap<(String, &'static str), Vec<Sym>>,
 }
 
@@ -220,7 +229,9 @@ pub(super) fn resolve(
         conn,
         work: 0,
         nesting: 0,
+        peak: 0,
         cut: false,
+        here: site.key.path.clone(),
     };
     r.site(site)
 }
@@ -230,8 +241,12 @@ struct R<'a> {
     conn: &'a Connection,
     work: u32,
     nesting: u32,
-    /// A cycle or a bound cut a lookup short: what it found is not kept for other sites.
+    /// The deepest nesting a lookup has ticked at.
+    peak: u32,
+    /// A cycle or a bound cut a lookup short: what it found is not kept for other sites, and the site is not proven.
     cut: bool,
+    /// The path of the site being resolved.
+    here: String,
 }
 
 impl R<'_> {
@@ -270,6 +285,27 @@ impl R<'_> {
                 kind::METHOD,
                 kind::PROPERTY
             ),
+            // declarations that merge with a class
+            "merge" => format!(
+                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                kind::INTERFACE,
+                kind::NAMESPACE
+            ),
+            // the named types a declaration may have
+            "typedecl" => format!(
+                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                kind::TYPE,
+                kind::INTERFACE
+            ),
+            // what a call may name
+            "callable" => format!(
+                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}', '{}', '{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                kind::FUNCTION,
+                kind::METHOD,
+                kind::VARIABLE,
+                kind::PROPERTY,
+                kind::PARAMETER
+            ),
             _ => format!(
                 "SELECT {COLS} FROM symbols WHERE name = ?1 AND visibility = '{}' ORDER BY path, kind, qualified_name, ordinal",
                 vis::GLOBAL
@@ -297,6 +333,7 @@ impl R<'_> {
 
     fn tick(&mut self) -> bool {
         self.work += 1;
+        self.peak = self.peak.max(self.nesting);
         if self.work > MAX_WORK || self.nesting > MAX_NESTING {
             self.cut = true;
             return false;
@@ -366,6 +403,10 @@ impl R<'_> {
         let Some((first, rest)) = segs.split_first() else {
             return Ok(Res::none(Reason::NoSuchTarget));
         };
+        if at.len() > MAX_DECLS {
+            self.cut = true;
+            return Ok(Res::none(Reason::AmbiguousName));
+        }
         let mut res = Res::default();
         for &a in at {
             for s in self.binding(path, a)? {
@@ -414,20 +455,34 @@ impl R<'_> {
     /// re-exports (a name two barrels export differently is exported by neither).
     fn export_of(&mut self, path: &str, name: &str) -> store::Result<Res> {
         let key = (path.to_string(), name.to_string());
-        if let Some(r) = self.w.exports.get(&key) {
-            return Ok(r.clone());
+        if let Some((r, cost, depth)) = self.w.exports.get(&key).cloned() {
+            // a kept answer costs the work it took and nests as deep, so whether the bounds cut a site does not
+            // depend on what the sites resolved before it left here
+            self.work += cost;
+            self.peak = self.peak.max(self.nesting + depth);
+            if self.work > MAX_WORK || self.nesting + depth > MAX_NESTING {
+                self.cut = true;
+                return Ok(Res::none(Reason::AmbiguousName));
+            }
+            return Ok(r);
         }
-        if !self.tick() {
-            return Ok(Res::none(Reason::AmbiguousName));
-        }
+        let (start, outer_peak) = (self.work, std::mem::replace(&mut self.peak, self.nesting));
         let outer_cut = std::mem::take(&mut self.cut);
-        self.nesting += 1;
-        let r = self.compute_export(path, name);
-        self.nesting -= 1;
-        let r = r?;
+        let r = if self.tick() {
+            self.nesting += 1;
+            let r = self.compute_export(path, name);
+            self.nesting -= 1;
+            r?
+        } else {
+            Res::none(Reason::AmbiguousName)
+        };
         if !self.cut {
-            self.w.exports.insert(key, r.clone());
+            let depth = self.peak - self.nesting;
+            self.w
+                .exports
+                .insert(key, (r.clone(), self.work - start, depth));
         }
+        self.peak = self.peak.max(outer_peak);
         self.cut |= outer_cut;
         Ok(r)
     }
@@ -441,18 +496,27 @@ impl R<'_> {
             .filter(|s| s.parent.is_none() && s.name == name)
             .cloned()
             .collect();
+        // a module's own export of the name shadows `export *`, even when it finds nothing
+        let mut explicit = false;
         for s in top {
             match s.kind() {
-                kind::EXPORT => res.add(self.follow_export(&s)?),
+                kind::EXPORT => {
+                    explicit = true;
+                    res.add(self.follow_export(&s)?)
+                }
                 kind::EXPORT_STAR | kind::MODULE | kind::CONFIG => {}
                 kind::IMPORT_ALIAS if s.visibility.as_deref() == Some(vis::EXPORT) => {
+                    explicit = true;
                     res.add(self.follow(s)?)
                 }
-                _ if s.visibility.as_deref() == Some(vis::EXPORT) => res.add(Res::of(s)),
+                _ if s.visibility.as_deref() == Some(vis::EXPORT) => {
+                    explicit = true;
+                    res.add(Res::of(s))
+                }
                 _ => {}
             }
         }
-        if res.defs.is_empty() && name != "default" {
+        if !explicit && name != "default" {
             let stars: Vec<Sym> = f
                 .syms
                 .iter()
@@ -494,14 +558,26 @@ impl R<'_> {
         let mut parts = sig.split('\t');
         match parts.next() {
             Some("local") => {
-                let Some(at) = parts.next().and_then(|n| n.parse::<u32>().ok()) else {
-                    // an export of a name the module does not declare: a global
+                // every declaration of the name; none for a name the module does not declare (a global)
+                let at: Vec<u32> = parts
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
+                if at.is_empty() {
                     return Ok(Res::none(Reason::NoSuchTarget));
-                };
+                }
+                if at.len() > MAX_DECLS {
+                    self.cut = true;
+                    return Ok(Res::none(Reason::AmbiguousName));
+                }
                 let mut res = Res::default();
                 let path = s.path().to_string();
-                for b in self.binding(&path, at)? {
-                    res.add(self.follow(b)?);
+                for a in at {
+                    for b in self.binding(&path, a)? {
+                        res.add(self.follow(b)?);
+                    }
                 }
                 Ok(res)
             }
@@ -592,8 +668,8 @@ impl R<'_> {
     /// an instance member of a class, or a member of an interface or type literal declared in the graph; `unknown`
     /// otherwise.
     fn typed_member(&mut self, holder: &Sym, name: &str) -> store::Result<Res> {
-        if holder.has("narrowed") {
-            // `x instanceof C` somewhere: the member may be the narrowed type's
+        if self.narrowed(holder)? {
+            // the member may be the narrowed type's
             return Ok(Res::unknown());
         }
         if holder.sig() == "object" {
@@ -621,13 +697,18 @@ impl R<'_> {
         let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
         let ns = match (how, segs.len()) {
             ("type", 1) => TYPE,
+            ("type", _) => NS,
             ("new", 1) => VALUE,
             _ => VALUE | NS,
         };
         self.nesting += 1;
         let types = self.chain(holder.path(), &at, &segs, ns);
         self.nesting -= 1;
-        let types = types?;
+        let mut types = types?;
+        if how == "type" {
+            // a type name names the declarations with the type meaning
+            types.defs.retain(|t| meanings(t.kind()) & TYPE != 0);
+        }
         let wanted = |k: &str| match how {
             "new" => k == kind::CLASS,
             _ => matches!(k, kind::CLASS | kind::INTERFACE | kind::TYPE),
@@ -638,6 +719,12 @@ impl R<'_> {
             || !types.defs.iter().all(|t| wanted(t.kind()))
         {
             return Ok(Res::unknown());
+        }
+        for t in &types.defs {
+            if self.guards_this(t)? {
+                // `x.isD()` with `isD(): this is D` may narrow x
+                return Ok(Res::unknown());
+            }
         }
         let mut out = Res::default();
         for t in types.defs {
@@ -671,8 +758,186 @@ impl R<'_> {
         Ok(out)
     }
 
+    /// Whether a narrowing may change what a holder holds: an `instanceof` test of it, a call it is passed to whose
+    /// callee may be a type guard or an assertion function, or a mark of the site's file on its name.
+    fn narrowed(&mut self, holder: &Sym) -> store::Result<bool> {
+        if holder.has("narrowed") {
+            return Ok(true);
+        }
+        let callees: Vec<String> = holder
+            .attributes
+            .split('"')
+            .filter_map(|a| a.strip_prefix("guard:"))
+            .map(str::to_string)
+            .collect();
+        let path = holder.path().to_string();
+        if self.guarded(&path, &callees)? {
+            return Ok(true);
+        }
+        // narrowed at the site's file as a member, or through an import
+        let here = self.here.clone();
+        if holder.kind() == kind::PROPERTY {
+            self.marked(&here, &format!("member:{}", holder.name))
+        } else if holder.path() != here {
+            self.marked(&here, &format!("import:{}", holder.name))
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Whether the module symbol of a file marks `what` narrowed by an `instanceof` test (`<what>`, or anything,
+    /// `narrowed:*`) or passed to a call that may be a guard (`<what>:<callee>`).
+    fn marked(&mut self, path: &str, what: &str) -> store::Result<bool> {
+        let f = self.file(path)?;
+        let Some(m) = f.syms.iter().find(|s| s.kind() == kind::MODULE) else {
+            return Ok(false);
+        };
+        if m.has("narrowed:*") || m.has(what) {
+            return Ok(true);
+        }
+        let prefix = format!("{what}:");
+        let callees: Vec<String> = m
+            .attributes
+            .split('"')
+            .filter_map(|a| a.strip_prefix(prefix.as_str()))
+            .map(str::to_string)
+            .collect();
+        self.guarded(path, &callees)
+    }
+
+    /// Whether a call written in `path` to one of these names may be a type guard or an assertion function: a
+    /// declaration of the name anywhere is (or may be) one, has a named type with a type predicate or wraps such a
+    /// call, or the file imports the name from a module not in the graph.
+    // shortcut: a guard reached as `ns.isD(x)` through a namespace import of a package is not seen; follow the
+    // receiver when a corpus shows one.
+    fn guarded(&mut self, path: &str, callees: &[String]) -> store::Result<bool> {
+        let mut todo: Vec<(String, String, u32)> = callees
+            .iter()
+            .map(|c| (c.clone(), path.to_string(), 0))
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some((c, path, depth)) = todo.pop() {
+            if !seen.insert((c.clone(), path.clone())) {
+                continue;
+            }
+            if c == "*" || depth > MAX_GUARD_DEPTH {
+                return Ok(true);
+            }
+            let attr = |s: &Sym, prefix: &str| -> Vec<String> {
+                s.attributes
+                    .split('"')
+                    .filter_map(|a| a.strip_prefix(prefix))
+                    .map(str::to_string)
+                    .collect()
+            };
+            let mut decls = self.named(&c, "callable")?;
+            let f = self.file(&path)?;
+            let imports: Vec<Sym> = f
+                .syms
+                .iter()
+                .filter(|s| s.name == c && s.kind() == kind::IMPORT)
+                .cloned()
+                .collect();
+            for s in imports {
+                let r = self.follow(s)?;
+                if r.defs.is_empty() {
+                    // from a module not in the graph
+                    return Ok(true);
+                }
+                decls.extend(r.defs);
+            }
+            for s in decls {
+                if s.has("predicate") {
+                    return Ok(true);
+                }
+                for t in attr(&s, "typed:") {
+                    if self
+                        .named(&t, "typedecl")?
+                        .iter()
+                        .any(|d| d.has("predicate"))
+                    {
+                        return Ok(true);
+                    }
+                }
+                for w in attr(&s, "wraps:") {
+                    todo.push((w, s.path().to_string(), depth + 1));
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a type, or a class it extends, has a method that narrows `this` (`isD(): this is D`).
+    // shortcut: a base class that is not followed is taken to have none; follow it when a corpus shows one.
+    fn guards_this(&mut self, t: &Sym) -> store::Result<bool> {
+        let mut todo = vec![t.clone()];
+        let mut seen = 0;
+        while let Some(c) = todo.pop() {
+            seen += 1;
+            if seen > MAX_NESTING || !self.tick() {
+                return Ok(true);
+            }
+            if self.children(&c)?.iter().any(|m| m.has("this_guard")) {
+                return Ok(true);
+            }
+            if c.kind() == kind::CLASS
+                && let Some(b) = self.bases(&c)?
+            {
+                todo.extend(b);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The classes a class extends; none when it extends nothing or what it extends is not followed.
+    fn bases(&mut self, class: &Sym) -> store::Result<Option<Vec<Sym>>> {
+        let sig = class.sig().to_string();
+        let Some(rest) = sig.strip_prefix("extends\t") else {
+            return Ok(None);
+        };
+        let (at, chain) = rest.split_once('\t').unwrap_or(("", ""));
+        let at: Vec<u32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
+        let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
+        self.nesting += 1;
+        let base = self.chain(class.path(), &at, &segs, VALUE);
+        self.nesting -= 1;
+        let base = base?;
+        let classes: Vec<Sym> = base
+            .defs
+            .iter()
+            .filter(|s| s.kind() == kind::CLASS)
+            .cloned()
+            .collect();
+        Ok((!classes.is_empty() && base.doubt.is_none()).then_some(classes))
+    }
+
+    /// The declarations of kind `which` (interfaces or namespaces) merged with a class: those of its name beside it;
+    /// none (not proven) when one may merge from elsewhere: a module augmentation (any `declare module`), or a global
+    /// declaration beside a global class.
+    fn merged_with(&mut self, class: &Sym, which: &str) -> store::Result<Option<Vec<Sym>>> {
+        let mut out = vec![];
+        for s in self.named(&class.name, "merge")? {
+            if s.kind() != which {
+                continue;
+            }
+            if s.path() == class.path() && s.parent == class.parent {
+                out.push(s);
+            } else if s
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.0 == kind::AMBIENT_MODULE)
+                || (s.visibility.as_deref() == Some(vis::GLOBAL)
+                    && class.visibility.as_deref() == Some(vis::GLOBAL))
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// The instance (or static) member `name` of a class, from its own members, its constructor's parameter
-    /// properties, then the classes it extends; `unknown` when a base class is not in the graph.
+    /// properties and the interfaces (namespaces, for a static member) merged with it, then the classes it extends;
+    /// `unknown` when a base class is not in the graph.
     fn class_member(&mut self, class: &Sym, name: &str, stat: bool) -> store::Result<Res> {
         if !self.tick() {
             return Ok(Res::none(Reason::AmbiguousName));
@@ -680,6 +945,14 @@ impl R<'_> {
         if name == "constructor" {
             return Ok(Res::none(Reason::ReceiverUnknown));
         }
+        let which = if stat {
+            kind::NAMESPACE
+        } else {
+            kind::INTERFACE
+        };
+        let Some(merged) = self.merged_with(class, which)? else {
+            return Ok(Res::unknown());
+        };
         let kids = self.children(class)?;
         let mut out = Res::default();
         for m in &kids {
@@ -702,29 +975,36 @@ impl R<'_> {
                 }
             }
         }
+        let mut extra = Res::default();
+        for m in &merged {
+            for c in self.children(m)? {
+                if c.name != name {
+                    continue;
+                }
+                if stat && c.visibility.as_deref() == Some(vis::EXPORT) {
+                    extra.add(self.follow(c)?);
+                } else if !stat && matches!(c.kind(), kind::METHOD | kind::PROPERTY) {
+                    extra.add(Res::of(c));
+                }
+            }
+        }
+        if !extra.defs.is_empty() {
+            if !out.defs.is_empty() {
+                // declared by the class and by a declaration merged with it
+                out.doubt = Some(Reason::AmbiguousName);
+            }
+            out.add(extra);
+        }
         if !out.defs.is_empty() {
             return Ok(out);
         }
-        let sig = class.sig().to_string();
-        let Some(rest) = sig.strip_prefix("extends\t") else {
-            return Ok(Res::unknown());
-        };
-        let (at, chain) = rest.split_once('\t').unwrap_or(("", ""));
-        let at: Vec<u32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
-        let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
-        self.nesting += 1;
-        let base = self.chain(class.path(), &at, &segs, VALUE);
-        self.nesting -= 1;
-        let base = base?;
-        let classes: Vec<Sym> = base
-            .defs
-            .iter()
-            .filter(|s| s.kind() == kind::CLASS)
-            .cloned()
-            .collect();
-        if classes.is_empty() || base.doubt.is_some() {
+        if !stat && !merged.is_empty() {
+            // an interface merged with the class may extend other types
             return Ok(Res::unknown());
         }
+        let Some(classes) = self.bases(class)? else {
+            return Ok(Res::unknown());
+        };
         let mut out = Res::default();
         for b in classes {
             self.nesting += 1;
@@ -745,7 +1025,12 @@ impl R<'_> {
         let q = Qual::decode(site.qualifier.as_deref());
         let path = site.key.path.clone();
         let name = site.name.clone();
-        let ns = if r == role::TYPE { TYPE } else { VALUE | NS };
+        // the meanings the site looks for
+        let ns = if r == role::TYPE || q.ty {
+            TYPE
+        } else {
+            VALUE | NS
+        };
         let (res, decider) = if q.ext {
             (Res::none(Reason::External), "ts.jsx")
         } else {
@@ -779,14 +1064,18 @@ impl R<'_> {
                     } else {
                         let mut res = Res::default();
                         let (mut imported, mut local) = (false, false);
-                        for &a in &q.at {
-                            for s in self.binding(&path, a)? {
-                                if matches!(s.kind(), kind::IMPORT | kind::IMPORT_ALIAS) {
-                                    imported = true;
-                                } else {
-                                    local = true;
+                        if q.at.len() > MAX_DECLS {
+                            self.cut = true;
+                        } else {
+                            for &a in &q.at {
+                                for s in self.binding(&path, a)? {
+                                    if matches!(s.kind(), kind::IMPORT | kind::IMPORT_ALIAS) {
+                                        imported = true;
+                                    } else {
+                                        local = true;
+                                    }
+                                    res.add(self.follow(s)?);
                                 }
-                                res.add(self.follow(s)?);
                             }
                         }
                         if imported && local {
@@ -794,7 +1083,16 @@ impl R<'_> {
                             // pick either
                             res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
                         }
-                        (res, if imported { "ts.import" } else { "ts.local" })
+                        if imported
+                            && !local
+                            && !res.defs.is_empty()
+                            && !res.defs.iter().any(|d| meanings(d.kind()) & ns != 0)
+                        {
+                            // the import's target lacks the meaning: tsc looks further out
+                            (self.global(&name, ns)?, "ts.global")
+                        } else {
+                            (res, if imported { "ts.import" } else { "ts.local" })
+                        }
                     }
                 }
             }
@@ -806,10 +1104,24 @@ impl R<'_> {
         if res.unknown && res.defs.is_empty() {
             res = self.by_member_name(&name)?;
         }
-        if q.deep || self.cut {
+        if self.cut {
+            // a bound cut the lookup short: not proven, whatever it found, and not counted
+            return Ok(Edge {
+                site: site.key.clone(),
+                kind: ekind,
+                status: Status::Unresolved,
+                reason: Some(Reason::AmbiguousName),
+                decider: decider.into(),
+                count: Some(0),
+                targets: vec![],
+            });
+        }
+        if q.deep {
             res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
         }
-        Ok(edge_of(site, ekind, r, res, decider, q.args))
+        // an import or export clause names the binding whatever meanings it has
+        let strict = !matches!(r, role::IMPORT | role::EXPORT);
+        Ok(edge_of(site, ekind, ns, strict, res, decider, q.args))
     }
 
     /// Possible targets of a member whose receiver no rule follows: every class, interface, type literal and object
@@ -824,7 +1136,7 @@ impl R<'_> {
             why: Some(Reason::ReceiverUnknown),
             doubt: Some(Reason::ReceiverUnknown),
             defs,
-            unknown: false,
+            ..Res::default()
         })
     }
 
@@ -849,6 +1161,10 @@ impl R<'_> {
             let Some(class) = class.into_iter().next() else {
                 return Ok((Res::unknown(), "ts.name"));
             };
+            if self.marked(path, "this")? || self.guards_this(&class)? {
+                // `this` may be narrowed
+                return Ok((Res::unknown(), "ts.this"));
+            }
             let mut segs: Vec<String> = q.path[1..].to_vec();
             segs.push(name.to_string());
             let first = segs.remove(0);
@@ -863,7 +1179,8 @@ impl R<'_> {
         }
         let mut segs = q.path.clone();
         segs.push(name.to_string());
-        Ok((self.chain(path, &q.at, &segs, VALUE | NS)?, "ts.member"))
+        let ns = if q.ty { NS } else { VALUE | NS };
+        Ok((self.chain(path, &q.at, &segs, ns)?, "ts.member"))
     }
 }
 
@@ -873,10 +1190,13 @@ fn is_typescript(path: &str) -> bool {
         .any(|e| path.ends_with(e))
 }
 
+/// The edge of a site from what resolution found: declarations without the meanings `want` are dropped (with
+/// `strict` unset, only when some declaration has them).
 fn edge_of(
     site: &SiteRow,
     kind: EdgeKind,
-    role: &str,
+    want: u8,
+    strict: bool,
     res: Res,
     decider: &str,
     args: Option<u32>,
@@ -904,6 +1224,7 @@ fn edge_of(
     defs.dedup_by(|a, b| a.key == b.key);
     if defs.is_empty() {
         return Edge {
+            // `ambiguous_name` without targets comes from a cut lookup, which [R::site] reports itself
             reason: Some(match res.why {
                 Some(Reason::AmbiguousName) | None => Reason::NoSuchTarget,
                 Some(r) => r,
@@ -911,13 +1232,14 @@ fn edge_of(
             ..base
         };
     }
-    // the meanings the site looks for, when some declaration has them
-    let want = match role {
-        super::role::TYPE => TYPE,
-        _ => VALUE | NS,
-    };
     if defs.iter().any(|d| meanings(d.kind()) & want != 0) {
         defs.retain(|d| meanings(d.kind()) & want != 0);
+    } else if strict {
+        // nothing found has the meaning the site looks for
+        return Edge {
+            reason: Some(Reason::NoSuchTarget),
+            ..base
+        };
     }
     // a call names what can be called; overloads are chosen by the arguments
     let call = kind == EdgeKind::Calls;

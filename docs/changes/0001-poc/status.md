@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 22 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 34 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 1): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 40,765 | 1.0000 | 0.9999 | 49,068 | 0.8308 | 0.9396 | 2.53 |
+  | calls | 40,759 | 1.0000 | 0.9999 | 49,068 | 0.8307 | 0.9397 | 2.53 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
-  | references | 129,988 | 1.0000 | 1.0000 | 158,125 | 0.8221 | 0.8640 | 2.42 |
-  | type_ref | 15,720 | 1.0000 | 0.9998 | 15,842 | 0.9923 | 0.9926 | 1.98 |
-  | extends (reported) | 479 | 1.0000 | 0.9920 | 480 | 0.9979 | 0.9979 | – |
-  | implements (reported) | 172 | 1.0000 | 0.9782 | 177 | 0.9718 | 0.9718 | – |
-  | whole | 195,767 | 1.0000 | 1.0000 | 232,503 | 0.8420 | 0.8935 | 2.47 |
+  | references | 129,727 | 1.0000 | 1.0000 | 158,125 | 0.8204 | 0.8632 | 2.42 |
+  | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
+  | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
+  | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
+  | whole | 195,577 | 1.0000 | 1.0000 | 232,503 | 0.8412 | 0.8933 | 2.47 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -827,3 +827,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   With 10, the mean candidate-set size was 3.22 for calls and 3.51 for references, above the gate of 3; with 6 it is 2.53
   and 2.42, and coverage falls by about 1.1 points (sites over the limit are `unresolved`). The value was chosen on the
   development part; the held-out run at P9 decides, and references coverage (0.864) has the least room.
+- 2026-12-05 — PR #14 review 1 (head `94b5d14`, posted on the pull request): 11 open findings, 9 blocking (wrong
+  `resolved` edges on synthetic projects the development goldens do not contain: exports of names with several
+  meanings, qualified types, imports without the wanted meaning, interfaces merged with classes, type predicates,
+  merged namespaces and enums, parameter-initializer scope, explicit exports shadowing `export *`; and a work bound
+  that made a site's result depend on cache state, an incremental ≠ full case), 2 minor (quadratic work on repeated
+  declarations; case-sensitive module lookup on Windows).
+- 2026-12-05 — Review 1's findings fixed in the next commit; 12 regression tests failed on the unfixed code first
+  (implementer's run). Where full TypeScript semantics would be large the fix is "not proven" rather than a guess:
+  receivers passed to a possible type guard or tested with `instanceof`, classes merged with interfaces in other
+  modules, lookups leaving merged namespace bodies. Lookups that exceed the work bound are `unresolved`
+  (`ambiguous_name`) independently of cache state. On Windows a specifier that differs from exactly one indexed path
+  only in case names it (several matches: `case_mismatch`), so the A10 unit test no longer lists `SRC\A.TS` as refused
+  there (architecture §10 compares names case-insensitively). A1 cost: 190 fewer resolved edges (recall 0.8420 →
+  0.8412), still 0 wrong.

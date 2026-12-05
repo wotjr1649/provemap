@@ -170,6 +170,8 @@ pub(crate) struct Qual {
     pub ext: bool,
     /// The argument count of the call this name is the callee of (tag `n`), which chooses among overloads.
     pub args: Option<u32>,
+    /// The last name of a qualified type name (`a.B` in `x: a.B`), which names a type (tag `t`).
+    pub ty: bool,
 }
 
 impl Qual {
@@ -185,6 +187,7 @@ impl Qual {
             (self.stat, "st"),
             (self.deep, "deep"),
             (self.ext, "ext"),
+            (self.ty, "t"),
         ] {
             if on {
                 tags.push(k.into());
@@ -225,6 +228,7 @@ impl Qual {
                     "st" => q.stat = true,
                     "deep" => q.deep = true,
                     "ext" => q.ext = true,
+                    "t" => q.ty = true,
                     "cls" => q.class = v.parse().ok(),
                     "n" => q.args = v.parse().ok(),
                     _ => {}
@@ -295,6 +299,7 @@ mod tests {
             deep: true,
             ext: false,
             args: Some(2),
+            ty: true,
         };
         let text = q.encode().unwrap();
         assert_eq!(Qual::decode(Some(&text)), q);

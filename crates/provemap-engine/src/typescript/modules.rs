@@ -10,7 +10,7 @@ use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
     TsconfigOptions, TsconfigReferences,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +41,8 @@ pub struct IndexFs {
     files: Arc<BTreeSet<String>>,
     dirs: Arc<BTreeSet<String>>,
     texts: Arc<HashMap<String, String>>,
+    /// Files and directories by their lower-case path.
+    folded: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl IndexFs {
@@ -55,11 +57,45 @@ impl IndexFs {
                 d = up;
             }
         }
+        let mut folded: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for p in files.iter().chain(dirs.iter()) {
+            folded.entry(p.to_lowercase()).or_default().push(p.clone());
+        }
         IndexFs {
             files: Arc::new(files),
             dirs: Arc::new(dirs),
             texts: Arc::new(texts),
+            folded: Arc::new(folded),
         }
+    }
+
+    /// The indexed spelling of a root-relative path: the path itself, or on Windows, whose file systems ignore case,
+    /// the one indexed path that differs from it only in case (none when several do).
+    pub fn spelling(&self, rel: &str) -> Option<String> {
+        if rel.is_empty() || self.files.contains(rel) || self.dirs.contains(rel) {
+            return Some(rel.to_string());
+        }
+        if !cfg!(windows) {
+            return None;
+        }
+        match self.folded.get(&rel.to_lowercase()).map(Vec::as_slice) {
+            Some([one]) => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether an indexed path differs only in case from `base` or from a name extending it (`base.ts`,
+    /// `base/index.ts`).
+    fn case_differs(&self, base: &str) -> bool {
+        let lower = base.to_lowercase();
+        self.folded
+            .range(lower.clone()..)
+            .take_while(|(k, _)| k.starts_with(&lower))
+            .any(|(k, v)| {
+                let rest = &k[lower.len()..];
+                (rest.is_empty() || rest.starts_with(['.', '/']))
+                    && v.iter().any(|p| !p.starts_with(base))
+            })
     }
 
     pub fn contains(&self, rel: &str) -> bool {
@@ -95,13 +131,13 @@ impl IndexFs {
     }
 
     fn kind(&self, path: &Path) -> io::Result<FileMetadata> {
-        let rel = IndexFs::rel(path)?;
+        let rel = self
+            .spelling(&IndexFs::rel(path)?)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not indexed"))?;
         if self.files.contains(&rel) {
             Ok(FileMetadata::new(true, false, false))
-        } else if rel.is_empty() || self.dirs.contains(&rel) {
-            Ok(FileMetadata::new(false, true, false))
         } else {
-            Err(io::Error::new(io::ErrorKind::NotFound, "not indexed"))
+            Ok(FileMetadata::new(false, true, false))
         }
     }
 }
@@ -116,7 +152,9 @@ impl FileSystem for IndexFs {
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        let rel = IndexFs::rel(path)?;
+        let rel = self
+            .spelling(&IndexFs::rel(path)?)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not indexed"))?;
         let text = self
             .texts
             .get(&rel)
@@ -406,18 +444,25 @@ impl Modules {
             r => r,
         };
         match result {
-            Ok(path) => match IndexFs::rel(&path) {
-                Ok(rel)
+            // the path as the specifier spells it: the indexed spelling names the file
+            Ok(path) => match IndexFs::rel(&path).map(|r| self.fs.spelling(&r)) {
+                Ok(Some(rel))
                     if rel
                         .split('/')
                         .any(|s| s.eq_ignore_ascii_case("node_modules")) =>
                 {
                     Err(Reason::External)
                 }
-                Ok(rel) => Ok(rel),
+                Ok(Some(rel)) => Ok(rel),
+                Ok(None) => Err(Reason::CaseMismatch),
                 Err(_) => Err(Reason::OutsideRoot),
             },
             Err(_) if bare(spec) => Err(Reason::External),
+            // a relative specifier spelled in another case than the indexed paths it may name (on Windows, than
+            // several of them)
+            Err(_) if join_inside(dir_of(from), spec).is_some_and(|b| self.fs.case_differs(&b)) => {
+                Err(Reason::CaseMismatch)
+            }
             Err(_) => Err(Reason::MissingFile),
         }
     }
@@ -513,9 +558,8 @@ mod tests {
             format!("{root}{sep}src{sep}CON.ts"),
             format!("{root}{sep}src{sep}nul"),
             format!("{root}{sep}src{sep}COM1.ts"),
-            // an 8.3 alias of an indexed name, and another case
+            // an 8.3 alias of an indexed name
             format!("{root}{sep}src{sep}B~1{sep}index.ts"),
-            format!("{root}{sep}SRC{sep}A.TS"),
         ];
         for f in forms {
             let p = Path::new(&f);
@@ -524,6 +568,9 @@ mod tests {
             assert!(fs.read_to_string(p).is_err(), "read {f}");
             assert!(fs.canonicalize(p).is_err(), "canonicalize {f}");
         }
+        // another case names the indexed file where file systems ignore case
+        let other = format!("{root}{sep}SRC{sep}A.TS");
+        assert_eq!(fs.metadata(Path::new(&other)).is_ok(), cfg!(windows));
         // nothing is a link
         assert!(!fs.symlink_metadata(&ok).unwrap().is_symlink());
         assert!(fs.read_link(&ok).is_err());
@@ -562,6 +609,26 @@ mod tests {
         assert_eq!(m.resolve("src/a.ts", "./b"), Ok("src/b/index.ts".into()));
         assert_eq!(m.resolve("src/a.ts", "./missing"), Err(Reason::MissingFile));
         assert_eq!(m.resolve("src/a.ts", "react"), Err(Reason::External));
+    }
+
+    /// On Windows a specifier names the one indexed path its spelling matches whatever the case; one that matches
+    /// several only so, or (elsewhere) any only so, is `case_mismatch`.
+    #[test]
+    fn specifiers_spelled_in_another_case() {
+        let files = ["lib/Util.ts", "src/Ab.ts", "src/aB.ts", "src/main.ts"].map(String::from);
+        let mut m = Modules::new(IndexFs::new(files, HashMap::new()));
+        let one = m.resolve("src/main.ts", "../LIB/util");
+        if cfg!(windows) {
+            assert_eq!(one, Ok("lib/Util.ts".into()));
+        } else {
+            assert_eq!(one, Err(Reason::CaseMismatch));
+        }
+        assert_eq!(m.resolve("src/main.ts", "./ab"), Err(Reason::CaseMismatch));
+        assert_eq!(m.resolve("src/main.ts", "./Ab"), Ok("src/Ab.ts".into()));
+        assert_eq!(
+            m.resolve("src/main.ts", "./missing"),
+            Err(Reason::MissingFile)
+        );
     }
 
     /// TypeScript 7 dropped `baseUrl`: a bare specifier is not looked up under it.

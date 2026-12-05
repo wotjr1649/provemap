@@ -480,6 +480,310 @@ function h(event: { prevented: boolean }) {
     g.not_resolved(("a.ts", "event.^prevented"));
 }
 
+// Review 1 of PR #14: each wrong `resolved` edge the review found, reduced.
+
+/// Finding 1: an export binding names every declaration of its name, and a site takes the ones with its meaning.
+#[test]
+fn export_bindings_keep_every_declaration_of_the_name() {
+    let lib = "const Status = { On: 'on' } as const;
+type Status = (typeof Status)[keyof typeof Status];
+export { Status };
+";
+    let lib2 = "const Mode = 1;
+interface Mode { a: number }
+export default Mode;
+";
+    let main = "import { Status } from './lib';
+import Mode from './lib2';
+const s: Status = Status.On;
+let m: Mode;
+";
+    let g = Graph::new(
+        "ts_rev_export_meanings",
+        &[("lib.ts", lib), ("lib2.ts", lib2), ("main.ts", main)],
+    );
+    g.resolves(("main.ts", "s: ^Status"), ("lib.ts", "type ^Status"));
+    g.resolves(("main.ts", "= ^Status.On"), ("lib.ts", "const ^Status"));
+    g.resolves(("main.ts", "m: ^Mode"), ("lib2.ts", "interface ^Mode"));
+}
+
+/// Finding 2: the last name of a qualified type name has the type meaning.
+#[test]
+fn qualified_type_names_have_the_type_meaning() {
+    let lib = "export const Status = 1;
+export type Status = 'on';
+";
+    let main = "import * as lib from './lib';
+const s: lib.Status = 'on';
+const v = lib.Status;
+namespace NS { export interface Foo { a: 1 } export const Foo = 1; }
+let f: NS.Foo;
+let g = NS.Foo;
+";
+    let g = Graph::new(
+        "ts_rev_qualified_type",
+        &[("lib.ts", lib), ("main.ts", main)],
+    );
+    g.resolves(("main.ts", "s: lib.^Status"), ("lib.ts", "type ^Status"));
+    g.resolves(("main.ts", "v = lib.^Status"), ("lib.ts", "const ^Status"));
+    g.resolves(("main.ts", "f: NS.^Foo"), ("main.ts", "interface ^Foo"));
+    g.resolves(("main.ts", "g = NS.^Foo"), ("main.ts", "const ^Foo"));
+}
+
+/// Finding 3: an import whose target lacks the meaning a site looks for does not bind the site; tsc looks further
+/// out (here the global `Event`).
+#[test]
+fn an_import_without_the_wanted_meaning_does_not_bind() {
+    let main = "import { Event } from './types';
+import { Thing } from './values';
+const e: Event = { kind: 'x' };
+new Event('click');
+let t: Thing;
+";
+    let g = Graph::new(
+        "ts_rev_import_meaning",
+        &[
+            ("types.ts", "export interface Event { kind: string }\n"),
+            ("values.ts", "export const Thing = 1;\n"),
+            ("main.ts", main),
+        ],
+    );
+    g.resolves(("main.ts", "e: ^Event"), ("types.ts", "interface ^Event"));
+    g.not_resolved(("main.ts", "new ^Event("));
+    g.not_resolved(("main.ts", "t: ^Thing"));
+}
+
+/// Finding 4: an interface merged with a class declares members of its instances.
+#[test]
+fn an_interface_merged_with_a_class_declares_its_members() {
+    let src = "export {};
+class Base { on(): number { return 1; } }
+interface Store { on(): 1 }
+class Store extends Base { m() { this.on(); } }
+const st = new Store();
+st.on();
+function t(x: Store) { x.on(); }
+";
+    let g = Graph::new("ts_rev_merged_class", &[("a.ts", src)]);
+    g.resolves(("a.ts", "this.^on()"), ("a.ts", "Store { ^on(): 1 }"));
+    g.resolves(("a.ts", "st.^on()"), ("a.ts", "Store { ^on(): 1 }"));
+    g.resolves(("a.ts", "x.^on()"), ("a.ts", "Store { ^on(): 1 }"));
+}
+
+/// Finding 4: a module augmentation or a global interface may merge with a class declared elsewhere.
+#[test]
+fn augmented_classes_are_not_proven() {
+    let a = "export class Base { on() { return 1; } }
+export class Store extends Base {}
+const s = new Store();
+s.on();
+";
+    let aug = "import './a';
+declare module './a' { interface Store { on(): 2 } }
+";
+    let script = "class GB { on() {} }
+class G extends GB {}
+const gg = new G();
+gg.on();
+";
+    let glob = "export {};
+declare global { interface G { on(): 2 } }
+";
+    let g = Graph::new(
+        "ts_rev_augmented",
+        &[
+            ("a.ts", a),
+            ("aug.ts", aug),
+            ("script.ts", script),
+            ("glob.ts", glob),
+        ],
+    );
+    g.not_resolved(("a.ts", "s.^on()"));
+    g.not_resolved(("script.ts", "gg.^on()"));
+}
+
+/// Finding 5: type predicates (written or inferred), assertion functions, `this is` methods and
+/// `instanceof` on a property narrow a receiver; a call of a function that is no guard does not.
+#[test]
+fn members_through_any_narrowing_are_not_proven() {
+    let src = "export {};
+class Base { m() {} }
+class Derived extends Base { m() {} }
+function isD(x: Base): x is Derived { return x instanceof Derived; }
+function assertD(x: Base): asserts x is Derived {}
+const inferred = (x: Base) => x instanceof Derived;
+function plain(x: Base) { return 1; }
+function a(y: Base) { if (isD(y)) y.m(); }
+function b(z: Base) { assertD(z); z.m(); }
+function c(w: Base) { if (inferred(w)) w.m(); }
+function e(u: Base) { plain(u); u.m(); }
+const wrapped = (x: Base) => isD(x);
+function f2(r: Base) { if (wrapped(r)) r.m(); }
+class Base2 { isD(): this is Derived2 { return true; } m() {} }
+class Derived2 extends Base2 { m() {} }
+function d(v: Base2) { if (v.isD()) v.m(); }
+class Base3 {
+  isD(): this is Derived3 { return true; }
+  m() {}
+  run() { if (this.isD()) this.m(); }
+}
+class Derived3 extends Base3 { m() {} }
+class Holder {
+  b: Base = new Base();
+  run() { if (this.b instanceof Derived) this.b.m(); }
+  run2() { if (isD(this.b)) this.b.m(); }
+}
+";
+    let g = Graph::new("ts_rev_narrowing", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "y.^m()"));
+    g.not_resolved(("a.ts", "z.^m()"));
+    g.not_resolved(("a.ts", "w.^m()"));
+    g.not_resolved(("a.ts", "v.^m()"));
+    g.not_resolved(("a.ts", "r.^m()"));
+    g.not_resolved(("a.ts", "this.^m()"));
+    g.not_resolved(("a.ts", "Derived) this.b.^m()"));
+    g.not_resolved(("a.ts", "(this.b)) this.b.^m()"));
+    g.resolves(("a.ts", "u.^m()"), ("a.ts", "class Base { ^m()"));
+}
+
+/// Finding 6: the exports of merged namespaces, and the members of merged enums, are in scope in each declaration.
+#[test]
+fn merged_namespaces_and_enums_share_members() {
+    let src = "export {};
+const a = 'x';
+namespace N { export const a = 1; }
+namespace N { export const b: 1 = a; }
+const A = {};
+enum E { A = 1 }
+enum E { B = A }
+namespace M { const p = 1; }
+const p = 2;
+namespace M { export const q = p; }
+const X = 0;
+enum F { X = 1 }
+namespace F { export const y = X; }
+";
+    let g = Graph::new(
+        "ts_rev_merged_scopes",
+        &[
+            ("a.ts", src),
+            ("s1.ts", "namespace G { export const k = 1; }\n"),
+            (
+                "s2.ts",
+                "const k = 2;\nnamespace G { export const r = k; }\n",
+            ),
+        ],
+    );
+    g.resolves(("a.ts", "b: 1 = ^a;"), ("a.ts", "export const ^a = 1"));
+    g.resolves(("a.ts", "B = ^A }"), ("a.ts", "enum E { ^A = 1 }"));
+    g.resolves(("a.ts", "q = ^p;"), ("a.ts", "const ^p = 2"));
+    // enum members are not in scope in a namespace merged with the enum
+    g.resolves(("a.ts", "y = ^X;"), ("a.ts", "const ^X = 0"));
+    g.not_resolved(("s2.ts", "r = ^k;"));
+}
+
+/// Finding 7: parameter initializers do not see the declarations of the body.
+#[test]
+fn parameter_initializers_do_not_see_the_body() {
+    let src = "const b = 'x';
+const bb = 'y';
+const cc = 'z';
+export function f(a = b) { const b = 1; return a + b; }
+export const g = (c = bb) => { const bb = 2; return c; };
+export class K { m(d = cc) { var cc = 3; return d; } }
+";
+    let g = Graph::new("ts_rev_parameters", &[("a.ts", src)]);
+    g.resolves(("a.ts", "(a = ^b)"), ("a.ts", "const ^b = 'x'"));
+    g.resolves(("a.ts", "(c = ^bb)"), ("a.ts", "const ^bb = 'y'"));
+    g.resolves(("a.ts", "(d = ^cc)"), ("a.ts", "const ^cc = 'z'"));
+    g.resolves(("a.ts", "a + ^b;"), ("a.ts", "const ^b = 1"));
+}
+
+/// Finding 8: an explicit re-export that finds nothing is not replaced by an `export *` of the same module.
+#[test]
+fn explicit_re_exports_shadow_export_star() {
+    let g = Graph::new(
+        "ts_rev_explicit_reexport",
+        &[
+            ("x.ts", "export const other = 1;\n"),
+            ("star.ts", "export function foo() {}\n"),
+            (
+                "barrel.ts",
+                "export { foo } from './x';\nexport * from './star';\n",
+            ),
+            (
+                "barrel2.ts",
+                "export { foo } from 'pkg';\nexport * from './star';\n",
+            ),
+            (
+                "barrel3.ts",
+                "export { foo } from './missing';\nexport * from './star';\n",
+            ),
+            (
+                "use.ts",
+                "import { foo } from './barrel';\nimport { foo as f2 } from './barrel2';\nimport { foo as f3 } from './barrel3';\nfoo();\nf2();\nf3();\n",
+            ),
+        ],
+    );
+    g.is(
+        ("use.ts", "^foo();"),
+        "unresolved",
+        Some("no_such_target"),
+        &[],
+    );
+    g.is(("use.ts", "^f2();"), "unresolved", Some("external"), &[]);
+    g.is(
+        ("use.ts", "^f3();"),
+        "unresolved",
+        Some("missing_file"),
+        &[],
+    );
+}
+
+/// Finding 10: a name declared many times is not proven, and a site's qualifier stays bounded.
+#[test]
+fn names_declared_many_times_are_bounded() {
+    let mut src = String::from("export {};\n");
+    for _ in 0..3000 {
+        src.push_str("var many = 1;\n");
+    }
+    src.push_str("console.log(many);\n");
+    let g = Graph::new("ts_rev_many", &[("a.ts", &src)]);
+    g.is(
+        ("a.ts", "log(^many)"),
+        "unresolved",
+        Some("ambiguous_name"),
+        &[],
+    );
+    let start = g.pos("a.ts", "log(^many)") as i64;
+    let q: String = Reader::open(&g.data)
+        .unwrap()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT qualifier FROM sites WHERE path = 'a.ts' AND start = ?1",
+                [start],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value;
+    assert!(q.len() < 2000, "{}", q.len());
+}
+
+/// Finding 11: on Windows a specifier names a file whatever the case of its spelling.
+#[cfg(windows)]
+#[test]
+fn specifiers_match_paths_case_insensitively_on_windows() {
+    let g = Graph::new(
+        "ts_rev_case",
+        &[
+            ("lib/Util.ts", "export function u() {}\n"),
+            ("main.ts", "import { u } from './LIB/util';\nu();\n"),
+        ],
+    );
+    g.resolves(("main.ts", "^u();"), ("lib/Util.ts", "function ^u"));
+}
+
 // Incremental updates equal full builds (invalidation, architecture §3).
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {
@@ -624,4 +928,43 @@ fn a_tsconfig_change_equals_a_full_build() {
         vec![("unresolved".into(), String::new())]
     );
     check(&base, &root, &data, "full3");
+}
+
+/// Finding 9: the work bound does not depend on what other sites left in the cache: a site whose lookup the bound
+/// cuts is `ambiguous_name` whichever sites were resolved before it.
+#[test]
+fn a_lookup_cut_by_the_work_bound_equals_a_full_build() {
+    let base = tmp("ts_update_work_bound");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let mut barrel = String::new();
+    for i in 0..4200 {
+        barrel.push_str(&format!("export * from './m/l{i}';\n"));
+        let text = if i == 4199 {
+            "export function f() {}\n".to_string()
+        } else {
+            format!("export const v{i} = {i};\n")
+        };
+        put(&root, &format!("m/l{i}.ts"), text);
+    }
+    put(&root, "barrel.ts", barrel);
+    put(&root, "a.ts", "import { f } from './barrel';\nf();\n");
+    put(&root, "b.ts", "import { f } from './barrel';\nf();\n");
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    check(&base, &root, &data, "full0");
+    let g = Graph {
+        root: root.clone(),
+        data: data.clone(),
+    };
+    for p in ["a.ts", "b.ts"] {
+        g.is((p, "^f();"), "unresolved", Some("ambiguous_name"), &[]);
+    }
+    // b alone is resolved again, with nothing in the cache
+    put(
+        &root,
+        "b.ts",
+        "import { f } from './barrel';\nf();\n// edited\n",
+    );
+    ix.update(&["b.ts".to_string()]).unwrap();
+    check(&base, &root, &data, "full1");
 }

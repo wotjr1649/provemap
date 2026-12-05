@@ -6,7 +6,7 @@
 
 use super::{Qual, kind, role, vis};
 use crate::model::{EdgeKind, Site, Span, Symbol};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::{Node, Parser};
 
 pub(super) const VALUE: u8 = 1;
@@ -19,6 +19,17 @@ const ALL: u8 = VALUE | TYPE | NS;
 const MAX_DEPTH: u32 = 128;
 /// The most names a member chain may have to be followed (`a.b.c`).
 const MAX_CHAIN: usize = 16;
+/// The most declarations of one name a lookup reports. A lookup that finds more keeps one more start, which tells
+/// resolution the site is not proven.
+pub(super) const MAX_DECLS: usize = 64;
+/// The most guard names kept for one variable or parameter (`guard:<callee>`), and the most member marks kept for a
+/// file; past them the holder is `narrowed` (any member of every holder of the file, for member marks).
+const MAX_GUARDS: usize = 8;
+const MAX_MARKS: usize = 1024;
+/// How a body merges with the other declarations of its name in the same scope (`Scope::merge`).
+const MERGE_OPAQUE: u8 = 0;
+const MERGE_NS: u8 = 1;
+const MERGE_ENUM: u8 = 2;
 
 /// The meanings a declaration of a symbol kind gives its name.
 pub(super) fn meanings(kind: &str) -> u8 {
@@ -27,6 +38,8 @@ pub(super) fn meanings(kind: &str) -> u8 {
         kind::ENUM => ALL,
         kind::NAMESPACE => VALUE | NS,
         kind::INTERFACE | kind::TYPE | kind::TYPE_PARAMETER => TYPE,
+        // `E.A` is also the type of that member
+        kind::ENUM_MEMBER => VALUE | TYPE,
         kind::IMPORT | kind::IMPORT_ALIAS => ALL,
         _ => VALUE,
     }
@@ -36,6 +49,7 @@ pub(super) fn meanings(kind: &str) -> u8 {
 struct Decl {
     ns: u8,
     at: u32,
+    exported: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +62,15 @@ struct Scope {
     /// Code past the depth bound below may declare any name here.
     deep: bool,
     decls: HashMap<String, Vec<Decl>>,
+    /// A namespace or enum body: (`MERGE_NS` or `MERGE_ENUM`, the scope of the declaration, its name). The exports
+    /// of the other namespace bodies, or the members of the other enum bodies, of that name in that scope are in scope
+    /// here. `MERGE_OPAQUE` marks a body whose merged declarations are not followed (`namespace A.B`, `declare
+    /// module "m"`): a lookup that leaves it is not proven, as is one that leaves a body declared in the global scope,
+    /// which other files may merge with.
+    merge: Option<(u8, usize, String)>,
+    /// Declarations here are exported without `export`: an ambient namespace or module body, or the top level of a
+    /// declaration file that is a module, without `export { … }`, `export =` or `export default`.
+    implicit: bool,
 }
 
 /// What `this` means at a site.
@@ -97,6 +120,17 @@ struct Ex<'t> {
     exported: bool,
     /// Names `x instanceof C` narrows, with the scope of the test.
     narrowed: Vec<(usize, String)>,
+    /// Names passed to a call, which narrows them when the callee is a type guard or an assertion function: scope,
+    /// name, callee name (`*` for a callee that is not a name).
+    guards: Vec<(usize, String, String)>,
+    /// What else is narrowed in this file, kept as attributes of the module symbol: `<what>` for an `instanceof`
+    /// test and `<what>:<callee>` for an argument of a call, where `<what>` is `member:<name>` for `….name`,
+    /// `this`, or `import:<name>` for what an import binding names (by the names it may have where declared).
+    marks: BTreeSet<String>,
+    /// The bodies of each namespace or enum declared by name: (merge kind, scope, name) → body scopes.
+    merged: HashMap<(u8, usize, String), Vec<usize>>,
+    /// A declaration file (`.d.ts`), whose code is all ambient.
+    dts: bool,
 }
 
 pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Site>) {
@@ -135,6 +169,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
         scopes: vec![Scope {
             hoist: true,
             global: !module,
+            implicit: module && declaration_file(path) && !export_declarations(root),
             ..Scope::default()
         }],
         opens: HashMap::new(),
@@ -145,6 +180,10 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
         parent: None,
         exported: false,
         narrowed: vec![],
+        guards: vec![],
+        marks: BTreeSet::new(),
+        merged: HashMap::new(),
+        dts: declaration_file(path),
     };
     ex.opens.insert(root.id(), 0);
     ex.children1(root, 0, 0);
@@ -152,6 +191,20 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
     ex.mark_narrowed();
     ex.walk2(root, 0, 0, This::Unknown);
     (ex.symbols, ex.sites)
+}
+
+fn declaration_file(path: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|e| path.ends_with(e))
+}
+
+/// Whether a module or namespace body has `export { … }`, `export * from`, `export =` or `export default` of an
+/// expression, which end implicit exports in an ambient context.
+fn export_declarations(body: Node) -> bool {
+    named(body)
+        .iter()
+        .any(|c| c.kind() == "export_statement" && field(*c, "declaration").is_none())
 }
 
 fn named(n: Node) -> Vec<Node> {
@@ -340,19 +393,17 @@ impl<'t> Ex<'t> {
         attributes: Vec<String>,
     ) -> usize {
         let text = self.text(name);
+        let exported = exported || self.scopes[scope].implicit;
         let v = self.visibility(scope, exported);
         let i = self.add_symbol(kind, text, span(name), item, None, v, attributes);
-        self.bind(scope, text, meanings(kind), name.start_byte() as u32);
-        i
-    }
-
-    fn bind(&mut self, scope: usize, name: &str, ns: u8, at: u32) {
+        let (ns, at) = (meanings(kind), name.start_byte() as u32);
         self.decl_names.insert(at);
         self.scopes[scope]
             .decls
-            .entry(name.to_string())
+            .entry(text.to_string())
             .or_default()
-            .push(Decl { ns, at });
+            .push(Decl { ns, at, exported });
+        i
     }
 
     /// Walks a declaration's body with its name pushed onto the qualified-name chain and as the parent.
@@ -398,7 +449,7 @@ impl<'t> Ex<'t> {
         match n.kind() {
             "function_declaration" | "generator_function_declaration" | "function_signature" => {
                 let ex = std::mem::take(&mut self.exported);
-                let attrs = shape(n, n.kind() == "function_signature");
+                let attrs = shape(self.src, n, n.kind() == "function_signature");
                 let sym =
                     field(n, "name").map(|nm| self.declare(sc, nm, kind::FUNCTION, n, ex, attrs));
                 let fs = self.open(n, sc, true);
@@ -447,8 +498,10 @@ impl<'t> Ex<'t> {
             }
             "interface_declaration" => {
                 let ex = std::mem::take(&mut self.exported);
+                // a type with a type predicate makes what it types a possible guard
+                let attrs = guard_type(n);
                 let sym =
-                    field(n, "name").map(|nm| self.declare(sc, nm, kind::INTERFACE, n, ex, vec![]));
+                    field(n, "name").map(|nm| self.declare(sc, nm, kind::INTERFACE, n, ex, attrs));
                 let ts = self.open(n, sc, false);
                 self.inside(sym, |s| {
                     for c in named(n) {
@@ -460,8 +513,8 @@ impl<'t> Ex<'t> {
             }
             "type_alias_declaration" => {
                 let ex = std::mem::take(&mut self.exported);
-                let sym =
-                    field(n, "name").map(|nm| self.declare(sc, nm, kind::TYPE, n, ex, vec![]));
+                let attrs = guard_type(n);
+                let sym = field(n, "name").map(|nm| self.declare(sc, nm, kind::TYPE, n, ex, attrs));
                 let ts = self.open(n, sc, false);
                 self.inside(sym, |s| {
                     for c in named(n) {
@@ -476,6 +529,9 @@ impl<'t> Ex<'t> {
                 let sym =
                     field(n, "name").map(|nm| self.declare(sc, nm, kind::ENUM, n, ex, vec![]));
                 let es = self.open(n, sc, false);
+                if let Some(nm) = field(n, "name") {
+                    self.merge_body(es, MERGE_ENUM, sc, nm);
+                }
                 self.inside(sym, |s| {
                     if let Some(body) = field(n, "body") {
                         for c in named(body) {
@@ -524,11 +580,17 @@ impl<'t> Ex<'t> {
                         || field(decl, "type")
                             .and_then(|t| t.named_child(0))
                             .is_some_and(|t| t.kind() == "constructor_type");
-                    let attrs = if indirect {
+                    let mut attrs = if indirect {
                         vec!["indirect".to_string()]
                     } else {
                         vec![]
                     };
+                    attrs.extend(guard_attrs(
+                        self.src,
+                        field(decl, "type"),
+                        field(decl, "value"),
+                        true,
+                    ));
                     match field(decl, "name") {
                         Some(p) if p.kind() == "identifier" => {
                             let i = self.declare(target, p, kind::VARIABLE, decl, ex, attrs);
@@ -732,6 +794,7 @@ impl<'t> Ex<'t> {
                                 field(c, "key").filter(|k| k.kind() == "property_identifier")
                             {
                                 let t = self.text(k);
+                                let attrs = guard_attrs(self.src, None, field(c, "value"), false);
                                 prop = Some(self.add_symbol(
                                     kind::PROPERTY,
                                     t,
@@ -739,7 +802,7 @@ impl<'t> Ex<'t> {
                                     c,
                                     None,
                                     None,
-                                    vec![],
+                                    attrs,
                                 ));
                                 self.decl_names.insert(k.start_byte() as u32);
                             }
@@ -760,10 +823,18 @@ impl<'t> Ex<'t> {
             }
             "binary_expression" => {
                 if has_token(n, "instanceof")
-                    && let Some(l) = field(n, "left").filter(|l| l.kind() == "identifier")
+                    && let Some(l) = field(n, "left")
                 {
-                    let name = self.text(l).to_string();
-                    self.narrowed.push((sc, name));
+                    self.narrowing(l, sc, None);
+                }
+                self.children1(n, sc, d);
+            }
+            "call_expression" => {
+                let callee = callee_name(self.src, field(n, "function"));
+                if let Some(args) = field(n, "arguments") {
+                    for a in named(args) {
+                        self.narrowing(a, sc, Some(&callee));
+                    }
                 }
                 self.children1(n, sc, d);
             }
@@ -771,19 +842,120 @@ impl<'t> Ex<'t> {
         }
     }
 
-    /// Marks the declarations an `instanceof` test narrows: a member through them may be the narrowed type's.
+    /// An expression an `instanceof` test (`callee` none) or a call narrows.
+    fn narrowing(&mut self, a: Node, sc: usize, callee: Option<&str>) {
+        let mut a = a;
+        while matches!(a.kind(), "parenthesized_expression" | "non_null_expression") {
+            match a.named_child(0) {
+                Some(c) => a = c,
+                None => return,
+            }
+        }
+        let member = match a.kind() {
+            "identifier" => {
+                let name = self.text(a).to_string();
+                match callee {
+                    None => self.narrowed.push((sc, name)),
+                    Some(c) => self.guards.push((sc, name, c.to_string())),
+                }
+                return;
+            }
+            "this" => "this".to_string(),
+            "member_expression" => match field(a, "property") {
+                Some(p) => self.text(p).to_string(),
+                None => return,
+            },
+            _ => return,
+        };
+        let mark = if member == "this" {
+            member
+        } else {
+            format!("member:{member}")
+        };
+        self.marks.insert(match callee {
+            None => mark,
+            Some(c) => format!("{mark}:{c}"),
+        });
+    }
+
+    /// Marks what may be narrowed: a variable or parameter an `instanceof` test narrows is `narrowed`; one passed to
+    /// a call keeps the callee's name (`guard:<callee>`), which resolution checks for a type guard; members of other
+    /// receivers are marked on the module symbol. A member through them may be the narrowed type's.
     fn mark_narrowed(&mut self) {
         let mut starts = HashSet::new();
         for (sc, name) in std::mem::take(&mut self.narrowed) {
             starts.extend(self.lookup(sc, &name, VALUE).0);
         }
-        for s in &mut self.symbols {
-            if starts.contains(&s.name_span.start)
-                && matches!(s.kind.as_str(), kind::VARIABLE | kind::PARAMETER)
-            {
-                s.attributes.push("narrowed".into());
+        let mut guards: HashMap<u32, BTreeSet<String>> = HashMap::new();
+        for (sc, name, callee) in std::mem::take(&mut self.guards) {
+            for at in self.lookup(sc, &name, VALUE).0 {
+                guards.entry(at).or_default().insert(callee.clone());
             }
         }
+        for s in &mut self.symbols {
+            if matches!(s.kind.as_str(), kind::IMPORT | kind::IMPORT_ALIAS) {
+                // what an import names is narrowed here: marked by the names it may have where declared
+                let sig = s.signature.as_deref().unwrap_or("");
+                let imported = match s.kind.as_str() {
+                    kind::IMPORT => sig.split('\t').next(),
+                    _ => sig.rsplit('.').next(),
+                };
+                let at = s.name_span.start;
+                for n in [Some(s.name.as_str()), imported].into_iter().flatten() {
+                    if starts.contains(&at) {
+                        self.marks.insert(format!("import:{n}"));
+                    }
+                    for c in guards.get(&at).into_iter().flatten() {
+                        self.marks.insert(format!("import:{n}:{c}"));
+                    }
+                }
+                continue;
+            }
+            if !matches!(s.kind.as_str(), kind::VARIABLE | kind::PARAMETER) {
+                continue;
+            }
+            if starts.contains(&s.name_span.start) {
+                s.attributes.push("narrowed".into());
+                continue;
+            }
+            // only a holder whose members are followed needs them
+            let typed = s.signature.as_deref().is_some_and(|g| {
+                g.starts_with("type\t") || g.starts_with("new\t") || g == "object"
+            });
+            match guards.get(&s.name_span.start) {
+                Some(g) if typed && g.len() > MAX_GUARDS => s.attributes.push("narrowed".into()),
+                Some(g) if typed => s.attributes.extend(g.iter().map(|c| format!("guard:{c}"))),
+                _ => {}
+            }
+        }
+        let marks = std::mem::take(&mut self.marks);
+        if marks.len() > MAX_MARKS {
+            self.symbols[0].attributes.push("narrowed:*".into());
+        } else {
+            self.symbols[0].attributes.extend(marks);
+        }
+    }
+
+    /// Whether a node is in an ambient context: a declaration file, or inside `declare`.
+    fn ambient(&self, n: Node) -> bool {
+        if self.dts {
+            return true;
+        }
+        let mut a = n.parent();
+        while let Some(p) = a {
+            if p.kind() == "ambient_declaration" {
+                return true;
+            }
+            a = p.parent();
+        }
+        false
+    }
+
+    /// Registers a namespace or enum body with the other bodies of its name in scope `sc`.
+    fn merge_body(&mut self, body: usize, how: u8, sc: usize, name: Node) {
+        let key = (how, sc, self.text(name).to_string());
+        self.scopes[body].merge = Some(key.clone());
+        self.merged.entry(key).or_default().push(body);
     }
 
     /// Type parameters, parameters, return type and body of a function-like node, in its scope `fs`.
@@ -797,8 +969,9 @@ impl<'t> Ex<'t> {
             match c.kind() {
                 "formal_parameters" => self.parameters(c, fs, d + 1, false),
                 "statement_block" if field(n, "body").is_some_and(|b| b.id() == c.id()) => {
-                    self.opens.insert(c.id(), fs);
-                    self.children1(c, fs, d + 1);
+                    // the body's declarations are not in scope in the parameters' initializers
+                    let bs = self.open(c, fs, true);
+                    self.children1(c, bs, d + 1);
                 }
                 _ => self.walk1(c, fs, d + 1),
             }
@@ -822,6 +995,12 @@ impl<'t> Ex<'t> {
             } else {
                 vec![]
             };
+            attrs.extend(guard_attrs(
+                self.src,
+                field(p, "type"),
+                field(p, "value"),
+                false,
+            ));
             // `f = () => {}` without a type: a call of f reaches the default's function, which tsc names instead
             if field(p, "type").is_none()
                 && field(p, "value")
@@ -1035,7 +1214,18 @@ impl<'t> Ex<'t> {
             attrs.push("static".to_string());
         }
         if function {
-            attrs.extend(shape(m, in_class && m.kind() == "method_signature"));
+            attrs.extend(shape(
+                self.src,
+                m,
+                in_class && m.kind() == "method_signature",
+            ));
+        } else {
+            attrs.extend(guard_attrs(
+                self.src,
+                field(m, "type"),
+                field(m, "value"),
+                false,
+            ));
         }
         let sym = name
             .filter(|n| {
@@ -1065,8 +1255,8 @@ impl<'t> Ex<'t> {
                 match c.kind() {
                     "formal_parameters" => s.parameters(c, fs, d + 1, constructor),
                     "statement_block" => {
-                        s.opens.insert(c.id(), fs);
-                        s.children1(c, fs, d + 1);
+                        let bs = s.open(c, fs, true);
+                        s.children1(c, bs, d + 1);
                     }
                     _ => s.walk1(c, fs, d + 1),
                 }
@@ -1084,6 +1274,8 @@ impl<'t> Ex<'t> {
                 let v = self.visibility(sc, ex);
                 let i = self.add_symbol(kind::AMBIENT_MODULE, &t, span(name), n, None, v, vec![]);
                 let ms = self.open(n, sc, true);
+                self.scopes[ms].merge = Some((MERGE_OPAQUE, sc, String::new()));
+                self.scopes[ms].implicit = body.is_some_and(|b| !export_declarations(b));
                 if let Some(b) = body {
                     self.opens.insert(b.id(), ms);
                     self.inside(Some(i), |s| s.children1(b, ms, d + 1));
@@ -1106,6 +1298,9 @@ impl<'t> Ex<'t> {
             "identifier" => {
                 let i = self.declare(sc, name, kind::NAMESPACE, n, ex, vec![]);
                 let ns = self.open(n, sc, true);
+                self.merge_body(ns, MERGE_NS, sc, name);
+                self.scopes[ns].implicit =
+                    self.ambient(n) && body.is_some_and(|b| !export_declarations(b));
                 if let Some(b) = body {
                     self.opens.insert(b.id(), ns);
                     self.inside(Some(i), |s| s.children1(b, ns, d + 1));
@@ -1131,6 +1326,9 @@ impl<'t> Ex<'t> {
                 parts.reverse();
                 let first = self.declare(sc, parts[0], kind::NAMESPACE, n, ex, vec![]);
                 let ns = self.open(n, sc, true);
+                self.scopes[ns].merge = Some((MERGE_OPAQUE, sc, String::new()));
+                self.scopes[ns].implicit =
+                    self.ambient(n) && body.is_some_and(|b| !export_declarations(b));
                 let mut syms = vec![first];
                 let saved = (self.names.clone(), self.parent);
                 self.names.push(self.symbols[first].name.clone());
@@ -1512,17 +1710,41 @@ impl<'t> Ex<'t> {
 
     /// The innermost declarations of `name` with one of the meanings `ns` seen from `sc`: their name starts, whether
     /// none was found (a global), and whether the lookup passed code past the depth bound.
+    /// At most [MAX_DECLS] + 1 starts are reported.
     fn lookup(&self, sc: usize, name: &str, ns: u8) -> (Vec<u32>, bool, bool) {
         let mut s = Some(sc);
         let mut deep = false;
+        let found_in = |i: usize, merged: Option<u8>| -> Vec<u32> {
+            self.scopes[i]
+                .decls
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|d| d.ns & ns != 0 && (merged != Some(MERGE_NS) || d.exported))
+                .map(|d| d.at)
+                .take(MAX_DECLS + 1)
+                .collect()
+        };
         while let Some(i) = s {
             let scope = &self.scopes[i];
             deep |= scope.deep;
-            if let Some(ds) = scope.decls.get(name) {
-                let found: Vec<u32> = ds.iter().filter(|d| d.ns & ns != 0).map(|d| d.at).collect();
+            let found = found_in(i, None);
+            if !found.is_empty() {
+                return (found, false, deep);
+            }
+            if let Some(key) = &scope.merge {
+                // the other declarations' exports (namespaces) or members (enums)
+                let mut found: Vec<u32> = vec![];
+                for &j in self.merged.get(key).into_iter().flatten() {
+                    if j != i {
+                        found.extend(found_in(j, Some(key.0)));
+                    }
+                }
                 if !found.is_empty() {
+                    found.truncate(MAX_DECLS + 1);
                     return (found, false, deep);
                 }
+                deep |= key.0 == MERGE_OPAQUE || self.scopes[key.1].global;
             }
             s = scope.parent;
         }
@@ -1533,9 +1755,10 @@ impl<'t> Ex<'t> {
         for p in std::mem::take(&mut self.pending) {
             match p {
                 Pending::Export { sym, name, scope } => {
+                    // every declaration of the name: a site takes those with its meaning
                     let (at, ..) = self.lookup(scope, &name, ALL);
-                    let at = at.first().map(u32::to_string).unwrap_or_default();
-                    self.symbols[sym].signature = Some(format!("local\t{at}"));
+                    let at: Vec<String> = at.iter().map(u32::to_string).collect();
+                    self.symbols[sym].signature = Some(format!("local\t{}", at.join(",")));
                 }
                 Pending::Chain {
                     sym,
@@ -1668,7 +1891,7 @@ impl<'t> Ex<'t> {
             "type_identifier" => {
                 if p.kind() == "nested_type_identifier" && in_field(p, "name", n) {
                     if let Some(m) = field(p, "module") {
-                        self.member_ref(n, m, sc, this);
+                        self.member_ref(n, m, sc, this, true);
                     }
                 } else {
                     self.lexical(n, sc, TYPE, role::TYPE);
@@ -1677,12 +1900,12 @@ impl<'t> Ex<'t> {
             "property_identifier" | "private_property_identifier" => match p.kind() {
                 "member_expression" if in_field(p, "property", n) => {
                     if let Some(o) = field(p, "object") {
-                        self.member_ref(n, o, sc, this);
+                        self.member_ref(n, o, sc, this, false);
                     }
                 }
                 "nested_identifier" if in_field(p, "property", n) => {
                     if let Some(o) = field(p, "object") {
-                        self.member_ref(n, o, sc, this);
+                        self.member_ref(n, o, sc, this, false);
                     }
                 }
                 "jsx_attribute" | "pair_pattern" => {
@@ -1709,11 +1932,14 @@ impl<'t> Ex<'t> {
     }
 
     /// A member site `n` of the receiver expression `obj`: a chain of names from an identifier or `this` is
-    /// followed; any other receiver is unknown.
-    fn member_ref(&mut self, n: Node, obj: Node, sc: usize, this: This) {
+    /// followed; any other receiver is unknown. `ty`: the last name of a qualified type name, which names a type.
+    fn member_ref(&mut self, n: Node, obj: Node, sc: usize, this: This, ty: bool) {
         let mut segs: Vec<String> = vec![];
         let mut cur = obj;
-        let mut q = Qual::default();
+        let mut q = Qual {
+            ty,
+            ..Qual::default()
+        };
         loop {
             match cur.kind() {
                 "member_expression" | "nested_identifier" => {
@@ -1791,7 +2017,7 @@ fn qualifier_meaning(head: Node) -> u8 {
 
 /// `arity:<min>:<max or *>` for a function-like declaration, and `overload` for a signature without a body that an
 /// implementation follows.
-fn shape(n: Node, overload: bool) -> Vec<String> {
+fn shape(src: &str, n: Node, overload: bool) -> Vec<String> {
     let (mut min, mut max, mut rest) = (0u32, 0u32, false);
     if let Some(ps) = field(n, "parameters") {
         for p in named(ps) {
@@ -1824,7 +2050,187 @@ fn shape(n: Node, overload: bool) -> Vec<String> {
     if overload {
         out.push("overload".into());
     }
+    out.extend(guard_shape(src, n));
+    if field(n, "return_type").is_some_and(|rt| this_predicate(rt, 0)) {
+        out.push("this_guard".into());
+    }
     out
+}
+
+/// Whether a return type narrows `this`: `this is T` or `asserts this`.
+fn this_predicate(n: Node, depth: u32) -> bool {
+    if depth > MAX_DEPTH {
+        return true;
+    }
+    match n.kind() {
+        "type_predicate" => field(n, "name").is_some_and(|x| x.kind() == "this"),
+        "asserts" if named(n).iter().any(|x| x.kind() == "this") => true,
+        _ => named(n).into_iter().any(|c| this_predicate(c, depth + 1)),
+    }
+}
+
+/// Whether a function-like node may be a type guard or an assertion function: `predicate` when its return type is a
+/// type predicate or an `asserts` clause, or it has none and its only return value has an `instanceof` test, from
+/// which tsc may infer a type predicate; otherwise `wraps:<name>` for each function that value calls with a name
+/// argument or receiver, which makes this one a guard when one of them is.
+fn guard_shape(src: &str, n: Node) -> Vec<String> {
+    if let Some(rt) = field(n, "return_type") {
+        return guard_type(rt);
+    }
+    // an async function or a generator returns no type predicate
+    if has_token(n, "async") || has_token(n, "*") {
+        return vec![];
+    }
+    let Some(body) = field(n, "body") else {
+        return vec![];
+    };
+    let value = if body.kind() == "statement_block" {
+        let mut returns = vec![];
+        return_values(body, &mut returns, 0);
+        match returns.as_slice() {
+            [Some(v)] => *v,
+            _ => return vec![],
+        }
+    } else {
+        body
+    };
+    let mut calls = BTreeSet::new();
+    if inferred(src, value, &mut calls, 0) {
+        return vec!["predicate".to_string()];
+    }
+    calls.into_iter().map(|c| format!("wraps:{c}")).collect()
+}
+
+/// Whether a variable, property or parameter may hold a type guard or an assertion function: `predicate` when its
+/// type has a type predicate or its value is a guard; `wraps:<name>` for a function value that calls one and, for a
+/// variable (`alias`), for a value that is another name or a call, which may return one; `typed:<name>` when its type
+/// is a named type, which is one when that type's declaration has a type predicate.
+// shortcut: a property or parameter holding a guard through another name or a call is not seen; mark them when a
+// corpus shows one.
+fn guard_attrs(src: &str, ty: Option<Node>, value: Option<Node>, alias: bool) -> Vec<String> {
+    if let Some(t) = ty {
+        if has_kind(t, &["type_predicate", "asserts"], 0) {
+            return vec!["predicate".to_string()];
+        }
+        let named = t.named_child(0).and_then(|t| match t.kind() {
+            "generic_type" => field(t, "name"),
+            "type_identifier" | "nested_type_identifier" => Some(t),
+            _ => None,
+        });
+        return named
+            .and_then(|n| n.utf8_text(src.as_bytes()).ok())
+            .and_then(|n| n.rsplit('.').next())
+            .map(|n| vec![format!("typed:{}", n.trim())])
+            .unwrap_or_default();
+    }
+    let Some(v) = value else {
+        return vec![];
+    };
+    match v.kind() {
+        "arrow_function" | "function_expression" => guard_shape(src, v),
+        "identifier" | "member_expression" if alias => {
+            vec![format!("wraps:{}", callee_name(src, Some(v)))]
+        }
+        "call_expression" if alias => {
+            vec![format!("wraps:{}", callee_name(src, field(v, "function")))]
+        }
+        _ => vec![],
+    }
+}
+
+/// The name a call's callee ends in (`f` for `f(…)`, `a.f(…)` and `f.bind(x)(…)`), `*` for any other callee.
+fn callee_name(src: &str, callee: Option<Node>) -> String {
+    let mut callee = callee;
+    if let Some(c) = callee.filter(|c| c.kind() == "call_expression")
+        && let Some(b) = field(c, "function").filter(|b| {
+            b.kind() == "member_expression"
+                && field(*b, "property").is_some_and(|p| p.utf8_text(src.as_bytes()) == Ok("bind"))
+        })
+    {
+        callee = field(b, "object");
+    }
+    let name = match callee {
+        Some(f) if f.kind() == "identifier" => Some(f),
+        Some(f) if f.kind() == "member_expression" => field(f, "property"),
+        _ => None,
+    };
+    name.and_then(|n| n.utf8_text(src.as_bytes()).ok())
+        .unwrap_or("*")
+        .to_string()
+}
+
+/// `predicate` for a type alias or interface with a type predicate or `asserts` clause.
+fn guard_type(n: Node) -> Vec<String> {
+    if has_kind(n, &["type_predicate", "asserts"], 0) {
+        vec!["predicate".to_string()]
+    } else {
+        vec![]
+    }
+}
+
+const FUNCTION_NODES: [&str; 8] = [
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "generator_function",
+    "arrow_function",
+    "method_definition",
+    "class_declaration",
+    "class",
+];
+
+fn has_kind(n: Node, kinds: &[&str], depth: u32) -> bool {
+    depth > MAX_DEPTH
+        || kinds.contains(&n.kind())
+        || named(n).into_iter().any(|c| has_kind(c, kinds, depth + 1))
+}
+
+/// Whether an expression has an `instanceof` test outside nested functions; collects the names of the functions it
+/// calls with a name argument or receiver.
+fn inferred(src: &str, n: Node, calls: &mut BTreeSet<String>, depth: u32) -> bool {
+    if depth > MAX_DEPTH {
+        return true;
+    }
+    match n.kind() {
+        "binary_expression" if has_token(n, "instanceof") => return true,
+        "call_expression" => {
+            let receiver = field(n, "function")
+                .filter(|f| f.kind() == "member_expression")
+                .and_then(|f| field(f, "object"))
+                .is_some_and(|o| matches!(o.kind(), "identifier" | "this"));
+            let argument = field(n, "arguments").is_some_and(|a| {
+                named(a)
+                    .iter()
+                    .any(|x| matches!(x.kind(), "identifier" | "this" | "member_expression"))
+            });
+            if receiver || argument {
+                calls.insert(callee_name(src, field(n, "function")));
+            }
+        }
+        k if FUNCTION_NODES.contains(&k) => return false,
+        _ => {}
+    }
+    named(n)
+        .into_iter()
+        .any(|c| inferred(src, c, calls, depth + 1))
+}
+
+/// The values of the return statements of a function body, outside nested functions.
+fn return_values<'t>(n: Node<'t>, out: &mut Vec<Option<Node<'t>>>, depth: u32) {
+    if depth > MAX_DEPTH {
+        out.push(None);
+        out.push(None);
+        return;
+    }
+    match n.kind() {
+        "return_statement" => out.push(n.named_child(0)),
+        k if FUNCTION_NODES.contains(&k) => {}
+        _ => {
+            for c in named(n) {
+                return_values(c, out, depth + 1);
+            }
+        }
+    }
 }
 
 /// Whether a variable, parameter or property holds an object whose members its own children declare: an object
