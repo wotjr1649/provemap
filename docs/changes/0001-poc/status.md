@@ -306,25 +306,26 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`): UTF-16 columns of BOM-less lines, a
   lone CR as a line break, a position inside a character fails, Content-Length framing, `targetSelectionRange` name
   spans, module answers as the empty span at the start of the file, nameless definitions taking the name they are
-  assigned to, declarations dropped, reserved words that tree-sitter reads as names inside a parse error dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
+  assigned to, declarations dropped, sites inside parse errors dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
   in TS and TSX; names of import and export clauses (every form, `declare module` blocks included) checked against tsc
   7.0.2's recorded answers on a synthetic project (79 sites): import bindings are followed to their in-corpus
   definitions, and a clause name tsc cannot follow is a site without targets, never a dropped declaration; the
   `compact-1` format reads back to the same edges and refuses out-of-range indices, short or truncated rows and an
   unknown format. Each fix was undone in turn and its test failed.
 - Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
-  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,030 edges, 233,233 with
-  in-corpus targets and 127,797 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`. By
-  kind: references 204,794, calls 112,860, type_ref 28,198, imports 14,392, extends 593, implements 193 (the last two
-  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,706 declarations, 1,543 declarations with
-  other definitions and 37 reserved words inside parse errors. Seven files parse with errors (swr
-  `src/_internal/types.ts`, `src/infinite/types.ts`, `src/mutation/types.ts`; mobx `packages/mobx/src/api/action.ts`,
-  `api/computed.ts`, `api/observable.ts`, `packages/mobx/src/mobx.ts`); the 1,118 sites inside them are kept, with the
-  kinds tree-sitter gives. Checked by a script: every site is an identifier or property name; 1,541 targets are module (empty) spans; 6,266
-  targets have no name token (call and construct signatures, string names, unnamed functions; 1,365 edges have only
-  such targets); outside `imports`, 1,965 targets are named differently from their site (constructors, renamed imports
-  and exports, default imports, value aliases). A second run by the lead into another directory gave identical files.
-## Log
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files, 450,316 sites: 360,275 edges, 232,503
+  with in-corpus targets and 127,772 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`.
+  By kind: references 204,663, calls 112,840, type_ref 27,611, imports 14,377, extends 591, implements 193 (the last two
+  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,343 declarations, 1,543 declarations with
+  other definitions and 1,155 sites inside parse errors (`ERROR` nodes in seven files: swr `src/_internal/types.ts`,
+  `src/infinite/types.ts`, `src/mutation/types.ts`; mobx `packages/mobx/src/api/action.ts`, `api/computed.ts`,
+  `api/observable.ts`, `packages/mobx/src/mobx.ts`); targets inside those regions may still be named by edges from
+  other files. Counted from the goldens (site and target texts sliced by byte offsets from the BOM-less files; a target
+  is named when its text is an identifier or private name): every site is an identifier or property name; 1,541
+  (edge, target) pairs are module (empty) spans; 6,962 pairs have nameless targets (call and construct signatures,
+  string names, unnamed functions; 1,968 edges have only such targets); outside `imports`, 2,251 pairs name a target
+  other than the site's text (constructors, renamed imports and exports, default imports, value aliases). A second run
+  by the lead into another directory gave identical files.
 
 - 2026-12-03 — Repository workspace created locally; design records drafted from the research in
   [docs/research/2026-12-03-landscape.md](../../research/2026-12-03-landscape.md).
@@ -771,3 +772,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   reserved and strict-mode reserved words, not contextual keywords) read as `identifier` or `property_identifier` inside
   an `ERROR` node are now dropped and counted, with a regression test. (12) The Next action above was stale. (13) A doc
   comment still described a "none" answer.
+- 2026-12-05 — PR #13 review 6 (head `749f2fd`, posted on the pull request): review 5's findings resolved; 2 open. (14,
+  blocking) deciding by the word alone inside an `ERROR` node still made edges at contextual keywords (`async` → the
+  function) and dropped reserved words used as names (`x.delete`); no development golden had such a case. (15) A count
+  in the P4b proof was not updated. Owner decision on finding 14 (AskUserQuestion; options: leave out every site
+  inside an `ERROR` node, recommended, or keep words in name positions only), quoted: "ERROR 안 사이트 전부 제외 (추천)"
+  (leave out every site inside an `ERROR` node, recommended): node types there are unreliable, so kinds would be too;
+  such sites are counted under one dropped reason.
+- 2026-12-05 — Review 6's findings fixed in the next commit: every site inside an `ERROR` node is dropped (the
+  reserved-word rule is gone; 755 edges removed, none added or changed), and the target counts in the P4b proof are
+  recounted from the goldens with the method stated there.

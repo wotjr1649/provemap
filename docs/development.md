@@ -139,13 +139,12 @@ version rule as dependencies.
   property, field or member); other targets without a name token (call and construct signatures, unassigned
   functions, `export default` expressions, string and computed names, JSON values) keep tsc's span. A site with
   several definitions (merged declarations, a call through a value alias, a constructor and its class) keeps them all.
-  A reserved word (ECMAScript reserved and strict-mode reserved words, not contextual keywords such as `type`, `as` or
-  `of`) that tree-sitter parses as an `identifier` or `property_identifier` inside an `ERROR` node is not asked and is
-  dropped as "keyword in a parse error" (an interface with consecutive generic call signatures makes tree-sitter wrap
-  the rest of its file in an `ERROR` node, and tsc answers such a keyword as the construct it starts); other sites
-  inside an `ERROR` node are kept. Each run prints per corpus the files, sites, edges by kind, edges without targets,
-  dropped sites by reason, the files tree-sitter parses with errors and the number of sites kept inside them, and the
-  targets without a name token by node type.
+  Every site inside a tree-sitter `ERROR` node is left out and dropped as "inside a parse error" (owner decision
+  2026-12-05): node types there are unreliable (an interface with consecutive generic call signatures makes
+  tree-sitter wrap the rest of its file in an `ERROR` node, where keywords become names that tsc answers as the
+  construct they start), so would sites and kinds be. Each run prints per corpus the files, sites, edges by kind, edges
+  without targets, dropped sites by reason, the files tree-sitter parses with errors, and the targets without a name
+  token by node type.
 - `cargo run -p provemap-eval --locked --release -- differential-rust <id> [--seeds N] [--first S] [--jobs N]
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
