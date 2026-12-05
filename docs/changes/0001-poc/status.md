@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 58 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 66 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 7): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 8): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -915,3 +915,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   and node16/nodenext extension rules are read from the governing config, and options not modelled make every specifier
   `cfg_unknown` (33); wildcard matching is polynomial (34). jotai's import recall falls from 1.0000 to 0.9574 because a
   `.gitignore` rule there may hide a config. A1: recall 0.7907, coverage 0.8925, 0 wrong.
+- 2026-12-06 — PR #14 review 8 (head `b8d62dd`, posted on the pull request): review 7's findings 31, 32 and 34 resolved;
+  open: 30 and 33 in narrower forms (case of ignored config names; `resolution-mode` import attributes), and 35–39
+  (compiler option names matched case-insensitively; first-longest `paths` pattern; module targets hidden from the
+  index; versioned `types@` conditions; self-references into `outDir`). Lead's decision: module resolution becomes an
+  allowlist — each option tsc marks as affecting module resolution is either modelled exactly or makes the config's
+  specifiers `cfg_unknown`; unmodelled `package.json` conditions and absent probes of paths that may exist unindexed
+  make the answer `cfg_unknown`.
+- 2026-12-06 — Review 8's findings fixed in the next commit under the allowlist, with regression tests that failed
+  first: option names match exactly (35); the first longest `paths` prefix wins (36); a path the index lacks but tsc may
+  find (ignored, skipped, built-in name, unindexed directory; ignore rules matched in any case on Windows) counts as
+  present, so an answer at or after it in probe order is `cfg_unknown` (30, 37); imports with attributes (33),
+  `types@` conditions (38) and package-scope answers under `outDir`/`declarationDir` or in JS (39) are `cfg_unknown`.
+  Architecture §7 lists each option tsc 7.0.2 marks as affecting module resolution as modelled, default-only or ignored.
+  A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.

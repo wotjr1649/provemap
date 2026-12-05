@@ -32,6 +32,11 @@ pub trait Extractor {
     fn resolution_input(&self, _path: &str) -> bool {
         false
     }
+    /// Whether resolution may probe a path the walk skipped, so the version records it (`meta` `walk_inputs`);
+    /// every resolution input by default.
+    fn walk_input(&self, path: &str) -> bool {
+        self.resolution_input(path)
+    }
     /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
     /// declaration of a file changed.
     fn path_dependents(
@@ -348,7 +353,7 @@ impl<E: Extractor> Indexer<E> {
             skipped
                 .iter()
                 .map(|(p, _)| p)
-                .filter(|p| check_rel(p).is_ok() && self.extractor.resolution_input(p))
+                .filter(|p| check_rel(p).is_ok() && self.extractor.walk_input(p))
                 .cloned(),
         );
         let mut inputs = serde_json::json!({ "skipped": paths });

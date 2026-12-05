@@ -2529,3 +2529,440 @@ fn a_skipped_or_excluded_config_equals_a_full_build() {
     assert_eq!(target_of(&data, "src/main.ts", site), resolved);
     check(&base, &root, &data, "full4");
 }
+
+const F1: &str = "export function f(): 1 { return 1; }\n";
+const F2: &str = "export function f(): 2 { return 2; }\n";
+const MAIN_X: &str = "import { f } from 'x';\nexport const r = f();\n";
+
+/// Asserts that the import binding and the call of `f` in a file are both not proven.
+fn unknown_f(g: &Graph, file: &str) {
+    for needle in ["{ ^f }", "r = ^f()"] {
+        g.is((file, needle), "unresolved", Some("cfg_unknown"), &[]);
+    }
+}
+
+/// Review 8, finding 30: the walk matches ignore rules against the names on disk, which on Windows a probe may spell
+/// in another case.
+#[test]
+fn ignore_rules_match_any_case_on_windows() {
+    let g = Graph::new(
+        "ts_r8_ignore_case",
+        &[
+            (".gitignore", "src/TSConfig.json\nsrc/Package.json\n"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "src/TSConfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["../b.ts"]}}}"#,
+            ),
+            ("a.ts", F1),
+            ("b.ts", F2),
+            ("src/main.ts", MAIN_X),
+        ],
+    );
+    if cfg!(windows) {
+        unknown_f(&g, "src/main.ts");
+    } else {
+        g.resolves(("src/main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    }
+    // a package scope the walk ignores decides the format of a file under node16/nodenext
+    let g = Graph::new(
+        "ts_r8_ignore_case_pkg",
+        &[
+            (".gitignore", "src/Package.json\n"),
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "type": "module", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#,
+            ),
+            ("src/Package.json", r#"{"type": "commonjs"}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext"}}"#,
+            ),
+            ("a.ts", F1),
+            ("b.ts", F2),
+            (
+                "src/main.ts",
+                "import { f } from 'selfpkg';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    if cfg!(windows) {
+        g.is(
+            ("src/main.ts", "r = ^f()"),
+            "unresolved",
+            Some("cfg_unknown"),
+            &[],
+        );
+    } else {
+        g.resolves(("src/main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    }
+}
+
+/// Review 8, finding 33: a `resolution-mode` import attribute changes the conditions; any attribute leaves the
+/// specifier not proven.
+#[test]
+fn imports_with_attributes_are_not_proven() {
+    let pkg = r#"{"name": "selfpkg", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#;
+    let module = r#"{"name": "selfpkg", "type": "module", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#;
+    let main = |mode: &str| {
+        format!(
+            "import type {{ T as f }} from 'selfpkg' with {{ 'resolution-mode': '{mode}' }};\nexport let r: f;\n"
+        )
+    };
+    for (name, options, package, mode) in [
+        (
+            "ts_r8_attr_esnext",
+            r#"{"compilerOptions": {"module": "esnext"}}"#,
+            pkg,
+            "require",
+        ),
+        (
+            "ts_r8_attr_nodenext",
+            r#"{"compilerOptions": {"module": "nodenext"}}"#,
+            module,
+            "require",
+        ),
+        (
+            "ts_r8_attr_commonjs",
+            r#"{"compilerOptions": {"module": "commonjs"}}"#,
+            pkg,
+            "import",
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                ("tsconfig.json", options),
+                ("package.json", package),
+                ("a.ts", "export type T = 1;\n"),
+                ("b.ts", "export type T = 2;\n"),
+                ("main.ts", &main(mode)),
+            ],
+        );
+        g.is(("main.ts", "r: ^f"), "unresolved", Some("cfg_unknown"), &[]);
+    }
+}
+
+/// Review 8, finding 35: tsc matches compiler option names exactly and ignores the others.
+#[test]
+fn compiler_option_names_match_exactly() {
+    let selfpkg = "import { f } from 'selfpkg';\nexport const r = f();\n";
+    let g = Graph::new(
+        "ts_r8_names_module",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"Module": "commonjs"}}"#,
+            ),
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#,
+            ),
+            ("a.ts", F1),
+            ("b.ts", F2),
+            ("main.ts", selfpkg),
+        ],
+    );
+    g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    let g = Graph::new(
+        "ts_r8_names_paths",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext", "paths": {"x": ["./a.ts"]}, "Paths": {"x": ["./b.ts"]}}}"#,
+            ),
+            ("package.json", r#"{"type": "module"}"#),
+            ("a.ts", F1),
+            ("b.ts", F2),
+            ("main.ts", MAIN_X),
+        ],
+    );
+    g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    let g = Graph::new(
+        "ts_r8_names_conditions",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"CustomConditions": ["dev"]}}"#,
+            ),
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"dev": "./b.ts", "default": "./a.ts"}}}"#,
+            ),
+            ("a.ts", F1),
+            ("b.ts", F2),
+            ("main.ts", selfpkg),
+        ],
+    );
+    g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+}
+
+/// Review 8, finding 36: of the `paths` patterns with the longest prefix, tsc takes the first.
+#[test]
+fn paths_take_the_first_pattern_with_the_longest_prefix() {
+    for (name, paths, want) in [
+        (
+            "ts_r8_paths_first",
+            r#"{"x/*": ["./a/*"], "x/*.js": ["./b/*.js"]}"#,
+            "a/f.ts",
+        ),
+        (
+            "ts_r8_paths_second",
+            r#"{"x/*.js": ["./b/*.js"], "x/*": ["./a/*"]}"#,
+            "b/f.ts",
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                (
+                    "tsconfig.json",
+                    &format!(
+                        r#"{{"compilerOptions": {{"module": "nodenext", "paths": {paths}}}}}"#
+                    ),
+                ),
+                ("package.json", r#"{"type": "module"}"#),
+                ("a/f.ts", F1),
+                ("b/f.ts", F2),
+                (
+                    "main.ts",
+                    "import { f } from 'x/f.js';\nexport const r = f();\n",
+                ),
+            ],
+        );
+        g.resolves(("main.ts", "r = ^f()"), (want, "function ^f"));
+    }
+}
+
+/// Review 8, finding 37: a module the walk hides (a built-in name, a `.gitignore` rule, a skipped file) may be tsc's
+/// answer before the indexed one, in `oxc_resolver`'s probes and in provemap's own ESM scan.
+#[test]
+fn modules_the_walk_hides_may_be_the_answer() {
+    let g = Graph::new(
+        "ts_r8_hidden_built_in",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./build/x.ts", "./src/x.ts"]}}}"#,
+            ),
+            ("build/x.ts", F1),
+            ("src/x.ts", F2),
+            ("main.ts", MAIN_X),
+        ],
+    );
+    unknown_f(&g, "main.ts");
+    let g = Graph::new(
+        "ts_r8_hidden_gen",
+        &[
+            (".gitignore", "gen/\n"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x/*": ["./gen/*", "./src/*"]}}}"#,
+            ),
+            ("gen/a.ts", F1),
+            ("src/a.ts", F2),
+            (
+                "main.ts",
+                "import { f } from 'x/a';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    unknown_f(&g, "main.ts");
+    let rel = "import { f } from './a';\nexport const r = f();\n";
+    for (name, ignore, a) in [
+        ("ts_r8_hidden_ignored", "a.ts\n", F1.to_string()),
+        ("ts_r8_hidden_skipped", "", format!("{F1}\0")),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                (".gitignore", ignore),
+                ("a.ts", &a),
+                ("a.d.ts", "export declare function f(): 2;\n"),
+                ("main.ts", rel),
+            ],
+        );
+        unknown_f(&g, "main.ts");
+    }
+    let g = Graph::new(
+        "ts_r8_hidden_file_before_dir",
+        &[
+            (".gitignore", "/lib.ts\n"),
+            ("lib.ts", F1),
+            ("lib/index.ts", F2),
+            (
+                "main.ts",
+                "import { f } from './lib';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    unknown_f(&g, "main.ts");
+    // the ESM scan of node16/nodenext
+    let g = Graph::new(
+        "ts_r8_hidden_esm",
+        &[
+            (".gitignore", "a.ts\n"),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext"}}"#,
+            ),
+            ("package.json", r#"{"type": "module"}"#),
+            ("a.ts", F1),
+            ("a.d.ts", "export declare function f(): 2;\n"),
+            (
+                "main.ts",
+                "import { f } from './a.js';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    unknown_f(&g, "main.ts");
+}
+
+/// Review 8, finding 38: tsc matches a `types@<range>` condition against its own version.
+#[test]
+fn versioned_types_conditions_are_not_proven() {
+    let g = Graph::new(
+        "ts_r8_types_at",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "esnext", "moduleResolution": "bundler"}}"#,
+            ),
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"types@>=5": "./b.d.ts", "default": "./a.ts"}}}"#,
+            ),
+            ("a.ts", F1),
+            ("b.d.ts", "export declare function f(): 2;\n"),
+            (
+                "main.ts",
+                "import { f } from 'selfpkg';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    g.is(
+        ("main.ts", "r = ^f()"),
+        "unresolved",
+        Some("cfg_unknown"),
+        &[],
+    );
+}
+
+/// Review 8, finding 39: tsc maps a package's target under `outDir` back to its source under `rootDir`.
+#[test]
+fn self_references_into_the_out_dir_are_not_proven() {
+    let g = Graph::new(
+        "ts_r8_out_dir",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"outDir": "lib", "rootDir": "src", "declaration": true}}"#,
+            ),
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"types": "./lib/index.d.ts", "default": "./lib/index.js"}}}"#,
+            ),
+            ("src/index.ts", F1),
+            ("lib/index.d.ts", "export declare function f(): 2;\n"),
+            (
+                "src/main.ts",
+                "import { f } from 'selfpkg';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    g.is(
+        ("src/main.ts", "r = ^f()"),
+        "unresolved",
+        Some("cfg_unknown"),
+        &[],
+    );
+}
+
+/// The allowlist: a module resolution option provemap does not model, or a value of one it does not model, leaves the
+/// files the config governs not proven; a directory's `package.json` entry resolves only when it names the answer.
+#[test]
+fn unmodelled_resolution_options_are_not_proven() {
+    for (name, options) in [
+        ("ts_r8_suffixes", r#"{"moduleSuffixes": [".ios", ""]}"#),
+        ("ts_r8_root_dirs", r#"{"rootDirs": ["src", "gen"]}"#),
+        ("ts_r8_no_resolve", r#"{"noResolve": true}"#),
+        (
+            "ts_r8_exports_off",
+            r#"{"resolvePackageJsonExports": false}"#,
+        ),
+        ("ts_r8_module_value", r#"{"module": "system"}"#),
+        ("ts_r8_es5", r#"{"target": "es5"}"#),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                (
+                    "tsconfig.json",
+                    &format!(r#"{{"compilerOptions": {options}}}"#),
+                ),
+                ("a.ts", F1),
+                (
+                    "main.ts",
+                    "import { f } from './a';\nexport const r = f();\n",
+                ),
+            ],
+        );
+        unknown_f(&g, "main.ts");
+    }
+    // `.json` modules resolve only where tsc resolves them
+    let g = Graph::new(
+        "ts_r8_json",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext", "resolveJsonModule": false}}"#,
+            ),
+            ("data.json", "{}"),
+            (
+                "main.ts",
+                "import data from './data.json';\nexport const r = data;\n",
+            ),
+        ],
+    );
+    g.not_resolved(("main.ts", "import ^data"));
+    // node16 lacks `#/` imports
+    let g = Graph::new(
+        "ts_r8_node16_hash",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "node16"}}"#,
+            ),
+            (
+                "package.json",
+                r##"{"type": "module", "imports": {"#/*": "./src/*"}}"##,
+            ),
+            ("src/a.ts", F1),
+            (
+                "main.ts",
+                "import { f } from '#/a.ts';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    unknown_f(&g, "main.ts");
+    // a directory's package.json entry
+    let dir = |main: &str| {
+        Graph::new(
+            &format!("ts_r8_dir_{}", main.len()),
+            &[
+                ("lib/package.json", &format!(r#"{{"main": "{main}"}}"#)),
+                ("lib/index.ts", F1),
+                ("lib/x.ts", F2),
+                (
+                    "main.ts",
+                    "import { f } from './lib';\nexport const r = f();\n",
+                ),
+            ],
+        )
+    };
+    dir("./x.ts").resolves(("main.ts", "r = ^f()"), ("lib/x.ts", "function ^f"));
+    unknown_f(&dir("./missing.js"), "main.ts");
+}

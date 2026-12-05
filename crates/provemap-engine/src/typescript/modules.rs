@@ -15,7 +15,7 @@ use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
     TsconfigOptions, TsconfigReferences,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -58,7 +58,35 @@ pub struct IndexFs {
     /// Files and directories by their path with ASCII letters in lower case (Unicode case folding would match, for
     /// one, the KELVIN SIGN with `k`).
     folded: Arc<BTreeMap<String, Vec<String>>>,
+    walk: Arc<Walk>,
 }
+
+/// What the walk hides from the index ([IndexFs::may_exist]).
+#[derive(Clone, Default)]
+struct Walk {
+    /// Skipped paths that resolution may probe, [fold]ed.
+    skipped: HashSet<String>,
+    /// `.git/info/exclude`: `Some(None)` when it was not read.
+    exclude: Option<Option<Gitignore>>,
+    /// Each indexed `.gitignore` by its [fold]ed directory: `None` when its text is not held (it may ignore anything).
+    ignores: HashMap<String, Option<Gitignore>>,
+}
+
+/// The rules of an ignore file in `dir` as the walk reads them. The walk matches the names on disk, which a probe
+/// spells as written: on Windows any case may be the one on disk, so the rules match in any case there.
+fn matcher(dir: &str, text: &str) -> Option<Gitignore> {
+    let mut b = GitignoreBuilder::new(abs(dir));
+    b.case_insensitive(cfg!(windows)).ok()?;
+    for line in text.lines() {
+        // an invalid pattern is skipped, as git does
+        let _ = b.add_line(None, line);
+    }
+    b.build().ok()
+}
+
+/// What `IndexFs` serves for a [phantom](IndexFs::phantom) file's text: not JSON, so a `package.json` read stops
+/// the resolution.
+const PHANTOM_TEXT: &str = "\u{0}";
 
 impl IndexFs {
     /// `files`: root-relative paths; `texts`: the text of those a resolver may read.
@@ -79,12 +107,102 @@ impl IndexFs {
                 .or_default()
                 .push(p.clone());
         }
+        let ignores = files
+            .iter()
+            .filter(|f| f.rsplit('/').next() == Some(".gitignore"))
+            .map(|f| {
+                let d = dir_of(f);
+                (fold(d), texts.get(f).and_then(|t| matcher(d, t)))
+            })
+            .collect();
         IndexFs {
             files: Arc::new(files),
             dirs: Arc::new(dirs),
             texts: Arc::new(texts),
             folded: Arc::new(folded),
+            walk: Arc::new(Walk {
+                ignores,
+                ..Walk::default()
+            }),
         }
+    }
+
+    /// Adds the walk's own inputs, as the indexer records them in `meta` `walk_inputs`: the skipped paths that
+    /// resolution may probe, and `.git/info/exclude`.
+    pub fn walked(mut self, inputs: Option<&str>) -> IndexFs {
+        let Some(v) = inputs.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) else {
+            return self;
+        };
+        let walk = Arc::make_mut(&mut self.walk);
+        walk.skipped = v["skipped"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str())
+            .map(fold)
+            .collect();
+        walk.exclude = v
+            .get("exclude")
+            .map(|e| e.as_str().and_then(|text| matcher("", text)));
+        self
+    }
+
+    /// Whether a path the index does not hold may still exist for tsc: under a built-in ignored name, in a directory
+    /// with nothing indexed (absent, ignored, skipped or another repository), skipped by the walk, or ignored as the
+    /// walk decides: by the deepest indexed `.gitignore` rule that matches it (one whose text is not held matches
+    /// anything), else by `.git/info/exclude` (one not read matches anything), as a file or a directory.
+    pub fn may_exist(&self, path: &str) -> bool {
+        if path.split('/').any(|c| {
+            crate::discover::BUILT_IN
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(c))
+        }) {
+            return true;
+        }
+        let dir = dir_of(path);
+        if (!dir.is_empty() && self.spelling(dir).is_none())
+            || self.walk.skipped.contains(&fold(path))
+        {
+            return true;
+        }
+        let at = abs(path);
+        let hit = |g: &Gitignore| match (g.matched(&at, false), g.matched(&at, true)) {
+            (Match::Ignore(_), _) | (_, Match::Ignore(_)) => Some(true),
+            (Match::Whitelist(_), _) | (_, Match::Whitelist(_)) => Some(false),
+            _ => None,
+        };
+        let mut d = dir;
+        loop {
+            match self.walk.ignores.get(&fold(d)) {
+                Some(None) => return true,
+                Some(Some(g)) => {
+                    if let Some(h) = hit(g) {
+                        return h;
+                    }
+                }
+                None => {}
+            }
+            if d.is_empty() {
+                break;
+            }
+            d = dir_of(d);
+        }
+        match &self.walk.exclude {
+            None => false,
+            Some(None) => true,
+            Some(Some(g)) => hit(g) == Some(true),
+        }
+    }
+
+    /// A path the index lacks that tsc may find ([IndexFs::may_exist]): `oxc_resolver` sees it as a file and a
+    /// directory, so an answer it leads to, or that it comes before, is not proven. Never one under `node_modules`,
+    /// whose files are packages (`external`) either way, nor one with an 8.3 alias form (`~`), which stays refused.
+    pub fn phantom(&self, rel: &str) -> bool {
+        self.spelling(rel).is_none()
+            && !rel
+                .split('/')
+                .any(|c| c.eq_ignore_ascii_case("node_modules") || c.contains('~'))
+            && self.may_exist(rel)
     }
 
     /// The indexed spelling of a root-relative path: the path itself, or on Windows, whose file systems ignore case,
@@ -153,13 +271,12 @@ impl IndexFs {
     }
 
     fn kind(&self, path: &Path) -> io::Result<FileMetadata> {
-        let rel = self
-            .spelling(&IndexFs::rel(path)?)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not indexed"))?;
-        if self.files.contains(&rel) {
-            Ok(FileMetadata::new(true, false, false))
-        } else {
-            Ok(FileMetadata::new(false, true, false))
+        let rel = IndexFs::rel(path)?;
+        match self.spelling(&rel) {
+            Some(r) if self.files.contains(&r) => Ok(FileMetadata::new(true, false, false)),
+            Some(_) => Ok(FileMetadata::new(false, true, false)),
+            None if self.phantom(&rel) => Ok(FileMetadata::new(true, true, false)),
+            None => Err(io::Error::new(io::ErrorKind::NotFound, "not indexed")),
         }
     }
 }
@@ -174,9 +291,13 @@ impl FileSystem for IndexFs {
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        let rel = self
-            .spelling(&IndexFs::rel(path)?)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not indexed"))?;
+        let rel = IndexFs::rel(path)?;
+        let Some(rel) = self.spelling(&rel) else {
+            if self.phantom(&rel) {
+                return Ok(PHANTOM_TEXT.to_string());
+            }
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not indexed"));
+        };
         let text = self
             .texts
             .get(&rel)
@@ -370,8 +491,8 @@ pub(super) fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
 /// What a config and the configs it extends say about the files it holds and how it resolves, with tsc's inheritance
 /// (a value in a config replaces the ones it extends; a later `extends` entry replaces an earlier one): `files`,
 /// `include` and `exclude` entries and `outDir`/`declarationDir` as root-relative paths, `None` for one provemap cannot
-/// evaluate, and the `compilerOptions` by lower-case name (tsc reads names in any case) with the directory of the
-/// config that sets each. References are the config's own, as tsc does not inherit them.
+/// evaluate, and the `compilerOptions` by name, matched exactly as tsc 7.0.2 does (it ignores `Module`), with the
+/// directory of the config that sets each. References are the config's own, as tsc does not inherit them.
 #[derive(Debug, Default)]
 struct Conf {
     files: Option<Vec<Option<String>>>,
@@ -389,16 +510,19 @@ impl Conf {
 }
 
 /// How tsc 7.0.2 resolves the specifiers of the files a config governs, as far as provemap models it (checked
-/// against its answers): `node16`/`nodenext` resolution (`node`), where a file's format comes from its extension or
-/// its `package.json` `type`, conditions include `node`, and an ESM import names a file only with its extension; or
-/// `bundler` resolution (also what `node`, `node10` and `classic` mean in TypeScript 7), whose declarations import
-/// with `require` conditions under `module: commonjs` (`cjs`) and in `.cts` files. `import x = require(…)` always
-/// uses `require` conditions. `custom`: `customConditions`.
+/// against its answers and its source): `node16`/`nodenext` resolution (`node`; `node16` also for `node18` and
+/// `node20`, which lack `#/` imports), where a file's format comes from its extension or its `package.json` `type`,
+/// conditions include `node`, and an ESM import names a file only with its extension; or `bundler` resolution (also
+/// what `node`, `node10` and `classic` mean in TypeScript 7), whose declarations import with `require` conditions
+/// under `module: commonjs` (`cjs`) and in `.cts` files. `import x = require(…)` always uses `require` conditions.
+/// `custom`: `customConditions`; `json`: whether `.json` files resolve (`resolveJsonModule` and its default).
 #[derive(Clone, Debug, Default)]
 struct Mode {
     node: bool,
+    node16: bool,
     cjs: bool,
     custom: Vec<String>,
+    json: bool,
 }
 
 /// A `files`, `include`, `exclude`, `outDir` or reference value written in a config in `dir`, as a root-relative
@@ -532,7 +656,8 @@ fn esm_candidates(path: &str) -> Vec<String> {
 }
 
 /// The substitutions of tsc's `paths` entry for a specifier: the key equal to it, else the pattern with one `*`
-/// whose prefix is longest, with `*` replaced by what it matched.
+/// whose prefix is longest (the first of those in source order, as `findBestPatternMatch`), with `*` replaced by what
+/// it matched.
 fn paths_for(
     paths: &serde_json::Map<String, serde_json::Value>,
     spec: &str,
@@ -556,7 +681,13 @@ fn paths_for(
             (spec.len() >= pre.len() + suf.len() && spec.starts_with(pre) && spec.ends_with(suf))
                 .then(|| (pre.len(), subs(v, &spec[pre.len()..spec.len() - suf.len()])))
         })
-        .max_by_key(|(n, _)| *n)
+        .fold(
+            None,
+            |best: Option<(usize, Vec<String>)>, (n, s)| match best {
+                Some((m, _)) if m >= n => best,
+                _ => Some((n, s)),
+            },
+        )
         .map(|(_, s)| s)
 }
 
@@ -567,11 +698,6 @@ pub(super) struct Modules {
     answers: HashMap<(String, String, bool), Result<String, Reason>>,
     confs: HashMap<String, Result<Arc<Conf>, Reason>>,
     governs: HashMap<String, Result<Option<String>, Reason>>,
-    ignores: HashMap<String, Option<Gitignore>>,
-    /// Skipped resolution inputs ([fold]ed) and `.git/info/exclude` ([Modules::walked]): `Some(None)` when it was not
-    /// read.
-    skipped: std::collections::HashSet<String>,
-    exclude: Option<Option<Gitignore>>,
     any_config: Option<bool>,
     relative_modes: Option<Option<bool>>,
 }
@@ -584,9 +710,6 @@ impl Modules {
             answers: HashMap::new(),
             confs: HashMap::new(),
             governs: HashMap::new(),
-            ignores: HashMap::new(),
-            skipped: Default::default(),
-            exclude: None,
             any_config: None,
             relative_modes: None,
         }
@@ -597,82 +720,9 @@ impl Modules {
         self.fs.spelling(path).filter(|p| self.fs.files.contains(p))
     }
 
-    /// Whether a file the index does not hold may still exist for tsc: under a built-in ignored name, in a directory
-    /// with nothing indexed (absent, ignored or another repository), skipped by the walk (size, binary content, cloud
-    /// state, links), or ignored as the walk decides: by an indexed `.gitignore` (the deepest matching rule wins; one
-    /// whose text is not held may match anything), else by `.git/info/exclude` (one not read matches anything).
-    fn may_exist(&mut self, path: &str) -> bool {
-        if path.split('/').any(|c| {
-            crate::discover::BUILT_IN
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(c))
-        }) {
-            return true;
-        }
-        let dir = dir_of(path);
-        if !dir.is_empty() && self.fs.spelling(dir).is_none() || self.skipped.contains(&fold(path))
-        {
-            return true;
-        }
-        let mut d = dir;
-        loop {
-            let g = if d.is_empty() {
-                ".gitignore".to_string()
-            } else {
-                format!("{d}/.gitignore")
-            };
-            if let Some(g) = self.indexed(&g) {
-                let Some(text) = self.fs.texts.get(&g) else {
-                    return true;
-                };
-                let m = self.ignores.entry(g).or_insert_with(|| {
-                    let mut b = GitignoreBuilder::new(abs(d));
-                    for line in text.lines() {
-                        // an invalid pattern is skipped, as git does
-                        let _ = b.add_line(None, line);
-                    }
-                    b.build().ok()
-                });
-                match m.as_ref().map(|m| m.matched(abs(path), false)) {
-                    Some(Match::Ignore(_)) => return true,
-                    Some(Match::Whitelist(_)) => return false,
-                    _ => {}
-                }
-            }
-            if d.is_empty() {
-                return match &self.exclude {
-                    None => false,
-                    Some(None) => true,
-                    Some(Some(g)) => matches!(g.matched(abs(path), false), Match::Ignore(_)),
-                };
-            }
-            d = dir_of(d);
-        }
-    }
-
-    /// Adds the walk's own inputs, as the indexer records them in `meta` `walk_inputs`: the skipped paths that are
-    /// resolution inputs, and `.git/info/exclude`.
+    /// Adds the walk's own inputs ([IndexFs::walked]).
     pub fn walked(mut self, inputs: Option<&str>) -> Modules {
-        let Some(v) = inputs.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) else {
-            return self;
-        };
-        self.skipped = v["skipped"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.as_str())
-            .map(fold)
-            .collect();
-        self.exclude = v.get("exclude").map(|e| {
-            e.as_str().and_then(|text| {
-                let mut b = GitignoreBuilder::new(abs(""));
-                for line in text.lines() {
-                    // an invalid pattern is skipped, as git does
-                    let _ = b.add_line(None, line);
-                }
-                b.build().ok()
-            })
-        });
+        self.fs = self.fs.walked(inputs);
         self
     }
 
@@ -690,7 +740,7 @@ impl Modules {
                 if let Some(c) = self.indexed(&c) {
                     return Ok(Some(c));
                 }
-                if self.may_exist(&c) {
+                if self.fs.may_exist(&c) {
                     return Err(Reason::CfgUnknown);
                 }
             }
@@ -760,7 +810,7 @@ impl Modules {
                     format!("{r}/tsconfig.json")
                 };
                 let Some(r) = self.indexed(&r) else {
-                    if self.may_exist(&r) {
+                    if self.fs.may_exist(&r) {
                         return Err(Reason::CfgUnknown);
                     }
                     continue;
@@ -960,8 +1010,7 @@ impl Modules {
             }
         }
         for (k, v) in opts.and_then(|o| o.as_object()).into_iter().flatten() {
-            conf.opts
-                .insert(k.to_ascii_lowercase(), (dir.clone(), v.clone()));
+            conf.opts.insert(k.clone(), (dir.clone(), v.clone()));
         }
         if let Some(refs) = json.get("references") {
             conf.references = match refs.as_array() {
@@ -979,13 +1028,23 @@ impl Modules {
         Ok(conf)
     }
 
-    /// How a config's files resolve ([Mode]); `cfg_unknown` for an option or value provemap does not model:
-    /// `moduleSuffixes` other than `[""]`, `rootDirs`, `resolvePackageJsonExports` or `resolvePackageJsonImports`
-    /// false, `noDtsResolution`, a `module` or `moduleResolution` it has not checked, a pair tsc rejects, or no
-    /// `module` beside an ES3/ES5 `target` (which implied CommonJS).
+    /// How a config's files resolve ([Mode]). Of the options tsc 7.0.2 reads to resolve a module (those its option
+    /// declarations mark `AffectsModuleResolution` and those its resolver reads), provemap models `module`,
+    /// `moduleResolution`, `target` (only as `module`'s default), `paths`, `baseUrl` (not read by tsc 7),
+    /// `customConditions`, `resolveJsonModule`, `moduleSuffixes` `[""]`, `resolvePackageJsonExports` and
+    /// `resolvePackageJsonImports` true, and `noResolve` false; `allowJs`/`checkJs`, `outDir`, `declarationDir`,
+    /// `rootDir` and `jsx` change only answers in a package's `exports`/`imports`, which [Modules::checked] leaves
+    /// not proven where they could; `typeRoots`, `types`, `jsxImportSource`, `preserveSymlinks` (links are never
+    /// indexed), `maxNodeModuleJsDepth`, `moduleDetection`, `forceConsistentCasingInFileNames`,
+    /// `allowArbitraryExtensions` and `traceResolution` change no answer to an import provemap resolves. Any other value
+    /// of a modelled option, a pair tsc rejects, or no `module` beside a `target` other than ES2015 or later, is
+    /// `cfg_unknown`.
     fn mode(&mut self, config: Option<&str>) -> Result<Mode, Reason> {
         let Some(config) = config else {
-            return Ok(Mode::default());
+            return Ok(Mode {
+                json: true,
+                ..Mode::default()
+            });
         };
         let conf = self.load(config)?;
         let unknown = Err(Reason::CfgUnknown);
@@ -1004,52 +1063,59 @@ impl Modules {
             Some("node16" | "node18" | "node20" | "nodenext")
         );
         let cjs = match module.as_deref() {
-            None => {
-                if matches!(lower("target")?.as_deref(), Some("es3" | "es5")) {
-                    return unknown;
-                }
-                false
-            }
+            None => match lower("target")?.as_deref() {
+                None | Some("es6" | "esnext") => false,
+                Some(t) if t.len() == 6 && t.starts_with("es20") => false,
+                // ES3/ES5 imply CommonJS; other values are not checked
+                Some(_) => return unknown,
+            },
             Some("commonjs") => true,
             Some("es2015" | "es6" | "es2020" | "es2022" | "esnext" | "preserve" | "umd") => false,
             Some(_) if node_module => false,
             Some(_) => return unknown,
         };
-        let node = match lower("moduleresolution")?.as_deref() {
-            None => node_module,
-            Some("node16" | "nodenext") if node_module => true,
-            Some("bundler" | "node" | "node10" | "classic") if !node_module => false,
+        let (node, node16) = match lower("moduleResolution")?.as_deref() {
+            None => (
+                node_module,
+                node_module && module.as_deref() != Some("nodenext"),
+            ),
+            Some("node16") if node_module => (true, true),
+            Some("nodenext") if node_module => (true, false),
+            Some("bundler" | "node" | "node10" | "classic") if !node_module => (false, false),
             Some(_) => return unknown,
         };
-        let custom = match conf.opt("customconditions") {
+        let custom = match conf.opt("customConditions") {
             None => vec![],
             Some(v) => v
                 .as_array()
                 .and_then(|a| a.iter().map(|c| c.as_str().map(String::from)).collect())
                 .ok_or(Reason::CfgUnknown)?,
         };
-        let empty = |v: Option<&serde_json::Value>, default: serde_json::Value| {
-            v.is_none_or(|v| *v == default)
+        let json = match conf.opt("resolveJsonModule") {
+            None => matches!(module.as_deref(), Some("node20" | "nodenext")) || !node,
+            Some(v) => v.as_bool().ok_or(Reason::CfgUnknown)?,
         };
-        if !empty(conf.opt("modulesuffixes"), serde_json::json!([""]))
-            || !empty(conf.opt("rootdirs"), serde_json::json!([]))
-            || !empty(
-                conf.opt("resolvepackagejsonexports"),
-                serde_json::json!(true),
-            )
-            || !empty(
-                conf.opt("resolvepackagejsonimports"),
-                serde_json::json!(true),
-            )
-            || !empty(conf.opt("nodtsresolution"), serde_json::json!(false))
+        let is =
+            |key: &str, default: serde_json::Value| conf.opt(key).is_none_or(|v| *v == default);
+        if !is("moduleSuffixes", serde_json::json!([""]))
+            || !is("rootDirs", serde_json::json!([]))
+            || !is("resolvePackageJsonExports", serde_json::json!(true))
+            || !is("resolvePackageJsonImports", serde_json::json!(true))
+            || !is("noResolve", serde_json::json!(false))
         {
             return unknown;
         }
-        Ok(Mode { node, cjs, custom })
+        Ok(Mode {
+            node,
+            node16,
+            cjs,
+            custom,
+            json,
+        })
     }
 
-    /// Whether a file is CommonJS under `node16`/`nodenext`: `.cts`, or not `.mts` and its nearest `package.json`
-    /// has no `"type": "module"`; `cfg_unknown` when that `package.json` cannot be read or may exist unindexed.
+    /// Whether a file is CommonJS under `node16`/`nodenext`: `.cts`, or not `.mts` and its package scope has no
+    /// `"type": "module"`.
     fn node_cjs(&mut self, file: &str) -> Result<bool, Reason> {
         if file.ends_with(".cts") {
             return Ok(true);
@@ -1057,6 +1123,14 @@ impl Modules {
         if file.ends_with(".mts") {
             return Ok(false);
         }
+        Ok(self
+            .scope(file)?
+            .is_none_or(|j| j.get("type").and_then(|t| t.as_str()) != Some("module")))
+    }
+
+    /// A file's package scope as tsc finds it: the nearest `package.json` above it, `None` when there is none;
+    /// `cfg_unknown` when that `package.json` cannot be read or may exist unindexed.
+    fn scope(&self, file: &str) -> Result<Option<serde_json::Value>, Reason> {
         let mut d = dir_of(file);
         loop {
             let p = if d.is_empty() {
@@ -1065,20 +1139,20 @@ impl Modules {
                 format!("{d}/package.json")
             };
             if let Some(p) = self.indexed(&p) {
-                let json = self
+                return self
                     .fs
                     .texts
                     .get(&p)
                     .and_then(|t| parse_jsonc(t))
                     .filter(|j| j.is_object())
-                    .ok_or(Reason::CfgUnknown)?;
-                return Ok(json.get("type").and_then(|t| t.as_str()) != Some("module"));
+                    .map(Some)
+                    .ok_or(Reason::CfgUnknown);
             }
-            if self.may_exist(&p) {
+            if self.fs.may_exist(&p) {
                 return Err(Reason::CfgUnknown);
             }
             if d.is_empty() {
-                return Ok(true);
+                return Ok(None);
             }
             d = dir_of(d);
         }
@@ -1087,18 +1161,29 @@ impl Modules {
     /// An ESM import's answer under `node16`/`nodenext` where provemap decides it itself: a relative specifier, and
     /// a bare one a `paths` entry maps (tsc tries a substitution with an extension as written first); `None` for a
     /// bare specifier no `paths` entry maps. A mapped one whose substitutions name nothing is `cfg_unknown`: tsc goes
-    /// on to packages, which `oxc_resolver` would not separate from the substitutions it extends.
+    /// on to packages, which `oxc_resolver` would not separate from the substitutions it extends. A candidate tsc may
+    /// find although the index lacks it ([IndexFs::phantom]) before the first indexed one is `cfg_unknown`; `.json`
+    /// files are candidates only when [Mode::json].
     fn esm(
         &mut self,
         config: Option<&str>,
+        mode: &Mode,
         from: &str,
         spec: &str,
     ) -> Option<Result<String, Reason>> {
-        let first = |m: &Modules, cands: Vec<String>| cands.iter().find_map(|c| m.indexed(c));
+        let first = |m: &Modules, cands: &[String]| {
+            cands
+                .iter()
+                .filter(|c| mode.json || !c.ends_with(".json"))
+                .find_map(|c| match m.indexed(c) {
+                    Some(f) => Some(Ok(f)),
+                    None => m.fs.phantom(c).then_some(Err(Reason::CfgUnknown)),
+                })
+        };
         if !bare(spec) {
             return Some(match join_inside(dir_of(from), spec) {
                 None => Err(Reason::OutsideRoot),
-                Some(c) => first(self, esm_candidates(&c)).ok_or(Reason::MissingFile),
+                Some(c) => first(self, &esm_candidates(&c)).unwrap_or(Err(Reason::MissingFile)),
             });
         }
         let conf = self.load(config?).ok()?;
@@ -1113,11 +1198,11 @@ impl Modules {
             ]
             .iter()
             .any(|e| s.ends_with(e));
-            if known && let Some(f) = self.indexed(&c) {
-                return Some(Ok(f));
+            if known && let Some(a) = first(self, std::slice::from_ref(&c)) {
+                return Some(a);
             }
-            if let Some(f) = first(self, esm_candidates(&c)) {
-                return Some(Ok(f));
+            if let Some(a) = first(self, &esm_candidates(&c)) {
+                return Some(a);
             }
         }
         Some(Err(Reason::CfgUnknown))
@@ -1139,6 +1224,10 @@ impl Modules {
         if spec.is_empty() {
             return Err(Reason::NoSuchTarget);
         }
+        if spec.contains('\t') {
+            // import attributes follow the specifier: a `resolution-mode` attribute changes the conditions
+            return Err(Reason::CfgUnknown);
+        }
         if outside_root_specifier(spec) {
             return Err(Reason::OutsideRoot);
         }
@@ -1155,9 +1244,13 @@ impl Modules {
             } else {
                 from.ends_with(".cts") || (!from.ends_with(".mts") && mode.cjs)
             };
+        if mode.node16 && spec.starts_with("#/") {
+            // `node16` resolution lacks the `#/` imports `oxc_resolver` supports
+            return Err(Reason::CfgUnknown);
+        }
         if mode.node
             && !cjs
-            && let Some(a) = self.esm(config.as_deref(), from, spec)
+            && let Some(a) = self.esm(config.as_deref(), &mode, from, spec)
         {
             return a;
         }
@@ -1174,21 +1267,30 @@ impl Modules {
         spec: &str,
     ) -> Result<String, Reason> {
         let result = match self.run(config.clone(), mode, cjs, from, spec) {
+            // a `package.json` tsc may read although the index lacks it
+            Err(ResolveError::Json(e))
+                if IndexFs::rel(&e.path).is_ok_and(|r| self.fs.phantom(&r)) =>
+            {
+                return Err(Reason::CfgUnknown);
+            }
             Err(e) if config.is_some() && is_config_error(&e) => return Err(Reason::ParseError),
             r => r,
         };
         match result {
             // the path as the specifier spells it: the indexed spelling names the file
-            Ok(path) => match IndexFs::rel(&path).map(|r| self.fs.spelling(&r)) {
-                Ok(Some(rel))
-                    if rel
-                        .split('/')
-                        .any(|s| s.eq_ignore_ascii_case("node_modules")) =>
-                {
-                    Err(Reason::External)
-                }
-                Ok(Some(rel)) => Ok(rel),
-                Ok(None) => Err(Reason::CaseMismatch),
+            Ok(path) => match IndexFs::rel(&path) {
+                Ok(rel) if self.fs.phantom(&rel) => Err(Reason::CfgUnknown),
+                Ok(rel) => match self.fs.spelling(&rel) {
+                    Some(rel)
+                        if rel
+                            .split('/')
+                            .any(|s| s.eq_ignore_ascii_case("node_modules")) =>
+                    {
+                        Err(Reason::External)
+                    }
+                    Some(rel) => self.checked(config.as_deref(), mode, from, spec, rel),
+                    None => Err(Reason::CaseMismatch),
+                },
                 Err(_) => Err(Reason::OutsideRoot),
             },
             Err(_) if bare(spec) => Err(Reason::External),
@@ -1216,7 +1318,11 @@ impl Modules {
         }
         let node_any = self.relative_modes().ok_or(Reason::CfgUnknown)?;
         let bundler = self.answer_with(None, &Mode::default(), false, from, spec);
-        if node_any && self.esm(None, from, spec) != Some(bundler.clone()) {
+        if node_any && self.esm(None, &Mode::default(), from, spec) != Some(bundler.clone()) {
+            return Err(Reason::CfgUnknown);
+        }
+        if bundler.as_ref().is_ok_and(|a| a.ends_with(".json")) {
+            // a config tsc may pick may not resolve `.json` files
             return Err(Reason::CfgUnknown);
         }
         bundler
@@ -1251,6 +1357,109 @@ impl Modules {
         }
         self.relative_modes = Some(r);
         r
+    }
+
+    /// An in-root answer `oxc_resolver` gave, unless it goes through what provemap does not model (`cfg_unknown`):
+    /// a `.json` file where [Mode::json] is false; for a bare specifier no `paths` substitution gives, a package's
+    /// `exports`/`imports` holding a versioned `types@…` condition (tsc matches its range against its version), a
+    /// JavaScript file (unless `allowJs`, tsc looks for TypeScript files under every condition first), or a file
+    /// under the governing config's `outDir` or `declarationDir` (tsc maps such a target back to its source under
+    /// `rootDir`); and a directory whose `package.json` sets `typings`, `types`, `main` or `typesVersions`
+    /// (or may exist unindexed), which tsc reads in its own way.
+    fn checked(
+        &mut self,
+        config: Option<&str>,
+        mode: &Mode,
+        from: &str,
+        spec: &str,
+        rel: String,
+    ) -> Result<String, Reason> {
+        let unknown = Err(Reason::CfgUnknown);
+        if rel.ends_with(".json") && !mode.json {
+            return unknown;
+        }
+        let conf = config.map(|c| self.load(c)).transpose()?;
+        // where tsc looks for the target: the specifier joined to the file's directory, or each `paths` substitution
+        let bases: Vec<String> = if bare(spec) {
+            conf.as_ref()
+                .and_then(|c| {
+                    let (dir, paths) = c.opts.get("paths")?;
+                    let subs = paths_for(paths.as_object()?, spec)?;
+                    Some(subs.iter().filter_map(|s| join_inside(dir, s)).collect())
+                })
+                .unwrap_or_default()
+        } else {
+            join_inside(dir_of(from), spec).into_iter().collect()
+        };
+        let stem = |p: &str| {
+            let name = p.rsplit('/').next().unwrap_or(p);
+            match name.find('.') {
+                Some(i) if i > 0 => p[..p.len() - name.len() + i].to_string(),
+                _ => p.to_string(),
+            }
+        };
+        for b in &bases {
+            let b = b.trim_end_matches('/');
+            if rel.starts_with(&format!("{b}/")) {
+                let p = format!("{b}/package.json");
+                let read = match self.indexed(&p) {
+                    Some(p) => self.fs.texts.get(&p).and_then(|t| parse_jsonc(t)),
+                    None if self.fs.may_exist(&p) => None,
+                    None => continue,
+                };
+                let Some(j) = read.filter(|j| j.get("typesVersions").is_none()) else {
+                    return unknown;
+                };
+                // tsc's entry: the first non-empty string of `typings`, `types` and `main`; one naming a TypeScript
+                // file that is the answer resolves alike, and without one both look for `index`
+                let entry = ["typings", "types", "main"]
+                    .iter()
+                    .find_map(|k| j.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()));
+                if let Some(e) = entry {
+                    let named = join_inside(b, e).and_then(|t| self.indexed(&t));
+                    let ts = [".ts", ".tsx", ".mts", ".cts"]
+                        .iter()
+                        .any(|x| rel.ends_with(x));
+                    if named.as_deref() != Some(rel.as_str()) || !ts {
+                        return unknown;
+                    }
+                }
+            }
+        }
+        if bare(spec) && !bases.iter().any(|b| rel.starts_with(&stem(b))) {
+            // the package scope's `exports` (a self-reference) or `imports`
+            if let Some(pkg) = self.scope(from)? {
+                fn versioned(v: &serde_json::Value) -> bool {
+                    match v {
+                        serde_json::Value::Object(o) => o
+                            .iter()
+                            .any(|(k, v)| k.starts_with("types@") || versioned(v)),
+                        serde_json::Value::Array(a) => a.iter().any(versioned),
+                        _ => false,
+                    }
+                }
+                if ["exports", "imports"]
+                    .iter()
+                    .any(|k| pkg.get(k).is_some_and(versioned))
+                {
+                    return unknown;
+                }
+            }
+            if [".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|e| rel.ends_with(e))
+            {
+                return unknown;
+            }
+            for out in conf.iter().flat_map(|c| c.out.iter().flatten()) {
+                match out {
+                    None => return unknown,
+                    Some(o) if o.is_empty() || rel.starts_with(&format!("{o}/")) => return unknown,
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(rel)
     }
 
     fn run(

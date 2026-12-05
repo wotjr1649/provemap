@@ -336,6 +336,22 @@ fn edge_kind(n: Node) -> EdgeKind {
 }
 
 /// The text of a string literal without its quotes.
+/// A statement's module specifier, with a tab and `with` added when import attributes (`with { … }`, `assert { … }`)
+/// follow it: a `resolution-mode` attribute changes the conditions, so module resolution leaves it not proven.
+fn module_spec(src: &str, n: Node) -> Option<String> {
+    let s = field(n, "source")?;
+    let mut spec = string_text(src, s);
+    let mut c = n.walk();
+    if n.children(&mut c)
+        .skip_while(|k| k.id() != s.id())
+        .skip(1)
+        .any(|k| !matches!(k.kind(), ";" | "comment"))
+    {
+        spec.push_str("\twith");
+    }
+    Some(spec)
+}
+
 fn string_text(src: &str, n: Node) -> String {
     let t = &src[n.byte_range()];
     t.get(1..t.len().saturating_sub(1))
@@ -1322,9 +1338,7 @@ impl<'t> Ex<'t> {
     }
 
     fn import(&mut self, n: Node, sc: usize) {
-        let spec = field(n, "source")
-            .map(|s| string_text(self.src, s))
-            .unwrap_or_default();
+        let spec = module_spec(self.src, n).unwrap_or_default();
         for c in named(n) {
             match c.kind() {
                 "import_clause" => {
@@ -1407,7 +1421,7 @@ impl<'t> Ex<'t> {
     }
 
     fn export(&mut self, n: Node, sc: usize, d: u32) {
-        let source = field(n, "source").map(|s| string_text(self.src, s));
+        let source = module_spec(self.src, n);
         if let Some(decl) = field(n, "declaration") {
             for c in named(n) {
                 if c.id() != decl.id() && c.kind() == "decorator" {

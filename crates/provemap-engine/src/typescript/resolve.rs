@@ -640,7 +640,8 @@ impl R<'_> {
             }
             Some("from") => {
                 let name = parts.next().unwrap_or("").to_string();
-                let spec = parts.next().unwrap_or("").to_string();
+                // the rest, with the mark of import attributes
+                let spec = parts.collect::<Vec<_>>().join("\t");
                 let path = s.path().to_string();
                 self.import(&path, &spec, &name)
             }

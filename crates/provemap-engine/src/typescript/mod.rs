@@ -81,6 +81,14 @@ impl Extractor for TypeScript {
         matches!(self.language(path), Some("json" | "gitignore"))
     }
 
+    /// Resolution inputs and every file a module specifier may name (a skipped one may still be tsc's answer).
+    fn walk_input(&self, path: &str) -> bool {
+        self.resolution_input(path)
+            || [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|e| path.ends_with(e))
+    }
+
     fn path_dependents(
         &self,
         _conn: &Connection,
