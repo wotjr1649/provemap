@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 52 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 54 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 5): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 6): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
   | calls | 38,522 | 1.0000 | 0.9999 | 49,068 | 0.7851 | 0.9343 | 2.59 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
-  | references | 120,277 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
+  | references | 120,265 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
   | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 183,890 | 1.0000 | 1.0000 | 232,503 | 0.7909 | 0.8928 | 2.16 |
+  | whole | 183,878 | 1.0000 | 1.0000 | 232,503 | 0.7909 | 0.8928 | 2.16 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -889,3 +889,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   type that may hold `void`, `undefined`, `unknown` or `any` does not raise the minimum argument count; `.json` files
   with `compilerOptions` or `extends` keep their text, and an unreadable `extends` target inside the root makes bare
   specifiers `outside_root`. A1: recall 0.7909, coverage 0.8928, 0 wrong.
+- 2026-12-05 — PR #14 review 6 (head `8e3c6b5`, posted on the pull request): review 5's findings 22–25 resolved; 4 open:
+  (26, blocking) a tsconfig whose `extends` cannot be loaded fell back to no tsconfig, while tsc keeps its own options;
+  (27, blocking) the nearest tsconfig governed files its `files`/`include`/`exclude` leave out; (28, blocking)
+  decorators and JSX tags pick overloads like calls; (29) an `extends` target without `compilerOptions` or `extends`
+  gave a wrong reason code.
+- 2026-12-05 — Review 6's findings fixed in the next commit, each scenario checked with tsc 7.0.2 and covered by a
+  regression test that failed first: the governing config is the nearest `tsconfig.json` (else `jsconfig.json`) whose
+  `files`/`include`/`exclude` hold the file, or the one project reference that holds it; a file such a config may hold
+  only through an import, or patterns that cannot be evaluated, give `cfg_unknown` (27); an `extends` entry that is not
+  indexed (missing or ignored, which the index cannot tell apart), a cycle or a parse error leaves bare specifiers
+  `parse_error`, and a package `extends` gives `outside_root` (26); decorators and JSX tags choose among overloads
+  like calls (28); any `.json` object up to 64 KiB can be extended (29). A1: recall 0.7909, coverage 0.8928, 0 wrong.

@@ -222,7 +222,7 @@ struct Subtypes {
 }
 
 /// A site's name, edge kind, meanings, strictness, argument count and decider ([R::by_name_edge]).
-type NameEdgeKey = (String, String, u8, bool, Option<u32>, String);
+type NameEdgeKey = (String, String, u8, bool, Option<u32>, bool, String);
 
 const COLS: &str = "path, kind, qualified_name, ordinal, name, name_start, name_end, signature, visibility, attributes, \
                     parent_kind, parent_qualified_name, parent_ordinal";
@@ -1288,6 +1288,7 @@ impl R<'_> {
             ns,
             strict,
             args,
+            Qual::decode(site.qualifier.as_deref()).call_like,
             decider.to_string(),
         );
         if let Some(e) = self.w.name_edges.get(&key) {
@@ -1488,8 +1489,8 @@ fn edge_of(
             ..base
         };
     }
-    // a call names what can be called; overloads are chosen by the arguments
-    let call = kind == EdgeKind::Calls;
+    // a call names what can be called; overloads are chosen by the arguments (a decorator's or JSX tag's, unknown)
+    let call = kind == EdgeKind::Calls || Qual::decode(site.qualifier.as_deref()).call_like;
     if call
         && defs
             .iter()

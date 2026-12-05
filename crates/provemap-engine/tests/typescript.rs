@@ -1402,8 +1402,8 @@ const r3 = y('a');
     );
 }
 
-/// Finding 25: a `tsconfig` may extend a `.json` file of any name; one that cannot be read makes bare specifiers
-/// `outside_root`.
+/// Finding 25: a `tsconfig` may extend a `.json` file of any name; an entry not indexed (perhaps ignored, not missing)
+/// leaves bare specifiers not proven.
 #[test]
 fn tsconfig_extends_any_json_file() {
     let main = "import { f } from '@x';\nf();\n";
@@ -1444,12 +1444,7 @@ fn tsconfig_extends_any_json_file() {
             ("main.ts", main),
         ],
     );
-    g.is(
-        ("main.ts", "^f();"),
-        "unresolved",
-        Some("outside_root"),
-        &[],
-    );
+    g.is(("main.ts", "^f();"), "unresolved", Some("parse_error"), &[]);
 }
 
 // Incremental updates equal full builds (invalidation, architecture §3).
@@ -1635,4 +1630,448 @@ fn a_lookup_cut_by_the_work_bound_equals_a_full_build() {
     );
     ix.update(&["b.ts".to_string()]).unwrap();
     check(&base, &root, &data, "full1");
+}
+
+/// The config that governs a file's bare specifiers, as tsc 7.0.2's language service answers: the nearest config governs only the files its `files`, `include` and `exclude` hold (a
+/// `jsconfig.json` too, a `tsconfig.json` beside it first), a project reference that includes the file governs it,
+/// and any other `.json` object can be extended. What tsc reads that provemap cannot (a package's config, a config
+/// with a syntax error or a cycle, an `extends` entry not indexed, which tsc skips when it is missing but reads when
+/// the walk only ignores it, a file the nearest config may hold only through an import) is not proven.
+#[test]
+fn the_governing_config_is_the_one_tsc_picks() {
+    let g = Graph::new(
+        "ts_governing",
+        &[
+            (
+                "c26a/tsconfig.json",
+                r##"{"extends": "@tsconfig/none/tsconfig.json", "compilerOptions": {"paths": {"selfpkg": ["./a.ts"], "#x": ["./a.ts"]}}}"##,
+            ),
+            (
+                "c26a/package.json",
+                r##"{"name": "selfpkg", "exports": {".": "./b.ts"}, "imports": {"#x": "./b.ts"}}"##,
+            ),
+            (
+                "c26a/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c26a/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "c26a/main.ts",
+                r#"import { f } from 'selfpkg';
+import { f as g } from '#x';
+export const r = f();
+export const q = g();
+"#,
+            ),
+            (
+                "c26b/tsconfig.json",
+                r#"{"extends": ["./missing.json", "./base.json"], "compilerOptions": {}}"#,
+            ),
+            (
+                "c26b/base.json",
+                r#"{"compilerOptions": {"paths": {"y": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c26b/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c26b/main.ts",
+                r#"import { f } from 'y';
+export const r = f();
+"#,
+            ),
+            (
+                "c26c1/tsconfig.json",
+                r#"{"extends": "./b.json", "compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c26c1/b.json",
+                r#"{"extends": "./tsconfig.json", "compilerOptions": {"strict": true}}"#,
+            ),
+            (
+                "c26c1/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c26c1/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c26d/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}} "include": ["*.ts"]}"#,
+            ),
+            (
+                "c26d/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c26d/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c26e/tsconfig.json",
+                r#"{"extends": "./missing.json", "compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c26e/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c26e/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27a/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c27a/src/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["../b.ts"]}}, "files": ["other.ts"]}"#,
+            ),
+            (
+                "c27a/src/other.ts",
+                r#"export {};
+"#,
+            ),
+            (
+                "c27a/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27a/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "c27a/src/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27b/src/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["../a.ts"]}}, "files": ["other.ts"]}"#,
+            ),
+            (
+                "c27b/src/other.ts",
+                r#"export {};
+"#,
+            ),
+            (
+                "c27b/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27b/src/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27c/tsconfig.json",
+                r#"{"files": [], "references": [{"path": "./lib/tsconfig.app.json"}]}"#,
+            ),
+            (
+                "c27c/lib/tsconfig.app.json",
+                r#"{"compilerOptions": {"composite": true, "paths": {"x": ["./a.ts"]}}, "include": ["*.ts"]}"#,
+            ),
+            (
+                "c27c/lib/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27c/lib/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27d/jsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c27d/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27d/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27e/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c27e/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27e/.hidden/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27f/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "include": ["src/*.ts"]}"#,
+            ),
+            (
+                "c27f/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27f/src/entry.ts",
+                r#"import '../gen/main';
+"#,
+            ),
+            (
+                "c27f/gen/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27g/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "exclude": ["gen"]}"#,
+            ),
+            (
+                "c27g/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27g/gen/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c29/tsconfig.json",
+                r#"{"extends": "./base.json", "compilerOptions": {"paths": {"@x": ["./a.ts"]}}}"#,
+            ),
+            ("c29/base.json", r#"{"include": ["*.ts"]}"#),
+            (
+                "c29/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c29/main.ts",
+                r#"import { f } from '@x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27h/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c27h/jsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./b.ts"]}}}"#,
+            ),
+            (
+                "c27h/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27h/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "c27h/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27i/tsconfig.json",
+                r#"{"files": [], "references": [{"path": "./lib"}]}"#,
+            ),
+            (
+                "c27i/lib/tsconfig.json",
+                r#"{"compilerOptions": {"composite": true, "paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "c27i/lib/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27i/lib/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27j/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "references": [{"path": "./lib/tsconfig.app.json"}]}"#,
+            ),
+            (
+                "c27j/lib/tsconfig.app.json",
+                r#"{"compilerOptions": {"composite": true, "paths": {"x": ["../b.ts"]}}, "include": ["*.ts"]}"#,
+            ),
+            (
+                "c27j/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27j/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "c27j/lib/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "c27k/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"], "y": ["./a.ts"]}}, "include": ["src/*.tsx"]}"#,
+            ),
+            (
+                "c27k/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "c27k/src/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+        ],
+    );
+    let a = |dir: &str| (format!("{dir}/a.ts"), "function ^f");
+    for (main, want) in [
+        ("c27c/lib/main.ts", "c27c/lib"),
+        ("c27d/main.ts", "c27d"),
+        ("c27h/main.ts", "c27h"),
+        ("c27i/lib/main.ts", "c27i/lib"),
+        ("c29/main.ts", "c29"),
+    ] {
+        let (p, n) = a(want);
+        g.resolves((main, "r = ^f()"), (&p, n));
+    }
+    // a project reference that includes the file holds it, though the nearest config includes it too
+    g.resolves(
+        ("c27j/lib/main.ts", "r = ^f()"),
+        ("c27j/b.ts", "function ^f"),
+    );
+    for (main, needle, why) in [
+        ("c26a/main.ts", "r = ^f()", "outside_root"),
+        ("c26a/main.ts", "q = ^g()", "outside_root"),
+        ("c26b/main.ts", "r = ^f()", "parse_error"),
+        ("c26c1/main.ts", "r = ^f()", "parse_error"),
+        ("c26d/main.ts", "r = ^f()", "parse_error"),
+        ("c26e/main.ts", "r = ^f()", "parse_error"),
+        ("c27a/src/main.ts", "r = ^f()", "cfg_unknown"),
+        ("c27b/src/main.ts", "r = ^f()", "cfg_unknown"),
+        ("c27e/.hidden/main.ts", "r = ^f()", "cfg_unknown"),
+        ("c27f/gen/main.ts", "r = ^f()", "cfg_unknown"),
+        ("c27g/gen/main.ts", "r = ^f()", "cfg_unknown"),
+        ("c27k/src/main.ts", "r = ^f()", "cfg_unknown"),
+    ] {
+        g.is((main, needle), "unresolved", Some(why), &[]);
+    }
+}
+
+/// A decorator and a JSX tag name call what they name: with several overloads tsc picks one by arguments provemap
+/// does not weigh (tsc 7.0.2 picks the second here each time), so the overloads are candidates.
+#[test]
+fn decorators_and_jsx_tags_choose_among_overloads() {
+    let g = Graph::new(
+        "ts_call_like",
+        &[
+            (
+                "c28a/main.ts",
+                r#"export {};
+declare function d(a: string): 1;
+declare function d(t: any, k: string, desc: PropertyDescriptor): any;
+declare function e(a: string): (t: any) => void;
+declare function e(t: Function): void;
+@e class K { @d m() {} }
+"#,
+            ),
+            (
+                "c28b/main.ts",
+                r#"export {};
+declare function d(a: string): 1;
+declare function d(v: (this: K) => void, ctx: ClassMethodDecoratorContext): void;
+class K { @d m() {} }
+"#,
+            ),
+            (
+                "c28c/main.tsx",
+                r#"export {};
+declare global { namespace JSX { interface Element {} interface IntrinsicElements {} } }
+declare function Comp(p: { a: string }): JSX.Element;
+declare function Comp(p: { b: number }): JSX.Element;
+const x = <Comp b={1} />;
+const y = <Comp b={1}></Comp>;
+"#,
+            ),
+        ],
+    );
+    let cand = |p: &str, site: &str, a: &str, b: &str| {
+        g.is(
+            (p, site),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(p, a), (p, b)],
+        );
+    };
+    cand(
+        "c28a/main.ts",
+        "@^e class",
+        "function ^e(a",
+        "function ^e(t",
+    );
+    cand("c28a/main.ts", "@^d m", "function ^d(a", "function ^d(t");
+    cand("c28b/main.ts", "@^d m", "function ^d(a", "function ^d(v");
+    cand(
+        "c28c/main.tsx",
+        "x = <^Comp",
+        "function ^Comp(p: { a",
+        "function ^Comp(p: { b",
+    );
+    cand(
+        "c28c/main.tsx",
+        "y = <^Comp",
+        "function ^Comp(p: { a",
+        "function ^Comp(p: { b",
+    );
+    cand(
+        "c28c/main.tsx",
+        "</^Comp>",
+        "function ^Comp(p: { a",
+        "function ^Comp(p: { b",
+    );
 }

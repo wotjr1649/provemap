@@ -1932,6 +1932,7 @@ impl<'t> Ex<'t> {
     fn site(&mut self, n: Node, role: &str, q: Qual) {
         let q = Qual {
             args: call_args(n),
+            call_like: call_like(n),
             ..q
         };
         self.sites.push(Site {
@@ -2269,6 +2270,24 @@ fn this_parameter(n: Node) -> bool {
 }
 
 /// The number of arguments of the call or `new` whose callee ends in this name; none for a spread argument.
+/// Whether a name is a decorator (`@d`, `@ns.d`) or a JSX tag name (`<C>`, `<ns.C />`, `</C>`).
+fn call_like(n: Node) -> bool {
+    let mut cur = n;
+    if let Some(p) = cur.parent()
+        && matches!(p.kind(), "member_expression" | "nested_identifier")
+        && in_field(p, "property", cur)
+    {
+        cur = p;
+    }
+    cur.parent().is_some_and(|p| {
+        p.kind() == "decorator"
+            || (matches!(
+                p.kind(),
+                "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+            ) && in_field(p, "name", cur))
+    })
+}
+
 fn call_args(n: Node) -> Option<u32> {
     let mut cur = n;
     if let Some(p) = cur.parent()

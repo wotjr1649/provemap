@@ -5,7 +5,7 @@
 //! declaration its first name binds. Resolution ([resolve]) answers one site from the stored facts: import and export
 //! bindings are symbols, and module specifiers are resolved by `oxc_resolver` over a file system backed by the index
 //! ([modules]), never the disk. `.json` files are indexed as modules; `package.json`, `tsconfig*.json`,
-//! `jsconfig*.json` and any other with `compilerOptions` or `extends` (which a `tsconfig` may extend) also keep
+//! `jsconfig*.json` and any other that is a JSON object of at most 64 KiB (which a `tsconfig` may extend) also keep
 //! their text in a `config` symbol, which that file system serves.
 
 mod extract;
@@ -173,6 +173,9 @@ pub(crate) struct Qual {
     pub args: Option<u32>,
     /// The last name of a qualified type name (`a.B` in `x: a.B`), which names a type (tag `t`).
     pub ty: bool,
+    /// A name tsc calls without a call expression, choosing among overloads as for a call: a decorator (`@d`,
+    /// `@ns.d`) or a JSX tag name (tag `cl`).
+    pub call_like: bool,
 }
 
 impl Qual {
@@ -189,6 +192,7 @@ impl Qual {
             (self.deep, "deep"),
             (self.ext, "ext"),
             (self.ty, "t"),
+            (self.call_like, "cl"),
         ] {
             if on {
                 tags.push(k.into());
@@ -230,6 +234,7 @@ impl Qual {
                     "deep" => q.deep = true,
                     "ext" => q.ext = true,
                     "t" => q.ty = true,
+                    "cl" => q.call_like = true,
                     "cls" => q.class = v.parse().ok(),
                     "n" => q.args = v.parse().ok(),
                     _ => {}
@@ -277,11 +282,10 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
     out
 }
 
-/// A `.json` file a `tsconfig` may extend whatever its name: an object with `compilerOptions` or `extends`.
+/// A `.json` file a `tsconfig` may extend whatever its name: an object of at most 64 KiB (a larger one, never seen
+/// extended, is not read, so a config extending it is not proven).
 fn extendable(text: &str) -> bool {
-    (text.contains("compilerOptions") || text.contains("extends"))
-        && modules::parse_jsonc(text)
-            .is_some_and(|j| j.get("compilerOptions").is_some() || j.get("extends").is_some())
+    text.len() <= 64 << 10 && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
 }
 
 /// `package.json`, `tsconfig*.json` and `jsconfig*.json`: the files module resolution reads.
@@ -308,6 +312,7 @@ mod tests {
             ext: false,
             args: Some(2),
             ty: true,
+            call_like: true,
         };
         let text = q.encode().unwrap();
         assert_eq!(Qual::decode(Some(&text)), q);

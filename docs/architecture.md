@@ -52,9 +52,9 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
    - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
-     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json` and the files their `extends` reach inside
-     the root (any `.json` with `compilerOptions` or `extends`; a `tsconfig` that extends a file inside the root
-     that is not one makes bare specifiers `outside_root`), `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
+     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
+     `extends` reach inside the root (any `.json` that is a JSON object of at most 64 KiB; a config that extends a file not
+     held so makes bare specifiers `parse_error`), `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -249,8 +249,15 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   grammar for `.tsx`; `oxc_resolver` over the index). `package.json`, `tsconfig*.json` and `jsconfig*.json` are
   stored as resolution inputs. A file with a top-level `import` or `export` is a module; otherwise its top level, like
   `declare global`, is the global scope. Module resolution follows TypeScript 7, the oracle's version: `bundler`
-  resolution, `paths` relative to their config, `baseUrl` not read, and the nearest `tsconfig.json` governs a file
-  (shortcut: `include`, `files` and project references are not read). Deciders: `ts.local`, `ts.import`,
+  resolution, `paths` relative to their config, `baseUrl` not read. The config governing a file's bare specifiers is
+  the one tsc's language service picks: the nearest `tsconfig.json` (else `jsconfig.json`) above the file when its
+  `files`, `include` and `exclude` hold the file (tsc's wildcard rules; inherited through `extends` relative to the
+  config that sets them; `include` `**/*` by default, `exclude` `outDir` and `declarationDir` by default), except
+  that the one config its project references reach (directly or not) that holds the file governs it instead; none
+  when no config is above the file (tsc's inferred project resolves the same way). An `extends` entry no indexed file has
+  is not followed: tsc skips it when no file has the path, but the walk may only ignore the file (`.gitignore`,
+  built-in names) and tsc then reads it, so bare specifiers under it are `parse_error` (a recall cost where tsc
+  skips). Deciders: `ts.local`, `ts.import`,
   `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
   - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting, parameter
     initializers that see the body's function declarations but not its other declarations, except that beside
@@ -279,7 +286,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `void`, `undefined`, `unknown`, `any`, or a named type, which a type parameter or alias may make `void`) is not
     counted, as tsc does not count it. A member through a variable, parameter or property is never
     `resolved` (flow-sensitive narrowing is not modelled).
-  - `candidate` with `ambiguous_name`: overloads the argument count leaves several of; a name two `export *` barrels
+  - `candidate` with `ambiguous_name`: overloads the argument count leaves several of, and several overloads named by a
+    decorator or a JSX tag name, which tsc chooses by arguments provemap does not count; a name two `export *` barrels
     export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
     declare; a local declaration beside an import of its name; a shorthand property `{ x }`, where tsc may report the
     property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
@@ -310,8 +318,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     (types, name) are cached with it.
   - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
     `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
-    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a `tsconfig`
-    whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root; `missing_file` for a relative
+    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a config
+    whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root, or that extends a package's config
+    (in `node_modules`, never indexed); `parse_error` for every
+    bare specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
+    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing); `cfg_unknown` for every bare
+    specifier in a file the nearest config does not hold by its patterns (tsc may still hold it through an import or
+    pick a config further up), or where a pattern, reference or lower-priority-extension sibling (`a.d.ts` beside
+    `a.ts`) leaves tsc's choice open; `missing_file` for a relative
     specifier that names no indexed file; `case_mismatch` for one that does only in another case of its ASCII
     letters (on Windows: of several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
     `default`) and for declarations without the meaning the site looks for; an explicit re-export that finds nothing
