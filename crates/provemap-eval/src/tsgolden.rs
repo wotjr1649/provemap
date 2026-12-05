@@ -5,7 +5,8 @@
 //! Rules (also in docs/development.md, "Corpora and oracles"):
 //! - Files: every `.ts`, `.mts`, `.cts` and `.tsx` file of the tree, declaration files included, parsed with
 //!   tree-sitter-typescript (TSX grammar for `.tsx`). Sites: every node of a `[typescript]` site type of
-//!   eval/kinds.toml that the table classifies, asked at its first character after the file is opened.
+//!   eval/kinds.toml that the table classifies, asked at its first character after the file is opened, except a
+//!   reserved word inside a parse error (see [`sites`]), dropped and counted.
 //! - A site whose targets include its own span is a declaration (a name being declared, one of several merged
 //!   declarations or overloads): it is dropped and counted.
 //! - A target under the corpus root gives its path and name span: a `LocationLink`'s `targetSelectionRange`, or a
@@ -512,13 +513,78 @@ pub fn edge(
     }))
 }
 
-/// The covered sites of a parsed file: `(start, end, kind, method_call)`, sorted.
-pub fn sites(tree: &tree_sitter::Tree, kinds: &Lang) -> Vec<(usize, usize, String, bool)> {
+/// Words that are never identifiers in a module (ECMAScript reserved and strict-mode reserved words; TypeScript
+/// files are modules or strict). Contextual keywords (`type`, `as`, `from`, `get`, `of`, `async`, `await`, …) are not
+/// here: they can be names.
+const RESERVED: [&str; 45] = [
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "new",
+    "null",
+    "return",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "implements",
+    "interface",
+    "let",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "static",
+    "yield",
+];
+
+/// The covered sites of a parsed file: `(start, end, kind, method_call)`, sorted, and how many reserved words were
+/// left out: tree-sitter makes a keyword inside an `ERROR` node an `identifier` or `property_identifier` (an interface with consecutive
+/// generic call signatures wraps the rest of its file in one), and tsc answers it as the construct it starts (`const`
+/// with the variable, `return` with the enclosing function); it is no name, so not a site. Other sites inside an
+/// `ERROR` node are kept.
+pub fn sites(
+    tree: &tree_sitter::Tree,
+    text: &str,
+    kinds: &Lang,
+) -> (Vec<(usize, usize, String, bool)>, usize) {
     let mut out = vec![];
+    let mut keywords = vec![];
     let mut cursor = tree.walk();
     'walk: loop {
         let n = cursor.node();
-        if n.is_named()
+        if matches!(n.kind(), "identifier" | "property_identifier")
+            && RESERVED.contains(&&text[n.byte_range()])
+            && in_error(tree, n.start_byte(), n.end_byte())
+        {
+            keywords.push(n.byte_range());
+        } else if n.is_named()
             && kinds.is_site(n.kind())
             && let Some(k) = kinds.classify(tree, n.start_byte(), n.end_byte())
         {
@@ -540,7 +606,9 @@ pub fn sites(tree: &tree_sitter::Tree, kinds: &Lang) -> Vec<(usize, usize, Strin
     }
     out.sort();
     out.dedup();
-    out
+    keywords.sort_by_key(|r| (r.start, r.end));
+    keywords.dedup();
+    (out, keywords.len())
 }
 
 /// A `tsc --lsp --stdio` session.
@@ -721,7 +789,7 @@ pub struct Stats {
     /// Sites dropped, by reason.
     pub dropped: BTreeMap<&'static str, usize>,
     /// Files tree-sitter parses with errors, and the sites (kept) inside an `ERROR` node.
-    pub files_with_errors: usize,
+    pub files_with_errors: Vec<String>,
     pub sites_in_errors: usize,
     /// Targets without a name token, by the node type tsc's span covers.
     pub nameless: BTreeMap<String, usize>,
@@ -762,9 +830,12 @@ pub fn golden(
             .tree
             .as_ref()
             .context("a TypeScript file without a tree")?;
-        let found = sites(tree, kinds);
+        let (found, keywords) = sites(tree, &f.text.text, kinds);
+        if keywords > 0 {
+            *stats.dropped.entry("keyword in a parse error").or_default() += keywords;
+        }
         if tree.root_node().has_error() {
-            stats.files_with_errors += 1;
+            stats.files_with_errors.push(path.clone());
             stats.sites_in_errors += found.iter().filter(|s| in_error(tree, s.0, s.1)).count();
         }
         let params = found
@@ -789,7 +860,7 @@ pub fn golden(
             json!({"textDocument": {"uri": uri}}),
         )?;
         stats.files += 1;
-        stats.sites += found.len();
+        stats.sites += found.len() + keywords;
         for ((start, end, kind, method_call), answer) in found.into_iter().zip(answers) {
             let site = Span {
                 path: path.clone(),
@@ -1729,6 +1800,31 @@ mod tests {
     }
 
     #[test]
+    fn reserved_words_in_parse_errors_are_no_sites() {
+        // tree-sitter wraps everything after consecutive generic call signatures in an `ERROR` node, where keywords
+        // become identifiers (PR #13 review 5, finding 11)
+        let src = "const o = { new: 1 };\no.new;\ninterface F {\n    <T extends Function>(fn: T): T\n    // c\n    <T extends Function>(name: string, fn: T): T\n}\nfunction mk(fn: Function) {\n    const res = fn;\n    return res;\n}\nexport function g() {\n    if (mk) return new Map();\n}\n";
+        let (mut c, _tmp, _) = corpus("keywords", &[("a.ts", src)]);
+        let f = c.get("a.ts").unwrap();
+        let tree = f.tree.as_ref().unwrap();
+        let (found, keywords) = sites(tree, src, &table().typescript);
+        let words: Vec<_> = found.iter().map(|s| &src[s.0..s.1]).collect();
+        assert!(found.iter().any(|s| in_error(tree, s.0, s.1)), "{words:?}");
+        // a reserved word outside a parse error is a property name, and a site
+        assert_eq!(words[..4], ["o", "new", "o", "new"], "{words:?}");
+        assert!(
+            words[4..].iter().all(|w| !RESERVED.contains(w)),
+            "{words:?}"
+        );
+        assert!(
+            words.contains(&"res") && words.contains(&"Map"),
+            "{words:?}"
+        );
+        // `const`, `return`, `export`, `if`, `return` (`new` stays a keyword token of a `new_expression`)
+        assert_eq!(keywords, 5, "{words:?}");
+    }
+
+    #[test]
     fn sites_are_the_covered_names_of_both_grammars() {
         let (mut c, _tmp, _) = corpus(
             "sites",
@@ -1738,9 +1834,11 @@ mod tests {
             ],
         );
         let kinds = &table().typescript;
-        let ts = sites(c.get("a.ts").unwrap().tree.as_ref().unwrap(), kinds);
+        let f = c.get("a.ts").unwrap();
+        let ts = sites(f.tree.as_ref().unwrap(), &f.text.text, kinds).0;
         assert_eq!(ts, [(0, 1, "calls".to_owned(), false)]);
-        let tsx = sites(c.get("b.tsx").unwrap().tree.as_ref().unwrap(), kinds);
+        let f = c.get("b.tsx").unwrap();
+        let tsx = sites(f.tree.as_ref().unwrap(), &f.text.text, kinds).0;
         let names: Vec<_> = tsx.iter().map(|s| (s.0, s.1, s.2.as_str())).collect();
         assert_eq!(
             names,

@@ -36,7 +36,8 @@ pub struct Span {
 
 /// One oracle edge: the site, its kind, and the definitions of the symbols there. `external` is set when a symbol at
 /// the site has no definition in the corpus (the standard library). A site with several symbols (a shorthand field)
-/// is one edge with all their targets. No target and not `external` is a "none" answer (TypeScript).
+/// is one edge with all their targets. A TypeScript edge has only its in-corpus targets: one without targets is always
+/// `external` (owner decision 2026-12-05).
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
 pub struct Edge {
     #[serde(flatten)]

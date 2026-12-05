@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
 | Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
 | Last commit | see `git log` |
-| Next action | Finish P4b and open its pull request (it touches `crates/provemap-eval/` and `docs/development.md`, so the owner approves the merge); then P4c. |
+| Next action | Review and merge PR #13 (P4b; it touches `crates/provemap-eval/`, a Cargo.toml, Cargo.lock, `docs/architecture.md`, `docs/development.md` and status approval entries, so the owner approves the merge); then P4c. |
 
 ## Open items
 
@@ -301,23 +301,26 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`provemap-eval`: 28 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`provemap-eval`: 29 tests); `a1-rust` on the 12 Rust development corpora
   still gives 22,214 resolved, precision 1.0000, every gate holding.
 - Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`): UTF-16 columns of BOM-less lines, a
   lone CR as a line break, a position inside a character fails, Content-Length framing, `targetSelectionRange` name
   spans, module answers as the empty span at the start of the file, nameless definitions taking the name they are
-  assigned to, declarations dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
+  assigned to, declarations dropped, reserved words that tree-sitter reads as names inside a parse error dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
   in TS and TSX; names of import and export clauses (every form, `declare module` blocks included) checked against tsc
   7.0.2's recorded answers on a synthetic project (79 sites): import bindings are followed to their in-corpus
   definitions, and a clause name tsc cannot follow is a site without targets, never a dropped declaration; the
   `compact-1` format reads back to the same edges and refuses out-of-range indices, short or truncated rows and an
   unknown format. Each fix was undone in turn and its test failed.
 - Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
-  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,067 edges, 233,255 with
-  in-corpus targets and 127,812 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`. By
-  kind: references 204,831, calls 112,860, type_ref 28,198, imports 14,392, extends 593, implements 193 (the last two
-  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,706 declarations and 1,543 declarations with
-  other definitions. Checked by a script: every site is an identifier; 1,541 targets are module (empty) spans; 6,266
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,030 edges, 233,233 with
+  in-corpus targets and 127,797 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`. By
+  kind: references 204,794, calls 112,860, type_ref 28,198, imports 14,392, extends 593, implements 193 (the last two
+  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,706 declarations, 1,543 declarations with
+  other definitions and 37 reserved words inside parse errors. Seven files parse with errors (swr
+  `src/_internal/types.ts`, `src/infinite/types.ts`, `src/mutation/types.ts`; mobx `packages/mobx/src/api/action.ts`,
+  `api/computed.ts`, `api/observable.ts`, `packages/mobx/src/mobx.ts`); the 1,118 sites inside them are kept, with the
+  kinds tree-sitter gives. Checked by a script: every site is an identifier or property name; 1,541 targets are module (empty) spans; 6,266
   targets have no name token (call and construct signatures, string names, unnamed functions; 1,365 edges have only
   such targets); outside `imports`, 1,965 targets are named differently from their site (constructors, renamed imports
   and exports, default imports, value aliases). A second run by the lead into another directory gave identical files.
@@ -761,3 +764,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   removed (about 450 lines of converter code), `compact-1` rows lose the external column, and a name of an import or
   export clause that tsc cannot follow is a site without targets in every form, `declare module` blocks included
   (finding 8, with a regression test). The development goldens keep the same sites and target sets.
+- 2026-12-05 — PR #13 review 5 (head `5b3979d`, posted on the pull request): finding 8 resolved, 9 and 10 moot under
+  the owner's decision; 3 open, fixed in the next commit. (11, blocking) tree-sitter-typescript misreads interfaces with
+  consecutive generic call signatures and wraps the rest of the file in an `ERROR` node, where keywords became sites
+  and tsc's answers at them (`const` → the declared variable) became 37 edges; reserved words (the 45 ECMAScript
+  reserved and strict-mode reserved words, not contextual keywords) read as `identifier` or `property_identifier` inside
+  an `ERROR` node are now dropped and counted, with a regression test. (12) The Next action above was stale. (13) A doc
+  comment still described a "none" answer.
