@@ -265,8 +265,9 @@ fn percent_decode(s: &str) -> Result<Vec<u8>> {
 /// [`name_span`] says, or is kept and counted by node type in [`Corpus::nameless`].
 ///
 /// A target that is a name bound by an import (tsc answers a shorthand property `{ x }` with the import binding of `x`,
-/// and an import it cannot follow with the binding itself) is asked again with `ask`, the definition request at that
-/// binding, and replaced by that answer; a binding answering one already asked is not followed again, and following
+/// and an import it cannot follow with the binding itself), or a name exported without a module whose local is an import
+/// binding ([`exported_binding`], which tsc answers with itself), is asked again with `ask`, the definition request at
+/// that binding, and replaced by that answer; a binding answering one already asked is not followed again, and following
 /// more than [`FOLLOW`] bindings in a row fails. A binding answering only outside the corpus is an outside definition.
 /// One that tsc cannot follow (it answers itself or nothing) is outside when its module does not resolve in the corpus
 /// or re-exports the name from one that does not, and adds nothing ("none") when the module resolves but has no such
@@ -327,15 +328,22 @@ fn follow(
                 Some(tree) => first_statement(tree),
                 None => text.len() - text.trim_start().len(),
             };
+            // a name in an import, or in an `export { x }` of an import binding (tsc answers it with itself): the
+            // import binding to ask at
+            let binding = match &f.tree {
+                Some(tree) if in_import(tree, start, end) => Some(start..end),
+                Some(tree) => exported_binding(tree, text, start, end),
+                None => None,
+            };
             match &f.tree {
                 _ if end == text.len() && start == first => Located::Span(0, 0, None),
-                Some(tree) if in_import(tree, start, end) => Located::Binding(
+                _ if let Some(b) = binding => Located::Binding(
                     Span {
                         path: path.clone(),
-                        start,
-                        end,
+                        start: b.start,
+                        end: b.end,
                     },
-                    f.text.position(start),
+                    f.text.position(b.start),
                 ),
                 Some(tree) => {
                     let (start, end, nameless) = name_span(tree, text, start, end, kinds);
@@ -567,9 +575,10 @@ fn module(span: &Span, corpus: &mut Corpus, ask: &mut Ask) -> Result<Option<Modu
             Some(uri) => (uri, &it["targetSelectionRange"]),
             None => (&it["uri"], &it["range"]),
         };
-        // tsc answers a module file with its start; a `declare module` with its name
+        // tsc answers a module file with its start (an import) or the whole file (an `export … from`); a
+        // `declare module` with its name
         let start = json!({"line": 0, "character": 0});
-        if range["start"] != start || range["end"] != start {
+        if range["start"] != start {
             continue;
         }
         // a path under the root that is no file (`./icon.svg?react`) is a missing file; a file that is no TypeScript
@@ -579,10 +588,13 @@ fn module(span: &Span, corpus: &mut Corpus, ask: &mut Ask) -> Result<Option<Modu
             .map(|u| corpus.relative(u))
             .transpose()?
             .flatten()
-            && let Some(path) = corpus.names.get(&rel)
-            && is_typescript(path)
+            && let Some(path) = corpus.names.get(&rel).cloned()
+            && is_typescript(&path)
         {
-            files.push(path.clone());
+            let text = &corpus.get(&path)?.text;
+            if range["end"] == start || text.offset(&range["end"])? == text.text.len() {
+                files.push(path);
+            }
         }
     }
     Ok(Some(if files.is_empty() {
@@ -628,7 +640,7 @@ fn outside_from(
 }
 
 /// The name an import or re-export at exactly `start..end` takes from its module: `x` for both names of
-/// `{ x as y }`, `default` for a default import; `None` for a namespace.
+/// `{ x as y }`, `default` for a default import, `export=` for `import x = require(…)`; `None` for a namespace.
 fn imported_name(tree: &tree_sitter::Tree, text: &str, start: usize, end: usize) -> Option<String> {
     let node = tree
         .root_node()
@@ -641,13 +653,14 @@ fn imported_name(tree: &tree_sitter::Tree, text: &str, start: usize, end: usize)
             Some(text[name.byte_range()].trim_matches(['"', '\'']).to_owned())
         }
         "import_clause" => Some("default".to_owned()),
+        "import_require_clause" => Some("export=".to_owned()),
         _ => None,
     }
 }
 
 /// Whether the corpus file `path` re-exports `name` from a module that does not resolve in the corpus, directly or
-/// through other corpus files: with `export … from`, or `export { x }` of an import binding; `export * from` such a
-/// module counts, as it may hold the name.
+/// through other corpus files: with `export … from`, or `export { x }`, `export default x` or `export = x` of an
+/// import binding; `export * from` such a module counts, as it may hold the name.
 fn reexported_from_outside(
     path: &str,
     name: &str,
@@ -710,6 +723,22 @@ fn reexported_from_outside(
                     }
                 }
                 (None, Some(source)) => stars.push((span(source), Some(name.to_owned()))),
+                (None, None) => {
+                    // `export default x` and `export = x` of an import binding
+                    let value = match name {
+                        "default" => statement.child_by_field_name("value"),
+                        "export=" if statement.child(1).is_some_and(|n| n.kind() == "=") => {
+                            statement.named_child(0)
+                        }
+                        _ => None,
+                    };
+                    if let Some(binding) = value
+                        .filter(|v| v.kind() == "identifier")
+                        .and_then(|v| import_binding(root, text, &text[v.byte_range()]))
+                    {
+                        names.push(span(binding));
+                    }
+                }
                 _ => {}
             }
         }
@@ -737,7 +766,55 @@ fn reexported_from_outside(
     Ok(false)
 }
 
-/// The name an import of the file binds as `local`.
+/// The import binding of the local exported at exactly `start..end` without a module: the name of `export { x }` or
+/// either name of `export { x as y }`, or the `x` of `export default x` or `export = x`.
+fn exported_binding(
+    tree: &tree_sitter::Tree,
+    text: &str,
+    start: usize,
+    end: usize,
+) -> Option<std::ops::Range<usize>> {
+    let node = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, end)
+        .filter(|n| n.start_byte() == start && n.end_byte() == end)?;
+    let parent = node.parent()?;
+    let (statement, local) = match parent.kind() {
+        "export_specifier" => (
+            parent.parent()?.parent()?,
+            parent.child_by_field_name("name")?,
+        ),
+        "export_statement" if node.kind() == "identifier" => (parent, node),
+        _ => return None,
+    };
+    if statement.kind() != "export_statement" || statement.child_by_field_name("source").is_some() {
+        return None;
+    }
+    import_binding(tree.root_node(), text, &text[local.byte_range()]).map(|b| b.byte_range())
+}
+
+/// Whether `span` is exactly a name an `export … from` re-exports (`export { x } from`, `export * as x from`).
+fn in_reexport(span: &Span, corpus: &mut Corpus) -> Result<bool> {
+    let f = corpus.get(&span.path)?;
+    let Some(tree) = &f.tree else {
+        return Ok(false);
+    };
+    let statement = tree
+        .root_node()
+        .named_descendant_for_byte_range(span.start, span.end)
+        .filter(|n| n.start_byte() == span.start && n.end_byte() == span.end)
+        .and_then(|n| n.parent())
+        .and_then(|p| match p.kind() {
+            "export_specifier" => p.parent()?.parent(),
+            "namespace_export" => p.parent(),
+            _ => None,
+        });
+    Ok(statement.is_some_and(|s| {
+        s.kind() == "export_statement" && s.child_by_field_name("source").is_some()
+    }))
+}
+
+/// The name an import of the file binds as `local` (`import`, `import x = require(…)`, `import X = a.b`).
 fn import_binding<'t>(
     root: tree_sitter::Node<'t>,
     text: &str,
@@ -746,7 +823,7 @@ fn import_binding<'t>(
     let mut c = root.walk();
     let imports: Vec<_> = root
         .named_children(&mut c)
-        .filter(|n| n.kind() == "import_statement")
+        .filter(|n| matches!(n.kind(), "import_statement" | "import_alias"))
         .collect();
     let mut stack = imports;
     while let Some(n) = stack.pop() {
@@ -759,7 +836,10 @@ fn import_binding<'t>(
                     .or(p.child_by_field_name("name"))
                     == Some(n)
             }
-            "import_clause" | "namespace_import" => n.kind() == "identifier",
+            "import_clause" | "namespace_import" | "import_require_clause" => {
+                n.kind() == "identifier"
+            }
+            "import_alias" => p.named_child(0) == Some(n),
             _ => false,
         };
         if binds && &text[n.byte_range()] == local {
@@ -775,7 +855,8 @@ fn import_binding<'t>(
 /// In an import or an `export … from`, an empty answer, and a re-exported name answering itself, are outside
 /// definitions when the module does not resolve in the corpus or re-exports the name from one that does not
 /// ([`unfollowed_outside`]), as the names such an import binds are; otherwise an empty answer is a missing export
-/// ("none").
+/// ("none"). A name of an `export … from` ([`in_reexport`]) as the target of another site is one tsc could not
+/// follow: it gives no target, and the edge is outside under the same rule.
 pub fn edge(
     site: Span,
     kind: (String, bool),
@@ -784,7 +865,16 @@ pub fn edge(
     ask: &mut Ask,
 ) -> Result<std::result::Result<Edge, &'static str>> {
     let context = || format!("the answer at {}:{}", site.path, site.start);
-    let (mut targets, mut external) = targets(answer, corpus, ask).with_context(context)?;
+    let (found, mut external) = targets(answer, corpus, ask).with_context(context)?;
+    // a re-exported name as the target of another site: tsc could not follow it
+    let mut targets = vec![];
+    for t in found {
+        if t != site && in_reexport(&t, corpus)? {
+            external |= unfollowed_outside(&t, corpus, ask).with_context(context)? == Some(true);
+        } else {
+            targets.push(t);
+        }
+    }
     if ((targets.is_empty() && !external) || targets.contains(&site))
         && unfollowed_outside(&site, corpus, ask).with_context(context)? == Some(true)
     {
@@ -1495,6 +1585,448 @@ mod tests {
     }
 
     #[test]
+    fn unfollowed_names_get_one_answer_in_every_import_and_export_form() {
+        // tsc 7.0.2's answers (originSelectionRange left out) in a synthetic project with a tsconfig.json: imports
+        // and `export … from` of corpus files (tsc answers a module string of an import with the file's start, of an
+        // `export … from` with the whole file), `export { x }`, `export default x` and `export = x` of import bindings
+        // of packages (`import`, `import * as`, `import x = require`, `import X = a.b`), names of a namespace import
+        // that tsc answers with the re-export, and a barrel
+        let files = [
+            (
+                "src/a4.ts",
+                "export const t = 1;\nexport const p = 2;\nexport default function f() {}\nexport type T2 = number;\n",
+            ),
+            ("src/b2.ts", "export const q = 3;\n"),
+            (
+                "src/a2.ts",
+                "export const p = 1;\nexport * from \"./b2\";\n",
+            ),
+            (
+                "src/re.ts",
+                "export { m6 } from \"./a4\";\nexport * as NSP from \"pkg\";\nexport { default as z } from \"pkg\";\n",
+            ),
+            (
+                "src/d.ts",
+                "import { useState } from \"react\";\nimport * as NS from \"react\";\nimport x = require(\"lodash\");\nimport { bad } from \"./a4\";\nexport { useState, NS as N3, x, bad };\n",
+            ),
+            (
+                "src/e.ts",
+                "import { useState } from \"react\";\nexport default useState;\n",
+            ),
+            (
+                "src/e2.ts",
+                "import x = require(\"lodash\");\nexport = x;\n",
+            ),
+            (
+                "src/f.ts",
+                "import { m2 } from \"./a2\";\nimport { useState as us } from \"./d\";\nimport { x as lx } from \"./d\";\nimport { bad as b2, N3 } from \"./d\";\nimport dflt from \"./e\";\nimport e2 = require(\"./e2\");\nimport { m6 } from \"./re\";\nus; lx; b2; N3;\n",
+            ),
+            (
+                "src/d2.ts",
+                "import * as NS from \"react\";\nimport Y = NS.useState;\nexport { Y };\n",
+            ),
+            ("src/f2.ts", "import { Y } from \"./d2\";\nY;\n"),
+            (
+                "src/h.ts",
+                "import { default as dd } from \"./e\";\nimport * as star from \"./re\";\ndd; star.NSP; star.z; star.m6;\n",
+            ),
+        ];
+        let (mut c, _tmp, uri) = corpus("forms", &files);
+        let mut ask = asker(vec![
+            (
+                ("src/d.ts", 0, 9),
+                json!([link(&uri("src/d.ts"), [0, 0, 0, 33], [0, 9, 0, 17])]),
+            ),
+            (("src/d.ts", 0, 26), json!([])),
+            (
+                ("src/d.ts", 1, 12),
+                json!([link(&uri("src/d.ts"), [1, 0, 1, 28], [1, 12, 1, 14])]),
+            ),
+            (("src/d.ts", 1, 21), json!([])),
+            (
+                ("src/d.ts", 2, 7),
+                json!([link(&uri("src/d.ts"), [2, 0, 2, 29], [2, 7, 2, 8])]),
+            ),
+            (("src/d.ts", 2, 20), json!([])),
+            (
+                ("src/d.ts", 3, 9),
+                json!([link(&uri("src/d.ts"), [3, 0, 3, 27], [3, 9, 3, 12])]),
+            ),
+            (
+                ("src/d.ts", 3, 21),
+                json!([link(&uri("src/a4.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/d2.ts", 0, 12),
+                json!([link(&uri("src/d2.ts"), [0, 0, 0, 28], [0, 12, 0, 14])]),
+            ),
+            (("src/d2.ts", 0, 21), json!([])),
+            (
+                ("src/d2.ts", 1, 7),
+                json!([link(&uri("src/d2.ts"), [1, 0, 1, 23], [1, 7, 1, 8])]),
+            ),
+            (
+                ("src/d2.ts", 1, 11),
+                json!([link(&uri("src/d2.ts"), [0, 0, 0, 28], [0, 12, 0, 14])]),
+            ),
+            (
+                ("src/e.ts", 0, 9),
+                json!([link(&uri("src/e.ts"), [0, 0, 0, 33], [0, 9, 0, 17])]),
+            ),
+            (("src/e.ts", 0, 26), json!([])),
+            (
+                ("src/e2.ts", 0, 7),
+                json!([link(&uri("src/e2.ts"), [0, 0, 0, 29], [0, 7, 0, 8])]),
+            ),
+            (("src/e2.ts", 0, 20), json!([])),
+            (
+                ("src/f.ts", 0, 9),
+                json!([link(&uri("src/f.ts"), [0, 0, 0, 26], [0, 9, 0, 11])]),
+            ),
+            (
+                ("src/f.ts", 0, 20),
+                json!([link(&uri("src/a2.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/a2.ts", 1, 15),
+                json!([link(&uri("src/b2.ts"), [0, 0, 1, 0], [0, 0, 1, 0])]),
+            ),
+            (
+                ("src/f.ts", 1, 21),
+                json!([link(&uri("src/f.ts"), [1, 0, 1, 37], [1, 21, 1, 23])]),
+            ),
+            (
+                ("src/f.ts", 1, 32),
+                json!([link(&uri("src/d.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 2, 14),
+                json!([link(&uri("src/f.ts"), [2, 0, 2, 30], [2, 14, 2, 16])]),
+            ),
+            (
+                ("src/f.ts", 2, 25),
+                json!([link(&uri("src/d.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 3, 31),
+                json!([link(&uri("src/d.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 3, 16),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 16, 3, 18])]),
+            ),
+            (
+                ("src/f.ts", 3, 20),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 20, 3, 22])]),
+            ),
+            (
+                ("src/f.ts", 4, 7),
+                json!([link(&uri("src/f.ts"), [4, 0, 4, 23], [4, 7, 4, 11])]),
+            ),
+            (
+                ("src/f.ts", 4, 18),
+                json!([link(&uri("src/e.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 5, 7),
+                json!([link(&uri("src/f.ts"), [5, 0, 5, 28], [5, 7, 5, 9])]),
+            ),
+            (
+                ("src/f.ts", 5, 21),
+                json!([link(&uri("src/e2.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 6, 9),
+                json!([link(&uri("src/f.ts"), [6, 0, 6, 26], [6, 9, 6, 11])]),
+            ),
+            (
+                ("src/f.ts", 6, 20),
+                json!([link(&uri("src/re.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/re.ts", 0, 20),
+                json!([link(&uri("src/a4.ts"), [0, 0, 4, 0], [0, 0, 4, 0])]),
+            ),
+            (
+                ("src/f2.ts", 0, 9),
+                json!([link(&uri("src/f2.ts"), [0, 0, 0, 25], [0, 9, 0, 10])]),
+            ),
+            (
+                ("src/f2.ts", 0, 19),
+                json!([link(&uri("src/d2.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/h.ts", 0, 20),
+                json!([link(&uri("src/h.ts"), [0, 0, 0, 36], [0, 20, 0, 22])]),
+            ),
+            (
+                ("src/h.ts", 0, 31),
+                json!([link(&uri("src/e.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (("src/re.ts", 1, 22), json!([])),
+            (("src/re.ts", 2, 30), json!([])),
+        ]);
+        // a name tsc cannot follow is external when it comes from a package however it is imported or re-exported,
+        // and "none" when a module that resolves in the corpus lacks it (`m2` through a barrel, `bad`, `m6`); a name
+        // re-exported from such a module answers itself and stays a declaration
+        let cases = [
+            (
+                ("src/d.ts", 0, 9, "useState"),
+                json!([link(&uri("src/d.ts"), [0, 0, 0, 33], [0, 9, 0, 17])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 1, 12, "NS"),
+                json!([link(&uri("src/d.ts"), [1, 0, 1, 28], [1, 12, 1, 14])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 2, 7, "x"),
+                json!([link(&uri("src/d.ts"), [2, 0, 2, 29], [2, 7, 2, 8])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 3, 9, "bad"),
+                json!([link(&uri("src/d.ts"), [3, 0, 3, 27], [3, 9, 3, 12])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/d.ts", 4, 9, "useState"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 9, 4, 17])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 4, 19, "NS"),
+                json!([link(&uri("src/d.ts"), [1, 0, 1, 28], [1, 12, 1, 14])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 4, 25, "N3"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 25, 4, 27])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 4, 29, "x"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 29, 4, 30])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d.ts", 4, 32, "bad"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 32, 4, 35])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/d2.ts", 0, 12, "NS"),
+                json!([link(&uri("src/d2.ts"), [0, 0, 0, 28], [0, 12, 0, 14])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d2.ts", 1, 7, "Y"),
+                json!([link(&uri("src/d2.ts"), [1, 0, 1, 23], [1, 7, 1, 8])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/d2.ts", 1, 11, "NS"),
+                json!([link(&uri("src/d2.ts"), [0, 0, 0, 28], [0, 12, 0, 14])]),
+                Ok((0, true)),
+            ),
+            (("src/d2.ts", 1, 14, "useState"), json!([]), Ok((0, true))),
+            (
+                ("src/d2.ts", 2, 9, "Y"),
+                json!([link(&uri("src/d2.ts"), [2, 0, 2, 13], [2, 9, 2, 10])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/e.ts", 0, 9, "useState"),
+                json!([link(&uri("src/e.ts"), [0, 0, 0, 33], [0, 9, 0, 17])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/e.ts", 1, 15, "useState"),
+                json!([link(&uri("src/e.ts"), [0, 0, 0, 33], [0, 9, 0, 17])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/e2.ts", 0, 7, "x"),
+                json!([link(&uri("src/e2.ts"), [0, 0, 0, 29], [0, 7, 0, 8])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/e2.ts", 1, 9, "x"),
+                json!([link(&uri("src/e2.ts"), [0, 0, 0, 29], [0, 7, 0, 8])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 0, 9, "m2"),
+                json!([link(&uri("src/f.ts"), [0, 0, 0, 26], [0, 9, 0, 11])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/f.ts", 1, 9, "useState"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 9, 4, 17])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 1, 21, "us"),
+                json!([link(&uri("src/f.ts"), [1, 0, 1, 37], [1, 21, 1, 23])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 2, 9, "x"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 29, 4, 30])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 2, 14, "lx"),
+                json!([link(&uri("src/f.ts"), [2, 0, 2, 30], [2, 14, 2, 16])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 3, 9, "bad"),
+                json!([link(&uri("src/d.ts"), [4, 0, 4, 38], [4, 32, 4, 35])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/f.ts", 3, 16, "b2"),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 16, 3, 18])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/f.ts", 3, 20, "N3"),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 20, 3, 22])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 4, 7, "dflt"),
+                json!([link(&uri("src/f.ts"), [4, 0, 4, 23], [4, 7, 4, 11])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 5, 7, "e2"),
+                json!([link(&uri("src/f.ts"), [5, 0, 5, 28], [5, 7, 5, 9])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 6, 9, "m6"),
+                json!([link(&uri("src/f.ts"), [6, 0, 6, 26], [6, 9, 6, 11])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/f.ts", 7, 0, "us"),
+                json!([link(&uri("src/f.ts"), [1, 0, 1, 37], [1, 21, 1, 23])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 7, 4, "lx"),
+                json!([link(&uri("src/f.ts"), [2, 0, 2, 30], [2, 14, 2, 16])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f.ts", 7, 8, "b2"),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 16, 3, 18])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/f.ts", 7, 12, "N3"),
+                json!([link(&uri("src/f.ts"), [3, 0, 3, 36], [3, 20, 3, 22])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f2.ts", 0, 9, "Y"),
+                json!([link(&uri("src/f2.ts"), [0, 0, 0, 25], [0, 9, 0, 10])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/f2.ts", 1, 0, "Y"),
+                json!([link(&uri("src/f2.ts"), [0, 0, 0, 25], [0, 9, 0, 10])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 0, 9, "default"),
+                json!([link(&uri("src/e.ts"), [1, 0, 1, 24], [1, 15, 1, 23])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 0, 20, "dd"),
+                json!([link(&uri("src/h.ts"), [0, 0, 0, 36], [0, 20, 0, 22])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 1, 12, "star"),
+                json!([link(&uri("src/re.ts"), [0, 0, 3, 0], [0, 0, 3, 0])]),
+                Ok((1, false)),
+            ),
+            (
+                ("src/h.ts", 2, 0, "dd"),
+                json!([link(&uri("src/h.ts"), [0, 0, 0, 36], [0, 20, 0, 22])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 2, 4, "star"),
+                json!([link(&uri("src/re.ts"), [0, 0, 3, 0], [0, 0, 3, 0])]),
+                Ok((1, false)),
+            ),
+            (
+                ("src/h.ts", 2, 9, "NSP"),
+                json!([link(&uri("src/re.ts"), [1, 0, 1, 27], [1, 12, 1, 15])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 2, 14, "star"),
+                json!([link(&uri("src/re.ts"), [0, 0, 3, 0], [0, 0, 3, 0])]),
+                Ok((1, false)),
+            ),
+            (
+                ("src/h.ts", 2, 19, "z"),
+                json!([link(&uri("src/re.ts"), [2, 0, 2, 35], [2, 20, 2, 21])]),
+                Ok((0, true)),
+            ),
+            (
+                ("src/h.ts", 2, 22, "star"),
+                json!([link(&uri("src/re.ts"), [0, 0, 3, 0], [0, 0, 3, 0])]),
+                Ok((1, false)),
+            ),
+            (
+                ("src/h.ts", 2, 27, "m6"),
+                json!([link(&uri("src/re.ts"), [0, 0, 0, 26], [0, 9, 0, 11])]),
+                Ok((0, false)),
+            ),
+            (
+                ("src/re.ts", 0, 9, "m6"),
+                json!([link(&uri("src/re.ts"), [0, 0, 0, 26], [0, 9, 0, 11])]),
+                Err("declaration"),
+            ),
+            (
+                ("src/re.ts", 1, 12, "NSP"),
+                json!([link(&uri("src/re.ts"), [1, 0, 1, 27], [1, 12, 1, 15])]),
+                Ok((0, true)),
+            ),
+            (("src/re.ts", 2, 9, "default"), json!([]), Ok((0, true))),
+            (
+                ("src/re.ts", 2, 20, "z"),
+                json!([link(&uri("src/re.ts"), [2, 0, 2, 35], [2, 20, 2, 21])]),
+                Ok((0, true)),
+            ),
+        ];
+        for ((path, line, character, word), answer, want) in cases {
+            let text = files.iter().find(|f| f.0 == path).unwrap().1;
+            let start = text.lines().take(line).map(|l| l.len() + 1).sum::<usize>() + character;
+            assert_eq!(&text[start..start + word.len()], word);
+            let site = sp(path, start, start + word.len());
+            let got = edge(
+                site,
+                ("references".to_owned(), false),
+                &answer,
+                &mut c,
+                &mut ask,
+            )
+            .unwrap()
+            .map(|e| (e.targets.len(), e.external));
+            assert_eq!(got, want, "{path}:{line}:{character} {word}");
+        }
+    }
+
+    #[test]
     fn missing_exports_are_none_and_reexports_of_packages_external() {
         let a = "export const x = 2;\n";
         let f = "import { missing as mm } from \"./a\";\nimport { gone } from \"./a\";\nexport { rx } from \"pkg\";\n\
@@ -1510,6 +2042,10 @@ mod tests {
                 ("src/r.ts", re),
                 ("src/logo.png", "PNG"),
                 ("src/s.ts", star),
+                (
+                    "src/amb.d.ts",
+                    "declare module \"vscode\" {\n    export const k: number;\n}\n",
+                ),
             ],
         );
         let line = |n: usize| f.lines().nth(n).unwrap();
@@ -1531,8 +2067,12 @@ mod tests {
             (("src/f.ts", 0, col(0, "mm")), own(0, "mm")), // a binding tsc cannot follow answers itself
             (("src/f.ts", 1, col(1, "gone")), own(1, "gone")),
             (("src/f.ts", 0, col(0, "\"./a") + 1), a_file.clone()),
-            (("src/f.ts", 1, col(1, "\"./a") + 1), a_file.clone()),
-            (("src/f.ts", 4, col(4, "\"./a") + 1), a_file),
+            (("src/f.ts", 1, col(1, "\"./a") + 1), a_file),
+            // an `export … from` module string: the whole file
+            (
+                ("src/f.ts", 4, col(4, "\"./a") + 1),
+                json!([link(&uri("src/a.ts"), [0, 0, 1, 0], [0, 0, 1, 0])]),
+            ),
             (("src/f.ts", 2, col(2, "\"pkg") + 1), json!([])),
             (("src/f.ts", 3, col(3, "\"pkg") + 1), json!([])),
             // a module path under the root that is no file
@@ -1558,7 +2098,7 @@ mod tests {
             // a module only declared in the corpus answers with its `declare module` name
             (
                 ("src/f.ts", 8, col(8, "\"vscode") + 1),
-                json!([link(&uri("src/a.ts"), [0, 0, 0, 19], [0, 13, 0, 14])]),
+                json!([link(&uri("src/amb.d.ts"), [0, 0, 2, 1], [0, 15, 0, 23])]),
             ),
         ]);
         let mut answer_at = |site: Span, answer: Value| {

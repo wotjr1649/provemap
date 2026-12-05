@@ -127,18 +127,23 @@ version rule as dependencies.
   `external`, and an empty answer is a line with no targets and `external: false`; a module answer (a namespace import,
   `import x = require(…)`, `export * as ns`: the file from its first statement to its end, or a whole JSON file) becomes
   the empty span at the start of that file; a target that is a name bound by an import (tsc answers a shorthand property `{ x }`
-  with the import binding of `x`, and an import it cannot follow with the binding itself) is asked again at that binding
+  with the import binding of `x`, and an import it cannot follow with the binding itself), or a name exported without a
+  module whose local is an import binding (`export { x }`, either name of `export { x as y }`, `export default x`,
+  `export = x`; tsc answers such a name, as a site or as a target, with itself), is asked again at that binding
   and replaced by that answer, at most 4 bindings in a row (a fifth fails the run; a binding answering one already
   asked is not followed again); a binding that answers only outside the corpus makes the edge `external`. A name tsc
   cannot follow (a binding that answers itself or nothing, an empty answer at a site inside an import or an `export …
-  from`, and a re-exported name or alias that answers itself) is `external` when its module does not resolve to a
+  from`, a re-exported name or alias that answers itself, and a name of an `export … from` or `export * as x from`
+  that tsc gives as the target of another site) is `external` when its module does not resolve to a
   TypeScript file of the corpus (a package, since nothing is installed, a missing file, a file such as an image whose
   exports come from a wildcard `declare module`, or a module only declared with `declare module "x"` in the corpus,
   which may augment one outside it) or when that file re-exports the name from such a module (`export { x } from`,
-  `export { x }` of an import binding, or `export * from`, which may hold it, followed through corpus files); it is a
+  `export { x }`, `export default x` or `export = x` of an import binding, including `import x = require(…)` and
+  `import X = a.b`, or `export * from`, which may hold it, followed through corpus files); it is a
   "none" answer when the module resolves but has no such export, however the import names it (`x` and `y` of
   `import { x as y }`, the uses of `y`, `import { x }`). Whether the module resolves is asked inside the module
-  string (tsc answers a file with its start, a `declare module` with its name), or for `import X = a.b` at `a`,
+  string (tsc answers a file with its start in an import and with its whole text in an `export … from`, a `declare
+  module` with its name), or for `import X = a.b` at `a`,
   following bindings. A re-exported name answering itself from a module that resolves and has no such export stays a
   dropped declaration; a constructor's whole
   declaration (an overload's with its `;`) becomes its `constructor` name, and a function or class expression the name

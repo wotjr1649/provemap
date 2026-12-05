@@ -301,19 +301,19 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`provemap-eval`: 29 tests).
+  `cargo test --workspace --locked` pass (`provemap-eval`: 30 tests).
 - Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`, on hand-encoded LSP answers): UTF-16
   columns of BOM-less lines, a lone CR as a line break, a position inside a character fails, Content-Length framing,
   `targetSelectionRange` name spans, module answers as the empty span at the start of the file, an import binding tsc
-  cannot follow as `external`, import bindings followed to their definitions (a shorthand property answers with the binding), empty answers in imports of unresolved modules as `external`, a missing export of a corpus module as "none" however it is reached, names re-exported from an unresolved module as `external` edges, nameless definitions taking the name they are assigned to, declarations dropped, both
+  cannot follow as `external`, import bindings followed to their definitions (a shorthand property answers with the binding), empty answers in imports of unresolved modules as `external`, a missing export of a corpus module as "none" however it is reached, names re-exported from an unresolved module as `external` edges, whole-file answers at `export … from` module strings as corpus modules, one answer per symbol across import and export forms (`export { x }`, `export default x`, `export = x`, `import x = require(…)`, `import X = a.b`, re-exports reached through a namespace import), nameless definitions taking the name they are assigned to, declarations dropped, both
   grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached in TS and TSX; the `compact-1` format
   reads back to the same edges as JSON lines and refuses out-of-range indices, short or truncated rows, a bad
   `external` and an unknown format. 13 of the converter fixes and 4 of the format checks were undone one at a time and
   their tests failed.
 - Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
-  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,064 edges (66,096 external,
-  62,188 none), 10.8 MB in `compact-1`. By kind: references 204,828, calls 112,860, type_ref 28,198, imports 14,392,
-  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,705
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,067 edges (66,099 external,
+  62,188 none), 10.8 MB in `compact-1`. By kind: references 204,831, calls 112,860, type_ref 28,198, imports 14,392,
+  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,702
   declarations and 1,547 declarations with other definitions. Checked by a script: every site is an identifier; 1,541
   targets are module (empty) spans; 6,266 targets have no name token (call and construct signatures, string names,
   unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,965 targets are named differently from
@@ -740,3 +740,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   ("62,333 none" was 62,313; a loop of bindings does not fail the run); corrected. Regression tests failed first;
   goldens regenerated (the compact path table renumbers when a file gains its first edge, so the headlessui diff is
   large for one edge).
+- 2026-12-05 — PR #13 review 3 (head `1f68d05`, posted on the pull request): review 2's findings resolved; 2 open,
+  fixed in the next commit. (6) tsc answers an `export … from` module string with the whole file, not the empty span at
+  its start, so every re-export from a corpus file counted as an outside module (no development golden changed; the
+  test fixtures did not use tsc's real answer); whole-file answers now count as corpus modules, and the fixtures are
+  tsc 7.0.2's recorded answers. (7, blocking) `export { x }` of an import binding tsc cannot follow answered itself and
+  was dropped (3 sites in headlessui), and could give the export specifier as a target; such names are now followed to
+  their import binding in every export form, with `import x = require(…)` and `import X = a.b` bindings recognised.
+  Regression tests failed first; goldens regenerated (3 edges added).
