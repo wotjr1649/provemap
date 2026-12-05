@@ -252,7 +252,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   (shortcut: `include`, `files` and project references are not read). Deciders: `ts.local`, `ts.import`,
   `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
   - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting, parameter
-    initializers that see the body's function declarations but not its other declarations; the value, type and namespace meanings, the first name of a qualified type
+    initializers that see the body's function declarations but not its other declarations, except that beside
+    parameters with `?.`, `??` or object rest, which keep the body's declarations in scope when the compile target
+    is below ES2020 (ES2017 for object rest; `target` is not read), a lookup that passes a body declaration of the
+    name is not proven; the value, type and namespace meanings, the first name of a qualified type
     name being a namespace and its last a type; in a namespace body the exports of the other bodies of that namespace
     in the same scope, in an enum body the members of the other bodies of that enum) finds the declarations of one
     symbol (merged declarations count as one), keeping those with the meaning the site looks for; an import binding
@@ -261,42 +264,38 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `export *` barrels for a name the module does not export itself; an import whose target has none of the meanings
     the site looks for does not bind it (tsc looks further out, so the site is a global); a member of a namespace
     import, a namespace, an enum or a class's static members; `this.x` in a class's methods and fields, through
-    `extends` chains in the graph; a member through a variable, parameter or property whose declared type is a class,
-    interface or type alias written by name, or whose initializer is `new C(…)`, an object literal or
-    `Object.assign(f, { … })`, when that declaration (for a class: it, an interface merged with it beside it, or one it
-    extends) declares the member; a call whose overloads leave one signature for its argument count.
+    `extends` chains in the graph, when no class or interface of the graph that extends or implements the class
+    (directly or not, or through what is not followed: an expression, a value) redeclares the member (tsc keeps the
+    class's own member when `this` is narrowed to any type that does not extend the class); a call whose overloads
+    leave one signature for its argument count. A member through a variable, parameter or property is never
+    `resolved` (flow-sensitive narrowing is not modelled).
   - `candidate` with `ambiguous_name`: overloads the argument count leaves several of; a name two `export *` barrels
     export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
     declare; a local declaration beside an import of its name; a shorthand property `{ x }`, where tsc may report the
     property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
     defaulting to a function, where tsc names the signature declared elsewhere; a member of a union type alias's
-    branches; a member declared both by a class and by an interface merged with it; a lookup past the depth bound, or
+    branches; a member declared both by a class and by an interface merged with it; a member through a variable,
+    parameter or property whose declared type is a class, interface or type alias written by name, or whose
+    initializer is `new C(…)`, an object literal or `Object.assign(f, { … })`, when that declaration (for a class: it,
+    an interface merged with it beside it, or one it extends) declares the member: the candidates are that member and
+    its redeclarations in the classes and interfaces of the graph that extend or implement the type (and the
+    interfaces merged with a class), directly or not, or that extend what is not followed, since a narrowing may
+    give the receiver any of these types (or another type assignable to it, whose member is not in the set; shortcut:
+    structural subtypes are not searched, a set of every assignable type would need type checking), and likewise
+    `this.x` when such a class redeclares the member; a lookup past the depth bound, or
     one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
     or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
-    resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), a lookup that
+    resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), or one such a
+    file re-exports from (`export *` or `export { … } from`, followed transitively), a lookup that
     finds a global, and any lookup when the file declares a namespace or an enum. With `receiver_unknown`: a member of any other receiver, a JSX
     attribute of a component and a destructuring key: the class, interface, type-literal and object-literal members of
     that name, arguments counted for a call, at most 6 (more is `unresolved` with `ambiguous_name` and the count).
-    Other receivers include a class merged with an interface beside it that does not declare the member, a class
-    that another interface (or, for a static member, namespace) of its name may merge with: one elsewhere in its file
-    (another body of its namespace), or one in another file when either file declares something global or the other
-    declares an ambient module (a module augmentation); and receivers that may be narrowed. A receiver may be narrowed
-    when an `instanceof` test names it, when its type (or a class it extends) has a `this is` method, and when it is
-    passed to a call, or a method is called on it, where the call's value may narrow (a condition of `if`, a loop,
-    `?:` or `switch`, an operand of `&&`, `||` or `??`, possibly negated or compared, a statement, or a variable's
-    initializer), unless the callee is proven to be no type guard or assertion function. A callee is proven only when
-    it is a name declared in the file (or imported from a module of the graph) whose every declaration there, and
-    every declaration an import names, has no type predicate or `asserts` return type, no inferred one (no return
-    type and a single return value with an `instanceof` test), no declared type other than one the graph declares
-    without a type predicate (not a type parameter, a type alias of other types, or an interface that extends others),
-    and a value that is a function or another such name (followed through at most 8 names), never a call or another
-    expression; a destructured name, a variable without initializer, an untyped parameter of a function expression,
-    a member (`a.f(x)`), a name bound nowhere in the file, and one imported from outside the graph may be a guard. A
-    method called on a receiver (`x.isD()`) is proven when every declaration of it the receiver's type has (for a
-    class: through `extends` and merged interfaces) returns no `this is` or `asserts this`, or when a class whose
-    members are all in the graph has none (the call is on another receiver). `this`, members of other receivers and
-    what an import names are marked likewise per file: `this` in any class of the file. Each callee is decided once
-    per graph state, with work bounds of its own; past them it may be a guard.
+    Other receivers include a declared type whose member is not found, a class merged with an interface beside it
+    that does not declare the member, a class or interface that another interface (or, for a static member,
+    namespace) of its name may merge with: one elsewhere in its file (another body of its namespace), or one in
+    another file when either file declares something global or the other declares an ambient module (a module
+    augmentation); a class whose `extends` chain leaves the graph; and a type with more than 4,096 transitive
+    subtypes. The index of subtypes is built once per graph state.
   - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
     `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
     for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a `tsconfig`

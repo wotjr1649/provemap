@@ -277,7 +277,12 @@ function unknown(o: any) { o.greet(); }
     let g = Graph::new("ts_members", &[("a.ts", src)]);
     g.resolves(("a.ts", "this.^greet()"), ("a.ts", "^greet() {}"));
     g.resolves(("a.ts", "this.^own()"), ("a.ts", "^own() {}"));
-    g.resolves(("a.ts", "d.^own()"), ("a.ts", "^own() {}"));
+    g.is(
+        ("a.ts", "d.^own()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "^own() {}")],
+    );
     g.is(
         ("a.ts", "o.^greet()"),
         "candidate",
@@ -464,8 +469,18 @@ Combo.Button;
     let g = Graph::new("ts_reg_object", &[("a.ts", src)]);
     g.not_resolved(("a.ts", "Trap.^features"));
     g.not_resolved(("a.ts", "nested.^inner"));
-    g.resolves(("a.ts", "nested.^a;"), ("a.ts", "{ ^a: {"));
-    g.resolves(("a.ts", "Combo.^Button"), ("a.ts", "{ ^Button: 1 }"));
+    g.is(
+        ("a.ts", "nested.^a;"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "{ ^a: {")],
+    );
+    g.is(
+        ("a.ts", "Combo.^Button"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "{ ^Button: 1 }")],
+    );
 }
 
 /// headlessui vue `event instanceof Event && event.defaultPrevented`: `instanceof` narrows the declared type.
@@ -566,8 +581,14 @@ function t(x: Store) { x.on(); }
 ";
     let g = Graph::new("ts_rev_merged_class", &[("a.ts", src)]);
     g.resolves(("a.ts", "this.^on()"), ("a.ts", "Store { ^on(): 1 }"));
-    g.resolves(("a.ts", "st.^on()"), ("a.ts", "Store { ^on(): 1 }"));
-    g.resolves(("a.ts", "x.^on()"), ("a.ts", "Store { ^on(): 1 }"));
+    for site in ["st.^on()", "x.^on()"] {
+        g.is(
+            ("a.ts", site),
+            "candidate",
+            Some("ambiguous_name"),
+            &[("a.ts", "Store { ^on(): 1 }")],
+        );
+    }
 }
 
 /// Finding 4: a module augmentation or a global interface may merge with a class declared elsewhere.
@@ -603,7 +624,7 @@ declare global { interface G { on(): 2 } }
 }
 
 /// Finding 5: type predicates (written or inferred), assertion functions, `this is` methods and
-/// `instanceof` on a property narrow a receiver; a call of a function that is no guard does not.
+/// `instanceof` on a property narrow a receiver: no member through a declared type is resolved, guard or not.
 #[test]
 fn members_through_any_narrowing_are_not_proven() {
     let src = "export {};
@@ -643,7 +664,15 @@ class Holder {
     g.not_resolved(("a.ts", "this.^m()"));
     g.not_resolved(("a.ts", "Derived) this.b.^m()"));
     g.not_resolved(("a.ts", "(this.b)) this.b.^m()"));
-    g.resolves(("a.ts", "u.^m()"), ("a.ts", "class Base { ^m()"));
+    g.is(
+        ("a.ts", "u.^m()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[
+            ("a.ts", "class Base { ^m()"),
+            ("a.ts", "class Derived extends Base { ^m()"),
+        ],
+    );
 }
 
 /// Finding 6: the exports of merged namespaces, and the members of merged enums, are in scope in each declaration.
@@ -802,7 +831,7 @@ namespace N { export interface Store { on(): 1; } }
 
 /// Finding 5: a typed receiver passed to a call that may be a guard (a callee outside the graph, a destructured
 /// binding, a call's result, a type from a package) or called with a method of a base outside the graph is not
-/// proven; a call that is no guard, or one in no condition or statement, leaves it proven.
+/// proven, and neither is one passed to no guard.
 #[test]
 fn receivers_passed_to_possible_guards_are_not_proven() {
     let src = "import * as g from 'pkg';
@@ -836,7 +865,15 @@ export function isA(c: unknown) { return true; }
     g.not_resolved(("a.ts", "yc.^m()"));
     g.not_resolved(("a.ts", "yd.^m()"));
     g.not_resolved(("a.ts", "ye.^m()"));
-    g.resolves(("a.ts", "yp.^m()"), ("a.ts", "class Base { ^m()"));
+    g.is(
+        ("a.ts", "yp.^m()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[
+            ("a.ts", "class Base { ^m()"),
+            ("a.ts", "Derived extends Base { override ^m()"),
+        ],
+    );
 }
 
 /// Finding 6: a module augmentation may add exports to a namespace of the module, which a lookup leaving one of the
@@ -906,28 +943,149 @@ fn many_namespace_bodies_take_linear_time() {
     assert!(took.as_secs() < 30, "{took:?}");
 }
 
-/// Finding 13: whether a call may be a guard is decided once per callee, not once per member site.
+// Review 3 (PR #14): members through a declared type are candidates.
+
+/// Finding 6: a module augmentation of a barrel also adds to the modules it re-exports.
 #[test]
-fn guard_decisions_are_shared_between_sites() {
-    let n = 2000;
-    let mut src = String::from("export {};\nclass Base { m() {} }\n");
-    for k in 0..n {
-        src.push_str(&format!("function g{k}(x: Base) {{ return 1; }}\n"));
+fn an_augmentation_through_a_barrel_is_not_proven() {
+    let g = Graph::new(
+        "ts_rev3_barrel_augmentation",
+        &[
+            (
+                "m.ts",
+                "const a = 'x';\nexport namespace N { export const b: number = a; }\n",
+            ),
+            ("barrel.ts", "export * from './m';\n"),
+            (
+                "aug.ts",
+                "import './barrel';\ndeclare module './barrel' { namespace N { const a: number; } }\n",
+            ),
+        ],
+    );
+    g.not_resolved(("m.ts", "number = ^a;"));
+}
+
+/// Finding 14: an interface a module augmentation merges with is not followed; a declared-type receiver's members
+/// are candidates whatever its type may be narrowed by.
+#[test]
+fn interfaces_merged_by_an_augmentation_are_not_proven() {
+    let cls = "export class Base { m(): number { return 1; } }
+export class Derived extends Base { override m(): 2 { return 2; } }
+";
+    let aug = "import './guards';
+import { Base, Derived } from './cls';
+declare module './guards' { interface Guard { (x: Base): x is Derived } }
+";
+    let main = "import { Base } from './cls';
+import { Guard } from './guards';
+export function u(isD: Guard, y: Base) { if (isD(y)) { const v: 2 = y.m(); return v; } return 2; }
+";
+    let main2 = "import { I } from './i';
+export function w(o: I) { const v: 2 = o.m(1); return v; }
+";
+    let g = Graph::new(
+        "ts_rev3_interface_augmentation",
+        &[
+            ("cls.ts", cls),
+            ("guards.ts", "export interface Guard { name: string }\n"),
+            ("aug.ts", aug),
+            ("main.ts", main),
+            ("i.ts", "export interface I { m(x: string): number; }\n"),
+            (
+                "aug2.ts",
+                "import './i';\ndeclare module './i' { interface I { m(x: number): 2; } }\n",
+            ),
+            ("main2.ts", main2),
+        ],
+    );
+    g.is(
+        ("main.ts", "y.^m()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("cls.ts", "Base { ^m()"), ("cls.ts", "override ^m()")],
+    );
+    g.not_resolved(("main2.ts", "o.^m(1)"));
+}
+
+/// The premise of the rule (tsc 7.0.2): narrowing to a type structurally assignable to the declared one replaces
+/// the declared member, so a member through a declared type is a candidate: the declared member and its
+/// redeclarations in the types of the graph that extend it. Also findings 15 and 16's forms.
+#[test]
+fn members_through_a_declared_type_are_candidates() {
+    let src = "export {};
+class B { m(): number { return 1; } k = 1; }
+class D extends B { override m(): 2 { return 2; } }
+class U2 { m(): 2 { return 2; } k = 1; }
+interface K { m(): 2; k: number }
+interface I { m(): number; }
+interface I2 { m(): 2; }
+declare function isU2(x: unknown): x is U2;
+declare function isK(x: unknown): x is K;
+declare function isI2(x: unknown): x is I2;
+declare function isD(x: unknown): x is D;
+declare function check(c: unknown): asserts c;
+declare function assertD(x: unknown): asserts x is D;
+function f1(y1: B) { if (y1 instanceof U2) y1.m(); }
+function f2(y2: B) { if (isU2(y2)) y2.m(); }
+function f3(y3: B) { if (isK(y3)) y3.m(); }
+function f4(y4: I) { if (isI2(y4)) y4.m(); }
+function f5(y5: B) { check(isD(y5)); y5.m(); }
+function f6(y6: B): 2 { return (assertD(y6), y6.m()); }
+function f7(o: { y: B }) { if (isD(o['y'])) o.y.m(); }
+";
+    let g = Graph::new("ts_rev3_declared_types", &[("a.ts", src)]);
+    let b = [("a.ts", "class B { ^m()"), ("a.ts", "override ^m()")];
+    for site in [
+        "y1.^m()", "y2.^m()", "y3.^m()", "y5.^m()", "y6.^m()", "o.y.^m()",
+    ] {
+        g.is(("a.ts", site), "candidate", Some("ambiguous_name"), &b);
     }
-    let calls: Vec<String> = (0..n).map(|k| format!("g{k}(x)")).collect();
-    src.push_str(&format!(
-        "function f(x: Base) {{ return [{}].length > 0; }}\n",
-        calls.join(", ")
-    ));
-    src.push_str("function u(y: Base) { f(y);\n");
-    for _ in 0..n {
-        src.push_str("y.m();\n");
-    }
-    src.push_str("}\n");
-    let started = std::time::Instant::now();
-    let _g = Graph::new("ts_rev2_guard_work", &[("a.ts", &src)]);
-    let took = started.elapsed();
-    assert!(took.as_secs() < 30, "{took:?}");
+    g.is(
+        ("a.ts", "y4.^m()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "interface I { ^m()")],
+    );
+}
+
+/// `this` is narrowed only to the classes that extend its class (tsc keeps the class's own member for a structural
+/// narrowing): a member they redeclare is a candidate.
+#[test]
+fn this_members_redeclared_by_subclasses_are_candidates() {
+    let src = "export {};
+class P { m() {} r() { this.m(); } }
+class Q extends P { override m() {} s() { this.m(); } }
+class Lone { n() {} r() { this.n(); } }
+";
+    let g = Graph::new("ts_rev3_this", &[("a.ts", src)]);
+    g.is(
+        ("a.ts", "r() { this.^m()"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "class P { ^m()"), ("a.ts", "override ^m()")],
+    );
+    g.resolves(("a.ts", "s() { this.^m()"), ("a.ts", "override ^m()"));
+    g.resolves(("a.ts", "this.^n()"), ("a.ts", "class Lone { ^n()"));
+}
+
+/// Finding 17: below ES2020 (ES2017 for object rest), `?.`, `??` or object rest in the parameters keep the body's
+/// declarations in scope in their initializers, and provemap does not read `target`.
+#[test]
+fn initializers_beside_down_levelled_parameters_are_not_proven() {
+    let g = Graph::new(
+        "ts_rev3_scope_change",
+        &[
+            (
+                "tsconfig.json",
+                "{\"compilerOptions\":{\"target\":\"es2019\"}}\n",
+            ),
+            (
+                "g.ts",
+                "const g = (): string => 'x';\nexport function f(o?: { p: number }, a = o?.p, b: () => number = () => g()) { const g = (): number => 1; return b() + (a ?? 0); }\n",
+            ),
+        ],
+    );
+    g.not_resolved(("g.ts", "=> ^g()) {"));
 }
 
 // Incremental updates equal full builds (invalidation, architecture §3).

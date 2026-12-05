@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 41 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 45 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 2): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 3): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 40,480 | 1.0000 | 0.9999 | 49,068 | 0.8250 | 0.9389 | 2.50 |
+  | calls | 39,137 | 1.0000 | 0.9999 | 49,068 | 0.7976 | 0.9376 | 2.40 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
-  | references | 128,671 | 1.0000 | 1.0000 | 158,125 | 0.8137 | 0.8602 | 2.41 |
+  | references | 120,319 | 1.0000 | 1.0000 | 158,125 | 0.7609 | 0.8640 | 1.91 |
   | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 194,242 | 1.0000 | 1.0000 | 232,503 | 0.8354 | 0.8911 | 2.45 |
+  | whole | 184,547 | 1.0000 | 1.0000 | 232,503 | 0.7937 | 0.8934 | 2.09 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -849,3 +849,25 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   proven only when every callee it is passed to in a narrowing position is proven not to be a guard), any possible
   merge or augmentation makes the lookup not proven, and module names fold ASCII case only. A1 cost: recall 0.8412 →
   0.8354, references coverage 0.8602 (gate 0.85), still 0 wrong.
+- 2026-12-05 — PR #14 review 3 (head `2743cf9`, posted on the pull request): review 2's findings 4, 5, 7, 10, 12 and 13
+  resolved; 6 open (5 blocking: module augmentation through a re-export, interfaces merged by augmentation, narrowing
+  through assertion arguments and commas, narrowed element accesses and namespace members, the compile target's effect on
+  parameter scope; 2 minor: the architecture text, one unbounded guard search). Lead's decision after three rounds of
+  narrowing forms: replace the flow-sensitive guard tracking with a flow-insensitive rule — a member of a declared-type
+  receiver is `resolved` only when no subtype in the graph redeclares it, its type chain is in the graph and no merge or
+  augmentation can reach it — after checking with tsc 7.0.2 that narrowing can otherwise only add definitions.
+- 2026-12-05 — The premise did not hold: tsc 7.0.2 replaces `B.m` by `U2.m` when a receiver declared `B` is narrowed to
+  a type structurally assignable to `B` that declares `m`, even without `extends` (checked with real definition answers),
+  so no flow-insensitive rule over declared subtypes is sound. Measured on the development part: making typed-receiver
+  members name-only candidates (limit 6) drops references coverage to 0.8470 (also with a stricter `this` rule, 0.8461),
+  below the gate. Lead's decision: such members are never `resolved`; they are `candidate` with a type-directed set
+  (the declared type's member and its redeclarations in subtypes in the graph), which keeps the oracle's usual answer in
+  the set; `this` members stay `resolved` when no subclass redeclares them (structural narrowing of `this` keeps the
+  class's own member, checked with tsc). The guard-tracking code is removed.
+- 2026-12-05 — Review 3's findings fixed in the next commit under that rule: the guard-tracking code is removed (about
+  800 lines), so findings 15, 16 and 19 no longer apply; augmentations through re-exports (6) and interfaces merged by
+  augmentation (14) fall back to name-only candidates; parameters with `?.`, `??` or object rest make initializer
+  lookups that pass the body's declarations not proven (17); architecture §7 states the rules (18). Regression tests
+  failed first. A1: recall 0.7937, coverage 0.8934, mean candidates 2.09, 0 wrong. Known limit
+  (architecture §7, shortcut): structurally assignable types that are not declared subtypes are not in the candidate set,
+  which lowers coverage but adds no `resolved` edge.

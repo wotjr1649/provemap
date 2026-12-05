@@ -20,9 +20,6 @@ use std::sync::Arc;
 const MAX_WORK: u32 = 4096;
 /// The most lookups nested in one another (a chain of re-exports or base classes).
 const MAX_NESTING: u32 = 64;
-/// The most calls followed through functions that wrap another (`wraps:`) when deciding whether a call may be a guard;
-/// past it the call is taken to be one.
-const MAX_GUARD_DEPTH: u32 = 8;
 /// More possible targets than this is `unresolved` with `ambiguous_name` (architecture §6).
 const MAX_CANDIDATES: usize = 10;
 /// The same for the members of a name whose receiver no rule follows, which match by name only: a larger set says
@@ -165,9 +162,9 @@ pub(super) struct World {
     /// What a module exports under a name, with the work it took and how deep it nested ([R::export_of]).
     exports: HashMap<(String, String), (Res, u32, u32)>,
     by_name: HashMap<(String, &'static str), Vec<Sym>>,
-    /// Whether a call written in a file to a callee may be a type guard or an assertion function ([R::guard]).
-    guards: HashMap<(String, String), bool>,
-    /// The files a `declare module` resolves to, which it may add to.
+    /// The classes and interfaces that extend or implement each type ([R::subtypes]).
+    subtypes: Option<Arc<Subtypes>>,
+    /// The files a `declare module` may add to: those it resolves to and those they re-export from.
     augmented: Option<Arc<HashSet<String>>>,
 }
 
@@ -195,10 +192,17 @@ impl World {
             files: HashMap::new(),
             exports: HashMap::new(),
             by_name: HashMap::new(),
-            guards: HashMap::new(),
+            subtypes: None,
             augmented: None,
         })
     }
+}
+
+/// The classes and interfaces that extend or implement each type of the graph, and those that extend or implement
+/// what is not followed (an expression, a value, a lookup cut short), which may be any type's.
+struct Subtypes {
+    of: HashMap<SymbolKey, Vec<Sym>>,
+    wild: Vec<Sym>,
 }
 
 const COLS: &str = "path, kind, qualified_name, ordinal, name, name_start, name_end, signature, visibility, attributes, \
@@ -687,14 +691,18 @@ impl R<'_> {
         Ok(out)
     }
 
-    /// The member `name` of what a variable, parameter or property holds (its signature `type\t…` or `new\t…`):
-    /// an instance member of a class, or a member of an interface or type literal declared in the graph; `unknown`
-    /// otherwise.
+    /// The member `name` of what a variable, parameter or property holds (its signature `type\t…`, `new\t…` or
+    /// `object`). A narrowing may give the receiver another type (a subtype, or any type assignable to the declared
+    /// one), so the member is never proven: the candidates (`ambiguous_name`) are the declared type's member (a
+    /// class's own or inherited through `extends`, an interface's or type literal's own) and its redeclarations in
+    /// the classes and interfaces of the graph that extend or implement the type ([R::redeclared]). `unknown`
+    /// (members by name) when the type, a class it extends or what may merge with it is not followed, or the member is
+    /// not found.
     fn typed_member(&mut self, holder: &Sym, name: &str) -> store::Result<Res> {
-        if self.narrowed(holder)? {
-            // the member may be the narrowed type's
-            return Ok(Res::unknown());
-        }
+        let narrowable = |mut r: Res| {
+            r.doubt = r.doubt.or(Some(Reason::AmbiguousName));
+            r
+        };
         if holder.sig() == "object" {
             let found: Vec<Sym> = self
                 .children(holder)?
@@ -709,7 +717,7 @@ impl R<'_> {
             for m in found {
                 out.add(Res::of(m));
             }
-            return Ok(out);
+            return Ok(narrowable(out));
         }
         let sig = holder.sig().to_string();
         let mut parts = sig.splitn(3, '\t');
@@ -743,20 +751,21 @@ impl R<'_> {
         {
             return Ok(Res::unknown());
         }
-        let calls = self.receiver_calls(holder)?;
         for t in &types.defs {
-            if self.guards_this(t)? {
-                // `x.isD()` with `isD(): this is D` may narrow x
+            // an interface a declaration elsewhere may merge with (a module augmentation, a global)
+            if t.kind() == kind::INTERFACE && self.merged_with(t, kind::INTERFACE)?.is_none() {
                 return Ok(Res::unknown());
             }
-            for c in &calls {
-                if self.method_guard(t, c)? {
-                    return Ok(Res::unknown());
-                }
+        }
+        let mut decls = types.defs.clone();
+        for t in &types.defs {
+            if t.kind() == kind::CLASS {
+                // the interfaces merged with a class: what extends them also narrows it
+                decls.extend(self.merged_with(t, kind::INTERFACE)?.unwrap_or_default());
             }
         }
         let mut out = Res::default();
-        for t in types.defs {
+        for t in types.defs.clone() {
             if t.kind() == kind::CLASS {
                 self.nesting += 1;
                 let r = self.class_member(&t, name, false);
@@ -784,294 +793,123 @@ impl R<'_> {
             // a member some of the types do not declare: not proven
             out.defs.clear();
         }
+        if out.defs.is_empty() || out.unknown {
+            return Ok(out);
+        }
+        match self.redeclared(&decls, name)? {
+            Some(subs) => {
+                for s in subs {
+                    out.add(Res::of(s));
+                }
+                Ok(narrowable(out))
+            }
+            None => Ok(Res::unknown()),
+        }
+    }
+
+    /// The classes and interfaces of the graph that extend or implement each type, built once per graph state with
+    /// work bounds of its own per declaration.
+    fn subtypes(&mut self) -> store::Result<Arc<Subtypes>> {
+        if let Some(s) = &self.w.subtypes {
+            return Ok(s.clone());
+        }
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLS} FROM symbols WHERE kind IN ('{}', '{}') AND attributes LIKE '%\"super:%' \
+             ORDER BY path, kind, qualified_name, ordinal",
+            kind::CLASS,
+            kind::INTERFACE
+        ))?;
+        let syms = stmt
+            .query_map([], row)?
+            .collect::<rusqlite::Result<Vec<Sym>>>()?;
+        let mut out = Subtypes {
+            of: HashMap::new(),
+            wild: vec![],
+        };
+        for s in syms {
+            let supers: Vec<String> = s
+                .attributes
+                .split('"')
+                .filter_map(|a| a.strip_prefix("super:"))
+                .map(str::to_string)
+                .collect();
+            let mut wild = false;
+            for sup in supers {
+                let mut parts = sup.splitn(3, '/');
+                let (Some(ns), Some(at), Some(chain)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    wild = true;
+                    continue;
+                };
+                let ns: u8 = ns.parse().unwrap_or(VALUE | NS);
+                let at: Vec<u32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
+                let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
+                let mut sub = R {
+                    w: &mut *self.w,
+                    conn: self.conn,
+                    work: 0,
+                    nesting: 0,
+                    peak: 0,
+                    cut: false,
+                    here: self.here.clone(),
+                };
+                let r = sub.chain(s.path(), &at, &segs, ns)?;
+                if sub.cut
+                    || r.doubt.is_some()
+                    || r.unknown
+                    || r.defs
+                        .iter()
+                        .any(|t| !matches!(t.kind(), kind::CLASS | kind::INTERFACE | kind::TYPE))
+                {
+                    // a mixin, a class held by a value, or a lookup cut short: it may extend anything
+                    wild = true;
+                    continue;
+                }
+                // nothing found: a type outside the graph, which no type of the graph is a supertype of
+                for t in r.defs {
+                    out.of.entry(t.key).or_default().push(s.clone());
+                }
+            }
+            if wild {
+                out.wild.push(s);
+            }
+        }
+        let out = Arc::new(out);
+        self.w.subtypes = Some(out.clone());
         Ok(out)
     }
 
-    /// Whether a narrowing may change what a holder holds: an `instanceof` test of it, a call it is passed to whose
-    /// callee may be a type guard or an assertion function, or a mark of the site's file on its name.
-    fn narrowed(&mut self, holder: &Sym) -> store::Result<bool> {
-        if holder.has("narrowed") {
-            return Ok(true);
+    /// The redeclarations of the member `name` in the classes and interfaces of the graph that extend or implement
+    /// these types, directly or not, or that extend what is not followed; none (not proven) past [MAX_WORK] of them.
+    fn redeclared(&mut self, types: &[Sym], name: &str) -> store::Result<Option<Vec<Sym>>> {
+        let idx = self.subtypes()?;
+        let mut todo: Vec<Sym> = idx.wild.clone();
+        for t in types {
+            todo.extend(idx.of.get(&t.key).into_iter().flatten().cloned());
         }
-        let callees: Vec<String> = holder
-            .attributes
-            .split('"')
-            .filter_map(|a| a.strip_prefix("guard:"))
-            .map(str::to_string)
-            .collect();
-        let path = holder.path().to_string();
-        if self.guarded(&path, &callees)? {
-            return Ok(true);
-        }
-        // narrowed at the site's file as a member, or through an import
-        let here = self.here.clone();
-        match self.holder_mark(holder) {
-            Some(what) => self.marked(&here, &what),
-            None => Ok(false),
-        }
-    }
-
-    /// What the site's file marks a holder by: `member:<name>` for a property, `import:<name>` for a declaration of
-    /// another file.
-    fn holder_mark(&self, holder: &Sym) -> Option<String> {
-        if holder.kind() == kind::PROPERTY {
-            Some(format!("member:{}", holder.name))
-        } else if holder.path() != self.here {
-            Some(format!("import:{}", holder.name))
-        } else {
-            None
-        }
-    }
-
-    /// The marks of the module symbol of a file that start with `prefix`, without it.
-    fn marks(&mut self, path: &str, prefix: &str) -> store::Result<Vec<String>> {
-        let f = self.file(path)?;
-        let Some(m) = f.syms.iter().find(|s| s.kind() == kind::MODULE) else {
-            return Ok(vec![]);
-        };
-        Ok(m.attributes
-            .split('"')
-            .filter_map(|a| a.strip_prefix(prefix))
-            .map(str::to_string)
-            .collect())
-    }
-
-    /// Whether the module symbol of a file marks `what` narrowed by an `instanceof` test (`<what>`, or anything,
-    /// `narrowed:*`) or passed to a call that may be a guard (`<what>:<callee>`).
-    fn marked(&mut self, path: &str, what: &str) -> store::Result<bool> {
-        let f = self.file(path)?;
-        let Some(m) = f.syms.iter().find(|s| s.kind() == kind::MODULE) else {
-            return Ok(false);
-        };
-        if m.has("narrowed:*") || m.has(what) {
-            return Ok(true);
-        }
-        let callees = self.marks(path, &format!("{what}:"))?;
-        self.guarded(path, &callees)
-    }
-
-    /// Whether a call written in `path` to one of these callees may be a type guard or an assertion function
-    /// ([R::guard]). A method called on the holder (`.<name>`) is checked with the holder's type
-    /// ([R::method_guard]).
-    fn guarded(&mut self, path: &str, callees: &[String]) -> store::Result<bool> {
-        for c in callees {
-            if !c.starts_with('.') && self.guard(path, c)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether a call written in `path` to `callee` may be a type guard or an assertion function. It is proven not to
-    /// be one only when every declaration the name may have is in the graph and none is: the name's declarations in
-    /// the file, and what its imports name in modules of the graph, have no type predicate (written or inferred), no
-    /// type that is not followed or may have one, no value other than a function or another such name, and wrap no
-    /// call that may be one; `*` (a member, or a name bound nowhere in the file) may always be one. Decided once per
-    /// graph state with bounds of its own, so that the answer does not depend on the site that asks; past them the
-    /// callee may be a guard.
-    fn guard(&mut self, path: &str, callee: &str) -> store::Result<bool> {
-        let key = (path.to_string(), callee.to_string());
-        if let Some(&g) = self.w.guards.get(&key) {
-            return Ok(g);
-        }
-        let mut sub = R {
-            w: &mut *self.w,
-            conn: self.conn,
-            work: 0,
-            nesting: 0,
-            peak: 0,
-            cut: false,
-            here: self.here.clone(),
-        };
-        let g = sub.find_guard(path, callee)?;
-        let g = g || sub.cut;
-        self.w.guards.insert(key, g);
-        Ok(g)
-    }
-
-    fn find_guard(&mut self, path: &str, callee: &str) -> store::Result<bool> {
-        let mut todo = vec![(callee.to_string(), path.to_string(), 0u32)];
         let mut seen = HashSet::new();
-        while let Some((c, path, depth)) = todo.pop() {
-            if !seen.insert((c.clone(), path.clone())) {
+        let mut out = vec![];
+        while let Some(d) = todo.pop() {
+            if !seen.insert(d.key.clone()) {
                 continue;
             }
-            if c == "*" || c.starts_with('.') || depth > MAX_GUARD_DEPTH {
-                return Ok(true);
+            if seen.len() > MAX_WORK as usize {
+                return Ok(None);
             }
-            let f = self.file(&path)?;
-            let named: Vec<Sym> = f
-                .by_name
-                .get(&c)
-                .into_iter()
-                .flatten()
-                .map(|&i| f.syms[i].clone())
-                .collect();
-            let callable = |s: &Sym| {
-                matches!(
-                    s.kind(),
-                    kind::FUNCTION
-                        | kind::VARIABLE
-                        | kind::PARAMETER
-                        | kind::METHOD
-                        | kind::PROPERTY
-                )
-            };
-            let mut decls = vec![];
-            for s in named {
-                match s.kind() {
-                    kind::IMPORT => {
-                        let r = self.follow(s)?;
-                        if r.defs.is_empty() || r.doubt.is_some() || r.unknown {
-                            // from a module not in the graph, or not proven
-                            return Ok(true);
-                        }
-                        decls.extend(r.defs.into_iter().filter(callable));
-                    }
-                    kind::IMPORT_ALIAS => return Ok(true),
-                    kind::FUNCTION | kind::VARIABLE | kind::PARAMETER => decls.push(s),
-                    _ => {}
+            for m in self.children(&d)? {
+                if m.name == name && matches!(m.kind(), kind::METHOD | kind::PROPERTY) {
+                    out.push(m);
+                } else if m.name == "constructor" && m.kind() == kind::METHOD {
+                    out.extend(
+                        self.children(&m)?
+                            .into_iter()
+                            .filter(|p| p.name == name && p.attributes.contains("\"property\"")),
+                    );
                 }
             }
-            if decls.is_empty() {
-                return Ok(true);
-            }
-            for s in decls {
-                // `indirect`: a variable assigned later, or a signature declared elsewhere
-                if s.has("predicate") || s.has("indirect") {
-                    return Ok(true);
-                }
-                if s.attributes.contains("\"typed:") && self.typed_guard(&s)? {
-                    return Ok(true);
-                }
-                for w in s
-                    .attributes
-                    .split('"')
-                    .filter_map(|a| a.strip_prefix("wraps:"))
-                {
-                    todo.push((w.to_string(), s.path().to_string(), depth + 1));
-                }
-            }
+            todo.extend(idx.of.get(&d.key).into_iter().flatten().cloned());
         }
-        Ok(false)
-    }
-
-    /// Whether the named type of a declaration may be a type guard's: a type not followed into the graph, a type
-    /// parameter, or a type with a type predicate or one that is not followed.
-    fn typed_guard(&mut self, s: &Sym) -> store::Result<bool> {
-        let sig = s.sig().to_string();
-        let Some(rest) = sig.strip_prefix("type\t") else {
-            return Ok(true);
-        };
-        let (at, chain) = rest.split_once('\t').unwrap_or(("", ""));
-        let at: Vec<u32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
-        let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
-        let ns = if segs.len() == 1 { TYPE } else { NS };
-        let mut types = self.chain(s.path(), &at, &segs, ns)?;
-        types.defs.retain(|t| meanings(t.kind()) & TYPE != 0);
-        Ok(types.defs.is_empty()
-            || types.doubt.is_some()
-            || types.unknown
-            || types.defs.iter().any(|t| {
-                t.has("predicate")
-                    || !matches!(
-                        t.kind(),
-                        kind::INTERFACE | kind::TYPE | kind::CLASS | kind::ENUM
-                    )
-            }))
-    }
-
-    /// The methods called on what a holder holds where the call may narrow it (`x.isD()` in a condition), from its
-    /// attributes or the marks of the site's file.
-    fn receiver_calls(&mut self, holder: &Sym) -> store::Result<Vec<String>> {
-        let mut out: Vec<String> = holder
-            .attributes
-            .split('"')
-            .filter_map(|a| a.strip_prefix("guard:."))
-            .map(str::to_string)
-            .collect();
-        if let Some(what) = self.holder_mark(holder) {
-            let here = self.here.clone();
-            out.extend(self.marks(&here, &format!("{what}:."))?);
-        }
-        Ok(out)
-    }
-
-    /// Whether calling the method `name` of a type may narrow the receiver: the method is not found in the graph
-    /// (the type, a class it extends or a declaration merged with it is outside), the type may have members not
-    /// followed, or the method returns `this is …` or asserts `this`.
-    fn method_guard(&mut self, t: &Sym, name: &str) -> store::Result<bool> {
-        // an alias of other types may add members (an intersection) beside its own
-        if t.kind() != kind::CLASS && t.kind() != kind::INTERFACE && t.has("predicate") {
-            return Ok(true);
-        }
-        let found = if t.kind() == kind::CLASS {
-            self.nesting += 1;
-            let r = self.class_member(t, name, false);
-            self.nesting -= 1;
-            let r = r?;
-            if r.defs.is_empty() {
-                // a class whose members are all in the graph lacks it: the call is on another receiver
-                return Ok(!self.closed(t)?);
-            }
-            r.defs
-        } else {
-            self.children(t)?
-                .into_iter()
-                .filter(|m| m.name == name && matches!(m.kind(), kind::METHOD | kind::PROPERTY))
-                .collect()
-        };
-        Ok(found.is_empty()
-            || found
-                .iter()
-                .any(|m| m.has("this_guard") || m.has("predicate")))
-    }
-
-    /// Whether every member of a class is in the graph: neither it nor a class it extends merges with an interface
-    /// or extends what is not followed.
-    fn closed(&mut self, class: &Sym) -> store::Result<bool> {
-        let mut todo = vec![class.clone()];
-        let mut seen = 0;
-        while let Some(c) = todo.pop() {
-            seen += 1;
-            if seen > MAX_NESTING || !self.tick() {
-                return Ok(false);
-            }
-            if self
-                .merged_with(&c, kind::INTERFACE)?
-                .is_none_or(|m| !m.is_empty())
-            {
-                return Ok(false);
-            }
-            if c.sig().starts_with("extends\t") {
-                match self.bases(&c)? {
-                    Some(b) => todo.extend(b),
-                    None => return Ok(false),
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// Whether a type, or a class it extends, has a method that narrows `this` (`isD(): this is D`).
-    fn guards_this(&mut self, t: &Sym) -> store::Result<bool> {
-        let mut todo = vec![t.clone()];
-        let mut seen = 0;
-        while let Some(c) = todo.pop() {
-            seen += 1;
-            if seen > MAX_NESTING || !self.tick() {
-                return Ok(true);
-            }
-            if self.children(&c)?.iter().any(|m| m.has("this_guard")) {
-                return Ok(true);
-            }
-            if c.kind() == kind::CLASS
-                && let Some(b) = self.bases(&c)?
-            {
-                todo.extend(b);
-            }
-        }
-        Ok(false)
+        Ok(Some(out))
     }
 
     /// Whether a `declare module` may add to what a lookup in `path` found: the file is augmented, and the lookup found
@@ -1087,9 +925,33 @@ impl R<'_> {
                 })?
                 .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
             let mut set = HashSet::new();
+            let mut todo = vec![];
             for (p, spec) in modules {
                 if let Ok(t) = self.w.modules.resolve(&p, &spec) {
-                    set.insert(t);
+                    todo.push(t);
+                }
+            }
+            // an augmentation also merges into what the module re-exports (`export *`, `export { … } from`)
+            while let Some(t) = todo.pop() {
+                if !set.insert(t.clone()) || !is_typescript(&t) {
+                    continue;
+                }
+                let f = self.file(&t)?;
+                for s in &f.syms {
+                    let spec = match s.kind() {
+                        kind::EXPORT_STAR => Some(s.sig()),
+                        kind::EXPORT => s
+                            .sig()
+                            .strip_prefix("from\t")
+                            .and_then(|r| r.split_once('\t'))
+                            .map(|(_, spec)| spec),
+                        _ => None,
+                    };
+                    if let Some(spec) = spec
+                        && let Ok(u) = self.w.modules.resolve(&t, spec)
+                    {
+                        todo.push(u);
+                    }
                 }
             }
             self.w.augmented = Some(Arc::new(set));
@@ -1378,19 +1240,29 @@ impl R<'_> {
             let Some(class) = class.into_iter().next() else {
                 return Ok((Res::unknown(), "ts.name"));
             };
-            if self.marked(path, "this")? || self.guards_this(&class)? {
-                // `this` may be narrowed
-                return Ok((Res::unknown(), "ts.this"));
-            }
-            for c in self.marks(path, "this:.")? {
-                if self.method_guard(&class, &c)? {
-                    return Ok((Res::unknown(), "ts.this"));
-                }
-            }
             let mut segs: Vec<String> = q.path[1..].to_vec();
             segs.push(name.to_string());
             let first = segs.remove(0);
             let mut res = self.class_member(&class, &first, q.stat)?;
+            if !res.defs.is_empty() && !res.unknown {
+                // `this` may be narrowed to a class extending its class (to any other type tsc keeps the class's
+                // own member): the member that class redeclares is a candidate
+                let mut types = vec![class.clone()];
+                types.extend(
+                    self.merged_with(&class, kind::INTERFACE)?
+                        .unwrap_or_default(),
+                );
+                match self.redeclared(&types, &first)? {
+                    None => res = Res::unknown(),
+                    Some(subs) if !subs.is_empty() => {
+                        for s in subs {
+                            res.add(Res::of(s));
+                        }
+                        res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
+                    }
+                    Some(_) => {}
+                }
+            }
             for seg in &segs {
                 if res.defs.is_empty() || res.unknown {
                     break;
