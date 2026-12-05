@@ -1,7 +1,7 @@
 //! Full and incremental indexing (docs/architecture.md §3): read each changed file once, extract, replace its facts,
 //! re-resolve the invalidated sites and commit one version.
 
-use crate::confine::{ReadError, Refusal, Root, fold_case};
+use crate::confine::{ReadError, Refusal, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, discover};
 use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
 use crate::store::{self, StoredFile, Writer};
@@ -305,9 +305,69 @@ impl<E: Extractor> Indexer<E> {
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
         }
+        let inputs = self.walk_inputs(None, &skipped)?;
         // a version records the HEAD of the last sweep that hashed every file (a rehash, or the first full build), so a
         // HEAD that differs from it still owes a rehash
-        self.apply(changes, skipped, head)
+        self.apply(changes, skipped, head, inputs)
+    }
+
+    /// The walk's own inputs to resolution (architecture §3) as the JSON text of `meta` `walk_inputs`: the skipped
+    /// paths that are resolution inputs (`skipped`), and the text of `.git/info/exclude` (`exclude`: `null` when it
+    /// cannot be read or is past 64 KiB, absent when none applies). `scope`: the paths an update re-examined, the
+    /// others keeping their state; `None` for a sweep, which also re-reads `.git/info/exclude` (whose change is a
+    /// sweep).
+    fn walk_inputs(
+        &self,
+        scope: Option<&[String]>,
+        skipped: &[(String, String)],
+    ) -> store::Result<String> {
+        let old: serde_json::Value = self
+            .writer
+            .meta("walk_inputs")?
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let same = |a: &str, b: &str| {
+            if cfg!(windows) {
+                fold_case(a) == fold_case(b)
+            } else {
+                a == b
+            }
+        };
+        let mut paths: BTreeSet<String> = match scope {
+            None => BTreeSet::new(),
+            Some(scope) => old["skipped"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str())
+                .filter(|p| !scope.iter().any(|s| same(s, p)))
+                .map(String::from)
+                .collect(),
+        };
+        paths.extend(
+            skipped
+                .iter()
+                .map(|(p, _)| p)
+                .filter(|p| check_rel(p).is_ok() && self.extractor.resolution_input(p))
+                .cloned(),
+        );
+        let mut inputs = serde_json::json!({ "skipped": paths });
+        let exclude = match scope {
+            Some(_) => old.get("exclude").cloned(),
+            // as the walk reads it (discover::Rules): only when `.git/info` exists
+            None if !self.root.exists(".git/info").unwrap_or(false) => None,
+            None => match self.root.read(".git/info/exclude") {
+                Ok(f) if f.bytes.len() <= 64 << 10 => {
+                    Some(String::from_utf8_lossy(&f.bytes).into_owned().into())
+                }
+                Err(ReadError::Refused(Refusal::Missing)) => None,
+                _ => Some(serde_json::Value::Null),
+            },
+        };
+        if let Some(e) = exclude {
+            inputs["exclude"] = e;
+        }
+        Ok(inputs.to_string())
     }
 
     /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
@@ -371,7 +431,14 @@ impl<E: Extractor> Indexer<E> {
         for rel in &linked {
             self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
         }
-        self.apply(changes, skipped, None)
+        let scope: Vec<String> = rels
+            .iter()
+            .filter_map(|r| self.root.disk_rel(r))
+            .chain(rels.iter().cloned())
+            .chain(linked)
+            .collect();
+        let inputs = self.walk_inputs(Some(&scope), &skipped)?;
+        self.apply(changes, skipped, None, inputs)
     }
 
     fn consider(
@@ -478,15 +545,17 @@ impl<E: Extractor> Indexer<E> {
         changes: Changes,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
+        inputs: String,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
+        let new_inputs = self.writer.meta("walk_inputs")?.as_deref() != Some(inputs.as_str());
         // a new HEAD to record commits even without a file change
         let new_head = match &head {
             Some(h) => self.writer.head()? != *h,
             None => false,
         };
-        if changes.is_empty() && !new_head {
+        if changes.is_empty() && !new_head && !new_inputs {
             return Ok(Report {
                 version: None,
                 changed: vec![],
@@ -499,6 +568,9 @@ impl<E: Extractor> Indexer<E> {
         let mut tx = self.writer.begin()?;
         if let Some(h) = &head {
             tx.set_head(h.as_deref())?;
+        }
+        if new_inputs {
+            tx.set_meta("walk_inputs", &inputs)?;
         }
         let before = symbol_rows(tx.conn(), &paths)?;
         // files added or removed
@@ -537,7 +609,8 @@ impl<E: Extractor> Indexer<E> {
         let conn = tx.conn();
         let mut reach = Reach::default();
         let some = !changed.is_empty() || !files.is_empty();
-        if rules.inputs && paths.iter().any(|p| self.extractor.resolution_input(p)) {
+        if rules.inputs && (new_inputs || paths.iter().any(|p| self.extractor.resolution_input(p)))
+        {
             reach.every = true;
         }
         if rules.paths && some && !reach.every {

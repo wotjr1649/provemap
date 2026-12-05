@@ -194,9 +194,20 @@ impl World {
                 Err(e) => Some(Err(e)),
             })
             .collect::<rusqlite::Result<HashMap<String, String>>>()?;
+        let walked: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'walk_inputs'",
+                [],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
         Ok(World {
             stamp,
-            modules: Modules::new(IndexFs::new(paths, texts)),
+            modules: Modules::new(IndexFs::new(paths, texts)).walked(walked.as_deref()),
             files: HashMap::new(),
             exports: HashMap::new(),
             by_name: HashMap::new(),
@@ -474,7 +485,7 @@ impl R<'_> {
     }
 
     fn import(&mut self, from: &str, spec: &str, name: &str) -> store::Result<Res> {
-        let target = match self.w.modules.resolve(from, spec) {
+        let target = match self.w.modules.resolve(from, spec, name == "=") {
             Ok(t) => t,
             Err(why) => return Ok(Res::none(why)),
         };
@@ -975,7 +986,7 @@ impl R<'_> {
             let mut set = HashSet::new();
             let mut todo = vec![];
             for (p, spec) in modules {
-                if let Ok(t) = self.w.modules.resolve(&p, &spec) {
+                if let Ok(t) = self.w.modules.resolve(&p, &spec, false) {
                     todo.push(t);
                 }
             }
@@ -996,7 +1007,7 @@ impl R<'_> {
                         _ => None,
                     };
                     if let Some(spec) = spec
-                        && let Ok(u) = self.w.modules.resolve(&t, spec)
+                        && let Ok(u) = self.w.modules.resolve(&t, spec, false)
                     {
                         todo.push(u);
                     }

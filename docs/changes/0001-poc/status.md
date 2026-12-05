@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 54 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 58 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 6): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 7): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 38,522 | 1.0000 | 0.9999 | 49,068 | 0.7851 | 0.9343 | 2.59 |
-  | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
+  | calls | 38,508 | 1.0000 | 0.9999 | 49,068 | 0.7848 | 0.9335 | 2.58 |
+  | imports | 8,624 | 1.0000 | 0.9996 | 8,811 | 0.9788 | 0.9788 | – |
   | references | 120,265 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
-  | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
+  | type_ref | 15,788 | 1.0000 | 0.9998 | 15,842 | 0.9966 | 0.9969 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 183,878 | 1.0000 | 1.0000 | 232,503 | 0.7909 | 0.8928 | 2.16 |
+  | whole | 183,842 | 1.0000 | 1.0000 | 232,503 | 0.7907 | 0.8925 | 2.16 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -901,3 +901,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   indexed (missing or ignored, which the index cannot tell apart), a cycle or a parse error leaves bare specifiers
   `parse_error`, and a package `extends` gives `outside_root` (26); decorators and JSX tags choose among overloads
   like calls (28); any `.json` object up to 64 KiB can be extended (29). A1: recall 0.7909, coverage 0.8928, 0 wrong.
+- 2026-12-05 — PR #14 review 7 (head `8303efb`, posted on the pull request): review 6's findings 26–29 resolved; 5 open,
+  all in module resolution: (30) config files hidden by ignore rules were treated as absent; (31) a file with no config
+  above it can belong to a project another file opened; (32) Unicode case folding in tsconfig patterns; (33, older than
+  review 6) the governing config's `module`/`moduleResolution`, `moduleSuffixes`, `customConditions` and related
+  options and `require`-mode imports were not read; (34) wildcard matching was exponential.
+- 2026-12-06 — Review 7's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: a config tsc would read that the index may lack (ignored by a `.gitignore` rule or
+  `.git/info/exclude`, a built-in ignored name, an unindexed directory, or skipped by the walk; the walk's skipped
+  resolution inputs and the exclude text are kept in `meta` as `walk_inputs`) makes the file's specifiers `cfg_unknown`
+  (30); a file with no config above it has `cfg_unknown` bare specifiers when any config is indexed (31); non-ASCII
+  pattern entries or paths make the match unknown (32); `module`, `moduleResolution`, conditions, `require`-mode imports
+  and node16/nodenext extension rules are read from the governing config, and options not modelled make every specifier
+  `cfg_unknown` (33); wildcard matching is polynomial (34). jotai's import recall falls from 1.0000 to 0.9574 because a
+  `.gitignore` rule there may hide a config. A1: recall 0.7907, coverage 0.8925, 0 wrong.

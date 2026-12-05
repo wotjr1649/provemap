@@ -54,7 +54,10 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
      `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
      `extends` reach inside the root (any `.json` that is a JSON object of at most 64 KiB; a config that extends a file not
-     held so makes bare specifiers `parse_error`), `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
+     held so makes its files' specifiers `parse_error`), `package.json`, and `.gitignore` (its text when at most
+     64 KiB), which tells whether a config the index lacks may exist; for the same purpose each version records in `meta`
+     the resolution-input paths the walk skipped and the text of `.git/info/exclude` (when at most 64 KiB; a sweep
+     re-reads it). Other files are indexed as paths only (targets for links and imports, no symbols).
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -148,7 +151,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD` |
+| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped resolution-input paths, `.git/info/exclude` text) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
 | `files` | path, language, encoding, size, mtime, BLAKE3, parse status, error ranges |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes |
@@ -248,16 +251,38 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **TypeScript/TSX** (tree-sitter-typescript: its TypeScript grammar for `.ts`, `.mts`, `.cts` and `.d.ts`, its TSX
   grammar for `.tsx`; `oxc_resolver` over the index). `package.json`, `tsconfig*.json` and `jsconfig*.json` are
   stored as resolution inputs. A file with a top-level `import` or `export` is a module; otherwise its top level, like
-  `declare global`, is the global scope. Module resolution follows TypeScript 7, the oracle's version: `bundler`
-  resolution, `paths` relative to their config, `baseUrl` not read. The config governing a file's bare specifiers is
-  the one tsc's language service picks: the nearest `tsconfig.json` (else `jsconfig.json`) above the file when its
-  `files`, `include` and `exclude` hold the file (tsc's wildcard rules; inherited through `extends` relative to the
-  config that sets them; `include` `**/*` by default, `exclude` `outDir` and `declarationDir` by default), except
-  that the one config its project references reach (directly or not) that holds the file governs it instead; none
-  when no config is above the file (tsc's inferred project resolves the same way). An `extends` entry no indexed file has
-  is not followed: tsc skips it when no file has the path, but the walk may only ignore the file (`.gitignore`,
-  built-in names) and tsc then reads it, so bare specifiers under it are `parse_error` (a recall cost where tsc
-  skips). Deciders: `ts.local`, `ts.import`,
+  `declare global`, is the global scope. Module resolution follows TypeScript 7, the oracle's version, under the
+  governing config's options (read through its `extends` chain): `paths` relative to their config, `baseUrl` not
+  read; `module` (unset: ESM, except beside a `target` of ES3/ES5) and `moduleResolution` (`node`, `node10`,
+  `classic` and `bundler` resolve alike in tsc 7.0.2) choose the conditions: `types`, then `require` for
+  `import x = require(…)`, a `.cts` file, or another non-`.mts` file under `module: commonjs` or, under
+  `node16`/`node18`/`node20`/`nodenext`, without `"type": "module"` in its nearest `package.json`, else `import`,
+  then `node` under those node modes, `default` and `customConditions`. An ESM file under the node modes needs the
+  extension a relative specifier or a `paths` substitution names (tsc maps `.js` to `.ts` and so on, and tries
+  `.ts` as written; no index file is added), which provemap decides itself; a `paths` key that maps a specifier to no
+  file there is `cfg_unknown` (tsc goes on to packages). Every specifier of a file is `cfg_unknown` when its config
+  sets what provemap does not model: `moduleSuffixes` other than `[""]`, `rootDirs`, `resolvePackageJsonExports`
+  or `resolvePackageJsonImports` false, `noDtsResolution`, any `module` or `moduleResolution` value not listed,
+  or a pair tsc rejects; or when that `package.json` is unreadable or may exist unindexed. Emit and check options
+  (`types`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, …) are not read. The governing config is the one
+  tsc's language service picks: the nearest `tsconfig.json` (else `jsconfig.json`) above the file when its
+  `files`, `include` and `exclude` hold the file (tsc's wildcard rules, matched in time polynomial in the pattern
+  and path lengths; inherited through `extends` relative to the config that sets them; `include` `**/*` by default,
+  `exclude` `outDir` and `declarationDir` by default), except that the one config its project references reach
+  (directly or not) that holds the file governs it instead; none when no config is above the file and the index
+  holds no `tsconfig.json` or `jsconfig.json` (a project an earlier opened file loaded may hold such a file, so with
+  any config indexed its bare specifiers are `cfg_unknown`). A config file tsc would read (a `tsconfig.json` or
+  `jsconfig.json` in a directory from the file's up to the root, before the nearest indexed one; a reference target)
+  that the index lacks may still exist when a component of its path is a built-in ignored name, its directory has
+  nothing indexed, the walk skipped it (size, binary content, cloud state, links), or the walk's ignore rules hide it:
+  the deepest indexed `.gitignore` rule that matches it ignores it (one whose text is not held matches everything),
+  else `.git/info/exclude` does (one not read or past 64 KiB matches everything); then every specifier of the file is
+  `cfg_unknown`. A file whose governing config tsc's choice leaves open
+  keeps the answer of a relative specifier only when no such config may exist above it, every indexed config reads
+  and has a modeled mode, and the node-mode ESM answer, if any config uses one, is the same. An `extends` entry no
+  indexed file has is not followed: tsc skips it when no file has the path, but the walk may only ignore the file
+  (`.gitignore`, built-in names) and tsc then reads it, so the specifiers under it are `parse_error` (a recall cost
+  where tsc skips). Deciders: `ts.local`, `ts.import`,
   `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
   - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting, parameter
     initializers that see the body's function declarations but not its other declarations, except that beside
@@ -318,14 +343,16 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     (types, name) are cached with it.
   - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
     `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
-    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a config
+    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every specifier under a config
     whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root, or that extends a package's config
     (in `node_modules`, never indexed); `parse_error` for every
-    bare specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
+    specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
     file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing); `cfg_unknown` for every bare
     specifier in a file the nearest config does not hold by its patterns (tsc may still hold it through an import or
     pick a config further up), or where a pattern, reference or lower-priority-extension sibling (`a.d.ts` beside
-    `a.ts`) leaves tsc's choice open; `missing_file` for a relative
+    `a.ts`) leaves tsc's choice open, for one whose path or a compared `files`, `include` or `exclude` entry is not
+    ASCII (tsc folds case its own way), and for every specifier in the cases above (an unmodeled option, a config
+    that may exist unindexed); `missing_file` for a relative
     specifier that names no indexed file; `case_mismatch` for one that does only in another case of its ASCII
     letters (on Windows: of several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
     `default`) and for declarations without the meaning the site looks for; an explicit re-export that finds nothing

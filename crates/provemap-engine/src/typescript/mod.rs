@@ -36,6 +36,8 @@ impl Extractor for TypeScript {
             Some("typescript")
         } else if name.ends_with(".json") {
             Some("json")
+        } else if name == ".gitignore" {
+            Some("gitignore")
         } else {
             None
         }
@@ -46,6 +48,7 @@ impl Extractor for TypeScript {
             "typescript" => extract::extract(path, text, false),
             "tsx" => extract::extract(path, text, true),
             "json" => (json_symbols(path, text), vec![]),
+            "gitignore" => (vec![config_symbol(path, text)], vec![]),
             _ => (vec![], vec![]),
         }
     }
@@ -72,9 +75,10 @@ impl Extractor for TypeScript {
         })
     }
 
-    /// Rule 4: `.json` files hold `package.json`, `tsconfig*.json` and whatever a `tsconfig` extends.
+    /// Rule 4: `.json` files hold `package.json`, `tsconfig*.json` and whatever a `tsconfig` extends; a
+    /// `.gitignore` decides whether a config the index lacks may exist.
     fn resolution_input(&self, path: &str) -> bool {
-        self.language(path) == Some("json")
+        matches!(self.language(path), Some("json" | "gitignore"))
     }
 
     fn path_dependents(
@@ -267,19 +271,29 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
         parent: None,
     }];
     if is_config(name) || extendable(text) {
-        out.push(Symbol {
-            kind: kind::CONFIG.into(),
-            name: name.into(),
-            qualified_name: name.into(),
-            name_span: Span { start: 0, end: 0 },
-            item_span: out[0].item_span,
-            signature: Some(text.to_string()),
-            visibility: None,
-            attributes: vec![],
-            parent: None,
-        });
+        out.push(config_symbol(path, text));
     }
     out
+}
+
+/// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).
+fn config_symbol(path: &str, text: &str) -> Symbol {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let keep = !name.ends_with(".gitignore") || text.len() <= 64 << 10;
+    Symbol {
+        kind: kind::CONFIG.into(),
+        name: name.into(),
+        qualified_name: name.into(),
+        name_span: Span { start: 0, end: 0 },
+        item_span: Span {
+            start: 0,
+            end: text.len() as u32,
+        },
+        signature: keep.then(|| text.to_string()),
+        visibility: None,
+        attributes: vec![],
+        parent: None,
+    }
 }
 
 /// A `.json` file a `tsconfig` may extend whatever its name: an object of at most 64 KiB (a larger one, never seen

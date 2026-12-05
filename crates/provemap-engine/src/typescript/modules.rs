@@ -1,12 +1,16 @@
-//! TypeScript module resolution over the index (docs/architecture.md §3, "Confined filesystem access"): `oxc_resolver`
-//! runs its TypeScript (`moduleResolution: bundler`) algorithm over [IndexFs], a file system that answers from the
-//! indexed paths and the stored text of `package.json` and `tsconfig` files, under a virtual root. Nothing reads the
-//! disk. Absolute, UNC and device specifiers, and `tsconfig` `extends`, `baseUrl` and `paths` values that are
+//! TypeScript module resolution over the index (docs/architecture.md `3, "Confined filesystem access"): `oxc_resolver`
+//! runs its TypeScript (`moduleResolution: bundler`) algorithm, with the conditions the governing config's module
+//! options choose, over [IndexFs], a file system that answers from the indexed paths and the stored text of
+//! `package.json` and `tsconfig` files, under a virtual root; ESM imports under `node16`/`nodenext`, which need
+//! extensions, are decided here ([Modules::esm]), and options it does not model leave specifiers `cfg_unknown`
+//! ([Modules::mode]). Nothing reads the disk. Absolute, UNC and device specifiers, and `tsconfig` `extends`, `baseUrl` and `paths` values that are
 //! absolute or leave the root, are `outside_root`; a module found under `node_modules` is `external`. Which config
 //! governs a file is [Modules::governing].
 
 use crate::confine::check_component;
 use crate::model::Reason;
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
     TsconfigOptions, TsconfigReferences,
@@ -22,6 +26,15 @@ fn vroot() -> &'static Path {
         Path::new(r"Z:\provemap-index")
     } else {
         Path::new("/provemap-index")
+    }
+}
+
+/// A path as the file system compares it (ASCII letters folded on Windows).
+fn fold(path: &str) -> String {
+    if cfg!(windows) {
+        crate::confine::fold_case(path)
+    } else {
+        path.to_string()
     }
 }
 
@@ -112,7 +125,7 @@ impl IndexFs {
     }
 
     /// The root-relative path of a virtual path, refused unless it is a plain path below the virtual root whose
-    /// components pass the confinement syntax rules (architecture §10).
+    /// components pass the confinement syntax rules (architecture `10).
     pub fn rel(path: &Path) -> io::Result<String> {
         let refused = || io::Error::new(io::ErrorKind::NotFound, "outside the indexed root");
         let rest = path.strip_prefix(vroot()).map_err(|_| refused())?;
@@ -354,10 +367,11 @@ pub(super) fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
     serde_json::from_str(cleaned).ok()
 }
 
-/// What a config and the configs it extends say about the files it holds, with tsc's inheritance (a value in a config
-/// replaces the ones it extends; a later `extends` entry replaces an earlier one): `files`, `include` and `exclude`
-/// entries and `outDir`/`declarationDir` as root-relative paths, `None` for one provemap cannot evaluate. References
-/// are the config's own, as tsc does not inherit them.
+/// What a config and the configs it extends say about the files it holds and how it resolves, with tsc's inheritance
+/// (a value in a config replaces the ones it extends; a later `extends` entry replaces an earlier one): `files`,
+/// `include` and `exclude` entries and `outDir`/`declarationDir` as root-relative paths, `None` for one provemap cannot
+/// evaluate, and the `compilerOptions` by lower-case name (tsc reads names in any case) with the directory of the
+/// config that sets each. References are the config's own, as tsc does not inherit them.
 #[derive(Debug, Default)]
 struct Conf {
     files: Option<Vec<Option<String>>>,
@@ -365,6 +379,26 @@ struct Conf {
     exclude: Option<Vec<Option<String>>>,
     out: [Option<Option<String>>; 2],
     references: Vec<Option<String>>,
+    opts: HashMap<String, (String, serde_json::Value)>,
+}
+
+impl Conf {
+    fn opt(&self, key: &str) -> Option<&serde_json::Value> {
+        self.opts.get(key).map(|(_, v)| v).filter(|v| !v.is_null())
+    }
+}
+
+/// How tsc 7.0.2 resolves the specifiers of the files a config governs, as far as provemap models it (checked
+/// against its answers): `node16`/`nodenext` resolution (`node`), where a file's format comes from its extension or
+/// its `package.json` `type`, conditions include `node`, and an ESM import names a file only with its extension; or
+/// `bundler` resolution (also what `node`, `node10` and `classic` mean in TypeScript 7), whose declarations import
+/// with `require` conditions under `module: commonjs` (`cjs`) and in `.cts` files. `import x = require(…)` always
+/// uses `require` conditions. `custom`: `customConditions`.
+#[derive(Clone, Debug, Default)]
+struct Mode {
+    node: bool,
+    cjs: bool,
+    custom: Vec<String>,
 }
 
 /// A `files`, `include`, `exclude`, `outDir` or reference value written in a config in `dir`, as a root-relative
@@ -388,11 +422,13 @@ fn config_path(dir: &str, value: &str) -> Option<String> {
 /// within a component; for `include`, `**` passes no directory whose name starts with `.`, a component starting
 /// with `*` or `?` matches no name starting with `.` (but `*` may match nothing), a wildcard component never
 /// matches `node_modules`, `bower_components` or `jspm_packages`, and a pattern ending in `**` matches nothing;
-/// an `exclude` pattern also matches everything below what it matches. Both are folded to lower case on Windows.
+/// an `exclude` pattern also matches everything below what it matches. ASCII letters are folded on Windows (callers
+/// refuse names that are not ASCII, which tsc folds its own way). Time: the product of the pattern's and the path's
+/// lengths.
 fn glob(pattern: &str, path: &str, include: bool) -> bool {
     let fold = |s: &str| {
         if cfg!(windows) {
-            s.to_lowercase()
+            s.to_ascii_lowercase()
         } else {
             s.to_string()
         }
@@ -406,28 +442,29 @@ fn glob(pattern: &str, path: &str, include: bool) -> bool {
         return false;
     }
     let s: Vec<&str> = path.split('/').collect();
-    glob_walk(&p, &s, include)
+    // m[i][j]: p[i..] matches s[j..]
+    let mut m = vec![vec![false; s.len() + 1]; p.len() + 1];
+    for i in (0..=p.len()).rev() {
+        for j in (0..=s.len()).rev() {
+            m[i][j] = if i == p.len() {
+                j == s.len() || !include
+            } else if p[i] == "**" {
+                m[i + 1][j]
+                    || (j < s.len()
+                        && (!include
+                            || (s.len() - j > 1
+                                && !s[j].starts_with('.')
+                                && !IMPLICIT_EXCLUDE.contains(&s[j])))
+                        && m[i][j + 1])
+            } else {
+                j < s.len() && m[i + 1][j + 1] && glob_name(p[i], s[j], include)
+            };
+        }
+    }
+    m[0][0]
 }
 
 const IMPLICIT_EXCLUDE: [&str; 3] = ["node_modules", "bower_components", "jspm_packages"];
-
-fn glob_walk(p: &[&str], s: &[&str], include: bool) -> bool {
-    match p.split_first() {
-        None => s.is_empty() || !include,
-        Some((&"**", rest)) => {
-            glob_walk(rest, s, include)
-                || (!s.is_empty()
-                    && (!include
-                        || (s.len() > 1
-                            && !s[0].starts_with('.')
-                            && !IMPLICIT_EXCLUDE.contains(&s[0])))
-                    && glob_walk(p, &s[1..], include))
-        }
-        Some((c, rest)) => {
-            !s.is_empty() && glob_name(c, s[0], include) && glob_walk(rest, &s[1..], include)
-        }
-    }
-}
 
 fn glob_name(c: &str, name: &str, include: bool) -> bool {
     if include && c.contains(['*', '?']) && IMPLICIT_EXCLUDE.contains(&name) {
@@ -445,22 +482,98 @@ fn glob_name(c: &str, name: &str, include: bool) -> bool {
     wildcard(&c, &n)
 }
 
+/// `*` and `?` matching that backtracks only to the last `*` (time: the product of the lengths).
 fn wildcard(p: &[char], s: &[char]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some(('*', rest)) => (0..=s.len()).any(|i| wildcard(rest, &s[i..])),
-        Some(('?', rest)) => !s.is_empty() && wildcard(rest, &s[1..]),
-        Some((c, rest)) => s.first() == Some(c) && wildcard(rest, &s[1..]),
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, si));
+            pi += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
     }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
-/// Module resolution for one graph state: a resolver per governing config, and every answer kept.
+/// The paths tsc tries, in order, for a path written with its extension, as an ESM import under `node16`/`nodenext`
+/// asks: the extension is replaced (`./a.js` names `a.ts`, `a.tsx`, `a.d.ts`, `a.js` or `a.jsx`), never added.
+fn esm_candidates(path: &str) -> Vec<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(dot) = name.rfind('.') else {
+        return vec![];
+    };
+    let ext = [".d.ts", ".d.mts", ".d.cts"]
+        .into_iter()
+        .find(|e| path.ends_with(e))
+        .unwrap_or(&name[dot..]);
+    let base = &path[..path.len() - ext.len()];
+    let tries: Vec<String> = match ext {
+        ".mjs" | ".mts" | ".d.mts" => [".mts", ".d.mts", ".mjs"].map(String::from).to_vec(),
+        ".cjs" | ".cts" | ".d.cts" => [".cts", ".d.cts", ".cjs"].map(String::from).to_vec(),
+        ".json" => [".d.json.ts", ".json"].map(String::from).to_vec(),
+        ".tsx" | ".jsx" => [".tsx", ".ts", ".d.ts", ".jsx", ".js"]
+            .map(String::from)
+            .to_vec(),
+        ".ts" | ".d.ts" | ".js" => [".ts", ".tsx", ".d.ts", ".js", ".jsx"]
+            .map(String::from)
+            .to_vec(),
+        e => vec![format!(".d{e}.ts")],
+    };
+    tries.into_iter().map(|t| format!("{base}{t}")).collect()
+}
+
+/// The substitutions of tsc's `paths` entry for a specifier: the key equal to it, else the pattern with one `*`
+/// whose prefix is longest, with `*` replaced by what it matched.
+fn paths_for(
+    paths: &serde_json::Map<String, serde_json::Value>,
+    spec: &str,
+) -> Option<Vec<String>> {
+    let subs = |v: &serde_json::Value, star: &str| -> Vec<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str())
+            .map(|t| t.replacen('*', star, 1))
+            .collect()
+    };
+    if let Some(v) = paths.get(spec).filter(|_| !spec.contains('*')) {
+        return Some(subs(v, ""));
+    }
+    paths
+        .iter()
+        .filter(|(k, _)| k.matches('*').count() == 1)
+        .filter_map(|(k, v)| {
+            let (pre, suf) = k.split_once('*')?;
+            (spec.len() >= pre.len() + suf.len() && spec.starts_with(pre) && spec.ends_with(suf))
+                .then(|| (pre.len(), subs(v, &spec[pre.len()..spec.len() - suf.len()])))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, s)| s)
+}
+
+/// Module resolution for one graph state: a resolver per governing config and condition set, and every answer kept.
 pub(super) struct Modules {
     fs: IndexFs,
-    resolvers: HashMap<Option<String>, ResolverGeneric<IndexFs>>,
-    answers: HashMap<(String, String), Result<String, Reason>>,
+    resolvers: HashMap<(Option<String>, bool), ResolverGeneric<IndexFs>>,
+    answers: HashMap<(String, String, bool), Result<String, Reason>>,
     confs: HashMap<String, Result<Arc<Conf>, Reason>>,
     governs: HashMap<String, Result<Option<String>, Reason>>,
+    ignores: HashMap<String, Option<Gitignore>>,
+    /// Skipped resolution inputs ([fold]ed) and `.git/info/exclude` ([Modules::walked]): `Some(None)` when it was not
+    /// read.
+    skipped: std::collections::HashSet<String>,
+    exclude: Option<Option<Gitignore>>,
+    any_config: Option<bool>,
+    relative_modes: Option<Option<bool>>,
 }
 
 impl Modules {
@@ -471,11 +584,101 @@ impl Modules {
             answers: HashMap::new(),
             confs: HashMap::new(),
             governs: HashMap::new(),
+            ignores: HashMap::new(),
+            skipped: Default::default(),
+            exclude: None,
+            any_config: None,
+            relative_modes: None,
         }
     }
 
-    /// The nearest config above a file: `tsconfig.json`, else `jsconfig.json`, in each directory up to the root.
-    fn nearest(&self, file: &str) -> Option<String> {
+    /// The indexed spelling of a file's path.
+    fn indexed(&self, path: &str) -> Option<String> {
+        self.fs.spelling(path).filter(|p| self.fs.files.contains(p))
+    }
+
+    /// Whether a file the index does not hold may still exist for tsc: under a built-in ignored name, in a directory
+    /// with nothing indexed (absent, ignored or another repository), skipped by the walk (size, binary content, cloud
+    /// state, links), or ignored as the walk decides: by an indexed `.gitignore` (the deepest matching rule wins; one
+    /// whose text is not held may match anything), else by `.git/info/exclude` (one not read matches anything).
+    fn may_exist(&mut self, path: &str) -> bool {
+        if path.split('/').any(|c| {
+            crate::discover::BUILT_IN
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(c))
+        }) {
+            return true;
+        }
+        let dir = dir_of(path);
+        if !dir.is_empty() && self.fs.spelling(dir).is_none() || self.skipped.contains(&fold(path))
+        {
+            return true;
+        }
+        let mut d = dir;
+        loop {
+            let g = if d.is_empty() {
+                ".gitignore".to_string()
+            } else {
+                format!("{d}/.gitignore")
+            };
+            if let Some(g) = self.indexed(&g) {
+                let Some(text) = self.fs.texts.get(&g) else {
+                    return true;
+                };
+                let m = self.ignores.entry(g).or_insert_with(|| {
+                    let mut b = GitignoreBuilder::new(abs(d));
+                    for line in text.lines() {
+                        // an invalid pattern is skipped, as git does
+                        let _ = b.add_line(None, line);
+                    }
+                    b.build().ok()
+                });
+                match m.as_ref().map(|m| m.matched(abs(path), false)) {
+                    Some(Match::Ignore(_)) => return true,
+                    Some(Match::Whitelist(_)) => return false,
+                    _ => {}
+                }
+            }
+            if d.is_empty() {
+                return match &self.exclude {
+                    None => false,
+                    Some(None) => true,
+                    Some(Some(g)) => matches!(g.matched(abs(path), false), Match::Ignore(_)),
+                };
+            }
+            d = dir_of(d);
+        }
+    }
+
+    /// Adds the walk's own inputs, as the indexer records them in `meta` `walk_inputs`: the skipped paths that are
+    /// resolution inputs, and `.git/info/exclude`.
+    pub fn walked(mut self, inputs: Option<&str>) -> Modules {
+        let Some(v) = inputs.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) else {
+            return self;
+        };
+        self.skipped = v["skipped"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str())
+            .map(fold)
+            .collect();
+        self.exclude = v.get("exclude").map(|e| {
+            e.as_str().and_then(|text| {
+                let mut b = GitignoreBuilder::new(abs(""));
+                for line in text.lines() {
+                    // an invalid pattern is skipped, as git does
+                    let _ = b.add_line(None, line);
+                }
+                b.build().ok()
+            })
+        });
+        self
+    }
+
+    /// The nearest config above a file: `tsconfig.json`, else `jsconfig.json`, in each directory up to the root;
+    /// `cfg_unknown` when one tsc would read first may exist unindexed ([Modules::may_exist]).
+    fn nearest(&mut self, file: &str) -> Result<Option<String>, Reason> {
         let mut d = dir_of(file);
         loop {
             for n in ["tsconfig.json", "jsconfig.json"] {
@@ -484,16 +687,15 @@ impl Modules {
                 } else {
                     format!("{d}/{n}")
                 };
-                if let Some(c) = self
-                    .fs
-                    .spelling(&c)
-                    .filter(|c| self.fs.texts.contains_key(c))
-                {
-                    return Some(c);
+                if let Some(c) = self.indexed(&c) {
+                    return Ok(Some(c));
+                }
+                if self.may_exist(&c) {
+                    return Err(Reason::CfgUnknown);
                 }
             }
             if d.is_empty() {
-                return None;
+                return Ok(None);
             }
             d = dir_of(d);
         }
@@ -502,8 +704,9 @@ impl Modules {
     /// The config whose options govern a file's specifiers, as tsc's language service (7.0.2) picks it: the one
     /// config that the nearest config's project references reach, directly or not, and that includes the file (it
     /// holds the file even when the nearest includes it too), else the nearest when it includes the file; none when
-    /// no config is above the file (tsc's inferred project, whose resolution is the same `bundler` resolution).
-    /// `cfg_unknown` otherwise: the nearest may still hold the file through an import, and tsc may look further up.
+    /// no config is above the file and the index holds no `tsconfig.json` or `jsconfig.json` (tsc's inferred
+    /// project). `cfg_unknown` otherwise: the nearest may still hold the file through an import, tsc may look further
+    /// up, and a project that a file opened earlier loaded may hold a file no config is above.
     // shortcut: a file no config above it includes is not proven, though tsc may find it in the nearest project's
     // imports or an ancestor config; follow imports when a corpus shows such files matter.
     fn governing(&mut self, file: &str) -> Result<Option<String>, Reason> {
@@ -511,8 +714,10 @@ impl Modules {
             return g.clone();
         }
         let g = match self.nearest(file) {
-            None => Ok(None),
-            Some(near) => self.load(&near).and_then(|conf| {
+            Err(why) => Err(why),
+            Ok(None) if self.has_config() => Err(Reason::CfgUnknown),
+            Ok(None) => Ok(None),
+            Ok(Some(near)) => self.load(&near).and_then(|conf| {
                 let refs = self.referenced(&near, file)?;
                 match refs.as_slice() {
                     [one] => Ok(Some(one.clone())),
@@ -525,9 +730,20 @@ impl Modules {
         g
     }
 
+    /// Whether the index holds a `tsconfig.json` or `jsconfig.json` anywhere.
+    fn has_config(&mut self) -> bool {
+        let files = &self.fs.files;
+        *self.any_config.get_or_insert_with(|| {
+            files.iter().any(|f| {
+                let n = f.rsplit('/').next().unwrap_or(f);
+                n.eq_ignore_ascii_case("tsconfig.json") || n.eq_ignore_ascii_case("jsconfig.json")
+            })
+        })
+    }
+
     /// The configs a config's project references reach, directly or not, that include a file (a reference to a
     /// directory names its `tsconfig.json`; one no file has is skipped, as tsc does); `cfg_unknown` when one cannot
-    /// be read or evaluated.
+    /// be read or evaluated, or may exist unindexed.
     fn referenced(&mut self, config: &str, file: &str) -> Result<Vec<String>, Reason> {
         let mut seen = std::collections::HashSet::from([config.to_string()]);
         let mut todo = vec![config.to_string()];
@@ -543,7 +759,10 @@ impl Modules {
                 } else {
                     format!("{r}/tsconfig.json")
                 };
-                let Some(r) = self.fs.spelling(&r).filter(|r| self.fs.files.contains(r)) else {
+                let Some(r) = self.indexed(&r) else {
+                    if self.may_exist(&r) {
+                        return Err(Reason::CfgUnknown);
+                    }
                     continue;
                 };
                 if !seen.insert(r.clone()) {
@@ -566,17 +785,22 @@ impl Modules {
 
     /// Whether a config's `files`, `include` and `exclude` hold a file, as tsc reads them (`include` defaults to
     /// `**/*` beside the config when neither `files` nor `include` is given; `exclude` applies to `include` only
-    /// and defaults to `outDir` and `declarationDir`); `None` when provemap cannot tell.
+    /// and defaults to `outDir` and `declarationDir`); `None` when provemap cannot tell, as for a name or pattern
+    /// that is not ASCII, which tsc compares with its own case folding.
     fn includes(&self, conf: &Conf, config: &str, file: &str) -> Option<bool> {
+        let ascii = |p: &str| p.is_ascii().then_some(());
+        ascii(file)?;
         let same = |p: &str| {
             if cfg!(windows) {
-                p.to_lowercase() == file.to_lowercase()
+                p.eq_ignore_ascii_case(file)
             } else {
                 p == file
             }
         };
         for p in conf.files.iter().flatten() {
-            if same(p.as_ref()?) {
+            let p = p.as_ref()?;
+            ascii(p)?;
+            if same(p) {
                 return Some(true);
             }
         }
@@ -589,6 +813,7 @@ impl Modules {
         let mut hit = false;
         for p in include {
             let p = p.as_ref()?;
+            ascii(p)?;
             if p.is_empty() {
                 // the root itself, whose own name decides whether tsc reads it as a directory
                 return None;
@@ -603,7 +828,9 @@ impl Modules {
             None => conf.out.iter().flatten().cloned().collect(),
         };
         for p in exclude {
-            if glob(&p?, file, false) {
+            let p = p?;
+            ascii(&p)?;
+            if glob(&p, file, false) {
                 return Some(false);
             }
         }
@@ -706,6 +933,8 @@ impl Modules {
                             mine.clone_from(theirs);
                         }
                     }
+                    conf.opts
+                        .extend(b.opts.iter().map(|(k, v)| (k.clone(), v.clone())));
                 }
             }
         }
@@ -730,6 +959,10 @@ impl Modules {
                 *mine = Some(v.as_str().and_then(|s| config_path(&dir, s)));
             }
         }
+        for (k, v) in opts.and_then(|o| o.as_object()).into_iter().flatten() {
+            conf.opts
+                .insert(k.to_ascii_lowercase(), (dir.clone(), v.clone()));
+        }
         if let Some(refs) = json.get("references") {
             conf.references = match refs.as_array() {
                 Some(a) => a
@@ -746,38 +979,202 @@ impl Modules {
         Ok(conf)
     }
 
-    /// The root-relative path of the file a specifier written in `from` names, or why there is none.
-    pub fn resolve(&mut self, from: &str, spec: &str) -> Result<String, Reason> {
-        let key = (from.to_string(), spec.to_string());
+    /// How a config's files resolve ([Mode]); `cfg_unknown` for an option or value provemap does not model:
+    /// `moduleSuffixes` other than `[""]`, `rootDirs`, `resolvePackageJsonExports` or `resolvePackageJsonImports`
+    /// false, `noDtsResolution`, a `module` or `moduleResolution` it has not checked, a pair tsc rejects, or no
+    /// `module` beside an ES3/ES5 `target` (which implied CommonJS).
+    fn mode(&mut self, config: Option<&str>) -> Result<Mode, Reason> {
+        let Some(config) = config else {
+            return Ok(Mode::default());
+        };
+        let conf = self.load(config)?;
+        let unknown = Err(Reason::CfgUnknown);
+        let lower = |key: &str| -> Result<Option<String>, Reason> {
+            match conf.opt(key) {
+                None => Ok(None),
+                Some(v) => v
+                    .as_str()
+                    .map(|s| Some(s.to_ascii_lowercase()))
+                    .ok_or(Reason::CfgUnknown),
+            }
+        };
+        let module = lower("module")?;
+        let node_module = matches!(
+            module.as_deref(),
+            Some("node16" | "node18" | "node20" | "nodenext")
+        );
+        let cjs = match module.as_deref() {
+            None => {
+                if matches!(lower("target")?.as_deref(), Some("es3" | "es5")) {
+                    return unknown;
+                }
+                false
+            }
+            Some("commonjs") => true,
+            Some("es2015" | "es6" | "es2020" | "es2022" | "esnext" | "preserve" | "umd") => false,
+            Some(_) if node_module => false,
+            Some(_) => return unknown,
+        };
+        let node = match lower("moduleresolution")?.as_deref() {
+            None => node_module,
+            Some("node16" | "nodenext") if node_module => true,
+            Some("bundler" | "node" | "node10" | "classic") if !node_module => false,
+            Some(_) => return unknown,
+        };
+        let custom = match conf.opt("customconditions") {
+            None => vec![],
+            Some(v) => v
+                .as_array()
+                .and_then(|a| a.iter().map(|c| c.as_str().map(String::from)).collect())
+                .ok_or(Reason::CfgUnknown)?,
+        };
+        let empty = |v: Option<&serde_json::Value>, default: serde_json::Value| {
+            v.is_none_or(|v| *v == default)
+        };
+        if !empty(conf.opt("modulesuffixes"), serde_json::json!([""]))
+            || !empty(conf.opt("rootdirs"), serde_json::json!([]))
+            || !empty(
+                conf.opt("resolvepackagejsonexports"),
+                serde_json::json!(true),
+            )
+            || !empty(
+                conf.opt("resolvepackagejsonimports"),
+                serde_json::json!(true),
+            )
+            || !empty(conf.opt("nodtsresolution"), serde_json::json!(false))
+        {
+            return unknown;
+        }
+        Ok(Mode { node, cjs, custom })
+    }
+
+    /// Whether a file is CommonJS under `node16`/`nodenext`: `.cts`, or not `.mts` and its nearest `package.json`
+    /// has no `"type": "module"`; `cfg_unknown` when that `package.json` cannot be read or may exist unindexed.
+    fn node_cjs(&mut self, file: &str) -> Result<bool, Reason> {
+        if file.ends_with(".cts") {
+            return Ok(true);
+        }
+        if file.ends_with(".mts") {
+            return Ok(false);
+        }
+        let mut d = dir_of(file);
+        loop {
+            let p = if d.is_empty() {
+                "package.json".to_string()
+            } else {
+                format!("{d}/package.json")
+            };
+            if let Some(p) = self.indexed(&p) {
+                let json = self
+                    .fs
+                    .texts
+                    .get(&p)
+                    .and_then(|t| parse_jsonc(t))
+                    .filter(|j| j.is_object())
+                    .ok_or(Reason::CfgUnknown)?;
+                return Ok(json.get("type").and_then(|t| t.as_str()) != Some("module"));
+            }
+            if self.may_exist(&p) {
+                return Err(Reason::CfgUnknown);
+            }
+            if d.is_empty() {
+                return Ok(true);
+            }
+            d = dir_of(d);
+        }
+    }
+
+    /// An ESM import's answer under `node16`/`nodenext` where provemap decides it itself: a relative specifier, and
+    /// a bare one a `paths` entry maps (tsc tries a substitution with an extension as written first); `None` for a
+    /// bare specifier no `paths` entry maps. A mapped one whose substitutions name nothing is `cfg_unknown`: tsc goes
+    /// on to packages, which `oxc_resolver` would not separate from the substitutions it extends.
+    fn esm(
+        &mut self,
+        config: Option<&str>,
+        from: &str,
+        spec: &str,
+    ) -> Option<Result<String, Reason>> {
+        let first = |m: &Modules, cands: Vec<String>| cands.iter().find_map(|c| m.indexed(c));
+        if !bare(spec) {
+            return Some(match join_inside(dir_of(from), spec) {
+                None => Err(Reason::OutsideRoot),
+                Some(c) => first(self, esm_candidates(&c)).ok_or(Reason::MissingFile),
+            });
+        }
+        let conf = self.load(config?).ok()?;
+        let (dir, paths) = conf.opts.get("paths")?;
+        let subs = paths_for(paths.as_object()?, spec)?;
+        for s in subs {
+            let Some(c) = join_inside(dir, &s) else {
+                return Some(Err(Reason::OutsideRoot));
+            };
+            let known = [
+                ".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json",
+            ]
+            .iter()
+            .any(|e| s.ends_with(e));
+            if known && let Some(f) = self.indexed(&c) {
+                return Some(Ok(f));
+            }
+            if let Some(f) = first(self, esm_candidates(&c)) {
+                return Some(Ok(f));
+            }
+        }
+        Some(Err(Reason::CfgUnknown))
+    }
+
+    /// The root-relative path of the file a specifier written in `from` names, or why there is none. `require`: the
+    /// specifier of `import x = require(…)`.
+    pub fn resolve(&mut self, from: &str, spec: &str, require: bool) -> Result<String, Reason> {
+        let key = (from.to_string(), spec.to_string(), require);
         if let Some(a) = self.answers.get(&key) {
             return a.clone();
         }
-        let a = self.answer(from, spec);
+        let a = self.answer(from, spec, require);
         self.answers.insert(key, a.clone());
         a
     }
 
-    fn answer(&mut self, from: &str, spec: &str) -> Result<String, Reason> {
+    fn answer(&mut self, from: &str, spec: &str, require: bool) -> Result<String, Reason> {
         if spec.is_empty() {
             return Err(Reason::NoSuchTarget);
         }
         if outside_root_specifier(spec) {
             return Err(Reason::OutsideRoot);
         }
+        // what the governing config says may change what any specifier names
         let config = match self.governing(from) {
             Ok(c) => c,
-            // what the config says may be what this specifier names
-            Err(why) if bare(spec) => return Err(why),
-            // relative specifiers do not read the config
-            Err(_) => None,
+            Err(Reason::CfgUnknown) if !bare(spec) => return self.relative_anywhere(from, spec),
+            Err(why) => return Err(why),
         };
-        let result = match self.run(config.clone(), from, spec) {
-            Err(e) if config.is_some() && is_config_error(&e) => {
-                if bare(spec) {
-                    return Err(Reason::ParseError);
-                }
-                self.run(None, from, spec)
-            }
+        let mode = self.mode(config.as_deref())?;
+        let cjs = require
+            || if mode.node {
+                self.node_cjs(from)?
+            } else {
+                from.ends_with(".cts") || (!from.ends_with(".mts") && mode.cjs)
+            };
+        if mode.node
+            && !cjs
+            && let Some(a) = self.esm(config.as_deref(), from, spec)
+        {
+            return a;
+        }
+        self.answer_with(config, &mode, cjs, from, spec)
+    }
+
+    /// What `oxc_resolver` answers under a config and condition set.
+    fn answer_with(
+        &mut self,
+        config: Option<String>,
+        mode: &Mode,
+        cjs: bool,
+        from: &str,
+        spec: &str,
+    ) -> Result<String, Reason> {
+        let result = match self.run(config.clone(), mode, cjs, from, spec) {
+            Err(e) if config.is_some() && is_config_error(&e) => return Err(Reason::ParseError),
             r => r,
         };
         match result {
@@ -804,28 +1201,92 @@ impl Modules {
         }
     }
 
+    /// A relative specifier in a file whose governing config is one of several indexed configs: its answer when every
+    /// config tsc may pick resolves it alike. None may exist unindexed above the file or among the references, and of
+    /// the options provemap models only an ESM import under `node16`/`nodenext` changes what a relative specifier
+    /// names (the extension is not added), so the answer holds when every indexed config reads and has a modeled
+    /// [Mode], and either none uses `node16`/`nodenext` or the ESM answer is the same.
+    fn relative_anywhere(&mut self, from: &str, spec: &str) -> Result<String, Reason> {
+        match self.nearest(from) {
+            Err(_) => return Err(Reason::CfgUnknown),
+            Ok(Some(near)) if self.referenced(&near, from).is_err() => {
+                return Err(Reason::CfgUnknown);
+            }
+            Ok(_) => {}
+        }
+        let node_any = self.relative_modes().ok_or(Reason::CfgUnknown)?;
+        let bundler = self.answer_with(None, &Mode::default(), false, from, spec);
+        if node_any && self.esm(None, from, spec) != Some(bundler.clone()) {
+            return Err(Reason::CfgUnknown);
+        }
+        bundler
+    }
+
+    /// Whether any indexed config uses `node16`/`nodenext`; `None` when one does not read or its [Mode] is not
+    /// modeled.
+    fn relative_modes(&mut self) -> Option<bool> {
+        if let Some(r) = self.relative_modes {
+            return r;
+        }
+        let mut configs: Vec<String> = self
+            .fs
+            .files
+            .iter()
+            .filter(|f| {
+                let n = f.rsplit('/').next().unwrap_or(f);
+                n != "package.json" && super::is_config(n)
+            })
+            .cloned()
+            .collect();
+        configs.sort();
+        let mut r = Some(false);
+        for c in configs {
+            match self.mode(Some(&c)) {
+                Ok(mode) => r = r.map(|n| n || mode.node),
+                Err(_) => {
+                    r = None;
+                    break;
+                }
+            }
+        }
+        self.relative_modes = Some(r);
+        r
+    }
+
     fn run(
         &mut self,
         config: Option<String>,
+        mode: &Mode,
+        cjs: bool,
         from: &str,
         spec: &str,
     ) -> Result<PathBuf, ResolveError> {
         let fs = self.fs.clone();
-        let resolver = self.resolvers.entry(config.clone()).or_insert_with(|| {
-            let options = ResolveOptions {
-                tsconfig: config.map(|c| {
-                    TsconfigDiscovery::Manual(TsconfigOptions {
-                        config_file: abs(&c),
-                        references: TsconfigReferences::Disabled,
-                    })
-                }),
-                node_path: false,
-                symlinks: false,
-                condition_names: vec!["types".into(), "import".into(), "default".into()],
-                ..ResolveOptions::default()
-            };
-            ResolverGeneric::new_with_file_system(fs, options)
-        });
+        let resolver = self
+            .resolvers
+            .entry((config.clone(), cjs))
+            .or_insert_with(|| {
+                let mut conditions = vec!["types".to_string()];
+                conditions.push(if cjs { "require" } else { "import" }.into());
+                if mode.node {
+                    conditions.push("node".into());
+                }
+                conditions.push("default".into());
+                conditions.extend(mode.custom.iter().cloned());
+                let options = ResolveOptions {
+                    tsconfig: config.map(|c| {
+                        TsconfigDiscovery::Manual(TsconfigOptions {
+                            config_file: abs(&c),
+                            references: TsconfigReferences::Disabled,
+                        })
+                    }),
+                    node_path: false,
+                    symlinks: false,
+                    condition_names: conditions,
+                    ..ResolveOptions::default()
+                };
+                ResolverGeneric::new_with_file_system(fs, options)
+            });
         resolver.resolve_dts(abs(from), spec).map(|r| r.full_path())
     }
 }
@@ -937,15 +1398,24 @@ mod tests {
             "\\\\?\\Z:\\provemap-index\\src\\a.ts",
         ] {
             assert_eq!(
-                m.resolve("src/b/index.ts", s),
+                m.resolve("src/b/index.ts", s, false),
                 Err(Reason::OutsideRoot),
                 "{s}"
             );
         }
-        assert_eq!(m.resolve("src/b/index.ts", "../a"), Ok("src/a.ts".into()));
-        assert_eq!(m.resolve("src/a.ts", "./b"), Ok("src/b/index.ts".into()));
-        assert_eq!(m.resolve("src/a.ts", "./missing"), Err(Reason::MissingFile));
-        assert_eq!(m.resolve("src/a.ts", "react"), Err(Reason::External));
+        assert_eq!(
+            m.resolve("src/b/index.ts", "../a", false),
+            Ok("src/a.ts".into())
+        );
+        assert_eq!(
+            m.resolve("src/a.ts", "./b", false),
+            Ok("src/b/index.ts".into())
+        );
+        assert_eq!(
+            m.resolve("src/a.ts", "./missing", false),
+            Err(Reason::MissingFile)
+        );
+        assert_eq!(m.resolve("src/a.ts", "react", false), Err(Reason::External));
     }
 
     /// On Windows a specifier names the one indexed path its spelling matches whatever the case; one that matches
@@ -954,16 +1424,22 @@ mod tests {
     fn specifiers_spelled_in_another_case() {
         let files = ["lib/Util.ts", "src/Ab.ts", "src/aB.ts", "src/main.ts"].map(String::from);
         let mut m = Modules::new(IndexFs::new(files, HashMap::new()));
-        let one = m.resolve("src/main.ts", "../LIB/util");
+        let one = m.resolve("src/main.ts", "../LIB/util", false);
         if cfg!(windows) {
             assert_eq!(one, Ok("lib/Util.ts".into()));
         } else {
             assert_eq!(one, Err(Reason::CaseMismatch));
         }
-        assert_eq!(m.resolve("src/main.ts", "./ab"), Err(Reason::CaseMismatch));
-        assert_eq!(m.resolve("src/main.ts", "./Ab"), Ok("src/Ab.ts".into()));
         assert_eq!(
-            m.resolve("src/main.ts", "./missing"),
+            m.resolve("src/main.ts", "./ab", false),
+            Err(Reason::CaseMismatch)
+        );
+        assert_eq!(
+            m.resolve("src/main.ts", "./Ab", false),
+            Ok("src/Ab.ts".into())
+        );
+        assert_eq!(
+            m.resolve("src/main.ts", "./missing", false),
             Err(Reason::MissingFile)
         );
     }
@@ -978,8 +1454,11 @@ mod tests {
             r#"{"compilerOptions": {"baseUrl": ".", "paths": {"~/*": ["./*"]}}}"#.to_string(),
         );
         let mut m = Modules::new(IndexFs::new(files, texts));
-        assert_eq!(m.resolve("app/a.ts", "lib/x"), Err(Reason::External));
-        assert_eq!(m.resolve("app/a.ts", "~/lib/x"), Ok("app/lib/x.ts".into()));
+        assert_eq!(m.resolve("app/a.ts", "lib/x", false), Err(Reason::External));
+        assert_eq!(
+            m.resolve("app/a.ts", "~/lib/x", false),
+            Ok("app/lib/x.ts".into())
+        );
     }
 
     #[test]
@@ -1035,22 +1514,24 @@ mod tests {
                 r#"{"compilerOptions": {"paths": {"x": ["../outside/x.ts"]}}}"#.to_string(),
             );
             let mut m = Modules::new(IndexFs::new(files.clone(), texts));
-            let got = m.resolve("src/a.ts", "x");
+            let got = m.resolve("src/a.ts", "x", false);
             if outside {
                 assert_eq!(got, Err(Reason::OutsideRoot), "{text}");
             } else {
                 assert_eq!(got, Ok("lib/x.ts".into()), "{text}");
             }
-            // relative specifiers do not depend on paths
-            assert_eq!(
-                m.resolve("src/a.ts", "../lib/x"),
-                Ok("lib/x.ts".into()),
-                "{text}"
-            );
+            // a config provemap cannot read leaves relative specifiers not proven too (`rootDirs` and the module
+            // options may change what they name)
+            let want = if outside {
+                Err(Reason::OutsideRoot)
+            } else {
+                Ok("lib/x.ts".into())
+            };
+            assert_eq!(m.resolve("src/a.ts", "../lib/x", false), want, "{text}");
         }
     }
     /// An `extends` entry provemap cannot read (not indexed, which may be ignored rather than missing, or not a JSON
-    /// object), of another type, or in a cycle leaves bare specifiers not proven; an indexed one is followed.
+    /// object), of another type, or in a cycle leaves every specifier not proven; an indexed one is followed.
     #[test]
     fn unreadable_extends_entries_leave_bare_specifiers_not_proven() {
         let files = [
@@ -1100,12 +1581,8 @@ mod tests {
             texts.insert("tsconfig.json".to_string(), text.clone());
             texts.insert("base.json".to_string(), format!("{{{paths}}}"));
             let mut m = Modules::new(IndexFs::new(files.clone(), texts));
-            assert_eq!(m.resolve("src/a.ts", "x"), want, "{text}");
-            assert_eq!(
-                m.resolve("src/a.ts", "../lib/x"),
-                Ok("lib/x.ts".into()),
-                "{text}"
-            );
+            assert_eq!(m.resolve("src/a.ts", "x", false), want, "{text}");
+            assert_eq!(m.resolve("src/a.ts", "../lib/x", false), want, "{text}");
         }
     }
 
@@ -1139,5 +1616,22 @@ mod tests {
             );
         }
         assert_eq!(glob("SRC/*.ts", "src/a.ts", true), cfg!(windows));
+    }
+
+    /// Finding 34: matching takes time polynomial in the pattern's and the path's lengths, however many `*` and
+    /// `**` the pattern holds (backtracking took about 2.7 times longer per `*`).
+    #[test]
+    fn wildcard_matching_is_not_exponential() {
+        let started = std::time::Instant::now();
+        let stars = format!("{}*b.ts", "*a".repeat(30));
+        let name = format!("{}.ts", "a".repeat(40));
+        assert!(!glob(&stars, &name, true));
+        assert!(!glob(&stars, &name, false));
+        let deep = format!("{}x.ts", "**/".repeat(30));
+        let path = format!("{}y.ts", "d/".repeat(30));
+        assert!(!glob(&deep, &path, true));
+        assert!(!glob(&deep, &path, false));
+        assert!(glob(&format!("{}*a.ts", "*a".repeat(30)), &name, true));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }

@@ -2075,3 +2075,457 @@ const y = <Comp b={1}></Comp>;
         "function ^Comp(p: { b",
     );
 }
+
+/// Review 7, checked against tsc 7.0.2's answers: a config the walk ignores may still govern (30), names tsc folds
+/// its own way are not compared (32), and the governing config's module options choose conditions and whether an
+/// ESM import's extension is required (33); what provemap does not model is not proven.
+#[test]
+fn module_options_and_ignored_configs_follow_tsc() {
+    let g = Graph::new(
+        "ts_review7",
+        &[
+            (
+                "r30a/.gitignore",
+                r#"src/tsconfig.json
+"#,
+            ),
+            (
+                "r30a/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            (
+                "r30a/src/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["../b.ts"]}}}"#,
+            ),
+            (
+                "r30a/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r30a/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r30a/src/main.ts",
+                r#"import { f } from 'x';
+import { f as g } from '../b';
+export const r = f(), q = g();
+"#,
+            ),
+            (
+                "r30b/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "references": [{"path": "./build"}]}"#,
+            ),
+            (
+                "r30b/build/tsconfig.json",
+                r#"{"compilerOptions": {"composite": true, "paths": {"x": ["../b.ts"]}}, "include": ["../src"]}"#,
+            ),
+            (
+                "r30b/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r30b/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r30b/src/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r30c/.gitignore",
+                r#"gen/
+"#,
+            ),
+            (
+                "r30c/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "references": [{"path": "./gen"}]}"#,
+            ),
+            (
+                "r30c/gen/tsconfig.json",
+                r#"{"compilerOptions": {"composite": true, "paths": {"x": ["../b.ts"]}}, "include": ["../src"]}"#,
+            ),
+            (
+                "r30c/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r30c/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r30c/src/main.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r32a/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "exclude": ["src/ς.ts"]}"#,
+            ),
+            (
+                "r32a/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r32a/src/Σ.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r32b/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "exclude": ["src/σ.ts"]}"#,
+            ),
+            (
+                "r32b/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r32b/src/ς.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r32c/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "include": ["src/İ.ts"]}"#,
+            ),
+            (
+                "r32c/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r32c/src/i̇.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r32d/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "files": ["src/İ.ts"]}"#,
+            ),
+            (
+                "r32d/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r32d/src/i̇.ts",
+                r#"import { f } from 'x';
+export const r = f();
+"#,
+            ),
+            (
+                "r33a/tsconfig.json",
+                r#"{"compilerOptions": {"moduleSuffixes": [".ios", ""]}}"#,
+            ),
+            (
+                "r33a/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33a/a.ios.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r33a/main.ts",
+                r#"import { f } from './a';
+export const r = f();
+"#,
+            ),
+            (
+                "r33b/tsconfig.json",
+                r#"{"compilerOptions": {"customConditions": ["dev"]}}"#,
+            ),
+            (
+                "r33b/package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"dev": "./b.ts", "default": "./a.ts"}}}"#,
+            ),
+            (
+                "r33b/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33b/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r33b/main.ts",
+                r#"import { f } from 'selfpkg';
+export const r = f();
+"#,
+            ),
+            ("r33c/tsconfig.json", r#"{}"#),
+            (
+                "r33c/package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#,
+            ),
+            (
+                "r33c/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33c/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r33c/main.ts",
+                r#"import x = require('selfpkg');
+export const r = x.f();
+"#,
+            ),
+            (
+                "r33c/main.cts",
+                r#"import { f } from 'selfpkg';
+export const r = f();
+"#,
+            ),
+            (
+                "r33d/tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext"}}"#,
+            ),
+            ("r33d/package.json", r#"{"name": "esm", "type": "module"}"#),
+            (
+                "r33d/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33d/lib/index.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r33d/main.ts",
+                r#"import { f } from './a';
+import { f as g } from './lib';
+import { f as h } from './a.js';
+export const r = f(), q = g(), s = h();
+"#,
+            ),
+            (
+                "r33e/tsconfig.json",
+                r#"{"compilerOptions": {"resolvePackageJsonImports": false}}"#,
+            ),
+            (
+                "r33e/package.json",
+                r##"{"name": "p", "imports": {"#x": "./a.ts"}}"##,
+            ),
+            (
+                "r33e/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33e/main.ts",
+                r#"import { f } from '#x';
+export const r = f();
+"#,
+            ),
+            (
+                "r33f/tsconfig.json",
+                r#"{"compilerOptions": {"module": "commonjs"}}"#,
+            ),
+            (
+                "r33f/package.json",
+                r#"{"name": "selfpkg", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#,
+            ),
+            (
+                "r33f/a.ts",
+                r#"export function f(): 1 { return 1; }
+"#,
+            ),
+            (
+                "r33f/b.ts",
+                r#"export function f(): 2 { return 2; }
+"#,
+            ),
+            (
+                "r33f/main.ts",
+                r#"import { f } from 'selfpkg';
+export const r = f();
+"#,
+            ),
+        ],
+    );
+    let b = |dir: &str| (format!("{dir}/b.ts"), "function ^f");
+    for (main, needle, dir) in [
+        ("r33b/main.ts", "r = ^f()", "r33b"),
+        ("r33c/main.ts", "r = x.^f()", "r33c"),
+        ("r33c/main.cts", "r = ^f()", "r33c"),
+        ("r33f/main.ts", "r = ^f()", "r33f"),
+    ] {
+        let (p, n) = b(dir);
+        g.resolves((main, needle), (&p, n));
+    }
+    g.resolves(("r33d/main.ts", "s = ^h()"), ("r33d/a.ts", "function ^f"));
+    for (main, needle, why) in [
+        ("r30a/src/main.ts", "r = ^f()", "cfg_unknown"),
+        // the ignored config may set options that change relative specifiers too
+        ("r30a/src/main.ts", "q = ^g()", "cfg_unknown"),
+        ("r30b/src/main.ts", "r = ^f()", "cfg_unknown"),
+        ("r30c/src/main.ts", "r = ^f()", "cfg_unknown"),
+        ("r32a/src/Σ.ts", "r = ^f()", "cfg_unknown"),
+        ("r32b/src/ς.ts", "r = ^f()", "cfg_unknown"),
+        ("r32c/src/i̇.ts", "r = ^f()", "cfg_unknown"),
+        ("r32d/src/i̇.ts", "r = ^f()", "cfg_unknown"),
+        ("r33a/main.ts", "r = ^f()", "cfg_unknown"),
+        ("r33d/main.ts", "r = ^f()", "missing_file"),
+        ("r33d/main.ts", "q = ^g()", "missing_file"),
+        ("r33e/main.ts", "r = ^f()", "cfg_unknown"),
+    ] {
+        g.is((main, needle), "unresolved", Some(why), &[]);
+    }
+}
+
+/// Finding 31: tsc gives a file no config is above to a project an earlier opened file loaded when that project holds
+/// it (tsc 7.0.2 answers app/a.ts after opening app/a.ts, b.ts alone), so with any config indexed its bare specifiers
+/// are not proven; its relative ones keep their answer, which no indexed config's options change.
+#[test]
+fn a_file_no_config_is_above_is_not_proven_while_configs_exist() {
+    let g = Graph::new(
+        "ts_review7_inferred",
+        &[
+            (
+                "package.json",
+                r#"{"name": "x", "exports": {".": "./b.ts"}}"#,
+            ),
+            (
+                "app/tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "include": ["**/*", "../shared"]}"#,
+            ),
+            ("app/a.ts", "export function f(): 1 { return 1; }\n"),
+            ("b.ts", "export function f(): 2 { return 2; }\n"),
+            (
+                "shared/x.ts",
+                "import { f } from 'x';\nimport { f as g } from '../b';\nexport const r = f(), q = g();\n",
+            ),
+        ],
+    );
+    g.is(
+        ("shared/x.ts", "r = ^f()"),
+        "unresolved",
+        Some("cfg_unknown"),
+        &[],
+    );
+    g.resolves(("shared/x.ts", "q = ^g()"), ("b.ts", "function ^f"));
+}
+
+/// A config the walk hides through `.git/info/exclude`, or skips (here a NUL byte makes it binary), may still be read
+/// by tsc, so the specifiers of the files under it are not proven; a config the exclude file does not match is not.
+#[test]
+fn configs_excluded_or_skipped_by_the_walk_may_exist() {
+    let a = "export function f(): 1 { return 1; }\n";
+    let b = "export function f(): 2 { return 2; }\n";
+    let main =
+        "import { f } from 'x';\nimport { f as g } from '../b';\nexport const r = f(), q = g();\n";
+    let root = r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#;
+    let nested = r#"{"compilerOptions": {"paths": {"x": ["../b.ts"]}}}"#;
+    let g = Graph::new(
+        "ts_walk_exclude",
+        &[
+            (".git/info/exclude", "src/tsconfig.json\n"),
+            ("tsconfig.json", root),
+            ("src/tsconfig.json", nested),
+            ("lib/main.ts", main),
+            ("a.ts", a),
+            ("b.ts", b),
+            ("src/main.ts", main),
+        ],
+    );
+    for needle in ["r = ^f()", "q = ^g()"] {
+        g.is(
+            ("src/main.ts", needle),
+            "unresolved",
+            Some("cfg_unknown"),
+            &[],
+        );
+    }
+    g.resolves(("lib/main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    let g = Graph::new(
+        "ts_walk_skipped",
+        &[
+            ("tsconfig.json", root),
+            ("src/tsconfig.json", &format!("{nested}\0")),
+            ("a.ts", a),
+            ("b.ts", b),
+            ("src/main.ts", main),
+        ],
+    );
+    for needle in ["r = ^f()", "q = ^g()"] {
+        g.is(
+            ("src/main.ts", needle),
+            "unresolved",
+            Some("cfg_unknown"),
+            &[],
+        );
+    }
+}
+
+/// Configs the walk skips or excludes change what updates resolve as a full build does.
+#[test]
+fn a_skipped_or_excluded_config_equals_a_full_build() {
+    let base = tmp("ts_update_walk_inputs");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "src/main.ts", "import { f } from 'x';\nf();\n");
+    put(&root, ".git/info/exclude", "");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "src/main.ts", site), resolved);
+    check(&base, &root, &data, "full0");
+
+    // a binary config appears beside the file
+    put(&root, "src/tsconfig.json", "{}\0");
+    ix.update(&["src/tsconfig.json".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "src/main.ts", site), unknown);
+    check(&base, &root, &data, "full1");
+
+    // it goes away
+    std::fs::remove_file(root.join("src/tsconfig.json")).unwrap();
+    ix.update(&["src/tsconfig.json".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "src/main.ts", site), resolved);
+    check(&base, &root, &data, "full2");
+
+    // an excluded config appears, then the exclude file stops matching it
+    put(&root, "src/tsconfig.json", "{}");
+    put(&root, ".git/info/exclude", "src/tsconfig.json\n");
+    ix.update(&[
+        ".git/info/exclude".to_string(),
+        "src/tsconfig.json".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(target_of(&data, "src/main.ts", site), unknown);
+    check(&base, &root, &data, "full3");
+    std::fs::remove_file(root.join("src/tsconfig.json")).unwrap();
+    put(&root, ".git/info/exclude", "other/\n");
+    ix.update(&[".git/info/exclude".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "src/main.ts", site), resolved);
+    check(&base, &root, &data, "full4");
+}
