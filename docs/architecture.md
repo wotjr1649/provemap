@@ -74,7 +74,9 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 Every filesystem access — discovery, reads, hashing, `.git/HEAD` and `gitdir:`, ignore files, answer-time re-hashing —
 goes through one confined module that applies §10. Resolution never touches the disk: TypeScript module resolution
 runs `oxc_resolver` over a custom `FileSystem` backed by the `files` table (paths inside the root only; packages under
-`node_modules` resolve to `external`), and Markdown path rules are lookups in `files`. Absolute, UNC and device
+`node_modules` resolve to `external`; the resolver sees the indexed paths under a virtual root and the stored text of
+`package.json`, `tsconfig*.json` and `jsconfig*.json`, and every other path form, `.` and `..` components and links
+included, is not found), and Markdown path rules are lookups in `files`. Absolute, UNC and device
 specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as `outside_root`. The one exception
 is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
 value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
@@ -117,7 +119,9 @@ On a commit the set of reference sites to re-resolve is the union of:
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
-   removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
+   removed (renames included) or any changed `mod` declaration reaches every site (shortcut). For TypeScript, any
+   added, removed or changed TypeScript or JSON symbol, and any file added or removed, reaches every site (shortcut:
+   rules 3 and 5 at their widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
    definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
    only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
@@ -171,7 +175,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
-  `ambiguous_name` and the count.
+  `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
 - **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `md.link`. Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
@@ -239,10 +243,38 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     signature `deep`, so lookups of those names through them are not `resolved`; a glob import there may bind any name,
     so it marks the scope and the module for every name), paths longer than 32
     segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
-- **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
-  the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
-  Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are
-  `candidate`.
+- **TypeScript/TSX** (tree-sitter-typescript: its TypeScript grammar for `.ts`, `.mts`, `.cts` and `.d.ts`, its TSX
+  grammar for `.tsx`; `oxc_resolver` over the index). `package.json`, `tsconfig*.json` and `jsconfig*.json` are
+  stored as resolution inputs. A file with a top-level `import` or `export` is a module; otherwise its top level, like
+  `declare global`, is the global scope. Module resolution follows TypeScript 7, the oracle's version: `bundler`
+  resolution, `paths` relative to their config, `baseUrl` not read, and the nearest `tsconfig.json` governs a file
+  (shortcut: `include`, `files` and project references are not read). Deciders: `ts.local`, `ts.import`,
+  `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
+  - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting; the value, type and
+    namespace meanings, the first name of a qualified type name being a namespace) finds the declarations of one
+    symbol (merged declarations count as one); an import binding followed through module resolution to what the
+    module exports: exported declarations, `export { … }` with or without `from`, `export default`, `export =` (for
+    `import x = require(…)`) and `export *` barrels; a member of a namespace import, a namespace, an enum or a class's
+    static members; `this.x` in a class's methods and fields, through `extends` chains in the graph; a member through
+    a variable, parameter or property whose declared type is a class, interface or type alias written by name, or
+    whose initializer is `new C(…)`, an object literal or `Object.assign(f, { … })`, when that declaration (or, for a
+    class, one it extends) declares the member; a call whose overloads leave one signature for its argument count.
+  - `candidate` with `ambiguous_name`: overloads the argument count leaves several of; a name two `export *` barrels
+    export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
+    declare; a local declaration beside an import of its name; a shorthand property `{ x }`, where tsc may report the
+    property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
+    defaulting to a function, where tsc names the signature declared elsewhere; a member of a union type alias's
+    branches; a lookup past the depth bound or past 64 nested (4,096 per site) lookups. With `receiver_unknown`: a
+    member of any other receiver (also one an `instanceof` test narrows), a JSX attribute of a component and a
+    destructuring key: the class, interface, type-literal and object-literal members of that name, arguments counted
+    for a call, at most 6 (more is `unresolved` with `ambiguous_name` and the count).
+  - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
+    `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
+    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a `tsconfig`
+    whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root; `missing_file` for a relative
+    specifier that names no indexed file; `no_such_target` for a name a module does not export (`export default
+    function f` exports only `default`); `receiver_unknown` for `x.constructor` and a member no declaration of that
+    name has.
 - **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
   sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
   variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)

@@ -6,6 +6,7 @@ use provemap_engine::index::{Extractor, Indexer};
 use provemap_engine::rust::Rust;
 use provemap_engine::store::{self, Reader, Writer};
 use provemap_engine::toy::Toy;
+use provemap_engine::typescript::TypeScript;
 use std::path::{Path, PathBuf};
 
 /// A fresh directory under the target tmp dir, with a non-ASCII component.
@@ -32,6 +33,10 @@ pub fn rust_indexer(root: &Path, data: &Path) -> Indexer<Rust> {
     indexer_with(root, data, Rust)
 }
 
+pub fn ts_indexer(root: &Path, data: &Path) -> Indexer<TypeScript> {
+    indexer_with(root, data, TypeScript::default())
+}
+
 fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
     let _ = std::fs::remove_dir_all(data);
     let writer = Writer::open(data).unwrap().expect("lease");
@@ -53,6 +58,14 @@ pub fn full_dump(root: &Path, data: &Path) -> String {
 /// The same with the Rust extractor.
 pub fn rust_full_dump(root: &Path, data: &Path) -> String {
     let mut ix = rust_indexer(root, data);
+    ix.sweep().unwrap();
+    drop(ix);
+    dump(data)
+}
+
+/// The same with the TypeScript extractor.
+pub fn ts_full_dump(root: &Path, data: &Path) -> String {
+    let mut ix = ts_indexer(root, data);
     ix.sweep().unwrap();
     drop(ix);
     dump(data)

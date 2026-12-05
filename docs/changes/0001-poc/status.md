@@ -327,6 +327,33 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   other than the site's text (constructors, renamed imports and exports, default imports, value aliases). A second run
   by the lead into another directory gave identical files.
 
+### P4c
+
+- Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
+  `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 22 tests); `a1-rust` on the 12 Rust development corpora
+  is unchanged (22,214 resolved, precision 1.0000).
+- A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
+  the lead with the same result): every gate holds, 0 wrong `resolved` edges.
+
+  | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
+  |---|---|---|---|---|---|---|---|
+  | calls | 40,765 | 1.0000 | 0.9999 | 49,068 | 0.8308 | 0.9396 | 2.53 |
+  | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
+  | references | 129,988 | 1.0000 | 1.0000 | 158,125 | 0.8221 | 0.8640 | 2.42 |
+  | type_ref | 15,720 | 1.0000 | 0.9998 | 15,842 | 0.9923 | 0.9926 | 1.98 |
+  | extends (reported) | 479 | 1.0000 | 0.9920 | 480 | 0.9979 | 0.9979 | – |
+  | implements (reported) | 172 | 1.0000 | 0.9782 | 177 | 0.9718 | 0.9718 | – |
+  | whole | 195,767 | 1.0000 | 1.0000 | 232,503 | 0.8420 | 0.8935 | 2.47 |
+
+  Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
+  regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
+  implementer's run, not repeated by the lead).
+- Module resolution runs `oxc_resolver` over an index-backed file system; a unit test covers each rejected path form
+  (absolute, UNC, device, drive-letter, `file:`) as `outside_root` (A10). Invalidation is conservative (shortcut, P4d):
+  any TypeScript or JSON symbol change, or any file added or removed, re-resolves every TypeScript site; tests check that
+  an update equals a full build after import, barrel and tsconfig changes.
+
 ## Log
 
 - 2026-12-03 — Repository workspace created locally; design records drafted from the research in
@@ -790,3 +817,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `## Log` heading; restored.
 - 2026-12-05 — PR #13 (P4b) merged at `f614e60` after the owner wrote "PR #13 (head c834397) 병합을 승인한다" (approve
   merging PR #13, head c834397); the quote is on the pull request.
+- 2026-12-05 — P4c built by a subagent (opus) under the lead's brief and checked by the lead (A1 for both languages and
+  the checks rerun). Choices recorded in docs/architecture.md: tsconfig `baseUrl` is not read, as in TypeScript 7 (the
+  oracle's version), though a `baseUrl` outside the root still makes bare specifiers `outside_root`; the nearest
+  `tsconfig.json` governs a file (shortcut: `include`, `files` and project references are not read); a call is resolved
+  to an overload only when one overload fits the argument count.
+- 2026-12-05 — Owner decision on the candidate limit for member accesses whose receiver type is unknown (AskUserQuestion;
+  options: adopt 6, recommended, or keep 10 and follow more types first): "상한 6 채택 (추천)" (adopt 6, recommended).
+  With 10, the mean candidate-set size was 3.22 for calls and 3.51 for references, above the gate of 3; with 6 it is 2.53
+  and 2.42, and coverage falls by about 1.1 points (sites over the limit are `unresolved`). The value was chosen on the
+  development part; the held-out run at P9 decides, and references coverage (0.864) has the least room.
