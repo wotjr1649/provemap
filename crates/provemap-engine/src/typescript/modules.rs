@@ -41,7 +41,8 @@ pub struct IndexFs {
     files: Arc<BTreeSet<String>>,
     dirs: Arc<BTreeSet<String>>,
     texts: Arc<HashMap<String, String>>,
-    /// Files and directories by their lower-case path.
+    /// Files and directories by their path with ASCII letters in lower case (Unicode case folding would match, for
+    /// one, the KELVIN SIGN with `k`).
     folded: Arc<BTreeMap<String, Vec<String>>>,
 }
 
@@ -59,7 +60,10 @@ impl IndexFs {
         }
         let mut folded: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for p in files.iter().chain(dirs.iter()) {
-            folded.entry(p.to_lowercase()).or_default().push(p.clone());
+            folded
+                .entry(p.to_ascii_lowercase())
+                .or_default()
+                .push(p.clone());
         }
         IndexFs {
             files: Arc::new(files),
@@ -70,7 +74,7 @@ impl IndexFs {
     }
 
     /// The indexed spelling of a root-relative path: the path itself, or on Windows, whose file systems ignore case,
-    /// the one indexed path that differs from it only in case (none when several do).
+    /// the one indexed path that differs from it only in the case of ASCII letters (none when several do).
     pub fn spelling(&self, rel: &str) -> Option<String> {
         if rel.is_empty() || self.files.contains(rel) || self.dirs.contains(rel) {
             return Some(rel.to_string());
@@ -78,7 +82,11 @@ impl IndexFs {
         if !cfg!(windows) {
             return None;
         }
-        match self.folded.get(&rel.to_lowercase()).map(Vec::as_slice) {
+        match self
+            .folded
+            .get(&rel.to_ascii_lowercase())
+            .map(Vec::as_slice)
+        {
             Some([one]) => Some(one.clone()),
             _ => None,
         }
@@ -87,7 +95,7 @@ impl IndexFs {
     /// Whether an indexed path differs only in case from `base` or from a name extending it (`base.ts`,
     /// `base/index.ts`).
     fn case_differs(&self, base: &str) -> bool {
-        let lower = base.to_lowercase();
+        let lower = base.to_ascii_lowercase();
         self.folded
             .range(lower.clone()..)
             .take_while(|(k, _)| k.starts_with(&lower))

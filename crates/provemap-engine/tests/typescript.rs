@@ -784,6 +784,152 @@ fn specifiers_match_paths_case_insensitively_on_windows() {
     g.resolves(("main.ts", "^u();"), ("lib/Util.ts", "function ^u"));
 }
 
+// Review 2 (PR #14).
+
+/// Finding 4: interfaces in another body of the class's namespace merge with the class.
+#[test]
+fn an_interface_in_another_namespace_body_merges_with_the_class() {
+    let src = "export {};
+namespace N {
+  export class Base { on(): number { return 1; } }
+  export class Store extends Base { m() { const v: 1 = this.on(); } }
+}
+namespace N { export interface Store { on(): 1; } }
+";
+    let g = Graph::new("ts_rev2_ns_merge", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "this.^on()"));
+}
+
+/// Finding 5: a typed receiver passed to a call that may be a guard (a callee outside the graph, a destructured
+/// binding, a call's result, a type from a package) or called with a method of a base outside the graph is not
+/// proven; a call that is no guard, or one in no condition or statement, leaves it proven.
+#[test]
+fn receivers_passed_to_possible_guards_are_not_proven() {
+    let src = "import * as g from 'pkg';
+import type { Guard } from 'pkg';
+import { Model } from 'pkg';
+class Base { m(): number { return 1; } }
+class Derived extends Base { override m(): 2 { return 2; } }
+function fa(ya: Base) { if (g.isInst(ya, Derived)) ya.m(); }
+declare const isDb: Guard<Base, Derived>;
+function fb(yb: Base) { if (isDb(yb)) yb.m(); }
+function makeGuards() { return { isD: (x: Base): x is Derived => x instanceof Derived }; }
+const { isD: check } = makeGuards();
+function fc(yc: Base) { if (check(yc)) yc.m(); }
+function makeGuard<T>(c: new (...a: any[]) => T) { return (x: unknown): x is T => x instanceof c; }
+const isDd = makeGuard(Derived);
+function fd(yd: Base) { if (isDd(yd)) yd.m(); }
+class MBase extends Model { m(): number { return 1; } }
+class MDerived extends MBase { override m(): 2 { return 2; } }
+function fe(ye: MBase) { if (ye.isA(MDerived)) ye.m(); }
+function plain(x: Base) { return 1; }
+function fp(yp: Base) { plain(yp); const s = [String(yp)]; yp.m(); }
+";
+    // unrelated declarations of the same names, which a lookup by name would find
+    let other = "export function isInst(x: unknown, c: unknown) { return true; }
+export type Guard<A, B> = (x: A) => boolean;
+export function isA(c: unknown) { return true; }
+";
+    let g = Graph::new("ts_rev2_guards", &[("a.ts", src), ("other.ts", other)]);
+    g.not_resolved(("a.ts", "ya.^m()"));
+    g.not_resolved(("a.ts", "yb.^m()"));
+    g.not_resolved(("a.ts", "yc.^m()"));
+    g.not_resolved(("a.ts", "yd.^m()"));
+    g.not_resolved(("a.ts", "ye.^m()"));
+    g.resolves(("a.ts", "yp.^m()"), ("a.ts", "class Base { ^m()"));
+}
+
+/// Finding 6: a module augmentation may add exports to a namespace of the module, which a lookup leaving one of the
+/// namespace's bodies would find first.
+#[test]
+fn a_lookup_out_of_an_augmentable_namespace_is_not_proven() {
+    let m = "const a = 'x';
+export namespace N { export const b: number = a; }
+";
+    let aug = "import './m';
+declare module './m' { namespace N { const a: number; } }
+";
+    let x = "const c = 'x';
+export namespace P { export const d: string = c; }
+";
+    let g = Graph::new(
+        "ts_rev2_ns_augmented",
+        &[("m.ts", m), ("aug.ts", aug), ("x.ts", x)],
+    );
+    g.not_resolved(("m.ts", "number = ^a;"));
+    g.resolves(("x.ts", "string = ^c;"), ("x.ts", "const ^c"));
+}
+
+/// Finding 7: the body's function declarations, unlike its variables, are in scope in parameter initializers.
+#[test]
+fn parameter_initializers_see_the_body_functions() {
+    let src = "const g = (): string => 'x';
+const h = (): string => 'x';
+const q = (): string => 'x';
+export function f(a: () => number = () => g()) { function g(): number { return 1; } return a(); }
+export class K { m(b = () => h()) { function h() { return 1; } return b; } }
+export const k = (c = () => q()) => { function q() { return 1; } return c; };
+";
+    let g = Graph::new("ts_rev2_parameter_functions", &[("a.ts", src)]);
+    g.resolves(("a.ts", "=> ^g()) {"), ("a.ts", "function ^g(): number"));
+    g.resolves(("a.ts", "=> ^h()) {"), ("a.ts", "function ^h()"));
+    g.resolves(("a.ts", "=> ^q()) =>"), ("a.ts", "function ^q()"));
+}
+
+/// Finding 12: only ASCII letters match in another case: the KELVIN SIGN is not `k`.
+#[test]
+fn specifiers_fold_ascii_case_only() {
+    let g = Graph::new(
+        "ts_rev2_kelvin",
+        &[
+            ("k.ts", "export const x = 1;\n"),
+            (
+                "main.ts",
+                "import { x } from './\u{212A}';\nexport const y = x;\n",
+            ),
+        ],
+    );
+    g.not_resolved(("main.ts", "{ ^x }"));
+    g.not_resolved(("main.ts", "y = ^x;"));
+}
+
+/// Finding 10: many bodies of one namespace are indexed once, not compared with each other.
+#[test]
+fn many_namespace_bodies_take_linear_time() {
+    let mut src = String::from("export {};\n");
+    for _ in 0..32_000 {
+        src.push_str("namespace N { a }\n");
+    }
+    let started = std::time::Instant::now();
+    let _g = Graph::new("ts_rev2_many_bodies", &[("a.ts", &src)]);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
+/// Finding 13: whether a call may be a guard is decided once per callee, not once per member site.
+#[test]
+fn guard_decisions_are_shared_between_sites() {
+    let n = 2000;
+    let mut src = String::from("export {};\nclass Base { m() {} }\n");
+    for k in 0..n {
+        src.push_str(&format!("function g{k}(x: Base) {{ return 1; }}\n"));
+    }
+    let calls: Vec<String> = (0..n).map(|k| format!("g{k}(x)")).collect();
+    src.push_str(&format!(
+        "function f(x: Base) {{ return [{}].length > 0; }}\n",
+        calls.join(", ")
+    ));
+    src.push_str("function u(y: Base) { f(y);\n");
+    for _ in 0..n {
+        src.push_str("y.m();\n");
+    }
+    src.push_str("}\n");
+    let started = std::time::Instant::now();
+    let _g = Graph::new("ts_rev2_guard_work", &[("a.ts", &src)]);
+    let took = started.elapsed();
+    assert!(took.as_secs() < 30, "{took:?}");
+}
+
 // Incremental updates equal full builds (invalidation, architecture §3).
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {

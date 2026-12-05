@@ -76,8 +76,8 @@ goes through one confined module that applies §10. Resolution never touches the
 runs `oxc_resolver` over a custom `FileSystem` backed by the `files` table (paths inside the root only; packages under
 `node_modules` resolve to `external`; the resolver sees the indexed paths under a virtual root and the stored text of
 `package.json`, `tsconfig*.json` and `jsconfig*.json`, and every other path form, `.` and `..` components and links
-included, is not found; on Windows a path that differs only in case from one indexed path names it, and from several
-names none), and Markdown path rules are lookups in `files`. Absolute, UNC and device
+included, is not found; on Windows a path that differs only in the case of ASCII letters from one indexed path
+names it, and from several names none), and Markdown path rules are lookups in `files`. Absolute, UNC and device
 specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as `outside_root`. The one exception
 is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
 value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
@@ -252,7 +252,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   (shortcut: `include`, `files` and project references are not read). Deciders: `ts.local`, `ts.import`,
   `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
   - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting, parameter
-    initializers that do not see the body; the value, type and namespace meanings, the first name of a qualified type
+    initializers that see the body's function declarations but not its other declarations; the value, type and namespace meanings, the first name of a qualified type
     name being a namespace and its last a type; in a namespace body the exports of the other bodies of that namespace
     in the same scope, in an enum body the members of the other bodies of that enum) finds the declarations of one
     symbol (merged declarations count as one), keeping those with the meaning the site looks for; an import binding
@@ -271,27 +271,38 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
     defaulting to a function, where tsc names the signature declared elsewhere; a member of a union type alias's
     branches; a member declared both by a class and by an interface merged with it; a lookup past the depth bound, or
-    one that leaves a `namespace A.B` body, a `declare module` body or a namespace or enum body in the global scope,
-    whose merged declarations may be elsewhere. With `receiver_unknown`: a member of any other receiver, a JSX
+    one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
+    or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
+    resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), a lookup that
+    finds a global, and any lookup when the file declares a namespace or an enum. With `receiver_unknown`: a member of any other receiver, a JSX
     attribute of a component and a destructuring key: the class, interface, type-literal and object-literal members of
     that name, arguments counted for a call, at most 6 (more is `unresolved` with `ambiguous_name` and the count).
-    Other receivers include a class merged with an interface beside it that does not declare the member, or that an
-    interface in a `declare module` (or, for a global class, a global interface) may merge with, and receivers that may be narrowed: one an `instanceof` test names, one passed to a call whose callee
-    may be a type guard or an assertion function (a declaration of that name has a type predicate or `asserts` return
-    type, or none and a single return value with an `instanceof` test or a call of such a function with a name
-    argument; or is a variable, property or parameter whose type has a type predicate or names a type alias or
-    interface with one, or a variable holding such a function, another name for one or a call of one, followed through
-    at most 8 such names; or the file imports the name from outside the graph; or the callee is not a name), `this`,
-    members of other receivers and what an import names likewise in the site's file, and a receiver whose type (or a
-    class it extends) has a `this is` method (shortcut: a guard reached through a namespace import of a package, a
-    property or parameter holding a guard through another name or a call, and a `this is` method of a base class not
-    in the graph, are not seen).
+    Other receivers include a class merged with an interface beside it that does not declare the member, a class
+    that another interface (or, for a static member, namespace) of its name may merge with: one elsewhere in its file
+    (another body of its namespace), or one in another file when either file declares something global or the other
+    declares an ambient module (a module augmentation); and receivers that may be narrowed. A receiver may be narrowed
+    when an `instanceof` test names it, when its type (or a class it extends) has a `this is` method, and when it is
+    passed to a call, or a method is called on it, where the call's value may narrow (a condition of `if`, a loop,
+    `?:` or `switch`, an operand of `&&`, `||` or `??`, possibly negated or compared, a statement, or a variable's
+    initializer), unless the callee is proven to be no type guard or assertion function. A callee is proven only when
+    it is a name declared in the file (or imported from a module of the graph) whose every declaration there, and
+    every declaration an import names, has no type predicate or `asserts` return type, no inferred one (no return
+    type and a single return value with an `instanceof` test), no declared type other than one the graph declares
+    without a type predicate (not a type parameter, a type alias of other types, or an interface that extends others),
+    and a value that is a function or another such name (followed through at most 8 names), never a call or another
+    expression; a destructured name, a variable without initializer, an untyped parameter of a function expression,
+    a member (`a.f(x)`), a name bound nowhere in the file, and one imported from outside the graph may be a guard. A
+    method called on a receiver (`x.isD()`) is proven when every declaration of it the receiver's type has (for a
+    class: through `extends` and merged interfaces) returns no `this is` or `asserts this`, or when a class whose
+    members are all in the graph has none (the call is on another receiver). `this`, members of other receivers and
+    what an import names are marked likewise per file: `this` in any class of the file. Each callee is decided once
+    per graph state, with work bounds of its own; past them it may be a guard.
   - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
     `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
     for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a `tsconfig`
     whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root; `missing_file` for a relative
-    specifier that names no indexed file; `case_mismatch` for one that does only in another case (on Windows: of
-    several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
+    specifier that names no indexed file; `case_mismatch` for one that does only in another case of its ASCII
+    letters (on Windows: of several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
     `default`) and for declarations without the meaning the site looks for; an explicit re-export that finds nothing
     keeps its own reason; `receiver_unknown` for `x.constructor` and a member no declaration of that name has;
     `ambiguous_name` with count 0 (not counted) for a lookup cut by a bound: past 64 nested or 4,096 per site lookups

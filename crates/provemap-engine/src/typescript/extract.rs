@@ -45,6 +45,9 @@ pub(super) fn meanings(kind: &str) -> u8 {
     }
 }
 
+/// A group of namespace or enum bodies: (`MERGE_NS` or `MERGE_ENUM`, the scope of the declarations, their name).
+type MergeKey = (u8, usize, String);
+
 #[derive(Clone)]
 struct Decl {
     ns: u8,
@@ -121,14 +124,21 @@ struct Ex<'t> {
     /// Names `x instanceof C` narrows, with the scope of the test.
     narrowed: Vec<(usize, String)>,
     /// Names passed to a call, which narrows them when the callee is a type guard or an assertion function: scope,
-    /// name, callee name (`*` for a callee that is not a name).
+    /// name, callee (a name, `*` for any other callee, `.<name>` for a method called on the name).
     guards: Vec<(usize, String, String)>,
     /// What else is narrowed in this file, kept as attributes of the module symbol: `<what>` for an `instanceof`
-    /// test and `<what>:<callee>` for an argument of a call, where `<what>` is `member:<name>` for `….name`,
+    /// test and `<what>:<callee>` for an argument or the receiver of a call (callees as in [Ex::guards]), where
+    /// `<what>` is `member:<name>` for `….name`,
     /// `this`, or `import:<name>` for what an import binding names (by the names it may have where declared).
     marks: BTreeSet<String>,
     /// The bodies of each namespace or enum declared by name: (merge kind, scope, name) → body scopes.
     merged: HashMap<(u8, usize, String), Vec<usize>>,
+    /// What each group of bodies in [Ex::merged] makes visible in the others, by name: (body scope, declaration).
+    merged_decls: HashMap<MergeKey, HashMap<String, Vec<(usize, Decl)>>>,
+    /// Marks of what a call narrows (`member:<name>` or `this`), with the scope of the call and its callee.
+    mark_calls: Vec<(usize, String, String)>,
+    /// Symbols with `wraps:<name>` attributes and the scope they are declared in, where those names are looked up.
+    wrapping: Vec<(usize, usize)>,
     /// A declaration file (`.d.ts`), whose code is all ambient.
     dts: bool,
 }
@@ -183,10 +193,14 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
         guards: vec![],
         marks: BTreeSet::new(),
         merged: HashMap::new(),
+        merged_decls: HashMap::new(),
+        mark_calls: vec![],
+        wrapping: vec![],
         dts: declaration_file(path),
     };
     ex.opens.insert(root.id(), 0);
     ex.children1(root, 0, 0);
+    ex.index_merged();
     ex.fill_pending();
     ex.mark_narrowed();
     ex.walk2(root, 0, 0, This::Unknown);
@@ -395,7 +409,11 @@ impl<'t> Ex<'t> {
         let text = self.text(name);
         let exported = exported || self.scopes[scope].implicit;
         let v = self.visibility(scope, exported);
+        let wraps = attributes.iter().any(|a| a.starts_with("wraps:"));
         let i = self.add_symbol(kind, text, span(name), item, None, v, attributes);
+        if wraps {
+            self.wrapping.push((i, scope));
+        }
         let (ns, at) = (meanings(kind), name.start_byte() as u32);
         self.decl_names.insert(at);
         self.scopes[scope]
@@ -464,7 +482,8 @@ impl<'t> Ex<'t> {
             "arrow_function" => {
                 let fs = self.open(n, sc, true);
                 if let Some(p) = field(n, "parameter") {
-                    self.declare(fs, p, kind::PARAMETER, p, false, vec![]);
+                    // its type comes from the context, and may be a guard's
+                    self.declare(fs, p, kind::PARAMETER, p, false, vec!["predicate".into()]);
                 }
                 self.function_parts(n, fs, d);
             }
@@ -589,7 +608,6 @@ impl<'t> Ex<'t> {
                         self.src,
                         field(decl, "type"),
                         field(decl, "value"),
-                        true,
                     ));
                     match field(decl, "name") {
                         Some(p) if p.kind() == "identifier" => {
@@ -794,7 +812,8 @@ impl<'t> Ex<'t> {
                                 field(c, "key").filter(|k| k.kind() == "property_identifier")
                             {
                                 let t = self.text(k);
-                                let attrs = guard_attrs(self.src, None, field(c, "value"), false);
+                                let attrs = guard_attrs(self.src, None, field(c, "value"));
+                                let wraps = attrs.iter().any(|a| a.starts_with("wraps:"));
                                 prop = Some(self.add_symbol(
                                     kind::PROPERTY,
                                     t,
@@ -804,6 +823,9 @@ impl<'t> Ex<'t> {
                                     None,
                                     attrs,
                                 ));
+                                if let (true, Some(i)) = (wraps, prop) {
+                                    self.wrapping.push((i, sc));
+                                }
                                 self.decl_names.insert(k.start_byte() as u32);
                             }
                             if let Some(v) = field(c, "value") {
@@ -830,10 +852,20 @@ impl<'t> Ex<'t> {
                 self.children1(n, sc, d);
             }
             "call_expression" => {
-                let callee = callee_name(self.src, field(n, "function"));
-                if let Some(args) = field(n, "arguments") {
-                    for a in named(args) {
-                        self.narrowing(a, sc, Some(&callee));
+                if narrows(n) {
+                    let f = field(n, "function");
+                    let callee = callee_name(self.src, f);
+                    if let Some(args) = field(n, "arguments") {
+                        for a in named(args) {
+                            self.narrowing(a, sc, Some(&callee));
+                        }
+                    }
+                    // `x.isD()`: a method returning `this is D` narrows its receiver
+                    if let Some(f) = f.filter(|f| f.kind() == "member_expression")
+                        && let (Some(o), Some(p)) = (field(f, "object"), field(f, "property"))
+                    {
+                        let method = format!(".{}", self.text(p));
+                        self.narrowing(o, sc, Some(&method));
                     }
                 }
                 self.children1(n, sc, d);
@@ -872,10 +904,22 @@ impl<'t> Ex<'t> {
         } else {
             format!("member:{member}")
         };
-        self.marks.insert(match callee {
-            None => mark,
-            Some(c) => format!("{mark}:{c}"),
-        });
+        match callee {
+            None => {
+                self.marks.insert(mark);
+            }
+            Some(c) => self.mark_calls.push((sc, mark, c.to_string())),
+        }
+    }
+
+    /// A callee as resolution checks it: a name bound nowhere in the file is a global, which may be declared outside
+    /// the graph (`*`).
+    fn callee_seen_from(&self, sc: usize, callee: String) -> String {
+        if callee == "*" || callee.starts_with('.') || !self.lookup(sc, &callee, VALUE).1 {
+            callee
+        } else {
+            "*".into()
+        }
     }
 
     /// Marks what may be narrowed: a variable or parameter an `instanceof` test narrows is `narrowed`; one passed to
@@ -888,9 +932,24 @@ impl<'t> Ex<'t> {
         }
         let mut guards: HashMap<u32, BTreeSet<String>> = HashMap::new();
         for (sc, name, callee) in std::mem::take(&mut self.guards) {
+            let callee = self.callee_seen_from(sc, callee);
             for at in self.lookup(sc, &name, VALUE).0 {
                 guards.entry(at).or_default().insert(callee.clone());
             }
+        }
+        for (sc, mark, callee) in std::mem::take(&mut self.mark_calls) {
+            let callee = self.callee_seen_from(sc, callee);
+            self.marks.insert(format!("{mark}:{callee}"));
+        }
+        for (i, sc) in std::mem::take(&mut self.wrapping) {
+            let attrs = std::mem::take(&mut self.symbols[i].attributes);
+            self.symbols[i].attributes = attrs
+                .into_iter()
+                .map(|a| match a.strip_prefix("wraps:") {
+                    Some(w) => format!("wraps:{}", self.callee_seen_from(sc, w.to_string())),
+                    None => a,
+                })
+                .collect();
         }
         for s in &mut self.symbols {
             if matches!(s.kind.as_str(), kind::IMPORT | kind::IMPORT_ALIAS) {
@@ -969,16 +1028,51 @@ impl<'t> Ex<'t> {
             match c.kind() {
                 "formal_parameters" => self.parameters(c, fs, d + 1, false),
                 "statement_block" if field(n, "body").is_some_and(|b| b.id() == c.id()) => {
-                    // the body's declarations are not in scope in the parameters' initializers
-                    let bs = self.open(c, fs, true);
-                    self.children1(c, bs, d + 1);
+                    self.body(c, fs, d)
                 }
                 _ => self.walk1(c, fs, d + 1),
             }
         }
     }
 
+    /// A function body, in a scope of its own: its variables are not in scope in the parameters' initializers, but
+    /// its function declarations are.
+    fn body(&mut self, body: Node, fs: usize, d: u32) {
+        let bs = self.open(body, fs, true);
+        self.children1(body, bs, d + 1);
+        for f in named(body) {
+            if !matches!(
+                f.kind(),
+                "function_declaration" | "generator_function_declaration" | "function_signature"
+            ) {
+                continue;
+            }
+            let Some(nm) = field(f, "name") else { continue };
+            let (name, at) = (self.text(nm), nm.start_byte() as u32);
+            let found: Vec<Decl> = self.scopes[bs]
+                .decls
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|d| d.at == at)
+                .cloned()
+                .collect();
+            self.scopes[fs]
+                .decls
+                .entry(name.to_string())
+                .or_default()
+                .extend(found);
+        }
+    }
+
     fn parameters(&mut self, n: Node, fs: usize, d: u32, constructor: bool) {
+        let contextual = n.parent().is_some_and(|f| {
+            matches!(
+                f.kind(),
+                "arrow_function" | "function_expression" | "generator_function"
+            ) || (f.kind() == "method_definition"
+                && f.parent().is_some_and(|o| o.kind() == "object"))
+        });
         for p in named(n) {
             if !matches!(p.kind(), "required_parameter" | "optional_parameter") {
                 self.walk1(p, fs, d + 1);
@@ -995,12 +1089,11 @@ impl<'t> Ex<'t> {
             } else {
                 vec![]
             };
-            attrs.extend(guard_attrs(
-                self.src,
-                field(p, "type"),
-                field(p, "value"),
-                false,
-            ));
+            attrs.extend(guard_attrs(self.src, field(p, "type"), field(p, "value")));
+            // a parameter of a function expression without a type may take a guard's type from the context
+            if contextual && field(p, "type").is_none() {
+                attrs.push("predicate".to_string());
+            }
             // `f = () => {}` without a type: a call of f reaches the default's function, which tsc names instead
             if field(p, "type").is_none()
                 && field(p, "value")
@@ -1054,10 +1147,10 @@ impl<'t> Ex<'t> {
             return;
         }
         match p.kind() {
-            "identifier" => {
-                self.declare(sc, p, kind, item, exported, attrs);
-            }
-            "shorthand_property_identifier_pattern" => {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                // what a destructured name holds is not followed: it may be a type guard
+                let mut attrs = attrs;
+                attrs.push("predicate".into());
                 self.declare(sc, p, kind, item, exported, attrs);
             }
             "object_pattern" | "array_pattern" => {
@@ -1220,12 +1313,7 @@ impl<'t> Ex<'t> {
                 in_class && m.kind() == "method_signature",
             ));
         } else {
-            attrs.extend(guard_attrs(
-                self.src,
-                field(m, "type"),
-                field(m, "value"),
-                false,
-            ));
+            attrs.extend(guard_attrs(self.src, field(m, "type"), field(m, "value")));
         }
         let sym = name
             .filter(|n| {
@@ -1239,6 +1327,11 @@ impl<'t> Ex<'t> {
                 let t = self.text(n);
                 self.add_symbol(kind, t, span(n), m, None, None, attrs.clone())
             });
+        if let Some(i) = sym
+            && attrs.iter().any(|a| a.starts_with("wraps:"))
+        {
+            self.wrapping.push((i, sc));
+        }
         if let (Some(i), false) = (sym, function) {
             self.typed(i, field(m, "type"), field(m, "value"), sc);
         }
@@ -1254,10 +1347,7 @@ impl<'t> Ex<'t> {
                 }
                 match c.kind() {
                     "formal_parameters" => s.parameters(c, fs, d + 1, constructor),
-                    "statement_block" => {
-                        let bs = s.open(c, fs, true);
-                        s.children1(c, bs, d + 1);
-                    }
+                    "statement_block" => s.body(c, fs, d),
                     _ => s.walk1(c, fs, d + 1),
                 }
             }
@@ -1714,41 +1804,79 @@ impl<'t> Ex<'t> {
     fn lookup(&self, sc: usize, name: &str, ns: u8) -> (Vec<u32>, bool, bool) {
         let mut s = Some(sc);
         let mut deep = false;
-        let found_in = |i: usize, merged: Option<u8>| -> Vec<u32> {
-            self.scopes[i]
+        while let Some(i) = s {
+            let scope = &self.scopes[i];
+            deep |= scope.deep;
+            let found: Vec<u32> = scope
                 .decls
                 .get(name)
                 .into_iter()
                 .flatten()
-                .filter(|d| d.ns & ns != 0 && (merged != Some(MERGE_NS) || d.exported))
+                .filter(|d| d.ns & ns != 0)
                 .map(|d| d.at)
                 .take(MAX_DECLS + 1)
-                .collect()
-        };
-        while let Some(i) = s {
-            let scope = &self.scopes[i];
-            deep |= scope.deep;
-            let found = found_in(i, None);
+                .collect();
             if !found.is_empty() {
                 return (found, false, deep);
             }
             if let Some(key) = &scope.merge {
                 // the other declarations' exports (namespaces) or members (enums)
-                let mut found: Vec<u32> = vec![];
-                for &j in self.merged.get(key).into_iter().flatten() {
-                    if j != i {
-                        found.extend(found_in(j, Some(key.0)));
-                    }
-                }
+                let found: Vec<u32> = self
+                    .merged_decls
+                    .get(key)
+                    .and_then(|m| m.get(name))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(j, d)| *j != i && d.ns & ns != 0)
+                    .map(|(_, d)| d.at)
+                    .take(MAX_DECLS + 1)
+                    .collect();
                 if !found.is_empty() {
-                    found.truncate(MAX_DECLS + 1);
                     return (found, false, deep);
                 }
-                deep |= key.0 == MERGE_OPAQUE || self.scopes[key.1].global;
+                // other files may add to a body declared in the global scope or inside `declare module` or
+                // `namespace A.B`
+                deep |= key.0 == MERGE_OPAQUE || self.in_opaque(key.1);
             }
             s = scope.parent;
         }
         (vec![], true, deep)
+    }
+
+    /// Indexes once what each group of namespace or enum bodies makes visible in the others: the exports of a
+    /// namespace body, every member of an enum body.
+    fn index_merged(&mut self) {
+        for (key, bodies) in &self.merged {
+            let mut by_name: HashMap<String, Vec<(usize, Decl)>> = HashMap::new();
+            for &j in bodies {
+                for (name, ds) in &self.scopes[j].decls {
+                    for d in ds.iter().filter(|d| key.0 != MERGE_NS || d.exported) {
+                        by_name
+                            .entry(name.clone())
+                            .or_default()
+                            .push((j, d.clone()));
+                    }
+                }
+            }
+            self.merged_decls.insert(key.clone(), by_name);
+        }
+    }
+
+    /// Whether a scope is global or inside a body whose merged declarations are not followed.
+    fn in_opaque(&self, sc: usize) -> bool {
+        let mut s = Some(sc);
+        while let Some(i) = s {
+            if self.scopes[i].global
+                || self.scopes[i]
+                    .merge
+                    .as_ref()
+                    .is_some_and(|m| m.0 == MERGE_OPAQUE)
+            {
+                return true;
+            }
+            s = self.scopes[i].parent;
+        }
+        false
     }
 
     fn fill_pending(&mut self) {
@@ -2101,44 +2229,63 @@ fn guard_shape(src: &str, n: Node) -> Vec<String> {
     calls.into_iter().map(|c| format!("wraps:{c}")).collect()
 }
 
-/// Whether a variable, property or parameter may hold a type guard or an assertion function: `predicate` when its
-/// type has a type predicate or its value is a guard; `wraps:<name>` for a function value that calls one and, for a
-/// variable (`alias`), for a value that is another name or a call, which may return one; `typed:<name>` when its type
-/// is a named type, which is one when that type's declaration has a type predicate.
-// shortcut: a property or parameter holding a guard through another name or a call is not seen; mark them when a
-// corpus shows one.
-fn guard_attrs(src: &str, ty: Option<Node>, value: Option<Node>, alias: bool) -> Vec<String> {
+/// Whether a variable, property or parameter may hold a type guard or an assertion function: `predicate` when it
+/// may (its type has a type predicate or names types that are not followed, or its value is a guard, a call, or any
+/// other expression that is not a name, a function or a literal); `wraps:<name>` when its value is a function that
+/// calls one or another name; `typed:<name>` when its type is a named type, which resolution follows.
+fn guard_attrs(src: &str, ty: Option<Node>, value: Option<Node>) -> Vec<String> {
+    let predicate = || vec!["predicate".to_string()];
     if let Some(t) = ty {
         if has_kind(t, &["type_predicate", "asserts"], 0) {
-            return vec!["predicate".to_string()];
+            return predicate();
         }
         let named = t.named_child(0).and_then(|t| match t.kind() {
             "generic_type" => field(t, "name"),
             "type_identifier" | "nested_type_identifier" => Some(t),
             _ => None,
         });
-        return named
-            .and_then(|n| n.utf8_text(src.as_bytes()).ok())
-            .and_then(|n| n.rsplit('.').next())
-            .map(|n| vec![format!("typed:{}", n.trim())])
-            .unwrap_or_default();
+        return match named.and_then(|n| n.utf8_text(src.as_bytes()).ok()) {
+            Some(n) => vec![format!(
+                "typed:{}",
+                n.rsplit('.').next().unwrap_or(n).trim()
+            )],
+            None if refers(t, 0) => predicate(),
+            None => vec![],
+        };
     }
     let Some(v) = value else {
         return vec![];
     };
     match v.kind() {
         "arrow_function" | "function_expression" => guard_shape(src, v),
-        "identifier" | "member_expression" if alias => {
-            vec![format!("wraps:{}", callee_name(src, Some(v)))]
-        }
-        "call_expression" if alias => {
-            vec![format!("wraps:{}", callee_name(src, field(v, "function")))]
-        }
-        _ => vec![],
+        "identifier" => vec![format!("wraps:{}", callee_name(src, Some(v)))],
+        "number" | "string" | "template_string" | "true" | "false" | "null" | "undefined"
+        | "object" | "array" | "regex" | "new_expression" | "class" => vec![],
+        _ => predicate(),
     }
 }
 
-/// The name a call's callee ends in (`f` for `f(…)`, `a.f(…)` and `f.bind(x)(…)`), `*` for any other callee.
+/// Whether a type names other types outside function and object types, which may be or hold a type guard's type.
+fn refers(n: Node, depth: u32) -> bool {
+    if depth > MAX_DEPTH {
+        return true;
+    }
+    match n.kind() {
+        "function_type" | "object_type" | "constructor_type" => false,
+        "type_identifier"
+        | "nested_type_identifier"
+        | "generic_type"
+        | "type_query"
+        | "lookup_type"
+        | "index_type_query"
+        | "conditional_type"
+        | "infer_type" => true,
+        _ => named(n).into_iter().any(|c| refers(c, depth + 1)),
+    }
+}
+
+/// The name a call's callee is (`f` for `f(…)` and `f.bind(x)(…)`), `*` for any other callee: a member's
+/// declaration depends on its receiver, which may be declared outside the graph.
 fn callee_name(src: &str, callee: Option<Node>) -> String {
     let mut callee = callee;
     if let Some(c) = callee.filter(|c| c.kind() == "call_expression")
@@ -2149,19 +2296,22 @@ fn callee_name(src: &str, callee: Option<Node>) -> String {
     {
         callee = field(b, "object");
     }
-    let name = match callee {
-        Some(f) if f.kind() == "identifier" => Some(f),
-        Some(f) if f.kind() == "member_expression" => field(f, "property"),
-        _ => None,
-    };
-    name.and_then(|n| n.utf8_text(src.as_bytes()).ok())
+    callee
+        .filter(|f| f.kind() == "identifier")
+        .and_then(|n| n.utf8_text(src.as_bytes()).ok())
         .unwrap_or("*")
         .to_string()
 }
 
-/// `predicate` for a type alias or interface with a type predicate or `asserts` clause.
+/// `predicate` for a return type, type alias or interface with a type predicate or `asserts` clause, and for an
+/// interface that extends other types or an alias of types that are not followed, which may have one.
 fn guard_type(n: Node) -> Vec<String> {
-    if has_kind(n, &["type_predicate", "asserts"], 0) {
+    let opaque = match n.kind() {
+        "interface_declaration" => named(n).iter().any(|c| c.kind() == "extends_type_clause"),
+        "type_alias_declaration" => field(n, "value").is_some_and(|v| refers(v, 0)),
+        _ => false,
+    };
+    if opaque || has_kind(n, &["type_predicate", "asserts"], 0) {
         vec!["predicate".to_string()]
     } else {
         vec![]
@@ -2194,7 +2344,9 @@ fn inferred(src: &str, n: Node, calls: &mut BTreeSet<String>, depth: u32) -> boo
     match n.kind() {
         "binary_expression" if has_token(n, "instanceof") => return true,
         "call_expression" => {
-            let receiver = field(n, "function")
+            let f = field(n, "function");
+            // `x.isD()` may narrow x: a member callee is `*`
+            let receiver = f
                 .filter(|f| f.kind() == "member_expression")
                 .and_then(|f| field(f, "object"))
                 .is_some_and(|o| matches!(o.kind(), "identifier" | "this"));
@@ -2204,7 +2356,7 @@ fn inferred(src: &str, n: Node, calls: &mut BTreeSet<String>, depth: u32) -> boo
                     .any(|x| matches!(x.kind(), "identifier" | "this" | "member_expression"))
             });
             if receiver || argument {
-                calls.insert(callee_name(src, field(n, "function")));
+                calls.insert(callee_name(src, f));
             }
         }
         k if FUNCTION_NODES.contains(&k) => return false,
@@ -2213,6 +2365,39 @@ fn inferred(src: &str, n: Node, calls: &mut BTreeSet<String>, depth: u32) -> boo
     named(n)
         .into_iter()
         .any(|c| inferred(src, c, calls, depth + 1))
+}
+
+/// Whether a call's value may narrow what it is passed: it is a condition (of `if`, a loop, `?:`, `switch`, an
+/// operand of `&&`, `||` or `??`, possibly negated or compared), a statement (an assertion function), or a
+/// variable's initializer (an aliased condition).
+fn narrows(call: Node) -> bool {
+    let mut cur = call;
+    while let Some(p) = cur.parent() {
+        match p.kind() {
+            "parenthesized_expression"
+            | "non_null_expression"
+            | "await_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "unary_expression"
+            | "sequence_expression" => cur = p,
+            "binary_expression" if ["&&", "||", "??"].iter().any(|t| has_token(p, t)) => {
+                return true;
+            }
+            "binary_expression" => cur = p,
+            "ternary_expression" => return in_field(p, "condition", cur),
+            "if_statement"
+            | "while_statement"
+            | "do_statement"
+            | "for_statement"
+            | "switch_statement"
+            | "switch_case"
+            | "expression_statement"
+            | "variable_declarator" => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The values of the return statements of a function body, outside nested functions.

@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 34 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 41 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 1): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 2): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 40,759 | 1.0000 | 0.9999 | 49,068 | 0.8307 | 0.9397 | 2.53 |
+  | calls | 40,480 | 1.0000 | 0.9999 | 49,068 | 0.8250 | 0.9389 | 2.50 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
-  | references | 129,727 | 1.0000 | 1.0000 | 158,125 | 0.8204 | 0.8632 | 2.42 |
+  | references | 128,671 | 1.0000 | 1.0000 | 158,125 | 0.8137 | 0.8602 | 2.41 |
   | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 195,577 | 1.0000 | 1.0000 | 232,503 | 0.8412 | 0.8933 | 2.47 |
+  | whole | 194,242 | 1.0000 | 1.0000 | 232,503 | 0.8354 | 0.8911 | 2.45 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -841,3 +841,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   only in case names it (several matches: `case_mismatch`), so the A10 unit test no longer lists `SRC\A.TS` as refused
   there (architecture §10 compares names case-insensitively). A1 cost: 190 fewer resolved edges (recall 0.8420 →
   0.8412), still 0 wrong.
+- 2026-12-05 — PR #14 review 2 (head `d5b8c98`, posted on the pull request): review 1's findings 1–3, 8, 9 and 11
+  resolved; 7 open (5 blocking: an interface merged from another namespace body, type guards reached through package
+  imports, destructuring or factories, module augmentation of a namespace, body-level function declarations seen from
+  parameter initializers, Unicode case folding of module names; 2 minor: quadratic and cubic work on hostile input).
+  Fixed in the next commit with regression tests that failed first; the guard rule is inverted (a receiver member is
+  proven only when every callee it is passed to in a narrowing position is proven not to be a guard), any possible
+  merge or augmentation makes the lookup not proven, and module names fold ASCII case only. A1 cost: recall 0.8412 →
+  0.8354, references coverage 0.8602 (gate 0.85), still 0 wrong.
