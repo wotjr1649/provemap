@@ -353,7 +353,7 @@ fn main() -> Result<()> {
                     *kinds.entry(&e.kind).or_default() += 1;
                 }
                 println!(
-                    "{id}: {} files, {} sites, {} edges ({} external, {} none) in {:.1} s: {}\n  by kind: {kinds:?}\n  dropped: {:?}\n  files with parse errors: {}, sites kept inside them: {}\n  targets without a name token: {:?}",
+                    "{id}: {} files, {} sites, {} edges ({} external, {} none) in {:.1} s: {}\n  by kind: {kinds:?}\n  dropped: {:?}\n  files with parse errors: {}, sites kept inside them: {}\n  targets without a name token: {:?}\n  follow-up requests: {}",
                     stats.files,
                     stats.sites,
                     edges.len(),
@@ -367,7 +367,8 @@ fn main() -> Result<()> {
                     stats.dropped,
                     stats.files_with_errors,
                     stats.sites_in_errors,
-                    stats.nameless
+                    stats.nameless,
+                    stats.follow_ups
                 );
             }
         }

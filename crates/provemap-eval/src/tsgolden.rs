@@ -257,9 +257,35 @@ fn percent_decode(s: &str) -> Result<Vec<u8>> {
 /// is outside it. tsc answers a module (a namespace import, `import x = require(…)`, `export * as ns`) with its file
 /// from the first statement to the end; that becomes the empty span at the start of the file, the name span of a
 /// nameless module (docs/architecture.md §3); so does a whole JSON file. A target that is not a name becomes a name as
-/// [`name_span`] says, or is kept and counted by node type in [`Corpus::nameless`]. tsc answers a name bound by an import it cannot follow (a package,
-/// since nothing is installed, or a missing file) with that import's own binding; that is an outside definition.
-pub fn targets(answer: &Value, corpus: &mut Corpus) -> Result<(Vec<Span>, bool)> {
+/// [`name_span`] says, or is kept and counted by node type in [`Corpus::nameless`].
+///
+/// A target that is a name bound by an import (tsc answers a shorthand property `{ x }` with the import binding of `x`,
+/// and an import it cannot follow with the binding itself) is asked again with `ask`, the definition request at that
+/// binding, and replaced by that answer. A binding that answers itself, answers nothing or answers only outside the
+/// corpus (a package, since nothing is installed, a missing file or a missing export) is an outside definition.
+/// Following more than [`FOLLOW`] bindings in a row fails.
+pub fn targets(answer: &Value, corpus: &mut Corpus, ask: &mut Ask) -> Result<(Vec<Span>, bool)> {
+    follow(answer, corpus, ask, &[])
+}
+
+/// A definition request: its parameters, and tsc's answer.
+pub type Ask<'a> = dyn FnMut(Value) -> Result<Value> + 'a;
+
+/// How many import bindings [`targets`] follows in a row before it fails.
+pub const FOLLOW: usize = 4;
+
+/// What a target location is: a span (with the node type of a target without a name token), or an import binding.
+enum Located {
+    Span(usize, usize, Option<String>),
+    Binding(Span, (usize, usize)),
+}
+
+fn follow(
+    answer: &Value,
+    corpus: &mut Corpus,
+    ask: &mut Ask,
+    seen: &[Span],
+) -> Result<(Vec<Span>, bool)> {
     let kinds = corpus.kinds;
     let items: Vec<&Value> = match answer {
         Value::Null => vec![],
@@ -281,30 +307,65 @@ pub fn targets(answer: &Value, corpus: &mut Corpus) -> Result<(Vec<Span>, bool)>
             external = true;
             continue;
         };
-        let f = corpus.get(&path)?;
-        let at = |p: &Value| {
-            f.text
-                .offset(p)
-                .with_context(|| format!("a target in {path}"))
+        let located = {
+            let f = corpus.get(&path)?;
+            let at = |p: &Value| {
+                f.text
+                    .offset(p)
+                    .with_context(|| format!("a target in {path}"))
+            };
+            let (start, end) = (at(&range["start"])?, at(&range["end"])?);
+            let text = &f.text.text;
+            let first = match &f.tree {
+                Some(tree) => first_statement(tree),
+                None => text.len() - text.trim_start().len(),
+            };
+            match &f.tree {
+                _ if end == text.len() && start == first => Located::Span(0, 0, None),
+                Some(tree) if in_import(tree, start, end) => Located::Binding(
+                    Span {
+                        path: path.clone(),
+                        start,
+                        end,
+                    },
+                    f.text.position(start),
+                ),
+                Some(tree) => {
+                    let (start, end, nameless) = name_span(tree, text, start, end, kinds);
+                    Located::Span(start, end, nameless)
+                }
+                None => Located::Span(
+                    start,
+                    end,
+                    Some(format!("a .{} file", path.rsplit('.').next().unwrap_or(""))),
+                ),
+            }
         };
-        let (start, end) = (at(&range["start"])?, at(&range["end"])?);
-        let text = &f.text.text;
-        let first = match &f.tree {
-            Some(tree) => first_statement(tree),
-            None => text.len() - text.trim_start().len(),
-        };
-        let (start, end, nameless) = match &f.tree {
-            _ if end == text.len() && start == first => (0, 0, None),
-            Some(tree) if in_import(tree, start, end) => {
-                external = true;
+        let (start, end, nameless) = match located {
+            Located::Span(start, end, nameless) => (start, end, nameless),
+            Located::Binding(binding, (line, character)) => {
+                if seen.contains(&binding) {
+                    external = true;
+                    continue;
+                }
+                if seen.len() >= FOLLOW {
+                    bail!(
+                        "import bindings answer each other past {FOLLOW} steps at {}:{}",
+                        binding.path,
+                        binding.start
+                    );
+                }
+                let next = ask(json!({
+                    "textDocument": {"uri": corpus.uri(&binding.path)},
+                    "position": {"line": line, "character": character},
+                }))?;
+                let mut seen = seen.to_vec();
+                seen.push(binding);
+                let (found, outside) = follow(&next, corpus, ask, &seen)?;
+                external |= outside || found.is_empty();
+                spans.extend(found);
                 continue;
             }
-            Some(tree) => name_span(tree, text, start, end, kinds),
-            None => (
-                start,
-                end,
-                Some(format!("a .{} file", path.rsplit('.').next().unwrap_or(""))),
-            ),
         };
         if let Some(n) = nameless {
             *corpus.nameless.entry(n).or_default() += 1;
@@ -392,6 +453,48 @@ fn name_span(
     }
 }
 
+/// The in-corpus targets of an answer.
+fn targets_of(answer: &Value, corpus: &mut Corpus, ask: &mut Ask) -> Result<Vec<Span>> {
+    Ok(targets(answer, corpus, ask)?.0)
+}
+
+/// Where to ask tsc whether the module of the import or re-export around the node at `start..end` resolves: inside
+/// its module string (`true`), or at the first name of the value of an `import X = a.b` alias (`false`).
+fn module_probe(tree: &tree_sitter::Tree, start: usize, end: usize) -> Option<(usize, bool)> {
+    let mut node = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, end)
+        .filter(|n| n.start_byte() == start && n.end_byte() == end);
+    while let Some(n) = node {
+        match n.kind() {
+            "import_statement" => {
+                let mut c = n.walk();
+                let source = n.child_by_field_name("source").or_else(|| {
+                    n.named_children(&mut c)
+                        .find(|ch| ch.kind() == "import_require_clause")
+                        .and_then(|r| r.child_by_field_name("source"))
+                })?;
+                return Some((source.start_byte() + 1, true));
+            }
+            "export_statement" => {
+                return n
+                    .child_by_field_name("source")
+                    .map(|s| (s.start_byte() + 1, true));
+            }
+            "import_alias" => {
+                let mut v = n.named_child(1)?;
+                while v.kind() != "identifier" {
+                    v = v.named_child(0)?;
+                }
+                return Some((v.start_byte(), false));
+            }
+            _ => {}
+        }
+        node = n.parent();
+    }
+    None
+}
+
 /// Whether the node at exactly `start..end` is inside an import declaration.
 fn in_import(tree: &tree_sitter::Tree, start: usize, end: usize) -> bool {
     let mut node = tree
@@ -409,14 +512,58 @@ fn in_import(tree: &tree_sitter::Tree, start: usize, end: usize) -> bool {
 
 /// The edge of one site from its answer, or why the site is dropped: an answer that includes the site's own span
 /// marks a declaration.
+///
+/// An empty answer at a site inside an import or an `export … from` whose module tsc cannot resolve (asked inside the
+/// module string; for `import X = a.b`, at `a`, following import bindings) is an outside definition, as the names
+/// such an import binds are.
 pub fn edge(
     site: Span,
     kind: (String, bool),
     answer: &Value,
     corpus: &mut Corpus,
+    ask: &mut Ask,
 ) -> Result<std::result::Result<Edge, &'static str>> {
-    let (targets, external) = targets(answer, corpus)
-        .with_context(|| format!("the answer at {}:{}", site.path, site.start))?;
+    let context = || format!("the answer at {}:{}", site.path, site.start);
+    let (targets, mut external) = targets(answer, corpus, ask).with_context(context)?;
+    if targets.is_empty() && !external {
+        let f = corpus.get(&site.path)?;
+        let probe = f
+            .tree
+            .as_ref()
+            .and_then(|t| module_probe(t, site.start, site.end))
+            .map(|(at, is_string)| (f.text.position(at), is_string));
+        if let Some(((line, character), is_string)) = probe {
+            let module = ask(json!({
+                "textDocument": {"uri": corpus.uri(&site.path)},
+                "position": {"line": line, "character": character},
+            }))
+            .with_context(context)?;
+            let resolves = if is_string {
+                let items = match &module {
+                    Value::Array(a) => a.clone(),
+                    Value::Null => vec![],
+                    other => vec![other.clone()],
+                };
+                let mut any = false;
+                for it in &items {
+                    let uri = it
+                        .get("targetUri")
+                        .or(it.get("uri"))
+                        .and_then(Value::as_str);
+                    any |= match uri {
+                        Some(u) => corpus.corpus_path(u)?.is_some(),
+                        None => false,
+                    };
+                }
+                any
+            } else {
+                !targets_of(&module, corpus, ask)
+                    .with_context(context)?
+                    .is_empty()
+            };
+            external = !resolves;
+        }
+    }
     if targets.contains(&site) {
         return Ok(Err(if targets.len() == 1 && !external {
             "declaration"
@@ -646,6 +793,8 @@ pub struct Stats {
     pub sites_in_errors: usize,
     /// Targets without a name token, by the node type tsc's span covers.
     pub nameless: BTreeMap<String, usize>,
+    /// Definition requests at import bindings and module strings, besides one per site.
+    pub follow_ups: usize,
 }
 
 /// Whether the node at `start..end` is inside an `ERROR` node.
@@ -673,6 +822,7 @@ pub fn golden(
     let mut server = Server::start(tsc, &corpus.uri(""), timeout)?;
     let mut edges = vec![];
     let mut stats = Stats::default();
+    let mut asked: BTreeMap<String, Value> = BTreeMap::new();
     for path in files.iter().filter(|f| is_typescript(f)) {
         let uri = corpus.uri(path);
         let f = corpus.get(path)?;
@@ -714,7 +864,18 @@ pub fn golden(
                 start,
                 end,
             };
-            match edge(site, (kind, method_call), &answer, &mut corpus)? {
+            // follow-up requests (import bindings, module strings), each asked once
+            let mut ask = |params: Value| -> Result<Value> {
+                let key = params.to_string();
+                if let Some(a) = asked.get(&key) {
+                    return Ok(a.clone());
+                }
+                let a = server.call("textDocument/definition", params)?;
+                stats.follow_ups += 1;
+                asked.insert(key, a.clone());
+                Ok(a)
+            };
+            match edge(site, (kind, method_call), &answer, &mut corpus, &mut ask)? {
                 Ok(e) => edges.push(e),
                 Err(reason) => *stats.dropped.entry(reason).or_default() += 1,
             }
@@ -842,7 +1003,12 @@ mod tests {
             ],
         );
         let a = a.trim_start_matches('\u{feff}');
-        let mut t = |answer: Value| targets(&answer, &mut c).unwrap();
+        // tsc answers at the binding of an import of a package with the binding itself
+        let mut ask = asker(vec![(
+            ("src/b.ts", 0, 9),
+            json!([link(&uri("src/b.ts"), [0, 9, 0, 12], [0, 9, 0, 12])]),
+        )]);
+        let mut t = |answer: Value| targets(&answer, &mut c, &mut ask).unwrap();
         // a LocationLink: its selection range, not the declaration's range, in the BOM-less text after a CRLF
         let foo = a.find("foo").unwrap();
         assert_eq!(foo, 23);
@@ -935,9 +1101,9 @@ mod tests {
         assert_eq!(c.nameless, BTreeMap::from([("a .json file".to_owned(), 1)]));
         // a path under the root that is no corpus file, or a position past its line, fails
         let bad = json!([link(&uri("src/z.ts"), [0, 0, 0, 1], [0, 0, 0, 1])]);
-        assert!(targets(&bad, &mut c).is_err());
+        assert!(targets(&bad, &mut c, &mut asker(vec![])).is_err());
         let past = json!([link(&uri("src/a.ts"), [0, 9, 0, 9], [0, 9, 0, 9])]);
-        assert!(targets(&past, &mut c).is_err());
+        assert!(targets(&past, &mut c, &mut asker(vec![])).is_err());
     }
 
     #[test]
@@ -953,7 +1119,7 @@ mod tests {
                 [s.0, s.1, e.0, e.1],
                 [s.0, s.1, e.0, e.1]
             )]);
-            targets(&answer, &mut c).unwrap().0
+            targets(&answer, &mut c, &mut asker(vec![])).unwrap().0
         };
         // an arrow function, a function in a field and a class assigned to a member: the assigned name
         assert_eq!(name(at("() => 1"), at(";\nclass")), [sp("a.ts", 6, 7)]);
@@ -979,6 +1145,121 @@ mod tests {
         );
     }
 
+    /// Definition answers for follow-up requests, by file and position; any other request fails the test.
+    fn asker(
+        answers: Vec<((&'static str, usize, usize), Value)>,
+    ) -> impl FnMut(Value) -> Result<Value> {
+        move |params: Value| {
+            let uri = params["textDocument"]["uri"].as_str().unwrap().to_owned();
+            let at = (
+                params["position"]["line"].as_u64().unwrap() as usize,
+                params["position"]["character"].as_u64().unwrap() as usize,
+            );
+            let found = answers.iter().find(|((path, line, character), _)| {
+                uri.ends_with(path) && (*line, *character) == at
+            });
+            Ok(found
+                .unwrap_or_else(|| panic!("an unexpected request: {params}"))
+                .1
+                .clone())
+        }
+    }
+
+    #[test]
+    fn import_bindings_are_followed_to_their_definitions() {
+        let a = "export const s = 1;\nexport const x = 2;\n";
+        let f = "import { s } from \"./a\";\nimport { x as y } from \"./a\";\nimport { p } from \"pkg\";\n\
+            import { b1, b2, b3, b4, b5, b6, b7, b8 } from \"./a\";\nconst z = { s, y, p };\n";
+        let (mut c, _tmp, uri) = corpus("bindings", &[("src/a.ts", a), ("src/f.ts", f)]);
+        let at = |path: &str, l, s, e| link(&uri(path), [l, s, l, e], [l, s, l, e]);
+        let s_def = sp("src/a.ts", 13, 14);
+        let x_def = sp("src/a.ts", 33, 34);
+        let mut ask = asker(vec![
+            (("src/f.ts", 0, 9), json!([at("src/a.ts", 0, 13, 14)])),
+            (("src/f.ts", 1, 14), json!([at("src/a.ts", 1, 13, 14)])),
+            (("src/f.ts", 2, 9), json!([at("src/f.ts", 2, 9, 10)])),
+            (("src/f.ts", 3, 9), json!([at("src/f.ts", 3, 13, 15)])),
+            (("src/f.ts", 3, 13), json!([at("src/f.ts", 3, 9, 11)])),
+            (("src/f.ts", 3, 17), json!([at("src/f.ts", 3, 21, 23)])),
+            (("src/f.ts", 3, 21), json!([at("src/f.ts", 3, 25, 27)])),
+            (("src/f.ts", 3, 25), json!([at("src/f.ts", 3, 29, 31)])),
+            (("src/f.ts", 3, 29), json!([at("src/f.ts", 3, 33, 35)])),
+            (("src/f.ts", 3, 33), json!([at("src/f.ts", 3, 37, 39)])),
+        ]);
+        let mut t = |answer: Value| targets(&answer, &mut c, &mut ask);
+        // tsc answers a shorthand property with the import binding: `{ s }` and `{ y }` of `import { x as y }`
+        assert_eq!(
+            t(json!([at("src/f.ts", 0, 9, 10)])).unwrap(),
+            (vec![s_def], false)
+        );
+        assert_eq!(
+            t(json!([at("src/f.ts", 1, 14, 15)])).unwrap(),
+            (vec![x_def], false)
+        );
+        // a binding that answers itself (a package) is outside the corpus
+        assert_eq!(
+            t(json!([at("src/f.ts", 2, 9, 10)])).unwrap(),
+            (vec![], true)
+        );
+        // two bindings that answer each other, and a chain longer than FOLLOW
+        assert_eq!(
+            t(json!([at("src/f.ts", 3, 9, 11)])).unwrap(),
+            (vec![], true)
+        );
+        assert!(t(json!([at("src/f.ts", 3, 17, 19)])).is_err());
+    }
+
+    #[test]
+    fn empty_answers_in_imports_of_unresolved_modules_are_external() {
+        let a = "export const x = 2;\n";
+        let f = "import { q as r } from \"pkg\";\nimport { m as n } from \"./a\";\nexport { e as g } from \"pkg\";\n\
+            import * as cp from \"pkg\";\nimport X = cp.Member;\nq;\n";
+        let (mut c, _tmp, uri) = corpus("modules", &[("src/a.ts", a), ("src/f.ts", f)]);
+        let mut ask = asker(vec![
+            (("src/f.ts", 0, 24), json!([])),
+            (
+                ("src/f.ts", 1, 24),
+                json!([link(&uri("src/a.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (("src/f.ts", 2, 24), json!([])),
+            (
+                ("src/f.ts", 4, 11),
+                json!([link(&uri("src/f.ts"), [3, 12, 3, 14], [3, 12, 3, 14])]),
+            ),
+            (
+                ("src/f.ts", 3, 12),
+                json!([link(&uri("src/f.ts"), [3, 12, 3, 14], [3, 12, 3, 14])]),
+            ),
+        ]);
+        // the first word of `ctx` in its line
+        let at = |line: usize, ctx: &str| {
+            let start = f.lines().take(line).map(|l| l.len() + 1).sum::<usize>()
+                + f.lines().nth(line).unwrap().find(ctx).unwrap();
+            sp(
+                "src/f.ts",
+                start,
+                start + ctx.split(' ').next().unwrap().len(),
+            )
+        };
+        let mut none_at = |site: Span| {
+            let e = edge(
+                site,
+                ("imports".to_owned(), false),
+                &json!([]),
+                &mut c,
+                &mut ask,
+            )
+            .unwrap()
+            .unwrap();
+            (e.targets.len(), e.external)
+        };
+        assert_eq!(none_at(at(0, "q as")), (0, true)); // `import { q as r } from "pkg"`
+        assert_eq!(none_at(at(1, "m as")), (0, false)); // a missing export of a corpus module stays "none"
+        assert_eq!(none_at(at(2, "e as")), (0, true)); // `export { e as g } from "pkg"`
+        assert_eq!(none_at(at(4, "Member")), (0, true)); // `import X = cp.Member` with `cp` from a package
+        assert_eq!(none_at(at(5, "q")), (0, false)); // outside imports, nothing is asked
+    }
+
     #[test]
     fn declarations_are_dropped_and_other_sites_kept() {
         let a = "export function f() {}\nf();\n";
@@ -987,18 +1268,32 @@ mod tests {
         let kind = || ("calls".to_owned(), false);
         let at = |l, s, e| link(&uri("a.ts"), [l, s, l, e], [l, s, l, e]);
         // the name of `function f` answers itself
-        let own = edge(site(16, 17), kind(), &json!([at(0, 16, 17)]), &mut c).unwrap();
+        let own = edge(
+            site(16, 17),
+            kind(),
+            &json!([at(0, 16, 17)]),
+            &mut c,
+            &mut asker(vec![]),
+        )
+        .unwrap();
         assert_eq!(own, Err("declaration"));
         let merged = edge(
             site(16, 17),
             kind(),
             &json!([at(0, 16, 17), at(1, 0, 1)]),
             &mut c,
+            &mut asker(vec![]),
         );
         assert_eq!(merged.unwrap(), Err("declaration with other definitions"));
-        let call = edge(site(23, 24), kind(), &json!([at(0, 16, 17)]), &mut c)
-            .unwrap()
-            .unwrap();
+        let call = edge(
+            site(23, 24),
+            kind(),
+            &json!([at(0, 16, 17)]),
+            &mut c,
+            &mut asker(vec![]),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             call,
             Edge {
@@ -1009,9 +1304,15 @@ mod tests {
                 external: false,
             }
         );
-        let none = edge(site(23, 24), kind(), &Value::Null, &mut c)
-            .unwrap()
-            .unwrap();
+        let none = edge(
+            site(23, 24),
+            kind(),
+            &Value::Null,
+            &mut c,
+            &mut asker(vec![]),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!((none.targets.len(), none.external), (0, false));
     }
 
