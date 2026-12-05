@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
+| Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
 | Last commit | see `git log` |
-| Next action | Review and merge PR #13 (P4b; it touches `crates/provemap-eval/`, a Cargo.toml, Cargo.lock, `docs/architecture.md`, `docs/development.md` and status approval entries, so the owner approves the merge); then P4c. |
+| Next action | Finish P4c and open its pull request (it touches `crates/provemap-eval/` and `docs/architecture.md`, so the owner approves the merge); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -788,3 +788,5 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
   on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
   `## Log` heading; restored.
+- 2026-12-05 — PR #13 (P4b) merged at `f614e60` after the owner wrote "PR #13 (head c834397) 병합을 승인한다" (approve
+  merging PR #13, head c834397); the quote is on the pull request.
