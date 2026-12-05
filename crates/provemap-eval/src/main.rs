@@ -107,6 +107,21 @@ enum Command {
         #[command(flatten)]
         paths: Paths,
     },
+    /// Index fetched development corpora with provemap's TypeScript extractor and compare its edges with their goldens
+    /// (spec A1); held-out corpora are refused (P9). Oracle edges without targets count against precision only.
+    A1Typescript {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long, default_value = "eval/goldens")]
+        goldens: PathBuf,
+        #[arg(long, default_value = "eval/kinds.toml")]
+        kinds: PathBuf,
+        /// Write each mismatch as a JSON line here, for diagnosis.
+        #[arg(long)]
+        misses: Option<PathBuf>,
+        #[command(flatten)]
+        paths: Paths,
+    },
     /// Edit fan-out and commit time for the definitions named --name in a fetched development corpus (plan step P3):
     /// a signature change and a rename, each committed --reps times.
     EditCostRust {
@@ -373,71 +388,21 @@ fn main() -> Result<()> {
             kinds,
             misses,
             paths,
-        } => {
-            let list = corpora::load(&paths.corpora)?;
-            let table = kinds::load(&kinds)?;
-            let dest = paths.dest()?;
-            let mut total = std::collections::BTreeMap::<String, a1::Counts>::new();
-            let mut miss_lines = String::new();
-            for id in &ids {
-                let c = list
-                    .iter()
-                    .find(|c| &c.id == id)
-                    .with_context(|| format!("{id} is not listed"))?;
-                if c.held_out {
-                    bail!(
-                        "{id} is held out: it is evaluated only at P9 with the owner's approval (spec A1)"
-                    );
-                }
-                let tree_dir = dest.join(id).join(&c.commit);
-                let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
-                if tree.digest != c.tree_digest {
-                    bail!(
-                        "{id}: tree digest {} differs from the listed one",
-                        tree.digest
-                    );
-                }
-                let oracle = a1::golden(
-                    &std::fs::read_to_string(goldens.join(&c.language).join(format!("{id}.jsonl")))
-                        .with_context(|| format!("reading the golden of {id}"))?,
-                )?;
-                let edges = index::rust_edges(&tree_dir)?;
-                let mut parsed = std::collections::BTreeMap::new();
-                let mut classify = |path: &str, start: usize, end: usize| {
-                    let (text, tree) = parsed
-                        .entry(path.to_owned())
-                        .or_insert_with(|| index::parse(&tree_dir, path));
-                    let tree = tree.as_ref()?;
-                    let _ = text;
-                    table
-                        .rust
-                        .classify(tree, start, end)
-                        .map(|k| (k.kind.to_owned(), k.method_call))
-                };
-                let (groups, found) = a1::compare(&oracle, &edges, &mut classify);
-                for m in &found {
-                    miss_lines += &serde_json::to_string(&serde_json::json!({
-                        "corpus": id, "group": m.group, "what": m.what,
-                        "site": m.provemap.map(|e| (&e.path, e.start, e.end)).or(m.oracle.map(|o| (&o.path, o.start, o.end))),
-                        "provemap": m.provemap.map(|e| serde_json::json!({"status": e.status, "reason": e.reason, "targets": e.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()})),
-                        "oracle": m.oracle.map(|o| o.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()),
-                    }))?;
-                    miss_lines.push('\n');
-                }
-                println!(
-                    "{id}: {} provemap edges, {} oracle edges",
-                    edges.len(),
-                    oracle.len()
-                );
-                for (g, n) in groups {
-                    total.entry(g).or_default().add(&n);
-                }
-            }
-            println!("\n{}", a1::report(&total, 0.50));
-            if let Some(path) = misses {
-                std::fs::write(&path, miss_lines)?;
-            }
-        }
+        } => a1_command("rust", &ids, &goldens, &kinds, misses.as_deref(), &paths)?,
+        Command::A1Typescript {
+            ids,
+            goldens,
+            kinds,
+            misses,
+            paths,
+        } => a1_command(
+            "typescript",
+            &ids,
+            &goldens,
+            &kinds,
+            misses.as_deref(),
+            &paths,
+        )?,
         Command::EditCostRust {
             id,
             name,
@@ -571,6 +536,98 @@ fn main() -> Result<()> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// Spec A1 on fetched development corpora of one language: index each with provemap, compare with its golden, print
+/// the table and gates (held-out corpora are refused).
+fn a1_command(
+    language: &str,
+    ids: &[String],
+    goldens: &Path,
+    kinds: &Path,
+    misses: Option<&Path>,
+    paths: &Paths,
+) -> Result<()> {
+    let list = corpora::load(&paths.corpora)?;
+    let table = kinds::load(kinds)?;
+    let lang = match language {
+        "rust" => &table.rust,
+        _ => &table.typescript,
+    };
+    let dest = paths.dest()?;
+    let mut total = std::collections::BTreeMap::<String, a1::Counts>::new();
+    let mut miss_lines = String::new();
+    for id in ids {
+        let c = list
+            .iter()
+            .find(|c| &c.id == id)
+            .with_context(|| format!("{id} is not listed"))?;
+        if c.held_out {
+            bail!(
+                "{id} is held out: it is evaluated only at P9 with the owner's approval (spec A1)"
+            );
+        }
+        if c.language != language {
+            bail!("{id} is not a {language} corpus");
+        }
+        let tree_dir = dest.join(id).join(&c.commit);
+        let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
+        if tree.digest != c.tree_digest {
+            bail!(
+                "{id}: tree digest {} differs from the listed one",
+                tree.digest
+            );
+        }
+        let oracle = a1::golden(
+            &std::fs::read_to_string(goldens.join(&c.language).join(format!("{id}.jsonl")))
+                .with_context(|| format!("reading the golden of {id}"))?,
+        )?;
+        let (edges, took) = match language {
+            "rust" => index::edges(&tree_dir, provemap_engine::rust::Rust)?,
+            _ => index::edges(
+                &tree_dir,
+                provemap_engine::typescript::TypeScript::default(),
+            )?,
+        };
+        let mut parsed = std::collections::BTreeMap::new();
+        let mut classify = |path: &str, start: usize, end: usize| {
+            let (text, tree) = parsed
+                .entry(path.to_owned())
+                .or_insert_with(|| index::parse(&tree_dir, path));
+            let tree = tree.as_ref()?;
+            let _ = text;
+            lang.classify(tree, start, end)
+                .map(|k| (k.kind.to_owned(), k.method_call))
+        };
+        let (groups, found) = a1::compare(&oracle, &edges, &mut classify);
+        for m in &found {
+            miss_lines += &serde_json::to_string(&serde_json::json!({
+                "corpus": id, "group": m.group, "what": m.what,
+                "site": m.provemap.map(|e| (&e.path, e.start, e.end)).or(m.oracle.map(|o| (&o.path, o.start, o.end))),
+                "provemap": m.provemap.map(|e| serde_json::json!({"status": e.status, "reason": e.reason, "targets": e.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()})),
+                "oracle": m.oracle.map(|o| o.targets.iter().map(|t| (&t.path, t.start, t.end)).collect::<Vec<_>>()),
+            }))?;
+            miss_lines.push('\n');
+        }
+        println!(
+            "{id}: {} provemap edges, {} oracle edges, full build {:.2} s",
+            edges.len(),
+            oracle.len(),
+            took.as_secs_f64()
+        );
+        for (g, n) in groups {
+            total.entry(g).or_default().add(&n);
+        }
+    }
+    let report = match language {
+        "rust" => a1::report(&total, 0.50, "rust (whole)", Some(a1::RUST_GATED)),
+        _ => a1::report(&total, 0.60, "typescript (whole)", None),
+    };
+    println!("\n{report}");
+    if let Some(path) = misses {
+        std::fs::write(path, miss_lines)?;
     }
     Ok(())
 }

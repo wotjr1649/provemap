@@ -52,8 +52,14 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
    - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
-     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json` and the files their `extends` reach inside
-     the root, `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
+     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
+     `extends` reach inside the root (any `.json` that is a JSON object of at most 64 KiB; a config that extends a file not
+     held so makes its files' specifiers `parse_error`), `package.json`, and `.gitignore` (its text when at most
+     64 KiB), which tells whether a config or module the index lacks may exist; for the same purpose each version
+     records in `meta` the paths the walk skipped that resolution may probe (resolution inputs, TypeScript/JavaScript
+     sources, and the linked, placeholder and nested-repository directories it did not enter), the ambient module names
+     declared in what the walk did not read (each `node_modules` directory in the root or above it, other ignored
+     TypeScript files and directories, nested repositories, links; §7), and the text of `.git/info/exclude` (when at most 64 KiB; a sweep re-reads it). Other files are indexed as paths only (targets for links and imports, no symbols).
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -74,11 +80,22 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 Every filesystem access — discovery, reads, hashing, `.git/HEAD` and `gitdir:`, ignore files, answer-time re-hashing —
 goes through one confined module that applies §10. Resolution never touches the disk: TypeScript module resolution
 runs `oxc_resolver` over a custom `FileSystem` backed by the `files` table (paths inside the root only; packages under
-`node_modules` resolve to `external`), and Markdown path rules are lookups in `files`. Absolute, UNC and device
+`node_modules` resolve to `external`; the resolver sees the indexed paths under a virtual root and the stored text of
+`package.json`, `tsconfig*.json` and `jsconfig*.json`, and every other path form, `.` and `..` components and links
+included, is not found; on Windows a path that differs only in the case of ASCII letters from one indexed path
+names it, and from several names none), and Markdown path rules are lookups in `files`. Absolute, UNC and device
 specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as `outside_root`. The one exception
 is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
 value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
-`commondir` files.
+`commondir` files. The other exception is read-only and serves §7's ambient modules (owner's decision, 2026-12-06):
+for each ancestor directory of the root, provemap looks at the directory entry of `<ancestor>/node_modules`; when it
+is a directory and not a reparse point or placeholder, that directory is opened as a confined root of its own (local
+absolute paths only, the §10 checks applied inside it) and scanned exactly like a `node_modules` inside the root
+(same lexer, same bounds; a link inside it is read where it points only when that lies inside the same
+`node_modules`); a link or placeholder, or one that cannot be read, makes its names unknown. The ancestor directories
+and their `node_modules` are also watched (§4). Nothing is written, and nothing else outside the root is read. A link
+inside the root is read where it points, from its own reparse data and without following it, only to decide whether
+that target lies inside the root.
 
 ### Identity
 
@@ -117,7 +134,9 @@ On a commit the set of reference sites to re-resolve is the union of:
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
-   removed (renames included) or any changed `mod` declaration reaches every site (shortcut);
+   removed (renames included) or any changed `mod` declaration reaches every site (shortcut). For TypeScript, any
+   added, removed or changed TypeScript or JSON symbol, and any file added or removed, reaches every site (shortcut:
+   rules 3 and 5 at their widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
    definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
    only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
@@ -129,7 +148,15 @@ test fails, the rule is widened, never the test.
 ## 4. Change detection
 
 - `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only, and events for
-  ignored paths are dropped before they arm the timer.
+  ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
+  `.cache`; `.pnpm` counts) and for an ignored TypeScript file or an ignored directory created, deleted or renamed:
+  such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
+  TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
+- Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
+  going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
+  every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
+  the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
+  one is stale for at most 10 s.
 - Debounce: commit after 300 ms without new events, and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
   changes. The periodic sweep bounds staleness when the watcher misses an event.
@@ -142,7 +169,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD` |
+| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
 | `files` | path, language, encoding, size, mtime, BLAKE3, parse status, error ranges |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes |
@@ -171,7 +198,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
-  `ambiguous_name` and the count.
+  `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
 - **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `md.link`. Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
@@ -239,10 +266,170 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     signature `deep`, so lookups of those names through them are not `resolved`; a glob import there may bind any name,
     so it marks the scope and the module for every name), paths longer than 32
     segments get no sites, and resolution nests at most 64 lookups (beyond that a site is not proven).
-- **TypeScript/TSX** (tree-sitter-typescript, `oxc_resolver` over the index): lexical scopes, shadowing and hoisting,
-  the type and value namespaces, named/default/namespace imports, `export *` barrels and tsconfig `paths` resolve.
-  Member calls on receivers other than `this` (in a method or arrow function of the class) or a namespace import are
-  `candidate`.
+- **TypeScript/TSX** (tree-sitter-typescript: its TypeScript grammar for `.ts`, `.mts`, `.cts` and `.d.ts`, its TSX
+  grammar for `.tsx`; `oxc_resolver` over the index). `package.json`, `tsconfig*.json` and `jsconfig*.json` are
+  stored as resolution inputs. A file with a top-level `import` or `export` is a module; otherwise its top level, like
+  `declare global`, is the global scope. Module resolution follows TypeScript 7, the oracle's version, under the
+  governing config's options (read through its `extends` chain; option names match exactly, as tsc ignores
+  `Module`; a chain of more than 64 configs is `parse_error`): `paths` relative to their config (of the patterns
+  with the longest prefix, the first; a substitution with an extension is tried as written before tsc's extension
+  rules, in every mode), `baseUrl` not read; a specifier is relative only when it is `.` or `..`, alone or before
+  a slash (tsc's `PathIsRelative`), so `.lib/a` is a package name or a `paths` key; `module` (unset: ESM, except beside a `target` of ES3/ES5) and `moduleResolution` (`node`, `node10`,
+  `classic` and `bundler` resolve alike in tsc 7.0.2) choose the conditions: `types`, then `require` for
+  `import x = require(…)`, a `.cts` file, or another non-`.mts` file under `module: commonjs` or, under
+  `node16`/`node18`/`node20`/`nodenext`, without `"type": "module"` in its nearest `package.json`, else `import`,
+  then `node` under those node modes, `default` and `customConditions`. An ESM file under the node modes needs the
+  extension a relative specifier or a `paths` substitution names (tsc maps `.js` to `.ts` and so on, and tries
+  `.ts` as written; no index file is added), which provemap decides itself; a `paths` key that maps a specifier to no
+  file there is `cfg_unknown` (tsc goes on to packages). The options are an allowlist of those tsc 7.0.2 reads to
+  resolve a module (marked `AffectsModuleResolution` or read by its resolver): modelled are `module`,
+  `moduleResolution`, `target` (as `module`'s default), `paths`, `baseUrl`, `customConditions` (strings),
+  `resolveJsonModule` (default true under `bundler`, `node20` and `nodenext`; a `.json` answer where it is false
+  is `cfg_unknown`), `moduleSuffixes` `[""]`, `rootDirs` `[]`, `resolvePackageJsonExports`,
+  `resolvePackageJsonImports` true and `noResolve` false; every other value of these, a pair tsc rejects, or a
+  `target` below ES2015 without `module` makes every specifier of the file `cfg_unknown`, as does a `#/` specifier
+  under `node16`/`node18`/`node20` resolution, which lacks those imports. `allowJs`, `checkJs`, `outDir`,
+  `declarationDir`, `rootDir` and `jsx` change only answers through a package's `exports` or `imports`: such an
+  answer (a bare specifier no `paths` substitution gives) is `cfg_unknown` when it is a JavaScript file, lies under
+  the governing config's `outDir` or `declarationDir` (tsc maps it back to its source), or the package's
+  `exports`/`imports` holds a `types@<range>` condition. `typeRoots`, `types`, `jsxImportSource`,
+  `preserveSymlinks` (links are not indexed), `maxNodeModuleJsDepth`, `moduleDetection`,
+  `forceConsistentCasingInFileNames`, `traceResolution` and every option tsc does not read for resolution are
+  ignored. `allowArbitraryExtensions` is modelled: an answer that is a declaration file with an arbitrary extension
+  (`styles.d.css.ts`, `data.d.json.ts`), imported from a file that is not a declaration file, is `cfg_unknown` unless
+  the governing config sets it to `true` (tsc binds nothing otherwise). A bare specifier that an indexed script file
+  declares as an ambient module (`declare module 'x'`, exactly that name) is `cfg_unknown` when it resolves inside
+  the root: tsc binds the ambient module first (a `declare module` in a module file augments instead; a pattern name
+  with `*` never wins over a resolved file). Files the walk does not read may declare one too, and each sweep scans
+  them for the exact names their files declare at top level, with a lexer that skips comments, strings and templates,
+  recording them in `meta` `walk_inputs`: every `node_modules` directory inside the root, and in each ancestor of the
+  root (§3's read-only exception), where its script declaration files count (`.d.ts`, `.d.mts`, `.d.cts`,
+  `.d.*.ts` with no top-level `import` or `export`); and every other entry the walk ignores (a gitignored or
+  built-in ignored directory or TypeScript file, a nested repository), where tsc's default `include` (`**/*`) takes
+  every TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`; tsc 7.0.2 binds `x` to a `declare module 'x'` in a
+  gitignored `gen/types.d.ts` or `types.ts`, and in a package that a file of a gitignored directory imports from that
+  directory's own `node_modules`), a `node_modules` inside it counting as above. Outside a declaration file a `/`
+  that starts no comment, or a `<` in a `.tsx` file, leaves the file unknown (a regular expression or JSX text may
+  hold a quote). Entries whose name starts with `.` directly inside a `node_modules` (`.bin`, `.cache`) are skipped,
+  since no specifier reaches them, except `.pnpm`, where pnpm's links point. A link or placeholder (tsc 7.0.2 follows
+  a junction in its `include`) is read where it points when it names no TypeScript file and is not a directory, or
+  when its target, read from its own reparse data, lies inside the same root and is read there by rules that read at
+  least as much (outside a `node_modules` unless the link is inside one, the same kind of file name, not under
+  `.git` or a skipped dot-entry): pnpm's links into `.pnpm` and workspace links. Such a name, in any of these
+  places (ambient modules are global to a program, whose files may load packages from several), makes a bare
+  specifier answered inside the root `cfg_unknown`, as does every bare specifier so answered when what one of them
+  holds is unknown: any other link or placeholder, a file or name the scan cannot read or lex, or a bound of §10
+  passed. A TypeScript file the walk skips is scanned as an ignored one (tsc 7.0.2 binds `x` to a `declare module
+  'x'` in a 5 MiB `types.d.ts`): one over 4 MiB within the scan's bounds, one whose name the walk refuses is
+  unknown; one indexed without its text (`unsupported_encoding` or another parse status) leaves every bare specifier
+  answered in the root `cfg_unknown`. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
+  may set `allowJs` (a `jsconfig*.json`, a config whose text names `allowJs`, or one that extends a config outside
+  the root or in a package): tsc 7.0.2 then binds a `declare module` in one (reporting TS8017), and without `allowJs`
+  the file is not in the program. An indexed JavaScript file that contains both `declare` and `module` is lexed when
+  indexed, its names stored as global ambient-module symbols; an ignored or skipped one is scanned like an ignored
+  TypeScript file, its names kept apart; one that cannot be lexed is unknown only under `allowJs`. §4 says which
+  changes make the next sweep scan again; otherwise a sweep reuses the last scan while the set of unread entries is the same. A directory answer whose `package.json` sets `typesVersions`, or a `typings`,
+  `types` or `main` entry that does not name the answer as a TypeScript file, is `cfg_unknown`, as is any import
+  or export with import attributes (`resolution-mode` changes the conditions). Every specifier of a file is
+  `cfg_unknown` when its package scope's `package.json` is unreadable or may exist unindexed. A module path the
+  index lacks that may exist (the rules for configs below, outside `node_modules`) is a file and a directory to
+  `oxc_resolver` and to provemap's ESM scan: an answer it is, or that it comes before, is `cfg_unknown`. The governing config is the one
+  tsc's language service picks: the nearest `tsconfig.json` (else `jsconfig.json`) above the file when its
+  `files`, `include` and `exclude` hold the file (tsc's wildcard rules, matched in time polynomial in the pattern
+  and path lengths; inherited through `extends` relative to the config that sets them; `include` `**/*` by default,
+  `exclude` `outDir` and `declarationDir` by default), except that the one config its project references reach
+  (directly or not) that holds the file governs it instead; none when no config is above the file and the index
+  holds no `tsconfig.json` or `jsconfig.json` (a project an earlier opened file loaded may hold such a file, so with
+  any config indexed its bare specifiers are `cfg_unknown`). A config file tsc would read (a `tsconfig.json` or
+  `jsconfig.json` in a directory from the file's up to the root, before the nearest indexed one; a reference target)
+  that the index lacks may still exist when a component of its path is a built-in ignored name, its directory has
+  nothing indexed, the walk skipped it (size, binary content, cloud state, links) or did not enter it as a directory
+  (a link, a cloud placeholder or a nested repository; such a path is a file and a directory to `oxc_resolver`), or
+  the walk's ignore rules hide it: the deepest indexed `.gitignore` rule that matches it as a file or a directory ignores it (one whose text is not
+  held matches everything), else `.git/info/exclude` does (one not read or past 64 KiB matches everything); rules
+  match in any case on Windows, where a path tsc spells in one case may be on disk in another; then every specifier of the file is
+  `cfg_unknown`. A file whose governing config tsc's choice leaves open
+  keeps the answer of a relative specifier only when no such config may exist above it, every indexed config reads
+  and has a modeled mode, and the node-mode ESM answer, if any config uses one, is the same. An `extends` entry no
+  indexed file has is not followed: tsc skips it when no file has the path, but the walk may only ignore the file
+  (`.gitignore`, built-in names) and tsc then reads it, so the specifiers under it are `parse_error` (a recall cost
+  where tsc skips). Deciders: `ts.local`, `ts.import`,
+  `ts.member`, `ts.this`, `ts.global`, `ts.name`, `ts.jsx`.
+  - `resolved`: a name whose lexical lookup (block scopes, shadowing, `var` and function hoisting, parameter
+    initializers that see the body's function declarations but not its other declarations, except that beside
+    parameters with `?.`, `??` or object rest, which keep the body's declarations in scope when the compile target
+    is below ES2020 (ES2017 for object rest; `target` is not read), a lookup that passes a body declaration of the
+    name is not proven; the value, type and namespace meanings, the first name of a qualified type
+    name being a namespace and its last a type; in a namespace body the exports of the other bodies of that namespace
+    in the same scope, in an enum body the members of the other bodies of that enum) finds the declarations of one
+    symbol (merged declarations count as one), keeping those with the meaning the site looks for; an import binding
+    followed through module resolution to what the module exports: exported declarations, `export { … }` with or
+    without `from` (every declaration of the name), `export default`, `export =` (for `import x = require(…)`) and
+    `export *` barrels for a name the module does not export itself; an import whose target has none of the meanings
+    the site looks for does not bind it (tsc looks further out, so the site is a global); a member of a namespace
+    import, a namespace, an enum or a class's static members, except through an import binding of any form
+    (`import * as`, named, default, `import X = …`) that its file references anywhere but as the object of a member
+    access, a callee or the value of `import X = …`, or calls a member of (`x.m(…)`) that may return `this is` or
+    `asserts this` (one not found or outside the graph, a function or method with such a return type, or a variable
+    or property that is not a function literal without one): a narrowing may change such a binding's type (tsc
+    narrows an alias like a variable, and narrows neither a class, namespace or enum declared in the file nor a
+    member chain such as `ns.N`), so the member is a `candidate` with `ambiguous_name`; `this.x` in the bodies and initializers of a class's members (its heritage clauses,
+    decorators, those of its members and of their parameters, and computed member names see the enclosing `this`; in a function that declares a `this` parameter,
+    `this` is that parameter, a typed receiver), through `extends` chains in the graph, when no class or interface of the graph that extends or implements the class
+    (directly or not, or through what is not followed: an expression, a value) redeclares the member (tsc keeps the
+    class's own member when `this` is narrowed to any type that does not extend the class); a call whose overloads
+    leave one signature for its argument count, where a trailing parameter whose type may accept `void` (none,
+    `void`, `undefined`, `unknown`, `any`, or a named type, which a type parameter or alias may make `void`) is not
+    counted, as tsc does not count it. A member through a variable, parameter or property is never
+    `resolved` (flow-sensitive narrowing is not modelled).
+  - `candidate` with `ambiguous_name`: overloads the argument count leaves several of, and several overloads named by a
+    decorator or a JSX tag name, which tsc chooses by arguments provemap does not count; a name two `export *` barrels
+    export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
+    declare; a local declaration beside an import of its name; a shorthand property `{ x }`, where tsc may report the
+    property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
+    defaulting to a function, where tsc names the signature declared elsewhere; a member of a union type alias's
+    branches; a member declared both by a class and by an interface merged with it; a member through a variable,
+    parameter or property whose declared type is a class, interface or type alias written by name, or whose
+    initializer is `new C(…)`, an object literal or `Object.assign(f, { … })`, when that declaration (for a class: it,
+    an interface merged with it beside it, or one it extends) declares the member: the candidates are that member and
+    its redeclarations in the classes and interfaces of the graph that extend or implement the type (and the
+    interfaces merged with a class), directly or not, or that extend what is not followed, since a narrowing may
+    give the receiver any of these types (or another type assignable to it, whose member is not in the set; shortcut:
+    structural subtypes are not searched, a set of every assignable type would need type checking), and likewise
+    `this.x` when such a class redeclares the member; a lookup past the depth bound, or
+    one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
+    or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
+    resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), or one such a
+    file re-exports from (`export *` or `export { … } from`, followed transitively), a lookup that
+    finds a global, and any lookup when the file declares a namespace or an enum. With `receiver_unknown`: a member of any other receiver, a JSX
+    attribute of a component and a destructuring key: the class, interface, type-literal and object-literal members of
+    that name, arguments counted for a call, at most 6 (more is `unresolved` with `ambiguous_name` and the count).
+    Other receivers include a declared type whose member is not found, a class merged with an interface beside it
+    that does not declare the member, a class or interface that another interface (or, for a static member,
+    namespace) of its name may merge with: one elsewhere in its file (another body of its namespace), or one in
+    another file when either file declares something global or the other declares an ambient module (a module
+    augmentation); a class whose `extends` chain leaves the graph; and a member whose declarations of that name
+    need more than 4,096 supertypes visited to decide which are subtypes. The index of subtypes, with the members of
+    each class and interface that has heritage by name, is built once per graph state, and the redeclarations per
+    (types, name) are cached with it.
+  - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
+    `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
+    for absolute, UNC, device, drive-letter and `file:` specifiers, and for every specifier under a config
+    whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root, or that extends a package's config
+    (in `node_modules`, never indexed); `parse_error` for every
+    specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
+    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing); `cfg_unknown` for every bare
+    specifier in a file the nearest config does not hold by its patterns (tsc may still hold it through an import or
+    pick a config further up), or where a pattern, reference or lower-priority-extension sibling (`a.d.ts` beside
+    `a.ts`) leaves tsc's choice open, for one whose path or a compared `files`, `include` or `exclude` entry is not
+    ASCII (tsc folds case its own way), and for every specifier in the cases above (an unmodeled option, a config
+    that may exist unindexed); `missing_file` for a relative
+    specifier that names no indexed file; `case_mismatch` for one that does only in another case of its ASCII
+    letters (on Windows: of several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
+    `default`) and for declarations without the meaning the site looks for; an explicit re-export that finds nothing
+    keeps its own reason; `receiver_unknown` for `x.constructor` and a member no declaration of that name has;
+    `ambiguous_name` with count 0 (not counted) for a lookup cut by a bound: past 64 nested or 4,096 per site lookups
+    (an answer kept for other sites counts the lookups it took), or a name with more than 64 declarations in a scope.
 - **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
   sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
   variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)
@@ -360,6 +547,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | `relations` depth | at most 3 |
 | `wait_ms` / `fresh_paths` | at most 2,000 ms / 16 paths |
 | Hook | at most 1,000 characters and 100 ms p95 |
+| `tsconfig` `extends` chain | at most 64 configs; a longer one is `parse_error` |
+| Ambient-module scan of each unread entry (a `node_modules` in the root or in an ancestor of the root, another ignored directory or file, a nested repository) | at most 1,000,000 entries, 200,000 files read, 1 GiB in total, 32 MiB per file and 30 s; past any, its ambient module names are unknown |
 | Names shorter than 3 characters | exact and prefix match on a B-tree index over names (trigram search needs 3) |
 
 ## 11. Verification

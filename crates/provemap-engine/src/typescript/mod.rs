@@ -1,0 +1,424 @@
+//! The TypeScript/TSX extractor and binder (docs/architecture.md §7).
+//!
+//! Extraction ([extract]) turns one file into symbols and reference sites with one tree-sitter parse: lexical scopes,
+//! hoisting and the value and type namespaces are decided there, and a site's qualifier carries the name start of the
+//! declaration its first name binds. Resolution ([resolve]) answers one site from the stored facts: import and export
+//! bindings are symbols, and module specifiers are resolved by `oxc_resolver` over a file system backed by the index
+//! ([modules]), never the disk. `.json` files are indexed as modules; `package.json`, `tsconfig*.json`,
+//! `jsconfig*.json` and any other that is a JSON object of at most 64 KiB (which a `tsconfig` may extend) also keep
+//! their text in a `config` symbol, which that file system serves.
+
+mod extract;
+mod modules;
+mod packages;
+mod resolve;
+
+use crate::confine::Root;
+use crate::discover::Hidden;
+use crate::index::{Extractor, Reach, SiteRow, SymbolChange};
+use crate::model::{Edge, Site, Span, Symbol};
+use crate::store;
+use rusqlite::Connection;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+pub use modules::{IndexFs, outside_root_specifier};
+
+/// The TypeScript extractor. It keeps the module resolver and the symbol tables it has loaded for the graph state of
+/// the write transaction being resolved, and drops them when that state changes ([resolve::World]).
+#[derive(Default)]
+pub struct TypeScript {
+    world: Mutex<Option<resolve::World>>,
+}
+
+impl Extractor for TypeScript {
+    fn language(&self, path: &str) -> Option<&'static str> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name.ends_with(".tsx") {
+            Some("tsx")
+        } else if name.ends_with(".ts") || name.ends_with(".mts") || name.ends_with(".cts") {
+            Some("typescript")
+        } else if [".js", ".jsx", ".mjs", ".cjs"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            Some("javascript")
+        } else if name.ends_with(".json") {
+            Some("json")
+        } else if name == ".gitignore" {
+            Some("gitignore")
+        } else {
+            None
+        }
+    }
+
+    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
+        match language {
+            "typescript" => extract::extract(path, text, false),
+            "tsx" => extract::extract(path, text, true),
+            "javascript" => (javascript_symbols(path, text), vec![]),
+            "json" => (json_symbols(path, text), vec![]),
+            "gitignore" => (vec![config_symbol(path, text)], vec![]),
+            _ => (vec![], vec![]),
+        }
+    }
+
+    fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        resolve::resolve(&mut world, conn, site)
+    }
+
+    // shortcut: any change to a TypeScript or JSON symbol, and any file added or removed, re-resolves every site
+    // (rules 3 and 5 at their widest); P4d narrows them to importers through re-exports and to the paths a specifier
+    // may name, with the TypeScript differential test.
+    fn importers(
+        &self,
+        _conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+    ) -> store::Result<Reach> {
+        let every = changed.iter().any(|c| self.language(&c.key.path).is_some())
+            || files.iter().any(|f| self.language(f).is_some());
+        Ok(Reach {
+            every,
+            ..Reach::default()
+        })
+    }
+
+    /// Rule 4: `.json` files hold `package.json`, `tsconfig*.json` and whatever a `tsconfig` extends; a
+    /// `.gitignore` decides whether a config the index lacks may exist.
+    fn resolution_input(&self, path: &str) -> bool {
+        matches!(self.language(path), Some("json" | "gitignore"))
+    }
+
+    /// Resolution inputs and every file a module specifier may name (a skipped one may still be tsc's answer).
+    fn walk_input(&self, path: &str) -> bool {
+        self.resolution_input(path)
+            || [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|e| path.ends_with(e))
+    }
+
+    /// The names of the ambient modules declared under an entry the walk did not read ([packages::scan]); `null` when
+    /// they are unknown (a link or placeholder [packages::linked] does not clear, an unreadable file, a bound passed).
+    /// A `node_modules` is always recorded; another entry only when it declares a name or is unknown.
+    fn packages(&self, root: &Root, rel: &str, hidden: Hidden) -> Option<serde_json::Value> {
+        let names = match hidden {
+            Hidden::Packages(true) => packages::scan(root, rel, rel.is_empty()),
+            Hidden::Packages(false) => packages::linked(root, rel, false, true).then(BTreeSet::new),
+            Hidden::Repository | Hidden::Ignored(_) => packages::scan(root, rel, false),
+            Hidden::Link(dir) => packages::linked(root, rel, false, dir).then(BTreeSet::new),
+        };
+        match names {
+            None => Some(serde_json::Value::Null),
+            Some(n) if n.is_empty() && !matches!(hidden, Hidden::Packages(_)) => None,
+            Some(n) => Some(serde_json::json!(n)),
+        }
+    }
+
+    fn path_dependents(
+        &self,
+        _conn: &Connection,
+        _changed: &[SymbolChange],
+        files: &[String],
+    ) -> store::Result<Reach> {
+        // a file added or removed may be what a relative specifier names, whatever its extension
+        Ok(Reach {
+            every: !files.is_empty(),
+            ..Reach::default()
+        })
+    }
+}
+
+/// Symbol kinds.
+pub(crate) mod kind {
+    /// A file as a module: the target of a namespace import, `import x = require(…)`, `export * as ns` and a JSON
+    /// import; its name span is the empty span at the start of the file.
+    pub const MODULE: &str = "module";
+    /// The text of a resolution input in the signature, for module resolution.
+    pub const CONFIG: &str = "config";
+    pub const FUNCTION: &str = "function";
+    pub const CLASS: &str = "class";
+    pub const INTERFACE: &str = "interface";
+    pub const TYPE: &str = "type";
+    pub const ENUM: &str = "enum";
+    pub const ENUM_MEMBER: &str = "enum_member";
+    pub const NAMESPACE: &str = "namespace";
+    /// `declare module "name" { … }`.
+    pub const AMBIENT_MODULE: &str = "ambient_module";
+    pub const VARIABLE: &str = "variable";
+    pub const PARAMETER: &str = "parameter";
+    pub const TYPE_PARAMETER: &str = "type_parameter";
+    /// Class and interface members, and object literal properties and methods.
+    pub const METHOD: &str = "method";
+    pub const PROPERTY: &str = "property";
+    /// An import binding; signature `<imported name>\t<specifier>`, the imported name `default`, `*` (namespace) or
+    /// `=` (`import x = require(…)`).
+    pub const IMPORT: &str = "import";
+    /// `import X = A.B`; signature `<name start of A's binding, or nothing>\t<A.B>`.
+    pub const IMPORT_ALIAS: &str = "import_alias";
+    /// An export binding; signature `local\t<name start of the local binding, or nothing>`, `from\t<name or *>\t<specifier>`,
+    /// or `none` (an expression without a name).
+    pub const EXPORT: &str = "export";
+    /// `export * from "…"`; signature the specifier.
+    pub const EXPORT_STAR: &str = "export_star";
+}
+
+/// Visibilities.
+pub(crate) mod vis {
+    /// Exported from its module (top level, no parent) or from its namespace (parent: the namespace).
+    pub const EXPORT: &str = "export";
+    /// Declared in the global scope: the top level of a script file, or `declare global`.
+    pub const GLOBAL: &str = "global";
+}
+
+/// The second half of a site kind (`<edge kind>.<role>`): how resolution looks the name up.
+pub(crate) mod role {
+    /// The value namespace (with namespaces, for the first name of a qualified value).
+    pub const VALUE: &str = "value";
+    pub const TYPE: &str = "type";
+    /// A member of a receiver (`a.b`, `this.b`, `A.B` in a type).
+    pub const MEMBER: &str = "member";
+    /// A name in an import clause or `import X = …`: the import binding at `at` is followed.
+    pub const IMPORT: &str = "import";
+    /// A name in an export clause: the export binding at `at` is followed.
+    pub const EXPORT: &str = "export";
+    /// A property name whose object type is unknown (JSX attributes, destructuring keys).
+    pub const PROPERTY: &str = "property";
+    /// `{ x }`: the value x, and a property declaration whose definition tsc may report instead.
+    pub const SHORTHAND: &str = "shorthand";
+}
+
+/// What a site's qualifier carries: the member path before the name (joined by `.`), then tags `.key:value` whose
+/// values join numbers by `::`, so splitting on `:` and `.` yields names and numbers only (invalidation rule 2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Qual {
+    /// Names before the looked-up name (`this` first for a member of `this`).
+    pub path: Vec<String>,
+    /// Name starts of the same-file declarations the first name binds, in source order (tag `at`).
+    pub at: Vec<u32>,
+    /// The first name is bound nowhere in the file: a global (tag `g`).
+    pub global: bool,
+    /// The receiver is an expression no rule follows (tag `x`).
+    pub unknown: bool,
+    /// The name start of the class `this` refers to (tag `cls`), and whether in a static context (tag `st`).
+    pub class: Option<u32>,
+    pub stat: bool,
+    /// A lookup passed a scope with code past the depth bound, which may declare the name (tag `deep`).
+    pub deep: bool,
+    /// Not a name provemap looks up: a lower-case JSX tag (tag `ext`).
+    pub ext: bool,
+    /// The argument count of the call this name is the callee of (tag `n`), which chooses among overloads.
+    pub args: Option<u32>,
+    /// The last name of a qualified type name (`a.B` in `x: a.B`), which names a type (tag `t`).
+    pub ty: bool,
+    /// A name tsc calls without a call expression, choosing among overloads as for a call: a decorator (`@d`,
+    /// `@ns.d`) or a JSX tag name (tag `cl`).
+    pub call_like: bool,
+}
+
+impl Qual {
+    pub fn encode(&self) -> Option<String> {
+        let mut tags: Vec<String> = vec![];
+        if !self.at.is_empty() {
+            let a: Vec<String> = self.at.iter().map(u32::to_string).collect();
+            tags.push(format!("at:{}", a.join("::")));
+        }
+        for (on, k) in [
+            (self.global, "g"),
+            (self.unknown, "x"),
+            (self.stat, "st"),
+            (self.deep, "deep"),
+            (self.ext, "ext"),
+            (self.ty, "t"),
+            (self.call_like, "cl"),
+        ] {
+            if on {
+                tags.push(k.into());
+            }
+        }
+        if let Some(c) = self.class {
+            tags.push(format!("cls:{c}"));
+        }
+        if let Some(n) = self.args {
+            tags.push(format!("n:{n}"));
+        }
+        let mut s = self.path.join(".");
+        if !tags.is_empty() {
+            // `~` is never a name: it separates the path from the tags
+            if !s.is_empty() {
+                s.push('.');
+            }
+            s.push('~');
+            for t in tags {
+                s.push('.');
+                s.push_str(&t);
+            }
+        }
+        (!s.is_empty()).then_some(s)
+    }
+
+    pub fn decode(text: Option<&str>) -> Qual {
+        let mut q = Qual::default();
+        let Some(text) = text else { return q };
+        let mut in_tags = false;
+        for part in text.split('.') {
+            if in_tags {
+                let (k, v) = part.split_once(':').unwrap_or((part, ""));
+                match k {
+                    "at" => q.at = v.split("::").filter_map(|n| n.parse().ok()).collect(),
+                    "g" => q.global = true,
+                    "x" => q.unknown = true,
+                    "st" => q.stat = true,
+                    "deep" => q.deep = true,
+                    "ext" => q.ext = true,
+                    "t" => q.ty = true,
+                    "cl" => q.call_like = true,
+                    "cls" => q.class = v.parse().ok(),
+                    "n" => q.args = v.parse().ok(),
+                    _ => {}
+                }
+            } else if part == "~" {
+                in_tags = true;
+            } else {
+                q.path.push(part.to_string());
+            }
+        }
+        q
+    }
+}
+
+/// The symbols of a `.json` file: its module, and for a resolution input its text.
+fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut out = vec![Symbol {
+        kind: kind::MODULE.into(),
+        name: name.into(),
+        qualified_name: name.into(),
+        name_span: Span { start: 0, end: 0 },
+        item_span: Span {
+            start: 0,
+            end: text.len() as u32,
+        },
+        signature: None,
+        visibility: None,
+        attributes: vec![],
+        parent: None,
+    }];
+    if is_config(name) || extendable(text) {
+        out.push(config_symbol(path, text));
+    }
+    out
+}
+
+/// The ambient modules a JavaScript file declares at its top level, which count only under `allowJs` (resolve.rs
+/// `allow_js`): one global symbol per name, or one named `""` when the file cannot be lexed (architecture §7).
+fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
+    if !text.contains("module") || !text.contains("declare") {
+        return vec![];
+    }
+    let jsx = path.ends_with(".jsx");
+    let source = if jsx {
+        packages::Source::Jsx
+    } else {
+        packages::Source::Script
+    };
+    let names: BTreeSet<String> = packages::ambient_names(text, source)
+        .map_or_else(|| [String::new()].into(), |n| n.into_iter().collect());
+    names
+        .into_iter()
+        .map(|n| Symbol {
+            kind: kind::AMBIENT_MODULE.into(),
+            name: n.clone(),
+            qualified_name: n,
+            name_span: Span { start: 0, end: 0 },
+            item_span: Span {
+                start: 0,
+                end: text.len() as u32,
+            },
+            signature: None,
+            visibility: Some(vis::GLOBAL.into()),
+            attributes: vec![],
+            parent: None,
+        })
+        .collect()
+}
+
+/// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).
+fn config_symbol(path: &str, text: &str) -> Symbol {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let keep = !name.ends_with(".gitignore") || text.len() <= 64 << 10;
+    Symbol {
+        kind: kind::CONFIG.into(),
+        name: name.into(),
+        qualified_name: name.into(),
+        name_span: Span { start: 0, end: 0 },
+        item_span: Span {
+            start: 0,
+            end: text.len() as u32,
+        },
+        signature: keep.then(|| text.to_string()),
+        visibility: None,
+        attributes: vec![],
+        parent: None,
+    }
+}
+
+/// A `.json` file a `tsconfig` may extend whatever its name: an object of at most 64 KiB (a larger one, never seen
+/// extended, is not read, so a config extending it is not proven).
+fn extendable(text: &str) -> bool {
+    text.len() <= 64 << 10 && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
+}
+
+/// `package.json`, `tsconfig*.json` and `jsconfig*.json`: the files module resolution reads.
+pub(crate) fn is_config(name: &str) -> bool {
+    name == "package.json"
+        || (name.ends_with(".json")
+            && (name.starts_with("tsconfig") || name.starts_with("jsconfig")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualifiers_round_trip_and_split_into_names() {
+        let q = Qual {
+            path: vec!["this".into(), "a".into()],
+            at: vec![3, 40],
+            global: false,
+            unknown: false,
+            class: Some(7),
+            stat: true,
+            deep: true,
+            ext: false,
+            args: Some(2),
+            ty: true,
+            call_like: true,
+        };
+        let text = q.encode().unwrap();
+        assert_eq!(Qual::decode(Some(&text)), q);
+        for q in [
+            Qual {
+                global: true,
+                ..Qual::default()
+            },
+            Qual {
+                path: vec!["x".into()],
+                unknown: true,
+                ext: true,
+                ..Qual::default()
+            },
+            Qual {
+                path: vec!["at".into(), "g".into(), "cls".into()],
+                at: vec![1],
+                ..Qual::default()
+            },
+        ] {
+            assert_eq!(Qual::decode(q.encode().as_deref()), q, "{q:?}");
+        }
+        let names: Vec<&str> = text.split([':', '.']).filter(|s| !s.is_empty()).collect();
+        assert!(names.contains(&"a") && names.contains(&"this"));
+        assert_eq!(Qual::default().encode(), None);
+    }
+}

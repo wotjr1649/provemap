@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
+| Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
 | Last commit | see `git log` |
-| Next action | Review and merge PR #13 (P4b; it touches `crates/provemap-eval/`, a Cargo.toml, Cargo.lock, `docs/architecture.md`, `docs/development.md` and status approval entries, so the owner approves the merge); then P4c. |
+| Next action | Finish P4c and open its pull request (it touches `crates/provemap-eval/` and `docs/architecture.md`, so the owner approves the merge); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -326,6 +326,33 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   string names, unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,940 pairs name a target
   other than the site's text (constructors, renamed imports and exports, default imports, value aliases). A second run
   by the lead into another directory gave identical files.
+
+### P4c
+
+- Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
+  `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 80 tests); `a1-rust` on the 12 Rust development corpora
+  is unchanged (22,214 resolved, precision 1.0000).
+- A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
+  the lead with the same result, after review 9): every gate holds, 0 wrong `resolved` edges.
+
+  | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
+  |---|---|---|---|---|---|---|---|
+  | calls | 38,508 | 1.0000 | 0.9999 | 49,068 | 0.7848 | 0.9335 | 2.58 |
+  | imports | 8,624 | 1.0000 | 0.9996 | 8,811 | 0.9788 | 0.9788 | – |
+  | references | 120,265 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
+  | type_ref | 15,788 | 1.0000 | 0.9998 | 15,842 | 0.9966 | 0.9969 | 1.98 |
+  | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
+  | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
+  | whole | 183,842 | 1.0000 | 1.0000 | 232,503 | 0.7907 | 0.8925 | 2.16 |
+
+  Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
+  regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
+  implementer's run, not repeated by the lead).
+- Module resolution runs `oxc_resolver` over an index-backed file system; a unit test covers each rejected path form
+  (absolute, UNC, device, drive-letter, `file:`) as `outside_root` (A10). Invalidation is conservative (shortcut, P4d):
+  any TypeScript or JSON symbol change, or any file added or removed, re-resolves every TypeScript site; tests check that
+  an update equals a full build after import, barrel and tsconfig changes.
 
 ## Log
 
@@ -788,3 +815,142 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
   on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
   `## Log` heading; restored.
+- 2026-12-05 — PR #13 (P4b) merged at `f614e60` after the owner wrote "PR #13 (head c834397) 병합을 승인한다" (approve
+  merging PR #13, head c834397); the quote is on the pull request.
+- 2026-12-05 — P4c built by a subagent (opus) under the lead's brief and checked by the lead (A1 for both languages and
+  the checks rerun). Choices recorded in docs/architecture.md: tsconfig `baseUrl` is not read, as in TypeScript 7 (the
+  oracle's version), though a `baseUrl` outside the root still makes bare specifiers `outside_root`; the nearest
+  `tsconfig.json` governs a file (shortcut: `include`, `files` and project references are not read); a call is resolved
+  to an overload only when one overload fits the argument count.
+- 2026-12-05 — Owner decision on the candidate limit for member accesses whose receiver type is unknown (AskUserQuestion;
+  options: adopt 6, recommended, or keep 10 and follow more types first): "상한 6 채택 (추천)" (adopt 6, recommended).
+  With 10, the mean candidate-set size was 3.22 for calls and 3.51 for references, above the gate of 3; with 6 it is 2.53
+  and 2.42, and coverage falls by about 1.1 points (sites over the limit are `unresolved`). The value was chosen on the
+  development part; the held-out run at P9 decides, and references coverage (0.864) has the least room.
+- 2026-12-05 — PR #14 review 1 (head `94b5d14`, posted on the pull request): 11 open findings, 9 blocking (wrong
+  `resolved` edges on synthetic projects the development goldens do not contain: exports of names with several
+  meanings, qualified types, imports without the wanted meaning, interfaces merged with classes, type predicates,
+  merged namespaces and enums, parameter-initializer scope, explicit exports shadowing `export *`; and a work bound
+  that made a site's result depend on cache state, an incremental ≠ full case), 2 minor (quadratic work on repeated
+  declarations; case-sensitive module lookup on Windows).
+- 2026-12-05 — Review 1's findings fixed in the next commit; 12 regression tests failed on the unfixed code first
+  (implementer's run). Where full TypeScript semantics would be large the fix is "not proven" rather than a guess:
+  receivers passed to a possible type guard or tested with `instanceof`, classes merged with interfaces in other
+  modules, lookups leaving merged namespace bodies. Lookups that exceed the work bound are `unresolved`
+  (`ambiguous_name`) independently of cache state. On Windows a specifier that differs from exactly one indexed path
+  only in case names it (several matches: `case_mismatch`), so the A10 unit test no longer lists `SRC\A.TS` as refused
+  there (architecture §10 compares names case-insensitively). A1 cost: 190 fewer resolved edges (recall 0.8420 →
+  0.8412), still 0 wrong.
+- 2026-12-05 — PR #14 review 2 (head `d5b8c98`, posted on the pull request): review 1's findings 1–3, 8, 9 and 11
+  resolved; 7 open (5 blocking: an interface merged from another namespace body, type guards reached through package
+  imports, destructuring or factories, module augmentation of a namespace, body-level function declarations seen from
+  parameter initializers, Unicode case folding of module names; 2 minor: quadratic and cubic work on hostile input).
+  Fixed in the next commit with regression tests that failed first; the guard rule is inverted (a receiver member is
+  proven only when every callee it is passed to in a narrowing position is proven not to be a guard), any possible
+  merge or augmentation makes the lookup not proven, and module names fold ASCII case only. A1 cost: recall 0.8412 →
+  0.8354, references coverage 0.8602 (gate 0.85), still 0 wrong.
+- 2026-12-05 — PR #14 review 3 (head `2743cf9`, posted on the pull request): review 2's findings 4, 5, 7, 10, 12 and 13
+  resolved; 6 open (5 blocking: module augmentation through a re-export, interfaces merged by augmentation, narrowing
+  through assertion arguments and commas, narrowed element accesses and namespace members, the compile target's effect on
+  parameter scope; 2 minor: the architecture text, one unbounded guard search). Lead's decision after three rounds of
+  narrowing forms: replace the flow-sensitive guard tracking with a flow-insensitive rule — a member of a declared-type
+  receiver is `resolved` only when no subtype in the graph redeclares it, its type chain is in the graph and no merge or
+  augmentation can reach it — after checking with tsc 7.0.2 that narrowing can otherwise only add definitions.
+- 2026-12-05 — The premise did not hold: tsc 7.0.2 replaces `B.m` by `U2.m` when a receiver declared `B` is narrowed to
+  a type structurally assignable to `B` that declares `m`, even without `extends` (checked with real definition answers),
+  so no flow-insensitive rule over declared subtypes is sound. Measured on the development part: making typed-receiver
+  members name-only candidates (limit 6) drops references coverage to 0.8470 (also with a stricter `this` rule, 0.8461),
+  below the gate. Lead's decision: such members are never `resolved`; they are `candidate` with a type-directed set
+  (the declared type's member and its redeclarations in subtypes in the graph), which keeps the oracle's usual answer in
+  the set; `this` members stay `resolved` when no subclass redeclares them (structural narrowing of `this` keeps the
+  class's own member, checked with tsc). The guard-tracking code is removed.
+- 2026-12-05 — Review 3's findings fixed in the next commit under that rule: the guard-tracking code is removed (about
+  800 lines), so findings 15, 16 and 19 no longer apply; augmentations through re-exports (6) and interfaces merged by
+  augmentation (14) fall back to name-only candidates; parameters with `?.`, `??` or object rest make initializer
+  lookups that pass the body's declarations not proven (17); architecture §7 states the rules (18). Regression tests
+  failed first. A1: recall 0.7937, coverage 0.8934, mean candidates 2.09, 0 wrong. Known limit
+  (architecture §7, shortcut): structurally assignable types that are not declared subtypes are not in the candidate set,
+  which lowers coverage but adds no `resolved` edge.
+- 2026-12-05 — PR #14 review 4 (head `de76e60`, posted on the pull request): review 3's findings 6, 14, 17 and 18
+  resolved, 15, 16 and 19 moot; 3 open: (20, blocking) tsc narrows import bindings (namespace, class or namespace imports)
+  passed to a type guard, so their members were wrongly `resolved`; (21, blocking) `this` parameters, heritage clauses
+  and decorators use another `this`; (22) work grew with the number of classes extending expressions.
+- 2026-12-05 — Review 4's findings fixed in the next commit, with regression tests that failed first: an import binding
+  used anywhere but as the head of a member access, a callee or its own import clause, or called with a member that may
+  be a `this is`/`asserts this` guard (checked with tsc 7.0.2: such calls narrow the binding; member chains are not
+  narrowed), makes members through it not proven (20); only member bodies and initializers see the class as `this`, and
+  a `this` parameter makes `this` a typed receiver (21); member lookups through subtypes and name-only candidates are
+  indexed and shared, with bounded-time tests (22). A1: recall 0.7916, coverage 0.8935, 0 wrong.
+- 2026-12-05 — PR #14 review 5 (head `d2ca7e1`, posted on the pull request): review 4's findings 20–22 resolved; 3
+  open: (23, blocking) parameter decorators use the enclosing `this`; (24, blocking) tsc treats trailing parameters that
+  accept `void` as optional, so overload choice by argument count could pick the wrong signature; (25) a tsconfig
+  `extends` target not named `tsconfig*.json` was not read. Fixed in the next commit with regression tests that failed
+  first: parameter decorators walk with the enclosing `this`; a trailing parameter with no annotation, a named type or a
+  type that may hold `void`, `undefined`, `unknown` or `any` does not raise the minimum argument count; `.json` files
+  with `compilerOptions` or `extends` keep their text, and an unreadable `extends` target inside the root makes bare
+  specifiers `outside_root`. A1: recall 0.7909, coverage 0.8928, 0 wrong.
+- 2026-12-05 — PR #14 review 6 (head `8e3c6b5`, posted on the pull request): review 5's findings 22–25 resolved; 4 open:
+  (26, blocking) a tsconfig whose `extends` cannot be loaded fell back to no tsconfig, while tsc keeps its own options;
+  (27, blocking) the nearest tsconfig governed files its `files`/`include`/`exclude` leave out; (28, blocking)
+  decorators and JSX tags pick overloads like calls; (29) an `extends` target without `compilerOptions` or `extends`
+  gave a wrong reason code.
+- 2026-12-05 — Review 6's findings fixed in the next commit, each scenario checked with tsc 7.0.2 and covered by a
+  regression test that failed first: the governing config is the nearest `tsconfig.json` (else `jsconfig.json`) whose
+  `files`/`include`/`exclude` hold the file, or the one project reference that holds it; a file such a config may hold
+  only through an import, or patterns that cannot be evaluated, give `cfg_unknown` (27); an `extends` entry that is not
+  indexed (missing or ignored, which the index cannot tell apart), a cycle or a parse error leaves bare specifiers
+  `parse_error`, and a package `extends` gives `outside_root` (26); decorators and JSX tags choose among overloads
+  like calls (28); any `.json` object up to 64 KiB can be extended (29). A1: recall 0.7909, coverage 0.8928, 0 wrong.
+- 2026-12-05 — PR #14 review 7 (head `8303efb`, posted on the pull request): review 6's findings 26–29 resolved; 5 open,
+  all in module resolution: (30) config files hidden by ignore rules were treated as absent; (31) a file with no config
+  above it can belong to a project another file opened; (32) Unicode case folding in tsconfig patterns; (33, older than
+  review 6) the governing config's `module`/`moduleResolution`, `moduleSuffixes`, `customConditions` and related
+  options and `require`-mode imports were not read; (34) wildcard matching was exponential.
+- 2026-12-06 — Review 7's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: a config tsc would read that the index may lack (ignored by a `.gitignore` rule or
+  `.git/info/exclude`, a built-in ignored name, an unindexed directory, or skipped by the walk; the walk's skipped
+  resolution inputs and the exclude text are kept in `meta` as `walk_inputs`) makes the file's specifiers `cfg_unknown`
+  (30); a file with no config above it has `cfg_unknown` bare specifiers when any config is indexed (31); non-ASCII
+  pattern entries or paths make the match unknown (32); `module`, `moduleResolution`, conditions, `require`-mode imports
+  and node16/nodenext extension rules are read from the governing config, and options not modelled make every specifier
+  `cfg_unknown` (33); wildcard matching is polynomial (34). jotai's import recall falls from 1.0000 to 0.9574 because a
+  `.gitignore` rule there may hide a config. A1: recall 0.7907, coverage 0.8925, 0 wrong.
+- 2026-12-06 — PR #14 review 8 (head `b8d62dd`, posted on the pull request): review 7's findings 31, 32 and 34 resolved;
+  open: 30 and 33 in narrower forms (case of ignored config names; `resolution-mode` import attributes), and 35–39
+  (compiler option names matched case-insensitively; first-longest `paths` pattern; module targets hidden from the
+  index; versioned `types@` conditions; self-references into `outDir`). Lead's decision: module resolution becomes an
+  allowlist — each option tsc marks as affecting module resolution is either modelled exactly or makes the config's
+  specifiers `cfg_unknown`; unmodelled `package.json` conditions and absent probes of paths that may exist unindexed
+  make the answer `cfg_unknown`.
+- 2026-12-06 — Review 8's findings fixed in the next commit under the allowlist, with regression tests that failed
+  first: option names match exactly (35); the first longest `paths` prefix wins (36); a path the index lacks but tsc may
+  find (ignored, skipped, built-in name, unindexed directory; ignore rules matched in any case on Windows) counts as
+  present, so an answer at or after it in probe order is `cfg_unknown` (30, 37); imports with attributes (33),
+  `types@` conditions (38) and package-scope answers under `outDir`/`declarationDir` or in JS (39) are `cfg_unknown`.
+  Architecture §7 lists each option tsc 7.0.2 marks as affecting module resolution as modelled, default-only or ignored.
+  A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.
+- 2026-12-06 — PR #14 review 9 (head `e294c23`, posted on the pull request): review 8's findings 30, 33 and 35–39
+  resolved; the allowlist matched tsc 7.0.2's `AffectsModuleResolution` options; 6 open: `paths` substitutions with an
+  extension tried as written (40), nested repositories probed as directories (41), `allowArbitraryExtensions` (42),
+  ambient `declare module` winning over the resolved file (43), dot-prefixed non-relative specifiers (44) and an
+  unbounded `extends` chain (45).
+- 2026-12-06 — Owner's decision on PR #14 finding 43 (an ambient `declare module` in an installed package wins over the
+  file `paths` or a self-reference gives), chosen among judging by the actual `node_modules` state, never proving
+  such answers (import recall 0.9788 → 0.9219 measured) and keeping a known gap: "node_modules 실제 상태로 판정". Where
+  no `node_modules` exists in the file's directory or its ancestors, tsc sees no package declaration, so the answer stays
+  `resolved`; where one exists, the ambient module names declared by its script declaration files make matching bare
+  specifiers not proven. Prior art checked: scip-typescript installs dependencies before indexing; colbymchenry/codegraph
+  PR #2718 links in-repository ambient modules first; crowbett/codegraph marks edge confidence instead.
+- 2026-12-06 — Owner's decision on `node_modules` above the root (architecture §3 confines file access to the root),
+  chosen among a read-only exception, treating ancestors as unknown (paths and self-reference answers never proven) and
+  assuming none: "읽기 전용 예외 허용". The engine checks each ancestor of the root for `node_modules` and reads only the
+  ambient module names of its declaration files, under the §10 bounds, as tsc itself looks there.
+- 2026-12-06 — Review 9's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: `paths` substitutions with an extension are tried as written (40); nested repositories,
+  links and placeholders count as possibly present files and directories (41); `allowArbitraryExtensions` is modelled
+  (42); dot-prefixed specifiers follow tsc's relative rule (44); the `extends` chain is capped at 64 (45). Finding 43,
+  under the owner's decisions above: a bare specifier answered inside the root is `cfg_unknown` when an ambient module
+  of that exact name may be declared by a script file in the root (indexed, ignored or skipped; JavaScript only where a
+  config may set `allowJs`) or in any `node_modules` inside the root or above it, or when such a scan is unknown
+  (links out of the root, placeholders, bounds, text the lexer cannot read). The watcher follows `node_modules` in and
+  above the root. A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.

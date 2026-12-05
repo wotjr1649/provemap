@@ -162,6 +162,14 @@ pub fn compare<'a>(
             "candidate" => {
                 c.candidates += 1;
                 c.candidate_targets += e.targets.len() as u64;
+                if o.is_none_or(|o| o.targets.is_empty()) {
+                    misses.push(Miss {
+                        group: g,
+                        what: "candidate without oracle target",
+                        provemap: Some(e),
+                        oracle: o,
+                    });
+                }
             }
             _ => {}
         }
@@ -229,7 +237,8 @@ pub fn wilson_lower(successes: u64, n: u64) -> f64 {
 /// The group that counts `resolved` edges at sites the kind table does not cover; not part of any metric.
 pub const UNCOVERED: &str = "(uncovered)";
 
-const GATED: &[&str] = &["imports", "type_ref", "implements", "calls"];
+/// Rust's gated kinds (spec A1); method calls are reported apart. Every TypeScript kind is gated.
+pub const RUST_GATED: &[&str] = &["imports", "type_ref", "implements", "calls"];
 
 fn ratio(a: u64, b: u64) -> String {
     if b == 0 {
@@ -239,9 +248,16 @@ fn ratio(a: u64, b: u64) -> String {
     }
 }
 
-/// The A1 table: each group, then Rust as a whole (method calls count in precision only), with the gates that apply
-/// and whether they hold.
-pub fn report(groups: &BTreeMap<String, Counts>, recall_floor: f64) -> String {
+/// The A1 table: each group, then the language as a whole (labelled `whole`; Rust method calls count in precision
+/// only), with the gates that apply and whether they hold. A kind is gated when `gated` lists it (every kind when
+/// `gated` is `None`) and it has at least 1,000 `resolved` edges.
+pub fn report(
+    groups: &BTreeMap<String, Counts>,
+    recall_floor: f64,
+    whole_name: &str,
+    gated: Option<&[&str]>,
+) -> String {
+    let is_gated = |name: &str| name != UNCOVERED && gated.is_none_or(|g| g.contains(&name));
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -268,7 +284,7 @@ pub fn report(groups: &BTreeMap<String, Counts>, recall_floor: f64) -> String {
         whole.recalled -= m.recalled;
         whole.covered -= m.covered;
     }
-    rows.push(("rust (whole)".into(), whole));
+    rows.push((whole_name.into(), whole));
     let mut verdicts = vec![];
     for (name, c) in &rows {
         let _ = writeln!(
@@ -284,9 +300,8 @@ pub fn report(groups: &BTreeMap<String, Counts>, recall_floor: f64) -> String {
             ratio(c.candidate_targets, c.candidates),
             ratio(c.external_agreed, c.external),
         );
-        let gated =
-            name == "rust (whole)" || (GATED.contains(&name.as_str()) && c.resolved >= 1000);
-        if gated {
+        let gate = name == whole_name || (is_gated(name) && c.resolved >= 1000);
+        if gate {
             let p = c.correct as f64 / c.resolved.max(1) as f64;
             let checks = [
                 ("precision >= 0.99", c.resolved > 0 && p >= 0.99),
@@ -313,7 +328,7 @@ pub fn report(groups: &BTreeMap<String, Counts>, recall_floor: f64) -> String {
                     if ok { "holds" } else { "FAILS" }
                 ));
             }
-        } else if GATED.contains(&name.as_str()) {
+        } else if is_gated(name) && name != whole_name {
             verdicts.push(format!(
                 "{name}: reported only ({} resolved edges, fewer than 1,000)",
                 c.resolved
@@ -403,7 +418,10 @@ mod tests {
         );
         assert_eq!(misses.iter().filter(|m| m.what == "no site").count(), 1);
         assert_eq!(groups[UNCOVERED].resolved, 1);
-        assert!(report(&groups, 0.5).contains("uncovered sites (outside A1): 1"));
+        assert!(
+            report(&groups, 0.5, "rust (whole)", Some(RUST_GATED))
+                .contains("uncovered sites (outside A1): 1")
+        );
     }
 
     #[test]
@@ -437,7 +455,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let r = report(&groups, 0.5);
+        let r = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
         let whole = r.lines().find(|l| l.starts_with("rust (whole)")).unwrap();
         let cols: Vec<&str> = whole.split_whitespace().collect();
         // group name is two words: resolved, precision, wilson, oracle, recall
