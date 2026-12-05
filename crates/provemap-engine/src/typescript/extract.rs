@@ -6,7 +6,7 @@
 
 use super::{Qual, kind, role, vis};
 use crate::model::{EdgeKind, Site, Span, Symbol};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::{Node, Parser};
 
 pub(super) const VALUE: u8 = 1;
@@ -81,6 +81,8 @@ enum This {
     Unknown,
     /// Inside a class: the name start of the class (none for an anonymous class) and whether static.
     Class(Option<u32>, bool),
+    /// Inside a function that declares a `this` parameter, looked up like a name.
+    Param,
 }
 
 /// A signature that names a binding of the file, filled in once every declaration is known.
@@ -135,6 +137,10 @@ struct Ex<'t> {
     merged_decls: HashMap<MergeKey, HashMap<String, Vec<(usize, Decl)>>>,
     /// A declaration file (`.d.ts`), whose code is all ambient.
     dts: bool,
+    /// The names of the file's import bindings, and the marks of the references to them a narrowing may change
+    /// ([Ex::narrowing]) by binding start.
+    import_names: HashSet<String>,
+    narrowable: HashMap<u32, BTreeSet<String>>,
 }
 
 pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Site>) {
@@ -186,12 +192,28 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
         merged: HashMap::new(),
         merged_decls: HashMap::new(),
         dts: declaration_file(path),
+        import_names: HashSet::new(),
+        narrowable: HashMap::new(),
     };
     ex.opens.insert(root.id(), 0);
     ex.children1(root, 0, 0);
     ex.index_merged();
     ex.fill_pending();
+    ex.import_names = ex
+        .symbols
+        .iter()
+        .filter(|s| matches!(s.kind.as_str(), kind::IMPORT | kind::IMPORT_ALIAS))
+        .map(|s| s.name.clone())
+        .collect();
     ex.walk2(root, 0, 0, This::Unknown);
+    let narrowable = std::mem::take(&mut ex.narrowable);
+    for s in &mut ex.symbols {
+        if matches!(s.kind.as_str(), kind::IMPORT | kind::IMPORT_ALIAS)
+            && let Some(m) = narrowable.get(&s.name_span.start)
+        {
+            s.attributes.extend(m.iter().cloned());
+        }
+    }
     (ex.symbols, ex.sites)
 }
 
@@ -583,11 +605,12 @@ impl<'t> Ex<'t> {
                         || field(decl, "type")
                             .and_then(|t| t.named_child(0))
                             .is_some_and(|t| t.kind() == "constructor_type");
-                    let attrs = if indirect {
+                    let mut attrs = if indirect {
                         vec!["indirect".to_string()]
                     } else {
                         vec![]
                     };
+                    attrs.extend(plain_fn(field(decl, "type"), field(decl, "value")));
                     match field(decl, "name") {
                         Some(p) if p.kind() == "identifier" => {
                             let i = self.declare(target, p, kind::VARIABLE, decl, ex, attrs);
@@ -928,13 +951,13 @@ impl<'t> Ex<'t> {
                 let is_pattern = field(p, "pattern").is_some_and(|x| x.id() == c.id())
                     || field(p, "name").is_some_and(|x| x.id() == c.id());
                 if is_pattern {
-                    if c.kind() == "identifier" {
+                    if matches!(c.kind(), "identifier" | "this") {
                         let i = self.declare(fs, c, kind::PARAMETER, p, false, attrs.clone());
                         self.typed(i, field(p, "type"), None, fs);
                         if holds_object(self.src, field(p, "type"), None) {
                             typed_param = Some(i);
                         }
-                    } else if c.kind() != "this" {
+                    } else {
                         self.pattern(c, fs, kind::PARAMETER, p, false, attrs.clone(), d + 2);
                     }
                 } else if typed_param.is_some()
@@ -1163,6 +1186,8 @@ impl<'t> Ex<'t> {
         }
         if function {
             attrs.extend(shape(m, in_class && m.kind() == "method_signature"));
+        } else {
+            attrs.extend(plain_fn(field(m, "type"), field(m, "value")));
         }
         let sym = name
             .filter(|n| {
@@ -1780,23 +1805,62 @@ impl<'t> Ex<'t> {
         let mut this = this;
         match n.kind() {
             "class_declaration" | "abstract_class_declaration" | "class" => {
-                this = This::Class(field(n, "name").map(|x| x.start_byte() as u32), false);
+                // only the members' bodies and initializers see the class as `this`; its heritage clauses, its
+                // decorators and those of its members, and computed member names see the enclosing `this`
+                let class = field(n, "name").map(|x| x.start_byte() as u32);
+                for k in named(n) {
+                    if k.kind() != "class_body" {
+                        self.walk2(k, sc, depth + 1, this);
+                        continue;
+                    }
+                    let bsc = self.opens.get(&k.id()).copied().unwrap_or(sc);
+                    for m in named(k) {
+                        if m.kind() == "decorator" {
+                            self.walk2(m, bsc, depth + 2, this);
+                            continue;
+                        }
+                        if !matches!(
+                            m.kind(),
+                            "method_definition" | "public_field_definition" | "class_static_block"
+                        ) {
+                            self.walk2(m, bsc, depth + 2, This::Class(class, false));
+                            continue;
+                        }
+                        let stat = m.kind() == "class_static_block" || has_token(m, "static");
+                        let inner = if this_parameter(m) {
+                            This::Param
+                        } else {
+                            This::Class(class, stat)
+                        };
+                        let msc = self.opens.get(&m.id()).copied().unwrap_or(bsc);
+                        for c in named(m) {
+                            let outer = c.kind() == "decorator"
+                                || (c.kind() == "computed_property_name"
+                                    && field(m, "name").is_some_and(|x| x.id() == c.id()));
+                            if outer {
+                                self.walk2(c, bsc, depth + 3, this);
+                            } else {
+                                self.walk2(c, msc, depth + 3, inner);
+                            }
+                        }
+                    }
+                }
+                return;
             }
             "function_declaration"
             | "generator_function_declaration"
             | "function_expression"
             | "generator_function"
-            | "function_signature" => this = This::Unknown,
-            "method_definition" | "public_field_definition" | "class_static_block" => {
-                let in_class = n.parent().is_some_and(|p| p.kind() == "class_body");
-                this = match (in_class, this) {
-                    (true, This::Class(c, _)) => This::Class(
-                        c,
-                        n.kind() == "class_static_block" || has_token(n, "static"),
-                    ),
-                    _ => This::Unknown,
+            | "function_signature"
+            | "method_definition" => {
+                // a method outside a class (an object literal's)
+                this = if this_parameter(n) {
+                    This::Param
+                } else {
+                    This::Unknown
                 };
             }
+            "public_field_definition" | "class_static_block" => this = This::Unknown,
             "identifier"
             | "type_identifier"
             | "property_identifier"
@@ -1810,6 +1874,42 @@ impl<'t> Ex<'t> {
         let kids: Vec<Node> = n.named_children(&mut c).collect();
         for k in kids {
             self.walk2(k, sc, depth + 1, this);
+        }
+    }
+
+    /// Marks a reference to an import binding that a narrowing may change (tsc narrows an alias like a variable, but
+    /// not a class, namespace or enum declared in the file, nor a member chain such as `ns.N`): `narrowable` for any
+    /// reference but the object of a member access, a callee and the value of `import X = …`, and `guard_call:<m>`
+    /// for a call `x.m(…)`, which narrows `x` when `m` returns `this is` or `asserts this`.
+    fn narrowing(&mut self, n: Node, sc: usize) {
+        let name = self.text(n);
+        if !self.import_names.contains(name) {
+            return;
+        }
+        let Some(p) = n.parent() else { return };
+        let mark = if p.kind() == "member_expression" && in_field(p, "object", n) {
+            match (p.parent(), field(p, "property")) {
+                (Some(c), Some(m))
+                    if c.kind() == "call_expression" && in_field(c, "function", p) =>
+                {
+                    format!("guard_call:{}", self.text(m))
+                }
+                _ => return,
+            }
+        } else if matches!(
+            p.kind(),
+            "nested_identifier" | "nested_type_identifier" | "import_alias"
+        ) || (matches!(p.kind(), "call_expression" | "new_expression")
+            // calling or constructing a reference never narrows it
+            && (in_field(p, "function", n) || in_field(p, "constructor", n)))
+        {
+            return;
+        } else {
+            "narrowable".to_string()
+        };
+        let name = name.to_string();
+        for at in self.lookup(sc, &name, VALUE | NS).0 {
+            self.narrowable.entry(at).or_default().insert(mark.clone());
         }
     }
 
@@ -1858,6 +1958,9 @@ impl<'t> Ex<'t> {
             return;
         }
         let Some(p) = n.parent() else { return };
+        if matches!(n.kind(), "identifier" | "shorthand_property_identifier") {
+            self.narrowing(n, sc);
+        }
         match n.kind() {
             "identifier" => match p.kind() {
                 // the first name of a qualified type or namespace name
@@ -1971,6 +2074,13 @@ impl<'t> Ex<'t> {
                             q.stat = stat;
                             q.unknown = c.is_none();
                         }
+                        This::Param => {
+                            segs.push("this".into());
+                            let (at, global, deep) = self.lookup(sc, "this", VALUE);
+                            q.at = at;
+                            q.global = global;
+                            q.deep = deep;
+                        }
                         This::Unknown => q.unknown = true,
                     }
                     break;
@@ -2043,7 +2153,32 @@ fn shape(n: Node, overload: bool) -> Vec<String> {
     if overload {
         out.push("overload".into());
     }
+    if field(n, "return_type").is_some_and(|rt| this_predicate(rt, 0)) {
+        out.push("this_guard".into());
+    }
     out
+}
+
+/// Whether a type has a `this is` or `asserts this` predicate (past the depth bound: may have).
+fn this_predicate(n: Node, depth: u32) -> bool {
+    depth > MAX_DEPTH
+        || (n.kind() == "this"
+            && n.parent()
+                .is_some_and(|p| matches!(p.kind(), "type_predicate" | "asserts")))
+        || named(n).into_iter().any(|c| this_predicate(c, depth + 1))
+}
+
+/// `plain_fn` for a variable or property without a type whose value is a function without a `this` predicate: a
+/// call of it narrows nothing.
+fn plain_fn(ty: Option<Node>, value: Option<Node>) -> Option<String> {
+    let v = value?;
+    (ty.is_none()
+        && matches!(
+            v.kind(),
+            "arrow_function" | "function_expression" | "generator_function"
+        )
+        && !field(v, "return_type").is_some_and(|rt| this_predicate(rt, 0)))
+    .then(|| "plain_fn".to_string())
 }
 
 /// Whether a variable, parameter or property holds an object whose members its own children declare: an object
@@ -2079,6 +2214,15 @@ fn scope_change(n: Node, depth: u32) -> bool {
         ) && (has_token(n, "??") || has_token(n, "??=")))
         || (n.kind() == "object_pattern" && named(n).iter().any(|c| c.kind() == "rest_pattern"))
         || named(n).into_iter().any(|c| scope_change(c, depth + 1))
+}
+
+/// Whether a function or method declares a `this` parameter.
+fn this_parameter(n: Node) -> bool {
+    field(n, "parameters").is_some_and(|ps| {
+        named(ps)
+            .iter()
+            .any(|p| field(*p, "pattern").is_some_and(|x| x.kind() == "this"))
+    })
 }
 
 /// The number of arguments of the call or `new` whose callee ends in this name; none for a spread argument.

@@ -164,6 +164,14 @@ pub(super) struct World {
     by_name: HashMap<(String, &'static str), Vec<Sym>>,
     /// The classes and interfaces that extend or implement each type ([R::subtypes]).
     subtypes: Option<Arc<Subtypes>>,
+    /// [R::narrowed_import] by import binding.
+    narrowed_imports: HashMap<SymbolKey, bool>,
+    /// The edges of sites that fall back to the members of their name ([R::by_name_edge]), and the spans of those
+    /// members by name.
+    name_edges: HashMap<NameEdgeKey, Edge>,
+    name_spans: HashMap<String, HashSet<(String, u32, u32)>>,
+    /// [R::redeclared] by (types, member name).
+    redeclared: HashMap<(Vec<SymbolKey>, String), Option<Vec<Sym>>>,
     /// The files a `declare module` may add to: those it resolves to and those they re-export from.
     augmented: Option<Arc<HashSet<String>>>,
 }
@@ -193,6 +201,10 @@ impl World {
             exports: HashMap::new(),
             by_name: HashMap::new(),
             subtypes: None,
+            redeclared: HashMap::new(),
+            narrowed_imports: HashMap::new(),
+            name_edges: HashMap::new(),
+            name_spans: HashMap::new(),
             augmented: None,
         })
     }
@@ -201,9 +213,16 @@ impl World {
 /// The classes and interfaces that extend or implement each type of the graph, and those that extend or implement
 /// what is not followed (an expression, a value, a lookup cut short), which may be any type's.
 struct Subtypes {
-    of: HashMap<SymbolKey, Vec<Sym>>,
-    wild: Vec<Sym>,
+    /// The types of the graph each class or interface with heritage extends or implements.
+    supers: HashMap<SymbolKey, Vec<SymbolKey>>,
+    /// Those that extend or implement what is not followed.
+    wild: HashSet<SymbolKey>,
+    /// The members of each of them by name, constructor parameter properties included: (declaration, member).
+    by_name: HashMap<String, Vec<(SymbolKey, Sym)>>,
 }
+
+/// A site's name, edge kind, meanings, strictness, argument count and decider ([R::by_name_edge]).
+type NameEdgeKey = (String, String, u8, bool, Option<u32>, String);
 
 const COLS: &str = "path, kind, qualified_name, ordinal, name, name_start, name_end, signature, visibility, attributes, \
                     parent_kind, parent_qualified_name, parent_ordinal";
@@ -823,10 +842,29 @@ impl R<'_> {
             .query_map([], row)?
             .collect::<rusqlite::Result<Vec<Sym>>>()?;
         let mut out = Subtypes {
-            of: HashMap::new(),
-            wild: vec![],
+            supers: HashMap::new(),
+            wild: HashSet::new(),
+            by_name: HashMap::new(),
         };
         for s in syms {
+            for m in self.children(&s)? {
+                if matches!(m.kind(), kind::METHOD | kind::PROPERTY) {
+                    if m.name == "constructor" {
+                        for p in self.children(&m)? {
+                            if p.attributes.contains("\"property\"") {
+                                out.by_name
+                                    .entry(p.name.clone())
+                                    .or_default()
+                                    .push((s.key.clone(), p));
+                            }
+                        }
+                    }
+                    out.by_name
+                        .entry(m.name.clone())
+                        .or_default()
+                        .push((s.key.clone(), m));
+                }
+            }
             let supers: Vec<String> = s
                 .attributes
                 .split('"')
@@ -866,12 +904,13 @@ impl R<'_> {
                     continue;
                 }
                 // nothing found: a type outside the graph, which no type of the graph is a supertype of
-                for t in r.defs {
-                    out.of.entry(t.key).or_default().push(s.clone());
-                }
+                out.supers
+                    .entry(s.key.clone())
+                    .or_default()
+                    .extend(r.defs.into_iter().map(|t| t.key));
             }
             if wild {
-                out.wild.push(s);
+                out.wild.insert(s.key.clone());
             }
         }
         let out = Arc::new(out);
@@ -880,36 +919,43 @@ impl R<'_> {
     }
 
     /// The redeclarations of the member `name` in the classes and interfaces of the graph that extend or implement
-    /// these types, directly or not, or that extend what is not followed; none (not proven) past [MAX_WORK] of them.
+    /// these types, directly or not, or that extend what is not followed: of the declarations of the name, those whose
+    /// supertypes reach one; none (not proven) past [MAX_WORK] supertypes visited. Cached per graph state.
     fn redeclared(&mut self, types: &[Sym], name: &str) -> store::Result<Option<Vec<Sym>>> {
+        let mut keys: Vec<SymbolKey> = types.iter().map(|t| t.key.clone()).collect();
+        keys.sort();
+        let cache = (keys, name.to_string());
+        if let Some(r) = self.w.redeclared.get(&cache) {
+            return Ok(r.clone());
+        }
         let idx = self.subtypes()?;
-        let mut todo: Vec<Sym> = idx.wild.clone();
-        for t in types {
-            todo.extend(idx.of.get(&t.key).into_iter().flatten().cloned());
-        }
-        let mut seen = HashSet::new();
-        let mut out = vec![];
-        while let Some(d) = todo.pop() {
-            if !seen.insert(d.key.clone()) {
-                continue;
-            }
-            if seen.len() > MAX_WORK as usize {
-                return Ok(None);
-            }
-            for m in self.children(&d)? {
-                if m.name == name && matches!(m.kind(), kind::METHOD | kind::PROPERTY) {
-                    out.push(m);
-                } else if m.name == "constructor" && m.kind() == kind::METHOD {
-                    out.extend(
-                        self.children(&m)?
-                            .into_iter()
-                            .filter(|p| p.name == name && p.attributes.contains("\"property\"")),
-                    );
+        let targets: HashSet<&SymbolKey> = cache.0.iter().collect();
+        let mut work = 0;
+        let mut out = Some(vec![]);
+        'decls: for (owner, m) in idx.by_name.get(name).into_iter().flatten() {
+            let mut todo = vec![owner];
+            let mut seen = HashSet::new();
+            while let Some(k) = todo.pop() {
+                if !seen.insert(k) {
+                    continue;
                 }
+                work += 1;
+                if work > MAX_WORK {
+                    out = None;
+                    break 'decls;
+                }
+                let supers = idx.supers.get(k).into_iter().flatten();
+                if idx.wild.contains(k) || supers.clone().any(|p| targets.contains(p)) {
+                    if let Some(o) = out.as_mut() {
+                        o.push(m.clone());
+                    }
+                    continue 'decls;
+                }
+                todo.extend(supers);
             }
-            todo.extend(idx.of.get(&d.key).into_iter().flatten().cloned());
         }
-        Ok(Some(out))
+        self.w.redeclared.insert(cache, out.clone());
+        Ok(out)
     }
 
     /// Whether a `declare module` may add to what a lookup in `path` found: the file is augmented, and the lookup found
@@ -1176,8 +1222,9 @@ impl R<'_> {
         if r == role::SHORTHAND {
             res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
         }
-        if res.unknown && res.defs.is_empty() {
-            res = self.by_member_name(&name)?;
+        if res.unknown && res.defs.is_empty() && !self.cut {
+            let strict = !matches!(r, role::IMPORT | role::EXPORT);
+            return self.by_name_edge(site, ekind, ns, strict, decider, q.args);
         }
         if self.cut {
             // a bound cut the lookup short: not proven, whatever it found, and not counted
@@ -1201,6 +1248,56 @@ impl R<'_> {
         // an import or export clause names the binding whatever meanings it has
         let strict = !matches!(r, role::IMPORT | role::EXPORT);
         Ok(edge_of(site, ekind, ns, strict, res, decider, q.args))
+    }
+
+    /// The edge of a site whose receiver no rule follows ([R::by_member_name]): the same for every site of that name,
+    /// edge kind and argument count, so it is built once, except at a site that is one of those members itself.
+    fn by_name_edge(
+        &mut self,
+        site: &SiteRow,
+        ekind: EdgeKind,
+        ns: u8,
+        strict: bool,
+        decider: &str,
+        args: Option<u32>,
+    ) -> store::Result<Edge> {
+        let name = site.name.as_str();
+        if !self.w.name_spans.contains_key(name) {
+            let spans = self
+                .by_member_name(name)?
+                .defs
+                .iter()
+                .map(|d| (d.path().to_string(), d.start, d.end))
+                .collect();
+            self.w.name_spans.insert(name.to_string(), spans);
+        }
+        let own = (
+            site.key.path.clone(),
+            site.key.span.start,
+            site.key.span.end,
+        );
+        if self.w.name_spans[name].contains(&own) {
+            let res = self.by_member_name(name)?;
+            return Ok(edge_of(site, ekind, ns, strict, res, decider, args));
+        }
+        let key = (
+            name.to_string(),
+            ekind.as_str().to_string(),
+            ns,
+            strict,
+            args,
+            decider.to_string(),
+        );
+        if let Some(e) = self.w.name_edges.get(&key) {
+            return Ok(Edge {
+                site: site.key.clone(),
+                ..e.clone()
+            });
+        }
+        let res = self.by_member_name(name)?;
+        let e = edge_of(site, ekind, ns, strict, res, decider, args);
+        self.w.name_edges.insert(key, e.clone());
+        Ok(e)
     }
 
     /// Possible targets of a member whose receiver no rule follows: every class, interface, type literal and object
@@ -1228,7 +1325,7 @@ impl R<'_> {
         if q.unknown || q.path.is_empty() {
             return Ok((Res::unknown(), "ts.name"));
         }
-        if q.path[0] == "this" {
+        if q.path[0] == "this" && q.at.is_empty() {
             let Some(cls) = q.class else {
                 return Ok((Res::unknown(), "ts.name"));
             };
@@ -1274,7 +1371,61 @@ impl R<'_> {
         let mut segs = q.path.clone();
         segs.push(name.to_string());
         let ns = if q.ty { NS } else { VALUE | NS };
-        Ok((self.chain(path, &q.at, &segs, ns)?, "ts.member"))
+        let mut res = self.chain(path, &q.at, &segs, ns)?;
+        if !q.ty {
+            for &at in &q.at {
+                for b in self.binding(path, at)? {
+                    if matches!(b.kind(), kind::IMPORT | kind::IMPORT_ALIAS)
+                        && self.narrowed_import(&b)?
+                    {
+                        res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
+                    }
+                }
+            }
+        }
+        Ok((res, "ts.member"))
+    }
+
+    /// Whether a narrowing may change the type of an import binding: its file references it other than as the object
+    /// of a member access or a callee (`narrowable`), or calls a member of it (`guard_call:<m>`) that may return
+    /// `this is` or `asserts this`: one not found or outside the graph, a function or method with such a return
+    /// type, or a variable or property that is not a function literal without one. Decided once per graph state.
+    fn narrowed_import(&mut self, b: &Sym) -> store::Result<bool> {
+        if let Some(&v) = self.w.narrowed_imports.get(&b.key) {
+            return Ok(v);
+        }
+        let mut v = b.has("narrowable");
+        let calls: Vec<String> = b
+            .attributes
+            .split('"')
+            .filter_map(|a| a.strip_prefix("guard_call:"))
+            .map(str::to_string)
+            .collect();
+        for m in calls {
+            if v {
+                break;
+            }
+            let mut sub = R {
+                w: &mut *self.w,
+                conn: self.conn,
+                work: 0,
+                nesting: 0,
+                peak: 0,
+                cut: false,
+                here: self.here.clone(),
+            };
+            let r = sub.chain(b.path(), &[b.start], &[b.name.clone(), m], VALUE | NS)?;
+            v = sub.cut
+                || r.unknown
+                || r.defs.is_empty()
+                || r.defs.iter().any(|d| match d.kind() {
+                    kind::FUNCTION | kind::METHOD => d.has("this_guard"),
+                    kind::VARIABLE | kind::PROPERTY => !d.has("plain_fn"),
+                    _ => true,
+                });
+        }
+        self.w.narrowed_imports.insert(b.key.clone(), v);
+        Ok(v)
     }
 }
 

@@ -263,8 +263,15 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     without `from` (every declaration of the name), `export default`, `export =` (for `import x = require(…)`) and
     `export *` barrels for a name the module does not export itself; an import whose target has none of the meanings
     the site looks for does not bind it (tsc looks further out, so the site is a global); a member of a namespace
-    import, a namespace, an enum or a class's static members; `this.x` in a class's methods and fields, through
-    `extends` chains in the graph, when no class or interface of the graph that extends or implements the class
+    import, a namespace, an enum or a class's static members, except through an import binding of any form
+    (`import * as`, named, default, `import X = …`) that its file references anywhere but as the object of a member
+    access, a callee or the value of `import X = …`, or calls a member of (`x.m(…)`) that may return `this is` or
+    `asserts this` (one not found or outside the graph, a function or method with such a return type, or a variable
+    or property that is not a function literal without one): a narrowing may change such a binding's type (tsc
+    narrows an alias like a variable, and narrows neither a class, namespace or enum declared in the file nor a
+    member chain such as `ns.N`), so the member is a `candidate` with `ambiguous_name`; `this.x` in the bodies and initializers of a class's members (its heritage clauses,
+    decorators and computed member names see the enclosing `this`; in a function that declares a `this` parameter,
+    `this` is that parameter, a typed receiver), through `extends` chains in the graph, when no class or interface of the graph that extends or implements the class
     (directly or not, or through what is not followed: an expression, a value) redeclares the member (tsc keeps the
     class's own member when `this` is narrowed to any type that does not extend the class); a call whose overloads
     leave one signature for its argument count. A member through a variable, parameter or property is never
@@ -294,8 +301,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     that does not declare the member, a class or interface that another interface (or, for a static member,
     namespace) of its name may merge with: one elsewhere in its file (another body of its namespace), or one in
     another file when either file declares something global or the other declares an ambient module (a module
-    augmentation); a class whose `extends` chain leaves the graph; and a type with more than 4,096 transitive
-    subtypes. The index of subtypes is built once per graph state.
+    augmentation); a class whose `extends` chain leaves the graph; and a member whose declarations of that name
+    need more than 4,096 supertypes visited to decide which are subtypes. The index of subtypes, with the members of
+    each class and interface that has heritage by name, is built once per graph state, and the redeclarations per
+    (types, name) are cached with it.
   - `unresolved`: `external` for a package (a bare specifier no `paths` entry maps, or a file under
     `node_modules`), a global no file declares, and the tags and attributes of intrinsic JSX elements; `outside_root`
     for absolute, UNC, device, drive-letter and `file:` specifiers, and for every bare specifier under a `tsconfig`

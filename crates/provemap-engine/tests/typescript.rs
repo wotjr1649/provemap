@@ -1088,6 +1088,229 @@ fn initializers_beside_down_levelled_parameters_are_not_proven() {
     g.not_resolved(("g.ts", "=> ^g()) {"));
 }
 
+// Review 4 (PR #14).
+
+/// Finding 20: tsc narrows a reference to an import binding (an alias) like one to a variable, but not one to a
+/// class, namespace or enum declared in the file: a member through an import binding the file uses other than as the
+/// head of a member access is not proven.
+#[test]
+fn members_through_narrowed_import_bindings_are_not_proven() {
+    let main = "import * as ns from './m';
+import * as nt from './m';
+import * as nu from './e';
+import { A } from './a';
+import { N } from './e';
+import Q = N;
+interface F { f(): 2; k: 1 }
+interface S { new(): A; prototype: A; s(): 2 }
+interface G { g(): 2; c: 1 }
+declare function isF(x: unknown): x is F;
+declare function assertF(x: unknown): asserts x is { f(): 2 };
+declare function isS(x: unknown): x is S;
+declare function isG(x: unknown): x is G;
+export function u1() { if (isF(ns)) { return ns.f(); } return 0; }
+export function u2() { assertF(ns); return ns.f(); }
+export function u3() { if (isS(A)) { return A.s(); } return 0; }
+export function u4() { if (isG(N)) { return N.g(); } return 0; }
+export function u5() { if (isG(Q)) { return Q.g(); } return 0; }
+export function u6() { if (isG(nu.N)) { return nu.N.g(); } return 0; }
+export function u7() { return nt.f(); }
+";
+    let local = "export {};
+class LA { static s(): number { return 1; } }
+namespace LN { export function g(): number { return 1; } export const c = 1; }
+enum LE { g = 1, c = 2 }
+import LQ = LN;
+interface S2 { new(): LA; prototype: LA; s(): 2 }
+interface G2 { g(): 2; c: 1 }
+interface E2 { g: 5; c: 2 }
+declare function isS2(x: unknown): x is S2;
+declare function isG2(x: unknown): x is G2;
+declare function isE2(x: unknown): x is E2;
+export function v1() { if (isS2(LA)) { return LA.s(); } return 0; }
+export function v2() { if (isG2(LN)) { return LN.g(); } return 0; }
+export function v3() { if (isE2(LE)) { return LE.g; } return 0; }
+export function v4() { if (isG2(LQ)) { return LQ.g(); } return 0; }
+";
+    let g = Graph::new(
+        "ts_rev4_import_narrowing",
+        &[
+            (
+                "m.ts",
+                "export function f(): number { return 1; }\nexport const k = 1;\n",
+            ),
+            (
+                "e.ts",
+                "export namespace N { export function g(): number { return 1; } export const c = 1; }\n",
+            ),
+            (
+                "a.ts",
+                "export class A { static s(): number { return 1; } }\n",
+            ),
+            ("main.ts", main),
+            ("local.ts", local),
+        ],
+    );
+    for site in [
+        "ns.^f(); } return",
+        "ns.^f(); }\n",
+        "A.^s()",
+        "(N)) { return N.^g()",
+        "Q.^g()",
+    ] {
+        g.not_resolved(("main.ts", site));
+    }
+    g.resolves(("main.ts", "nt.^f()"), ("m.ts", "function ^f()"));
+    // tsc does not narrow a member chain such as `nu.N`
+    g.resolves(("main.ts", "nu.N.^g()"), ("e.ts", "function ^g()"));
+    g.resolves(("local.ts", "LA.^s()"), ("local.ts", "static ^s()"));
+    g.resolves(("local.ts", "LN.^g()"), ("local.ts", "function ^g()"));
+    g.resolves(("local.ts", "LE.^g;"), ("local.ts", "{ ^g = 1"));
+    g.not_resolved(("local.ts", "LQ.^g()"));
+}
+
+/// Finding 20, continued: a `this is` or `asserts this` method called on an import binding narrows it (a static
+/// method narrows an imported class, a module's function narrows a namespace import); a member chain such as
+/// `ns.N` is not narrowed (tsc 7.0.2).
+#[test]
+fn import_bindings_called_with_this_guards_are_not_proven() {
+    let a = "export interface T { new(): A; prototype: A; isT(): this is T; s(): 2 }
+export class A {
+  static isT(): this is T { return true; }
+  static plain(): boolean { return true; }
+  static s(): number { return 1; }
+}
+";
+    let m2 = "export interface F { isF(this: unknown): this is F; f2(): 2 }
+export function isF(this: unknown): this is F { return true; }
+export function f2(): number { return 1; }
+export function plain(): boolean { return true; }
+export const arrow = () => true;
+export const made = Boolean;
+";
+    let e = "export namespace M {
+  export interface H { isH(this: unknown): this is H; h(): 2 }
+  export function isH(this: unknown): this is H { return true; }
+  export function h(): number { return 1; }
+}
+export namespace N { export function g(): number { return 1; } export const c = 1; }
+";
+    let main = "import { A } from './a';
+import { A as A2 } from './a';
+import * as ns2 from './m2';
+import * as np from './m2';
+import * as nq from './m2';
+import * as nr from './m2';
+import * as nm from './m2';
+import { M } from './e';
+import * as nu from './e';
+interface G { g(): 2; c: 1 }
+declare function isG(x: unknown): x is G;
+export function d1() { if (A.isT()) { return A.s(); } return 0; }
+export function d2() { if (ns2.isF()) { return ns2.f2(); } return 0; }
+export function d3() { if (M.isH()) { return M.h(); } return 0; }
+export function d4() { if (A2.plain()) { return A2.s(); } return 0; }
+export function d5() { if (np.plain() && np.arrow()) { return np.f2(); } return 0; }
+export function d6() { if (nq.missing()) { return nq.f2(); } return 0; }
+export function d7() { if (nr.made()) { return nr.f2(); } return 0; }
+export function d8() { if (isG(nu.N)) { return nu.N.g(); } return 0; }
+export function d9() { if (nu.M.isH()) { return nu.M.h(); } return nm.f2(); }
+";
+    let g = Graph::new(
+        "ts_rev4_this_guard_calls",
+        &[("a.ts", a), ("m2.ts", m2), ("e.ts", e), ("main.ts", main)],
+    );
+    g.not_resolved(("main.ts", "{ return A.^s()"));
+    g.not_resolved(("main.ts", "ns2.^f2()"));
+    g.not_resolved(("main.ts", "{ return M.^h()"));
+    g.resolves(("main.ts", "A2.^s()"), ("a.ts", "static ^s()"));
+    g.resolves(("main.ts", "np.^f2()"), ("m2.ts", "function ^f2()"));
+    g.not_resolved(("main.ts", "nq.^f2()"));
+    g.not_resolved(("main.ts", "nr.^f2()"));
+    g.resolves(("main.ts", "nu.N.^g()"), ("e.ts", "function ^g()"));
+    g.resolves(("main.ts", "nu.M.^h()"), ("e.ts", "function ^h()"));
+    g.resolves(("main.ts", "nm.^f2()"), ("m2.ts", "function ^f2()"));
+}
+
+/// Finding 21: a `this` parameter types `this` in its function, and a class's heritage clauses and decorators see
+/// the enclosing `this`, not the class's.
+#[test]
+fn this_is_the_class_only_in_member_bodies() {
+    let src = "declare function dec(x: unknown): any;
+class Base0 { k(): 1 { return 1; } }
+export class B { x(): 2 { return 2; } }
+export class A {
+  x(): number { return 1; }
+  m(this: B) { return this.x(); }
+  n(this: B) { return () => this.x(); }
+}
+export class Outer {
+  Base = Base0;
+  make() { return class Inner extends this.Base { Base = 0; }; }
+}
+export class Outer2 {
+  tag(): string { return ''; }
+  make() {
+    class Inner2 { tag(): number { return 1; } @dec(this.tag()) m() {} }
+    return Inner2;
+  }
+}
+";
+    let g = Graph::new("ts_rev4_this", &[("a.ts", src)]);
+    for site in ["{ return this.^x(); }", "=> this.^x(); }"] {
+        g.is(
+            ("a.ts", site),
+            "candidate",
+            Some("ambiguous_name"),
+            &[("a.ts", "class B { ^x()")],
+        );
+    }
+    g.resolves(("a.ts", "extends this.^Base"), ("a.ts", "  ^Base = Base0"));
+    g.resolves(("a.ts", "@dec(this.^tag())"), ("a.ts", "  ^tag(): string"));
+}
+
+/// Finding 22: the members of the classes that extend what is not followed are found by name, not walked per site.
+#[test]
+fn members_of_wild_subtypes_take_bounded_time() {
+    let mut a = String::from("export {};\ndeclare function f(): new () => object;\n");
+    for i in 0..4000 {
+        a.push_str(&format!(
+            "class C{i} extends f() {{ m{i}() {{ this.m{i}(); }} }}\n"
+        ));
+    }
+    let mut b =
+        String::from("export {};\ndeclare function f(): new () => object;\nclass A { m() {} }\n");
+    for i in 0..4100 {
+        b.push_str(&format!("class W{i} extends f() {{ w{i}() {{}} }}\n"));
+    }
+    b.push_str("function u(o: A) {\n");
+    for _ in 0..10_000 {
+        b.push_str("o.m();\n");
+    }
+    b.push_str("}\n");
+    // every wild class declares the member: the name-only fallback, past the bound, is shared by the sites
+    let mut c =
+        String::from("export {};\ndeclare function f(): new () => object;\nclass A { m() {} }\n");
+    for i in 0..4100 {
+        c.push_str(&format!("class W{i} extends f() {{ m() {{}} }}\n"));
+    }
+    c.push_str("function u(o: A) {\n");
+    for _ in 0..10_000 {
+        c.push_str("o.m();\n");
+    }
+    c.push_str("}\n");
+    for (name, src) in [
+        ("ts_rev4_wild_this", a),
+        ("ts_rev4_wild_sites", b),
+        ("ts_rev4_wild_names", c),
+    ] {
+        let started = std::time::Instant::now();
+        let _g = Graph::new(name, &[("a.ts", &src)]);
+        let took = started.elapsed();
+        assert!(took.as_secs() < 30, "{name}: {took:?}");
+    }
+}
+
 // Incremental updates equal full builds (invalidation, architecture §3).
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {

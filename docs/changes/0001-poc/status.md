@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 45 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 49 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 3): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 4): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 39,137 | 1.0000 | 0.9999 | 49,068 | 0.7976 | 0.9376 | 2.40 |
+  | calls | 38,689 | 1.0000 | 0.9999 | 49,068 | 0.7885 | 0.9376 | 2.35 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
-  | references | 120,319 | 1.0000 | 1.0000 | 158,125 | 0.7609 | 0.8640 | 1.91 |
+  | references | 120,277 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
   | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 184,547 | 1.0000 | 1.0000 | 232,503 | 0.7937 | 0.8934 | 2.09 |
+  | whole | 184,057 | 1.0000 | 1.0000 | 232,503 | 0.7916 | 0.8935 | 2.07 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -871,3 +871,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   failed first. A1: recall 0.7937, coverage 0.8934, mean candidates 2.09, 0 wrong. Known limit
   (architecture §7, shortcut): structurally assignable types that are not declared subtypes are not in the candidate set,
   which lowers coverage but adds no `resolved` edge.
+- 2026-12-05 — PR #14 review 4 (head `de76e60`, posted on the pull request): review 3's findings 6, 14, 17 and 18
+  resolved, 15, 16 and 19 moot; 3 open: (20, blocking) tsc narrows import bindings (namespace, class or namespace imports)
+  passed to a type guard, so their members were wrongly `resolved`; (21, blocking) `this` parameters, heritage clauses
+  and decorators use another `this`; (22) work grew with the number of classes extending expressions.
+- 2026-12-05 — Review 4's findings fixed in the next commit, with regression tests that failed first: an import binding
+  used anywhere but as the head of a member access, a callee or its own import clause, or called with a member that may
+  be a `this is`/`asserts this` guard (checked with tsc 7.0.2: such calls narrow the binding; member chains are not
+  narrowed), makes members through it not proven (20); only member bodies and initializers see the class as `this`, and
+  a `this` parameter makes `this` a typed receiver (21); member lookups through subtypes and name-only candidates are
+  indexed and shared, with bounded-time tests (22). A1: recall 0.7916, coverage 0.8935, 0 wrong.
