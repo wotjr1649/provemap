@@ -473,7 +473,7 @@ impl<'t> Ex<'t> {
         match n.kind() {
             "function_declaration" | "generator_function_declaration" | "function_signature" => {
                 let ex = std::mem::take(&mut self.exported);
-                let attrs = shape(n, n.kind() == "function_signature");
+                let attrs = shape(self.src, n, n.kind() == "function_signature");
                 let sym =
                     field(n, "name").map(|nm| self.declare(sc, nm, kind::FUNCTION, n, ex, attrs));
                 let fs = self.open(n, sc, true);
@@ -1185,7 +1185,11 @@ impl<'t> Ex<'t> {
             attrs.push("static".to_string());
         }
         if function {
-            attrs.extend(shape(m, in_class && m.kind() == "method_signature"));
+            attrs.extend(shape(
+                self.src,
+                m,
+                in_class && m.kind() == "method_signature",
+            ));
         } else {
             attrs.extend(plain_fn(field(m, "type"), field(m, "value")));
         }
@@ -1806,7 +1810,8 @@ impl<'t> Ex<'t> {
         match n.kind() {
             "class_declaration" | "abstract_class_declaration" | "class" => {
                 // only the members' bodies and initializers see the class as `this`; its heritage clauses, its
-                // decorators and those of its members, and computed member names see the enclosing `this`
+                // decorators, those of its members and their parameters, and computed member names see the enclosing
+                // `this`
                 let class = field(n, "name").map(|x| x.start_byte() as u32);
                 for k in named(n) {
                     if k.kind() != "class_body" {
@@ -1839,6 +1844,17 @@ impl<'t> Ex<'t> {
                                     && field(m, "name").is_some_and(|x| x.id() == c.id()));
                             if outer {
                                 self.walk2(c, bsc, depth + 3, this);
+                            } else if c.kind() == "formal_parameters" {
+                                // parameter decorators also see the enclosing `this`
+                                for p in named(c) {
+                                    for x in named(p) {
+                                        if x.kind() == "decorator" {
+                                            self.walk2(x, bsc, depth + 5, this);
+                                        } else {
+                                            self.walk2(x, msc, depth + 5, inner);
+                                        }
+                                    }
+                                }
                             } else {
                                 self.walk2(c, msc, depth + 3, inner);
                             }
@@ -2120,7 +2136,7 @@ fn qualifier_meaning(head: Node) -> u8 {
 
 /// `arity:<min>:<max or *>` for a function-like declaration, and `overload` for a signature without a body that an
 /// implementation follows.
-fn shape(n: Node, overload: bool) -> Vec<String> {
+fn shape(src: &str, n: Node, overload: bool) -> Vec<String> {
     let (mut min, mut max, mut rest) = (0u32, 0u32, false);
     if let Some(ps) = field(n, "parameters") {
         for p in named(ps) {
@@ -2135,7 +2151,8 @@ fn shape(n: Node, overload: bool) -> Vec<String> {
                         continue;
                     }
                     max += 1;
-                    if field(p, "value").is_none() {
+                    // tsc does not count trailing parameters whose type may accept `void`
+                    if field(p, "value").is_none() && !may_be_void(src, field(p, "type"), 0) {
                         min = max;
                     }
                 }
@@ -2157,6 +2174,32 @@ fn shape(n: Node, overload: bool) -> Vec<String> {
         out.push("this_guard".into());
     }
     out
+}
+
+/// Whether a parameter's type may accept `void`: none, `void`, `undefined`, `unknown`, `any`, or a named type
+/// (a type parameter or an alias may be `void`); not a union or intersection of types that cannot.
+fn may_be_void(src: &str, t: Option<Node>, depth: u32) -> bool {
+    let Some(t) = t else { return true };
+    if depth > MAX_DEPTH {
+        return true;
+    }
+    match t.kind() {
+        "type_annotation" | "parenthesized_type" | "union_type" | "intersection_type" => named(t)
+            .into_iter()
+            .any(|c| may_be_void(src, Some(c), depth + 1)),
+        "predefined_type" | "literal_type" => matches!(
+            src.get(t.byte_range()),
+            None | Some("void" | "undefined" | "unknown" | "any")
+        ),
+        "object_type"
+        | "array_type"
+        | "tuple_type"
+        | "function_type"
+        | "constructor_type"
+        | "template_literal_type"
+        | "readonly_type" => false,
+        _ => true,
+    }
 }
 
 /// Whether a type has a `this is` or `asserts this` predicate (past the depth bound: may have).

@@ -931,7 +931,8 @@ impl R<'_> {
         let idx = self.subtypes()?;
         let targets: HashSet<&SymbolKey> = cache.0.iter().collect();
         let mut work = 0;
-        let mut out = Some(vec![]);
+        // members found, cloned only once the bound holds
+        let mut found: Option<Vec<&Sym>> = Some(vec![]);
         'decls: for (owner, m) in idx.by_name.get(name).into_iter().flatten() {
             let mut todo = vec![owner];
             let mut seen = HashSet::new();
@@ -941,19 +942,20 @@ impl R<'_> {
                 }
                 work += 1;
                 if work > MAX_WORK {
-                    out = None;
+                    found = None;
                     break 'decls;
                 }
                 let supers = idx.supers.get(k).into_iter().flatten();
                 if idx.wild.contains(k) || supers.clone().any(|p| targets.contains(p)) {
-                    if let Some(o) = out.as_mut() {
-                        o.push(m.clone());
+                    if let Some(f) = found.as_mut() {
+                        f.push(m);
                     }
                     continue 'decls;
                 }
                 todo.extend(supers);
             }
         }
+        let out: Option<Vec<Sym>> = found.map(|f| f.into_iter().cloned().collect());
         self.w.redeclared.insert(cache, out.clone());
         Ok(out)
     }

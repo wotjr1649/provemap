@@ -331,20 +331,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 49 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 52 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 4): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 5): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
-  | calls | 38,689 | 1.0000 | 0.9999 | 49,068 | 0.7885 | 0.9376 | 2.35 |
+  | calls | 38,522 | 1.0000 | 0.9999 | 49,068 | 0.7851 | 0.9343 | 2.59 |
   | imports | 8,643 | 1.0000 | 0.9996 | 8,811 | 0.9809 | 0.9809 | – |
   | references | 120,277 | 1.0000 | 1.0000 | 158,125 | 0.7606 | 0.8641 | 1.90 |
   | type_ref | 15,791 | 1.0000 | 0.9998 | 15,842 | 0.9968 | 0.9971 | 1.98 |
   | extends (reported) | 480 | 1.0000 | 0.9921 | 480 | 1.0000 | 1.0000 | – |
   | implements (reported) | 177 | 1.0000 | 0.9788 | 177 | 1.0000 | 1.0000 | – |
-  | whole | 184,057 | 1.0000 | 1.0000 | 232,503 | 0.7916 | 0.8935 | 2.07 |
+  | whole | 183,890 | 1.0000 | 1.0000 | 232,503 | 0.7909 | 0.8928 | 2.16 |
 
   Full builds take 0.33 s (tsyringe) to 10.1 s (headlessui). Wrong edges found on the way (297, then 15, 5, 0) became
   regression tests in `tests/typescript.rs` before their fixes; with all fixes reverted at once 13 tests failed (the
@@ -881,3 +881,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   narrowed), makes members through it not proven (20); only member bodies and initializers see the class as `this`, and
   a `this` parameter makes `this` a typed receiver (21); member lookups through subtypes and name-only candidates are
   indexed and shared, with bounded-time tests (22). A1: recall 0.7916, coverage 0.8935, 0 wrong.
+- 2026-12-05 — PR #14 review 5 (head `d2ca7e1`, posted on the pull request): review 4's findings 20–22 resolved; 3
+  open: (23, blocking) parameter decorators use the enclosing `this`; (24, blocking) tsc treats trailing parameters that
+  accept `void` as optional, so overload choice by argument count could pick the wrong signature; (25) a tsconfig
+  `extends` target not named `tsconfig*.json` was not read. Fixed in the next commit with regression tests that failed
+  first: parameter decorators walk with the enclosing `this`; a trailing parameter with no annotation, a named type or a
+  type that may hold `void`, `undefined`, `unknown` or `any` does not raise the minimum argument count; `.json` files
+  with `compilerOptions` or `extends` keep their text, and an unreadable `extends` target inside the root makes bare
+  specifiers `outside_root`. A1: recall 0.7909, coverage 0.8928, 0 wrong.

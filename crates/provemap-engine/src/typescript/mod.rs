@@ -4,8 +4,9 @@
 //! hoisting and the value and type namespaces are decided there, and a site's qualifier carries the name start of the
 //! declaration its first name binds. Resolution ([resolve]) answers one site from the stored facts: import and export
 //! bindings are symbols, and module specifiers are resolved by `oxc_resolver` over a file system backed by the index
-//! ([modules]), never the disk. `.json` files are indexed as modules; `package.json`, `tsconfig*.json` and
-//! `jsconfig*.json` also keep their text in a `config` symbol, which that file system serves.
+//! ([modules]), never the disk. `.json` files are indexed as modules; `package.json`, `tsconfig*.json`,
+//! `jsconfig*.json` and any other with `compilerOptions` or `extends` (which a `tsconfig` may extend) also keep
+//! their text in a `config` symbol, which that file system serves.
 
 mod extract;
 mod modules;
@@ -95,7 +96,7 @@ pub(crate) mod kind {
     /// A file as a module: the target of a namespace import, `import x = require(…)`, `export * as ns` and a JSON
     /// import; its name span is the empty span at the start of the file.
     pub const MODULE: &str = "module";
-    /// The text of `package.json`, `tsconfig*.json` or `jsconfig*.json` in the signature, for module resolution.
+    /// The text of a resolution input in the signature, for module resolution.
     pub const CONFIG: &str = "config";
     pub const FUNCTION: &str = "function";
     pub const CLASS: &str = "class";
@@ -260,7 +261,7 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
         attributes: vec![],
         parent: None,
     }];
-    if is_config(name) {
+    if is_config(name) || extendable(text) {
         out.push(Symbol {
             kind: kind::CONFIG.into(),
             name: name.into(),
@@ -274,6 +275,13 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
         });
     }
     out
+}
+
+/// A `.json` file a `tsconfig` may extend whatever its name: an object with `compilerOptions` or `extends`.
+fn extendable(text: &str) -> bool {
+    (text.contains("compilerOptions") || text.contains("extends"))
+        && modules::parse_jsonc(text)
+            .is_some_and(|j| j.get("compilerOptions").is_some() || j.get("extends").is_some())
 }
 
 /// `package.json`, `tsconfig*.json` and `jsconfig*.json`: the files module resolution reads.

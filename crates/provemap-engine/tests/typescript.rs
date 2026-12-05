@@ -1311,6 +1311,147 @@ fn members_of_wild_subtypes_take_bounded_time() {
     }
 }
 
+// Review 5 (PR #14).
+
+/// Finding 23: parameter decorators, like member decorators, and the decorators of a class expression in a heritage
+/// clause see the enclosing `this` (tsc 7.0.2).
+#[test]
+fn parameter_decorators_see_the_enclosing_this() {
+    let src = "declare function dec(...x: unknown[]): any;
+export class Outer2 {
+  tag(): string { return ''; }
+  make() {
+    class Inner2 {
+      tag(): number { return 1; }
+      m(@dec(this.tag()) p: number) {}
+      constructor(@dec(this.tag()) q: number) {}
+    }
+    return Inner2;
+  }
+}
+";
+    let heritage = "declare function dec(...x: unknown[]): any;
+export class Outer3 {
+  tag(): string { return ''; }
+  make() {
+    return class Inner3 extends (@dec(this.tag()) class { tag(): number { return 1; } }) {};
+  }
+}
+";
+    let g = Graph::new("ts_rev5_parameter_decorators", &[("a.ts", src)]);
+    g.resolves(
+        ("a.ts", "@dec(this.^tag()) p"),
+        (
+            "a.ts",
+            "  ^tag(): string { return ''; }\n  make() {\n    class",
+        ),
+    );
+    g.resolves(
+        ("a.ts", "@dec(this.^tag()) q"),
+        (
+            "a.ts",
+            "  ^tag(): string { return ''; }\n  make() {\n    class",
+        ),
+    );
+    // the class expression's members are Inner3's, which extends what is not followed: a candidate
+    let g = Graph::new("ts_rev5_heritage_decorators", &[("h.ts", heritage)]);
+    g.is(
+        ("h.ts", "(@dec(this.^tag()) class"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("h.ts", "  ^tag(): string"), ("h.ts", "class { ^tag()")],
+    );
+}
+
+/// Finding 24: tsc does not count trailing parameters whose type may accept `void` (a type parameter or an alias may
+/// be `void`), so the argument count does not single out an overload (tsc 7.0.2 picks the second in each).
+#[test]
+fn overloads_with_parameters_that_may_be_void_are_not_proven() {
+    let src = "export {};
+declare function h(a: string): 1;
+declare function h(a: number, b: void): 2;
+const r1 = h(1);
+class F {
+  m(a: string): 1;
+  m(a: number, p: void | undefined): 2;
+  m(a: any, p?: any): any { return 1; }
+  n() { return this.m(1); }
+}
+class E<T> {
+  e(a: string): 1;
+  e(a: number, p: T): 2;
+  e(a: any, p?: any): any { return 1; }
+}
+class G extends E<void> { n() { return this.e(1); } }
+type V = void;
+declare function k(a: string): 1;
+declare function k(a: number, b: V): 2;
+const r2 = k(1);
+declare function y(a: string): 1;
+declare function y(a: string, b: string, c: number[]): 2;
+const r3 = y('a');
+";
+    let g = Graph::new("ts_rev5_void_parameters", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "r1 = ^h(1)"));
+    g.not_resolved(("a.ts", "this.^m(1)"));
+    g.not_resolved(("a.ts", "this.^e(1)"));
+    g.not_resolved(("a.ts", "r2 = ^k(1)"));
+    g.resolves(
+        ("a.ts", "r3 = ^y('a')"),
+        ("a.ts", "function ^y(a: string): 1"),
+    );
+}
+
+/// Finding 25: a `tsconfig` may extend a `.json` file of any name; one that cannot be read makes bare specifiers
+/// `outside_root`.
+#[test]
+fn tsconfig_extends_any_json_file() {
+    let main = "import { f } from '@x';\nf();\n";
+    let g = Graph::new(
+        "ts_rev5_extends_outside",
+        &[
+            ("tsconfig.json", r#"{"extends": "./base.json"}"#),
+            (
+                "base.json",
+                r#"{"compilerOptions": {"paths": {"@x": ["../outside/x.ts"]}}}"#,
+            ),
+            ("main.ts", main),
+        ],
+    );
+    g.is(
+        ("main.ts", "^f();"),
+        "unresolved",
+        Some("outside_root"),
+        &[],
+    );
+    let g = Graph::new(
+        "ts_rev5_extends_inside",
+        &[
+            ("tsconfig.json", r#"{"extends": "./base.json"}"#),
+            (
+                "base.json",
+                r#"{"compilerOptions": {"paths": {"@x": ["./a.ts"]}}}"#,
+            ),
+            ("a.ts", "export function f() {}\n"),
+            ("main.ts", main),
+        ],
+    );
+    g.resolves(("main.ts", "^f();"), ("a.ts", "function ^f"));
+    let g = Graph::new(
+        "ts_rev5_extends_missing",
+        &[
+            ("tsconfig.json", r#"{"extends": "./missing.json"}"#),
+            ("main.ts", main),
+        ],
+    );
+    g.is(
+        ("main.ts", "^f();"),
+        "unresolved",
+        Some("outside_root"),
+        &[],
+    );
+}
+
 // Incremental updates equal full builds (invalidation, architecture §3).
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {

@@ -350,7 +350,7 @@ impl Modules {
     }
 
     /// Whether a `tsconfig` (or one it extends inside the root) has an `extends`, `baseUrl` or `paths` value that is
-    /// absolute or leaves the root.
+    /// absolute or leaves the root, or extends a file inside the root whose text is not held.
     fn config_outside(&mut self, config: &str, depth: u32) -> bool {
         if let Some(&o) = self.outside.get(config) {
             return o;
@@ -415,7 +415,8 @@ impl Modules {
                 } else {
                     format!("{target}.json")
                 };
-                if self.config_outside(&target, depth + 1) {
+                // one that cannot be read may set anything
+                if !self.fs.texts.contains_key(&target) || self.config_outside(&target, depth + 1) {
                     return true;
                 }
             }
@@ -687,6 +688,8 @@ mod tests {
             (r#"{"compilerOptions": {"baseUrl": ".."}}"#, true),
             (r#"{"extends": "C:/elsewhere/tsconfig.json"}"#, true),
             (r#"{"extends": ["./tsconfig.base.json"]}"#, true),
+            (r#"{"extends": "./base.json"}"#, true),
+            (r#"{"extends": "./missing.json"}"#, true),
             (
                 r#"// comment
                 {"compilerOptions": {/* c */ "paths": {"x": ["./lib/x.ts"],},},}"#,
@@ -698,6 +701,10 @@ mod tests {
             texts.insert(
                 "tsconfig.base.json".to_string(),
                 r#"{"compilerOptions": {"baseUrl": "/"}}"#.to_string(),
+            );
+            texts.insert(
+                "base.json".to_string(),
+                r#"{"compilerOptions": {"paths": {"x": ["../outside/x.ts"]}}}"#.to_string(),
             );
             let mut m = Modules::new(IndexFs::new(files.clone(), texts));
             let got = m.resolve("src/a.ts", "x");

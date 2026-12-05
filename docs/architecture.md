@@ -53,7 +53,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    `.gitignore` triggers a full sweep.
    - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
      `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json` and the files their `extends` reach inside
-     the root, `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
+     the root (any `.json` with `compilerOptions` or `extends`; a `tsconfig` that extends a file inside the root
+     that is not one makes bare specifiers `outside_root`), `package.json`. Other files are indexed as paths only (targets for links and imports, no symbols).
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -270,11 +271,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     or property that is not a function literal without one): a narrowing may change such a binding's type (tsc
     narrows an alias like a variable, and narrows neither a class, namespace or enum declared in the file nor a
     member chain such as `ns.N`), so the member is a `candidate` with `ambiguous_name`; `this.x` in the bodies and initializers of a class's members (its heritage clauses,
-    decorators and computed member names see the enclosing `this`; in a function that declares a `this` parameter,
+    decorators, those of its members and of their parameters, and computed member names see the enclosing `this`; in a function that declares a `this` parameter,
     `this` is that parameter, a typed receiver), through `extends` chains in the graph, when no class or interface of the graph that extends or implements the class
     (directly or not, or through what is not followed: an expression, a value) redeclares the member (tsc keeps the
     class's own member when `this` is narrowed to any type that does not extend the class); a call whose overloads
-    leave one signature for its argument count. A member through a variable, parameter or property is never
+    leave one signature for its argument count, where a trailing parameter whose type may accept `void` (none,
+    `void`, `undefined`, `unknown`, `any`, or a named type, which a type parameter or alias may make `void`) is not
+    counted, as tsc does not count it. A member through a variable, parameter or property is never
     `resolved` (flow-sensitive narrowing is not modelled).
   - `candidate` with `ambiguous_name`: overloads the argument count leaves several of; a name two `export *` barrels
     export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
