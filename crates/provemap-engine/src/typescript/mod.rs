@@ -10,12 +10,16 @@
 
 mod extract;
 mod modules;
+mod packages;
 mod resolve;
 
+use crate::confine::Root;
+use crate::discover::Hidden;
 use crate::index::{Extractor, Reach, SiteRow, SymbolChange};
 use crate::model::{Edge, Site, Span, Symbol};
 use crate::store;
 use rusqlite::Connection;
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 pub use modules::{IndexFs, outside_root_specifier};
@@ -34,6 +38,11 @@ impl Extractor for TypeScript {
             Some("tsx")
         } else if name.ends_with(".ts") || name.ends_with(".mts") || name.ends_with(".cts") {
             Some("typescript")
+        } else if [".js", ".jsx", ".mjs", ".cjs"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            Some("javascript")
         } else if name.ends_with(".json") {
             Some("json")
         } else if name == ".gitignore" {
@@ -47,6 +56,7 @@ impl Extractor for TypeScript {
         match language {
             "typescript" => extract::extract(path, text, false),
             "tsx" => extract::extract(path, text, true),
+            "javascript" => (javascript_symbols(path, text), vec![]),
             "json" => (json_symbols(path, text), vec![]),
             "gitignore" => (vec![config_symbol(path, text)], vec![]),
             _ => (vec![], vec![]),
@@ -87,6 +97,23 @@ impl Extractor for TypeScript {
             || [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
                 .iter()
                 .any(|e| path.ends_with(e))
+    }
+
+    /// The names of the ambient modules declared under an entry the walk did not read ([packages::scan]); `null` when
+    /// they are unknown (a link or placeholder [packages::linked] does not clear, an unreadable file, a bound passed).
+    /// A `node_modules` is always recorded; another entry only when it declares a name or is unknown.
+    fn packages(&self, root: &Root, rel: &str, hidden: Hidden) -> Option<serde_json::Value> {
+        let names = match hidden {
+            Hidden::Packages(true) => packages::scan(root, rel, rel.is_empty()),
+            Hidden::Packages(false) => packages::linked(root, rel, false, true).then(BTreeSet::new),
+            Hidden::Repository | Hidden::Ignored(_) => packages::scan(root, rel, false),
+            Hidden::Link(dir) => packages::linked(root, rel, false, dir).then(BTreeSet::new),
+        };
+        match names {
+            None => Some(serde_json::Value::Null),
+            Some(n) if n.is_empty() && !matches!(hidden, Hidden::Packages(_)) => None,
+            Some(n) => Some(serde_json::json!(n)),
+        }
     }
 
     fn path_dependents(
@@ -282,6 +309,39 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
         out.push(config_symbol(path, text));
     }
     out
+}
+
+/// The ambient modules a JavaScript file declares at its top level, which count only under `allowJs` (resolve.rs
+/// `allow_js`): one global symbol per name, or one named `""` when the file cannot be lexed (architecture §7).
+fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
+    if !text.contains("module") || !text.contains("declare") {
+        return vec![];
+    }
+    let jsx = path.ends_with(".jsx");
+    let source = if jsx {
+        packages::Source::Jsx
+    } else {
+        packages::Source::Script
+    };
+    let names: BTreeSet<String> = packages::ambient_names(text, source)
+        .map_or_else(|| [String::new()].into(), |n| n.into_iter().collect());
+    names
+        .into_iter()
+        .map(|n| Symbol {
+            kind: kind::AMBIENT_MODULE.into(),
+            name: n.clone(),
+            qualified_name: n,
+            name_span: Span { start: 0, end: 0 },
+            item_span: Span {
+                start: 0,
+                end: text.len() as u32,
+            },
+            signature: None,
+            visibility: Some(vis::GLOBAL.into()),
+            attributes: vec![],
+            parent: None,
+        })
+        .collect()
 }
 
 /// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).

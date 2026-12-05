@@ -70,6 +70,9 @@ struct Walk {
     exclude: Option<Option<Gitignore>>,
     /// Each indexed `.gitignore` by its [fold]ed directory: `None` when its text is not held (it may ignore anything).
     ignores: HashMap<String, Option<Gitignore>>,
+    /// The ambient module names each `node_modules` directory inside the root may contribute (`packages` in
+    /// `walk_inputs`): `None` when they are unknown.
+    packages: Vec<Option<HashSet<String>>>,
 }
 
 /// The rules of an ignore file in `dir` as the walk reads them. The walk matches the names on disk, which a probe
@@ -144,7 +147,33 @@ impl IndexFs {
         walk.exclude = v
             .get("exclude")
             .map(|e| e.as_str().and_then(|text| matcher("", text)));
+        walk.packages = v["packages"]
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.values())
+            .map(|names| {
+                names
+                    .as_array()?
+                    .iter()
+                    .map(|n| n.as_str().map(String::from))
+                    .collect()
+            })
+            .collect();
         self
+    }
+
+    /// Whether an installed package may declare an ambient module of this name: a `node_modules` directory inside the
+    /// root holds a script declaration file that declares it, or what one holds is unknown. Every directory counts,
+    /// not only those above the importing file: ambient modules are global to a program, whose other files may load
+    /// packages from another `node_modules`.
+    pub fn package_ambient(&self, spec: &str, allow_js: bool) -> bool {
+        let js = format!("{}{spec}", super::packages::JS);
+        self.walk.packages.iter().any(|names| {
+            names.as_ref().is_none_or(|n| {
+                n.contains(spec)
+                    || (allow_js && (n.contains(&js) || n.contains(super::packages::JS)))
+            })
+        })
     }
 
     /// Whether a path the index does not hold may still exist for tsc: under a built-in ignored name, in a directory
@@ -388,10 +417,47 @@ pub fn outside_root_specifier(s: &str) -> bool {
         || s.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:"))
 }
 
-/// A bare specifier names a package (or a `paths` entry); relative ones start with `.`.
-fn bare(spec: &str) -> bool {
-    !spec.starts_with('.')
+/// A bare specifier names a package (or a `paths` entry); relative ones are `.` or `..`, alone or before a slash, as
+/// tsc's `PathIsRelative` reads them (`.lib/a` is bare).
+pub(super) fn bare(spec: &str) -> bool {
+    !(matches!(spec, "." | "..")
+        || ["./", ".\\", "../", "..\\"]
+            .iter()
+            .any(|p| spec.starts_with(p)))
 }
+
+/// Whether a path ends with an extension tsc removes (`extensionsToRemove`): a `paths` substitution with one is
+/// tried as written first.
+fn has_extension(path: &str) -> bool {
+    [
+        ".d.ts", ".d.mts", ".d.cts", ".mjs", ".mts", ".cjs", ".cts", ".ts", ".js", ".tsx", ".jsx",
+        ".json",
+    ]
+    .iter()
+    .any(|e| path.ends_with(e))
+}
+
+/// A declaration file with an arbitrary extension (`styles.d.css.ts`), which tsc binds only for a declaration file
+/// or under `allowArbitraryExtensions`.
+fn arbitrary_declaration(path: &str) -> bool {
+    let parts: Vec<&str> = path.rsplit('/').next().unwrap_or(path).split('.').collect();
+    let n = parts.len();
+    n >= 4 && parts[n - 1].eq_ignore_ascii_case("ts") && parts[n - 3].eq_ignore_ascii_case("d")
+}
+
+/// Whether tsc reads a file as a declaration file.
+pub(super) fn declaration_file(path: &str) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|e| path.ends_with(e))
+        || arbitrary_declaration(path)
+}
+
+/// A file at the root, from which a root-relative path is resolved as a relative specifier.
+const ROOT_FILE: &str = "_";
+
+/// The longest `extends` chain provemap follows (architecture §10); a longer one is `parse_error`.
+const MAX_EXTENDS: usize = 64;
 
 /// `dir` joined with a relative value, or none when it leaves the root.
 fn join_inside(dir: &str, value: &str) -> Option<String> {
@@ -700,6 +766,10 @@ pub(super) struct Modules {
     governs: HashMap<String, Result<Option<String>, Reason>>,
     any_config: Option<bool>,
     relative_modes: Option<Option<bool>>,
+    /// The configs [Modules::load] is reading, and whether one of them reached [MAX_EXTENDS] (no answer on that path
+    /// is kept, so each config's answer does not depend on the chain it was first read through).
+    loading: usize,
+    cut: bool,
 }
 
 impl Modules {
@@ -712,12 +782,19 @@ impl Modules {
             governs: HashMap::new(),
             any_config: None,
             relative_modes: None,
+            loading: 0,
+            cut: false,
         }
     }
 
     /// The indexed spelling of a file's path.
     fn indexed(&self, path: &str) -> Option<String> {
         self.fs.spelling(path).filter(|p| self.fs.files.contains(p))
+    }
+
+    /// [IndexFs::package_ambient].
+    pub fn package_ambient(&self, spec: &str, allow_js: bool) -> bool {
+        self.fs.package_ambient(spec, allow_js)
     }
 
     /// Adds the walk's own inputs ([IndexFs::walked]).
@@ -912,11 +989,23 @@ impl Modules {
         if let Some(c) = self.confs.get(config) {
             return c.clone();
         }
+        if self.loading >= MAX_EXTENDS {
+            self.cut = true;
+            return Err(Reason::ParseError);
+        }
         // a cycle finds this while the config is read
         self.confs
             .insert(config.to_string(), Err(Reason::ParseError));
+        let outer = std::mem::take(&mut self.cut);
+        self.loading += 1;
         let c = self.read_conf(config).map(Arc::new);
-        self.confs.insert(config.to_string(), c.clone());
+        self.loading -= 1;
+        if self.cut {
+            self.confs.remove(config);
+        } else {
+            self.confs.insert(config.to_string(), c.clone());
+        }
+        self.cut |= outer;
         c
     }
 
@@ -1193,12 +1282,9 @@ impl Modules {
             let Some(c) = join_inside(dir, &s) else {
                 return Some(Err(Reason::OutsideRoot));
             };
-            let known = [
-                ".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json",
-            ]
-            .iter()
-            .any(|e| s.ends_with(e));
-            if known && let Some(a) = first(self, std::slice::from_ref(&c)) {
+            if has_extension(&s)
+                && let Some(a) = first(self, std::slice::from_ref(&c))
+            {
                 return Some(a);
             }
             if let Some(a) = first(self, &esm_candidates(&c)) {
@@ -1215,7 +1301,9 @@ impl Modules {
         if let Some(a) = self.answers.get(&key) {
             return a.clone();
         }
-        let a = self.answer(from, spec, require);
+        let a = self
+            .answer(from, spec, require)
+            .and_then(|p| self.arbitrary(from, p));
         self.answers.insert(key, a.clone());
         a
     }
@@ -1248,13 +1336,72 @@ impl Modules {
             // `node16` resolution lacks the `#/` imports `oxc_resolver` supports
             return Err(Reason::CfgUnknown);
         }
-        if mode.node
-            && !cjs
-            && let Some(a) = self.esm(config.as_deref(), &mode, from, spec)
+        if mode.node && !cjs {
+            if let Some(a) = self.esm(config.as_deref(), &mode, from, spec) {
+                return a;
+            }
+        } else if bare(spec)
+            && let Some(a) = self.mapped(config.as_deref(), &mode, cjs, spec)
         {
             return a;
         }
+        if bare(spec) && spec.starts_with('.') {
+            // a bare name `oxc_resolver` would read as relative (`.lib/a`): tsc looks for it in packages
+            return Err(Reason::External);
+        }
         self.answer_with(config, &mode, cjs, from, spec)
+    }
+
+    /// tsc's `paths` lookup for a bare specifier outside the ESM scan: each substitution in order, as written first
+    /// when it has an extension (`oxc_resolver` replaces it), then as `oxc_resolver` resolves it as a relative path;
+    /// `None` when no entry maps the specifier or no substitution names a file (tsc goes on to packages).
+    fn mapped(
+        &mut self,
+        config: Option<&str>,
+        mode: &Mode,
+        cjs: bool,
+        spec: &str,
+    ) -> Option<Result<String, Reason>> {
+        let conf = self.load(config?).ok()?;
+        let (dir, paths) = conf.opts.get("paths")?;
+        for s in paths_for(paths.as_object()?, spec)? {
+            let Some(c) = join_inside(dir, &s) else {
+                return Some(Err(Reason::OutsideRoot));
+            };
+            let relative = format!("./{c}");
+            if has_extension(&s) {
+                if let Some(f) = self.indexed(&c) {
+                    return Some(self.checked(config, mode, ROOT_FILE, &relative, f));
+                }
+                if self.fs.phantom(&c) {
+                    return Some(Err(Reason::CfgUnknown));
+                }
+            }
+            match self.answer_with(config.map(String::from), mode, cjs, ROOT_FILE, &relative) {
+                Err(Reason::MissingFile) => {}
+                a => return Some(a),
+            }
+        }
+        None
+    }
+
+    /// An answer tsc binds nothing to unless the governing config sets `allowArbitraryExtensions`: a declaration
+    /// file with an arbitrary extension, imported from a file that is not a declaration file (`GetResolutionDiagnostic`).
+    fn arbitrary(&mut self, from: &str, path: String) -> Result<String, Reason> {
+        if !arbitrary_declaration(&path) || declaration_file(from) {
+            return Ok(path);
+        }
+        let allowed = match self.governing(from) {
+            Ok(Some(c)) => self.load(&c).is_ok_and(|c| {
+                c.opt("allowArbitraryExtensions") == Some(&serde_json::Value::Bool(true))
+            }),
+            _ => false,
+        };
+        if allowed {
+            Ok(path)
+        } else {
+            Err(Reason::CfgUnknown)
+        }
     }
 
     /// What `oxc_resolver` answers under a config and condition set.

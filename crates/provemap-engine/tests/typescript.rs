@@ -2966,3 +2966,752 @@ fn unmodelled_resolution_options_are_not_proven() {
     dir("./x.ts").resolves(("main.ts", "r = ^f()"), ("lib/x.ts", "function ^f"));
     unknown_f(&dir("./missing.js"), "main.ts");
 }
+
+/// Review 9, finding 40: tsc tries a `paths` substitution with an extension as written before it replaces the
+/// extension, in every mode.
+#[test]
+fn paths_substitutions_with_an_extension_are_tried_as_written() {
+    let main = |spec: &str| format!("import {{ f }} from '{spec}';\nexport const r = f();\n");
+    let g = Graph::new(
+        "ts_r9_paths_js",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./x.js"]}}}"#,
+            ),
+            ("x.ts", F1),
+            ("x.js", "export function f() { return 1; }\n"),
+            ("main.ts", &main("x")),
+        ],
+    );
+    for needle in ["{ ^f }", "r = ^f()"] {
+        g.not_resolved(("main.ts", needle));
+    }
+    for (name, options) in [
+        ("ts_r9_paths_dts", r#"{"paths": {"y": ["./y.d.ts"]}}"#),
+        (
+            "ts_r9_paths_dts_cjs",
+            r#"{"module": "nodenext", "paths": {"y": ["./y.d.ts"]}}"#,
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                (
+                    "tsconfig.json",
+                    &format!(r#"{{"compilerOptions": {options}}}"#),
+                ),
+                ("package.json", "{}"),
+                ("y.ts", F1),
+                ("y.d.ts", "export declare function f(): 2;\n"),
+                ("main.ts", &main("y")),
+            ],
+        );
+        g.resolves(("main.ts", "r = ^f()"), ("y.d.ts", "function ^f"));
+    }
+}
+
+/// Review 9, finding 41: a nested repository is a directory tsc may find although the walk does not enter it.
+#[test]
+fn nested_repositories_may_hold_the_answer() {
+    let g = Graph::new(
+        "ts_r9_nested_repo",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"lib": ["./lib", "./src/lib.ts"]}}}"#,
+            ),
+            ("lib/.git", "gitdir: ../.git/modules/lib\n"),
+            ("lib/index.ts", "export function h(): 1 { return 1; }\n"),
+            ("src/lib.ts", "export function h(): 2 { return 2; }\n"),
+            (
+                "main.ts",
+                "import { h } from 'lib';\nexport const r = h();\n",
+            ),
+        ],
+    );
+    for needle in ["{ ^h }", "r = ^h()"] {
+        g.is(("main.ts", needle), "unresolved", Some("cfg_unknown"), &[]);
+    }
+}
+
+/// Review 9, finding 42: tsc binds nothing to a declaration file with an arbitrary extension unless the importer is a
+/// declaration file or `allowArbitraryExtensions` is true.
+#[test]
+fn arbitrary_extensions_need_their_option() {
+    for (name, options, styles, spec) in [
+        (
+            "ts_r9_arbitrary_css",
+            "{}",
+            "styles.d.css.ts",
+            "./styles.css",
+        ),
+        (
+            "ts_r9_arbitrary_json",
+            "{}",
+            "styles.d.json.ts",
+            "./styles.json",
+        ),
+        (
+            "ts_r9_arbitrary_on",
+            r#"{"compilerOptions": {"allowArbitraryExtensions": true}}"#,
+            "styles.d.css.ts",
+            "./styles.css",
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                ("tsconfig.json", options),
+                (styles, "export declare const root: number;\n"),
+                (
+                    "main.ts",
+                    &format!("import {{ root }} from '{spec}';\nexport const s = root;\n"),
+                ),
+            ],
+        );
+        let site = ("main.ts", "s = ^root");
+        if name.ends_with("_on") {
+            g.resolves(site, (styles, "const ^root"));
+        } else {
+            g.is(site, "unresolved", Some("cfg_unknown"), &[]);
+        }
+    }
+}
+
+/// Review 9, finding 43: an ambient module a script file declares wins over the file the specifier resolves to.
+#[test]
+fn ambient_modules_win_over_resolved_files() {
+    for (name, setup, spec) in [
+        (
+            "ts_r9_ambient_paths",
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            "x",
+        ),
+        (
+            "ts_r9_ambient_self",
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": "./a.ts"}}"#,
+            ),
+            "selfpkg",
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                setup,
+                ("a.ts", F1),
+                (
+                    "types.d.ts",
+                    &format!("declare module '{spec}' {{ export function f(): 2; }}\n"),
+                ),
+                (
+                    "main.ts",
+                    &format!("import {{ f }} from '{spec}';\nexport const r = f();\n"),
+                ),
+            ],
+        );
+        g.is(
+            ("main.ts", "r = ^f()"),
+            "unresolved",
+            Some("cfg_unknown"),
+            &[],
+        );
+    }
+    // an augmentation in a module file merges with the resolved module instead
+    let g = Graph::new(
+        "ts_r9_ambient_augmentation",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+            ),
+            ("a.ts", F1),
+            (
+                "aug.ts",
+                "export {};\ndeclare module 'x' { export function g(): 2; }\n",
+            ),
+            ("main.ts", MAIN_X),
+        ],
+    );
+    g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+}
+
+/// Review 9, finding 44: a specifier is relative only as tsc's `PathIsRelative` reads it; `.lib/a` names a package or
+/// a `paths` entry.
+#[test]
+fn dot_names_are_not_relative() {
+    let g = Graph::new(
+        "ts_r9_dot_name",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "nodenext"}}"#,
+            ),
+            ("package.json", r#"{"type": "module"}"#),
+            (".lib/a.ts", F1),
+            (
+                "main.ts",
+                "import { f } from '.lib/a.js';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    for needle in ["{ ^f }", "r = ^f()"] {
+        g.not_resolved(("main.ts", needle));
+    }
+    let g = Graph::new(
+        "ts_r9_dot_name_paths",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {".lib/*": ["./src/*"]}}}"#,
+            ),
+            ("src/a.ts", F1),
+            (".lib/a.ts", F2),
+            (
+                "main.ts",
+                "import { f } from '.lib/a';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    g.resolves(("main.ts", "r = ^f()"), ("src/a.ts", "function ^f"));
+}
+
+/// Review 9, finding 45: an `extends` chain past 64 configs is `parse_error` (without overflowing the stack); a shorter one
+/// is followed.
+#[test]
+fn long_extends_chains_are_bounded() {
+    for (name, n) in [("ts_r9_chain_long", 200), ("ts_r9_chain_short", 60)] {
+        let mut files: Vec<(String, String)> = vec![
+            (
+                "tsconfig.json".into(),
+                r#"{"extends": "./c/c1.json", "compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#
+                    .into(),
+            ),
+            ("a.ts".into(), F1.into()),
+            ("main.ts".into(), MAIN_X.into()),
+        ];
+        for i in 1..n {
+            files.push((
+                format!("c/c{i}.json"),
+                format!(r#"{{"extends": "./c{}.json"}}"#, i + 1),
+            ));
+        }
+        files.push((format!("c/c{n}.json"), "{}".into()));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        let g = Graph::new(name, &refs);
+        if n > 64 {
+            g.is(
+                ("main.ts", "r = ^f()"),
+                "unresolved",
+                Some("parse_error"),
+                &[],
+            );
+        } else {
+            g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+        }
+    }
+}
+
+/// Owner decision on finding 43: an ambient module that a script declaration file in an installed package declares
+/// wins over the file a bare specifier resolves to, so such a name is not proven; a module file (which augments) or a
+/// pattern name does not win, and without `node_modules` the answer stays.
+#[test]
+fn ambient_modules_of_installed_packages_win() {
+    let paths = (
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    let main = ("main.ts", MAIN_X);
+    let g = Graph::new("ts_pk_none", &[paths, ("a.ts", F1), main]);
+    g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+    for (name, decl, proven) in [
+        (
+            "ts_pk_script",
+            "declare module 'x' { export function f(): 2; }\n",
+            false,
+        ),
+        ("ts_pk_shorthand", "declare module \"x\";\n", false),
+        (
+            "ts_pk_module_file",
+            "export {};\ndeclare module 'x' { export function g(): 2; }\n",
+            true,
+        ),
+        (
+            "ts_pk_pattern",
+            "declare module 'x*' { export function f(): 2; }\n",
+            true,
+        ),
+        (
+            "ts_pk_other",
+            "declare module 'y' { export function f(): 2; }\n",
+            true,
+        ),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                paths,
+                ("a.ts", F1),
+                ("node_modules/lib/index.d.ts", decl),
+                main,
+            ],
+        );
+        if proven {
+            g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
+        } else {
+            g.is(
+                ("main.ts", "r = ^f()"),
+                "unresolved",
+                Some("cfg_unknown"),
+                &[],
+            );
+        }
+    }
+    // a self-reference, with the declaration in a nested package's own node_modules
+    let g = Graph::new(
+        "ts_pk_self",
+        &[
+            (
+                "package.json",
+                r#"{"name": "selfpkg", "exports": {".": "./a.ts"}}"#,
+            ),
+            ("a.ts", F1),
+            (
+                "node_modules/lib/node_modules/dep/types.d.ts",
+                "declare module 'selfpkg';\n",
+            ),
+            (
+                "main.ts",
+                "import { f } from 'selfpkg';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    g.is(
+        ("main.ts", "r = ^f()"),
+        "unresolved",
+        Some("cfg_unknown"),
+        &[],
+    );
+}
+
+/// A package scan past a bound (here a declaration file over 32 MiB) or that cannot read a file leaves every name
+/// unknown.
+#[test]
+fn package_scans_past_their_bounds_are_unknown() {
+    let paths = (
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    let big = format!("declare const a: 1;\n{}", " ".repeat(33 << 20));
+    for (name, decl) in [
+        ("ts_pk_too_large", big.as_str()),
+        ("ts_pk_unlexed", "declare module 'y' { /* open\n"),
+    ] {
+        let g = Graph::new(
+            name,
+            &[
+                paths,
+                ("a.ts", F1),
+                ("node_modules/lib/index.d.ts", decl),
+                ("main.ts", MAIN_X),
+            ],
+        );
+        g.is(
+            ("main.ts", "r = ^f()"),
+            "unresolved",
+            Some("cfg_unknown"),
+            &[],
+        );
+    }
+}
+
+/// Installing and removing a package with a colliding declaration updates the graph as a full build does.
+#[test]
+fn installed_packages_equal_a_full_build() {
+    let base = tmp("ts_update_packages");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full0");
+
+    // a package with a colliding script declaration is installed
+    put(
+        &root,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.update(&["node_modules/lib/index.d.ts".to_string()])
+        .unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full1");
+
+    // the package becomes a module file
+    put(
+        &root,
+        "node_modules/lib/index.d.ts",
+        "export {};\ndeclare module 'x' {}\n",
+    );
+    ix.update(&["node_modules/lib/index.d.ts".to_string()])
+        .unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full2");
+
+    // it declares the name again, then node_modules is deleted
+    put(
+        &root,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.update(&["node_modules/lib/index.d.ts".to_string()])
+        .unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    std::fs::remove_dir_all(root.join("node_modules")).unwrap();
+    ix.update(&["node_modules".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full3");
+}
+
+/// The `node_modules` of the root's ancestors count as in-root ones do (architecture §3's read-only exception):
+/// creating, changing and deleting one with a colliding declaration reaches the graph through a sweep.
+#[test]
+fn ancestor_packages_count_and_equal_a_full_build() {
+    let base = tmp("ts_ancestor_packages");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("root");
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+
+    // created two levels up, then one level up
+    put(
+        &base,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full1");
+    std::fs::remove_dir_all(base.join("node_modules")).unwrap();
+    put(
+        &parent,
+        "node_modules/@s/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full2");
+
+    // its package becomes a module file (a change the watcher reports)
+    put(
+        &parent,
+        "node_modules/@s/lib/index.d.ts",
+        "export {};\ndeclare module 'x' {}\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full3");
+
+    // declared again in a skipped cache directory: nothing; then node_modules is deleted
+    put(
+        &parent,
+        "node_modules/.cache/x.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    put(
+        &parent,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    std::fs::remove_dir_all(parent.join("node_modules")).unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full4");
+}
+
+/// tsc's default `include` takes files the walk ignores: a TypeScript file in a gitignored or built-in ignored
+/// directory, or a package of a `node_modules` inside one, may declare the ambient module (tsc 7.0.2 binds `x` to
+/// each). An update reaches them as a sweep would.
+#[test]
+fn ignored_files_may_declare_ambient_modules() {
+    let base = tmp("ts_ignored_ambient");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, ".gitignore", "gen/\nexamples/\n*.gen.ts\n");
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    let decl = "declare module 'x' { export function f(): 2; }\n";
+    for (i, rel) in [
+        "gen/types.d.ts",
+        "gen/deep/types.ts",
+        "types.gen.ts",
+        "dist/types.d.ts",
+        "examples/node_modules/lib/index.d.ts",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(&root, rel, decl);
+        ix.update(&[rel.to_string()]).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), unknown, "{rel}");
+        check(&base, &root, &data, &format!("full{i}a"));
+        std::fs::remove_file(root.join(rel)).unwrap();
+        ix.update(&[rel.to_string()]).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), resolved, "{rel}");
+        check(&base, &root, &data, &format!("full{i}b"));
+    }
+    // inside a package only declaration files count; an ignored script that cannot be lexed is unknown
+    put(&root, "examples/node_modules/lib/index.ts", decl);
+    put(&root, "gen/plain.ts", "export const half = 1 / 2;\n");
+    ix.update(&["gen/plain.ts".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    put(
+        &root,
+        "gen/odd.ts",
+        "const r = /'/;\ndeclare module 'y' {}\n",
+    );
+    ix.update(&["gen/odd.ts".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full_odd");
+}
+
+/// A link inside the root is read where it points when that lies inside the root and is read there by the same rules
+/// (pnpm's links into `.pnpm`, a workspace link); a link out of the root hides what it holds (tsc 7.0.2 follows a
+/// junction in its default `include`).
+#[cfg(windows)]
+#[test]
+fn links_into_the_root_are_read_where_they_point() {
+    fn junction(link: &Path, target: &Path) {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        // mklink reads a `/` as the start of an option
+        let back = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        let out = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(back(link))
+            .arg(back(target))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed: {out:?}");
+    }
+    let base = tmp("ts_links_ambient");
+    let (root, outside, data) = (base.join("root"), base.join("outside"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    let store = "node_modules/.pnpm/lib@1.0.0/node_modules/lib";
+    put(
+        &root,
+        &format!("{store}/index.d.ts"),
+        "declare module 'other';\n",
+    );
+    junction(&root.join("node_modules/lib"), &root.join(store));
+    put(&root, "packages/w/index.ts", "export const w = 1;\n");
+    junction(&root.join("node_modules/w"), &root.join("packages/w"));
+    junction(&root.join("src/shared"), &root.join("packages"));
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full0");
+
+    // what the pnpm link points at declares the name
+    put(
+        &root,
+        &format!("{store}/index.d.ts"),
+        "declare module 'x';\n",
+    );
+    ix.update(&[format!("{store}/index.d.ts")]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full1");
+    put(
+        &root,
+        &format!("{store}/index.d.ts"),
+        "declare module 'other';\n",
+    );
+    ix.update(&[format!("{store}/index.d.ts")]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+
+    // a link out of the root, in a package or in the root's own tree
+    put(&outside, "types.d.ts", "declare module 'y';\n");
+    for (i, link) in ["node_modules/out", "src/out"].into_iter().enumerate() {
+        junction(&root.join(link), &outside);
+        ix.update(&[link.to_string()]).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), unknown, "{link}");
+        check(&base, &root, &data, &format!("full{}", i + 2));
+        std::fs::remove_dir(root.join(link)).unwrap();
+        ix.update(&[link.to_string()]).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), resolved, "{link}");
+    }
+}
+
+/// A TypeScript file the walk skips may declare an ambient module (tsc 7.0.2 binds `x` to one in a 5 MiB
+/// `types.d.ts`): one over 4 MiB is scanned within the scan's bounds, and one indexed without its text (not UTF-8)
+/// leaves every bare specifier answered in the root unknown.
+#[test]
+fn skipped_typescript_files_may_declare_ambient_modules() {
+    let base = tmp("ts_skipped_ambient");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    let pad = format!("// {}\n", "x".repeat(5 << 20));
+    for (i, decl) in ["declare module 'x';\n", "declare module 'y';\n"]
+        .into_iter()
+        .enumerate()
+    {
+        put(&root, "big.d.ts", format!("{decl}{pad}"));
+        ix.update(&["big.d.ts".to_string()]).unwrap();
+        let want = if i == 0 { &unknown } else { &resolved };
+        assert_eq!(&target_of(&data, "main.ts", site), want, "{decl}");
+        check(&base, &root, &data, &format!("full_big{i}"));
+    }
+    std::fs::remove_file(root.join("big.d.ts")).unwrap();
+    put(&root, "latin1.d.ts", b"declare module 'z';\n// caf\xe9\n");
+    ix.update(&["big.d.ts".to_string(), "latin1.d.ts".to_string()])
+        .unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full_latin1");
+}
+
+/// A JavaScript file's `declare module` binds only when a config may set `allowJs` (tsc 7.0.2: without it the
+/// file is not in the program; with it tsc binds `x` and reports TS8017): indexed and ignored files alike, and one
+/// that cannot be lexed is unknown only then.
+#[test]
+fn javascript_declarations_count_only_under_allow_js() {
+    let base = tmp("ts_js_ambient");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let config = |allow: bool| {
+        format!(r#"{{"compilerOptions": {{"allowJs": {allow}, "paths": {{"x": ["./a.ts"]}}}}}}"#)
+    };
+    put(
+        &root,
+        "tsconfig.json",
+        config(false).replace("\"allowJs\": false, ", ""),
+    );
+    put(&root, ".gitignore", "gen/\n");
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    put(&root, "types.js", "declare module 'x' {}\n");
+    put(&root, "gen/types.mjs", "declare module 'x' {}\n");
+    put(&root, "odd.js", "const r = /'/;\ndeclare module 'y' {}\n");
+    let site = "import { f } from 'x';\n".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
+    let unknown = vec![("unresolved".to_string(), String::new())];
+    assert_eq!(target_of(&data, "main.ts", site), resolved);
+    check(&base, &root, &data, "full0");
+    put(&root, "tsconfig.json", config(true));
+    ix.update(&["tsconfig.json".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    check(&base, &root, &data, "full1");
+    // each source on its own
+    let sources = [
+        ("types.js", "declare module 'x' {}\n"),
+        ("gen/types.mjs", "declare module 'x' {}\n"),
+        ("odd.js", "const r = /'/;\ndeclare module 'y' {}\n"),
+    ];
+    for (i, (rel, _)) in sources.into_iter().enumerate() {
+        for (o, text) in sources {
+            put(
+                &root,
+                o,
+                if o == rel {
+                    text
+                } else {
+                    "export {};\ndeclare module 'x' {}\n"
+                },
+            );
+        }
+        ix.update(&sources.map(|(o, _)| o.to_string())).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), unknown, "{rel}");
+        check(&base, &root, &data, &format!("full{i}_js"));
+        put(&root, "tsconfig.json", config(false));
+        ix.update(&["tsconfig.json".to_string()]).unwrap();
+        assert_eq!(
+            target_of(&data, "main.ts", site),
+            unknown,
+            "{rel}: the text names allowJs"
+        );
+        put(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+        );
+        ix.update(&["tsconfig.json".to_string()]).unwrap();
+        assert_eq!(target_of(&data, "main.ts", site), resolved, "{rel}");
+        check(&base, &root, &data, &format!("full{i}_ts"));
+        put(&root, "jsconfig.json", "{}");
+        ix.update(&["jsconfig.json".to_string()]).unwrap();
+        assert_eq!(
+            target_of(&data, "main.ts", site),
+            unknown,
+            "{rel}: jsconfig"
+        );
+        std::fs::remove_file(root.join("jsconfig.json")).unwrap();
+        ix.update(&["jsconfig.json".to_string()]).unwrap();
+        put(&root, "tsconfig.json", config(true));
+        ix.update(&["tsconfig.json".to_string()]).unwrap();
+    }
+}

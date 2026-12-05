@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 66 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 80 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 8): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 9): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -929,3 +929,28 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `types@` conditions (38) and package-scope answers under `outDir`/`declarationDir` or in JS (39) are `cfg_unknown`.
   Architecture §7 lists each option tsc 7.0.2 marks as affecting module resolution as modelled, default-only or ignored.
   A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.
+- 2026-12-06 — PR #14 review 9 (head `e294c23`, posted on the pull request): review 8's findings 30, 33 and 35–39
+  resolved; the allowlist matched tsc 7.0.2's `AffectsModuleResolution` options; 6 open: `paths` substitutions with an
+  extension tried as written (40), nested repositories probed as directories (41), `allowArbitraryExtensions` (42),
+  ambient `declare module` winning over the resolved file (43), dot-prefixed non-relative specifiers (44) and an
+  unbounded `extends` chain (45).
+- 2026-12-06 — Owner's decision on PR #14 finding 43 (an ambient `declare module` in an installed package wins over the
+  file `paths` or a self-reference gives), chosen among judging by the actual `node_modules` state, never proving
+  such answers (import recall 0.9788 → 0.9219 measured) and keeping a known gap: "node_modules 실제 상태로 판정". Where
+  no `node_modules` exists in the file's directory or its ancestors, tsc sees no package declaration, so the answer stays
+  `resolved`; where one exists, the ambient module names declared by its script declaration files make matching bare
+  specifiers not proven. Prior art checked: scip-typescript installs dependencies before indexing; colbymchenry/codegraph
+  PR #2718 links in-repository ambient modules first; crowbett/codegraph marks edge confidence instead.
+- 2026-12-06 — Owner's decision on `node_modules` above the root (architecture §3 confines file access to the root),
+  chosen among a read-only exception, treating ancestors as unknown (paths and self-reference answers never proven) and
+  assuming none: "읽기 전용 예외 허용". The engine checks each ancestor of the root for `node_modules` and reads only the
+  ambient module names of its declaration files, under the §10 bounds, as tsc itself looks there.
+- 2026-12-06 — Review 9's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: `paths` substitutions with an extension are tried as written (40); nested repositories,
+  links and placeholders count as possibly present files and directories (41); `allowArbitraryExtensions` is modelled
+  (42); dot-prefixed specifiers follow tsc's relative rule (44); the `extends` chain is capped at 64 (45). Finding 43,
+  under the owner's decisions above: a bare specifier answered inside the root is `cfg_unknown` when an ambient module
+  of that exact name may be declared by a script file in the root (indexed, ignored or skipped; JavaScript only where a
+  config may set `allowJs`) or in any `node_modules` inside the root or above it, or when such a scan is unknown
+  (links out of the root, placeholders, bounds, text the lexer cannot read). The watcher follows `node_modules` in and
+  above the root. A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.

@@ -294,6 +294,62 @@ impl Root {
             .is_some())
     }
 
+    /// Where a link inside the root points, as a root-relative path, when that lies inside the root: read from the
+    /// link's own reparse data, never through it (§3). `None` when the target is outside the root or cannot be read,
+    /// or the entry is not a link.
+    pub fn link_target(&self, rel: &str) -> Option<String> {
+        let parts = check_rel(rel).ok()?;
+        self.check_dirs(&parts).ok()?;
+        // a placeholder is never opened
+        if self.entry_refusal(rel)? != Refusal::ReparsePoint {
+            return None;
+        }
+        let link = self.join(&parts);
+        let target = std::fs::read_link(&link).ok()?;
+        let target = if target.is_absolute() {
+            target
+        } else {
+            link.parent()?.join(target)
+        };
+        let mut abs = PathBuf::new();
+        for c in target.components() {
+            match c {
+                Component::ParentDir => {
+                    abs.pop();
+                }
+                Component::CurDir => {}
+                c => abs.push(c),
+            }
+        }
+        self.rel_of(&abs).ok()
+    }
+
+    /// The `node_modules` directories in the root's ancestors (the read-only exception of architecture §3), nearest
+    /// first, named `../node_modules`, `../../node_modules` and so on: each opened as a root of its own, whose reads
+    /// are confined to it, or `None` when it is a link or placeholder (nothing may enter it) or cannot be opened. Only
+    /// the directory entry of each `node_modules` is looked at here.
+    pub fn ancestor_packages(&self) -> Vec<(String, Option<Root>)> {
+        const DIRECTORY: u32 = 0x10;
+        let mut out = vec![];
+        let mut up = String::new();
+        for dir in self.path.ancestors().skip(1) {
+            up.push_str("../");
+            let packages = dir.join("node_modules");
+            let open = match platform::attributes(&packages) {
+                Ok(None) => continue,
+                Ok(Some((a, t))) if attribute_refusal(a, t).is_none() => {
+                    if a & DIRECTORY == 0 {
+                        continue; // a file: tsc looks for a directory
+                    }
+                    Root::new(&packages).ok()
+                }
+                _ => None,
+            };
+            out.push((format!("{up}node_modules"), open));
+        }
+        out
+    }
+
     /// Whether a relative path names a directory (not a link to one), decided without opening it.
     pub fn is_dir(&self, rel: &str) -> Result<bool, Refusal> {
         const DIRECTORY: u32 = 0x10;
@@ -324,6 +380,11 @@ impl Root {
 
     /// Reads a file once, refusing everything §10 refuses. The returned `rel` is canonical.
     pub fn read(&self, rel: &str) -> Result<FileRead, ReadError> {
+        self.read_up_to(rel, MAX_FILE)
+    }
+
+    /// [Root::read] with another size cap (`too_large` past it).
+    pub fn read_up_to(&self, rel: &str, max: u64) -> Result<FileRead, ReadError> {
         let parts = check_rel(rel)?;
         self.check_dirs(&parts)?;
         let abs = self.join(&parts);
@@ -334,12 +395,12 @@ impl Root {
         if !meta.is_file() {
             return Err(Refusal::NotAFile.into());
         }
-        if meta.len() > MAX_FILE {
+        if meta.len() > max {
             return Err(Refusal::TooLarge.into());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FILE {
+        file.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
             return Err(Refusal::TooLarge.into());
         }
         Ok(FileRead {

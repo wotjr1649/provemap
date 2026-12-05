@@ -2,11 +2,14 @@
 //! re-resolve the invalidated sites and commit one version.
 
 use crate::confine::{ReadError, Refusal, Root, check_rel, fold_case};
-use crate::discover::{Admission, Rules, discover};
+use crate::discover::{Admission, Hidden, Rules, ambient_source, discover, maybe_dir};
 use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
 use crate::store::{self, StoredFile, Writer};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
+const REPOSITORY: &str = "repository";
 
 /// A language's extractor and resolver.
 pub trait Extractor {
@@ -36,6 +39,13 @@ pub trait Extractor {
     /// every resolution input by default.
     fn walk_input(&self, path: &str) -> bool {
         self.resolution_input(path)
+    }
+    /// What resolution needs from an entry the walk did not enter or read (a `node_modules` directory, another ignored
+    /// entry, a nested repository, a link or placeholder), as JSON recorded in `meta` `walk_inputs`. `root` is the
+    /// root, or for an ancestor's `node_modules` (architecture §3) that directory opened as a root, with `rel` empty.
+    /// `None` when the language needs nothing from it.
+    fn packages(&self, _root: &Root, _rel: &str, _hidden: Hidden) -> Option<serde_json::Value> {
+        None
     }
     /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
     /// declaration of a file changed.
@@ -237,7 +247,13 @@ pub struct Indexer<E: Extractor> {
     writer: Writer,
     extractor: E,
     pub invalidation: Invalidation,
+    /// The last sweep's `node_modules` directories and what [Extractor::packages] read from them, kept until a change
+    /// under one is reported ([Indexer::packages_changed]) or the set of directories changes.
+    packages: Option<(Vec<(String, Hidden)>, Packages)>,
 }
+
+/// What [Extractor::packages] read, by `node_modules` directory.
+type Packages = BTreeMap<String, serde_json::Value>;
 
 type Changes = BTreeMap<String, Option<FileFacts>>;
 
@@ -248,7 +264,14 @@ impl<E: Extractor> Indexer<E> {
             writer,
             extractor,
             invalidation: Invalidation::default(),
+            packages: None,
         }
+    }
+
+    /// Something under a `node_modules` directory, an ignored entry or a link changed (or events were lost): the next
+    /// sweep reads them again.
+    pub fn packages_changed(&mut self) {
+        self.packages = None;
     }
 
     pub fn root(&self) -> &Root {
@@ -282,7 +305,7 @@ impl<E: Extractor> Indexer<E> {
         let stored = self.writer.files()?;
         // the HEAD this sweep hashes against is read first: a HEAD that changes while it runs still owes a rehash
         let head = (hash_every || stored.is_empty()).then(|| self.head());
-        let (entries, walk_skipped) = discover(&self.root)?;
+        let (entries, walk_skipped, hidden) = discover(&self.root)?;
         let mut skipped: Vec<(String, String)> = walk_skipped
             .into_iter()
             .map(|(p, r)| (p, r.as_str().to_string()))
@@ -310,14 +333,48 @@ impl<E: Extractor> Indexer<E> {
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
         }
-        let inputs = self.walk_inputs(None, &skipped)?;
+        // nested repositories hide what tsc may still find, as skipped directories do
+        let probed: Vec<(String, String)> = skipped
+            .iter()
+            .cloned()
+            .chain(
+                hidden
+                    .iter()
+                    .filter(|(_, h)| *h == Hidden::Repository)
+                    .map(|(r, _)| (r.clone(), REPOSITORY.to_string())),
+            )
+            .collect();
+        // the ancestors' `node_modules` (architecture §3), looked for at every sweep: which exist is cheap to see
+        let mut ancestors: BTreeMap<String, Root> = BTreeMap::new();
+        let mut dirs = hidden;
+        for (key, open) in self.root.ancestor_packages() {
+            dirs.push((key.clone(), Hidden::Packages(open.is_some())));
+            ancestors.extend(open.map(|r| (key, r)));
+        }
+        let packages = match self.packages.take() {
+            Some((d, p)) if d == dirs => p,
+            _ => dirs
+                .iter()
+                .filter_map(|(d, h)| {
+                    let v = match ancestors.get(d) {
+                        Some(r) => self.extractor.packages(r, "", *h),
+                        None => self.extractor.packages(&self.root, d, *h),
+                    }?;
+                    Some((d.clone(), v))
+                })
+                .collect(),
+        };
+        let inputs = self.walk_inputs(None, &probed, Some(&packages))?;
+        self.packages = Some((dirs, packages));
         // a version records the HEAD of the last sweep that hashed every file (a rehash, or the first full build), so a
         // HEAD that differs from it still owes a rehash
         self.apply(changes, skipped, head, inputs)
     }
 
     /// The walk's own inputs to resolution (architecture §3) as the JSON text of `meta` `walk_inputs`: the skipped
-    /// paths that are resolution inputs (`skipped`), and the text of `.git/info/exclude` (`exclude`: `null` when it
+    /// paths resolution may probe (`skipped`: [Extractor::walk_input]s, and the linked, placeholder and nested
+    /// repository entries that may be directories), what [Extractor::packages] read from each `node_modules`
+    /// directory (`packages`, by path; absent when there is none), and the text of `.git/info/exclude` (`exclude`: `null` when it
     /// cannot be read or is past 64 KiB, absent when none applies). `scope`: the paths an update re-examined, the
     /// others keeping their state; `None` for a sweep, which also re-reads `.git/info/exclude` (whose change is a
     /// sweep).
@@ -325,6 +382,7 @@ impl<E: Extractor> Indexer<E> {
         &self,
         scope: Option<&[String]>,
         skipped: &[(String, String)],
+        packages: Option<&Packages>,
     ) -> store::Result<String> {
         let old: serde_json::Value = self
             .writer
@@ -352,11 +410,36 @@ impl<E: Extractor> Indexer<E> {
         paths.extend(
             skipped
                 .iter()
-                .map(|(p, _)| p)
-                .filter(|p| check_rel(p).is_ok() && self.extractor.walk_input(p))
-                .cloned(),
+                .filter(|(p, why)| {
+                    check_rel(p).is_ok()
+                        && (self.extractor.walk_input(p)
+                            || [
+                                Refusal::ReparsePoint.as_str(),
+                                Refusal::Placeholder.as_str(),
+                                REPOSITORY,
+                            ]
+                            .contains(&why.as_str()))
+                })
+                .map(|(p, _)| p.clone()),
         );
+        // a path under a directory the walk did not enter adds nothing: an update lists such paths, a sweep only the
+        // directory
+        let all: Vec<String> = paths.iter().cloned().collect();
+        paths.retain(|p| {
+            !all.iter().any(|a| {
+                p.get(..a.len()).is_some_and(|head| same(head, a))
+                    && p.as_bytes().get(a.len()) == Some(&b'/')
+            })
+        });
         let mut inputs = serde_json::json!({ "skipped": paths });
+        // an update keeps the packages of the last sweep (a change under `node_modules` makes it a sweep)
+        let packages = match packages {
+            Some(p) => (!p.is_empty()).then(|| serde_json::json!(p)),
+            None => old.get("packages").cloned(),
+        };
+        if let Some(p) = packages {
+            inputs["packages"] = p;
+        }
         let exclude = match scope {
             Some(_) => old.get("exclude").cloned(),
             // as the walk reads it (discover::Rules): only when `.git/info` exists
@@ -398,30 +481,72 @@ impl<E: Extractor> Indexer<E> {
                 }
             })
             .collect();
-        let sweep = rels.iter().any(|rel| {
-            // an 8.3 alias is resolved first; one that no longer resolves may have named an ignore file
-            let Some(long) = (if rel.contains('~') {
+        // a change under `node_modules`, under another entry the walk did not read, to an ignored TypeScript file or
+        // directory, or to a link (or under an 8.3 alias that no longer resolves) is read by a sweep
+        // what the last sweep recorded; a link counts itself, not what lies behind it (read where it points, or unknown)
+        let unread: Vec<(String, bool)> = self
+            .packages
+            .iter()
+            .flat_map(|(d, p)| {
+                d.iter()
+                    .filter(|(k, _)| p.contains_key(k))
+                    .map(|(k, h)| (fold_case(k), !matches!(h, Hidden::Link(_))))
+            })
+            .collect();
+        let mut admit = Rules::new(&self.root);
+        let packages = rels.iter().any(|rel| {
+            let long = if rel.contains('~') {
                 self.root.disk_rel(rel)
             } else {
                 Some(rel.clone())
-            }) else {
-                return true;
             };
-            let folded = fold_case(&long);
-            let below = if cfg!(windows) {
-                format!("{folded}/")
-            } else {
-                format!("{long}/")
-            };
-            // ignore files and repository boundaries (the root's .git, nested repositories and worktrees)
-            folded.split('/').any(|p| p == ".GIT")
-                || folded.rsplit('/').next() == Some(".GITIGNORE")
-                || self.root.is_dir(rel).unwrap_or(false)
-                || keys
-                    .range(below.clone()..)
-                    .next()
-                    .is_some_and(|k| k.starts_with(&below))
+            long.is_none_or(|l| {
+                let folded = fold_case(&l);
+                folded.split('/').any(|p| p == "NODE_MODULES")
+                    || unread.iter().any(|(k, below)| {
+                        folded
+                            .strip_prefix(k.as_str())
+                            .is_some_and(|r| r.is_empty() || (*below && r.starts_with('/')))
+                    })
+                    // a link that matters, once its parents are known not to be links
+                    || (l.rsplit_once('/').is_none_or(|(p, _)| self.root.is_dir(p).unwrap_or(false))
+                        && self.root.entry_refusal(&l).is_some()
+                        && std::fs::symlink_metadata(self.root.path().join(&l)).is_ok_and(|m| {
+                            let link = Hidden::Link(maybe_dir(&m));
+                            self.extractor.packages(&self.root, &l, link).is_some()
+                        }))
+                    || (admit.admit(&l) == Admission::Ignored
+                        && (ambient_source(&l) || self.root.is_dir(&l).unwrap_or(false)))
+            })
         });
+        if packages {
+            self.packages_changed();
+        }
+        let sweep = packages
+            || rels.iter().any(|rel| {
+                // an 8.3 alias is resolved first; one that no longer resolves may have named an ignore file
+                let Some(long) = (if rel.contains('~') {
+                    self.root.disk_rel(rel)
+                } else {
+                    Some(rel.clone())
+                }) else {
+                    return true;
+                };
+                let folded = fold_case(&long);
+                let below = if cfg!(windows) {
+                    format!("{folded}/")
+                } else {
+                    format!("{long}/")
+                };
+                // ignore files and repository boundaries (the root's .git, nested repositories and worktrees)
+                folded.split('/').any(|p| p == ".GIT")
+                    || folded.rsplit('/').next() == Some(".GITIGNORE")
+                    || self.root.is_dir(rel).unwrap_or(false)
+                    || keys
+                        .range(below.clone()..)
+                        .next()
+                        .is_some_and(|k| k.starts_with(&below))
+            });
         if sweep {
             let mut report = self.sweep()?;
             report.skipped.extend(skipped);
@@ -436,13 +561,21 @@ impl<E: Extractor> Indexer<E> {
         for rel in &linked {
             self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
         }
+        // a TypeScript or JavaScript file skipped (too large, say) may declare an ambient module: a sweep scans it (§7)
+        if skipped.iter().any(|(p, _)| ambient_source(p)) {
+            self.packages_changed();
+            let mut report = self.sweep()?;
+            skipped.retain(|s| !report.skipped.contains(s));
+            report.skipped.extend(skipped);
+            return Ok(report);
+        }
         let scope: Vec<String> = rels
             .iter()
             .filter_map(|r| self.root.disk_rel(r))
             .chain(rels.iter().cloned())
             .chain(linked)
             .collect();
-        let inputs = self.walk_inputs(Some(&scope), &skipped)?;
+        let inputs = self.walk_inputs(Some(&scope), &skipped, None)?;
         self.apply(changes, skipped, None, inputs)
     }
 

@@ -164,7 +164,7 @@ mod windows {
     #[test]
     fn discovery_lists_no_hostile_path() {
         let (root, _, _) = hostile("confine_discover");
-        let (files, skipped) = discover(&Root::new(&root).unwrap()).unwrap();
+        let (files, skipped, _) = discover(&Root::new(&root).unwrap()).unwrap();
         let files: Vec<&str> = files.iter().map(|e| e.rel.as_str()).collect();
         assert_eq!(files, ["a.toy", "sub/b.toy"]);
         let mut expected = vec![

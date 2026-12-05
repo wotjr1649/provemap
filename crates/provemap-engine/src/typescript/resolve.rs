@@ -6,7 +6,7 @@
 //! arguments); a member of any other receiver is `candidate` among the members of that name.
 
 use super::extract::{MAX_DECLS, NS, TYPE, VALUE, meanings};
-use super::modules::{IndexFs, Modules};
+use super::modules::{IndexFs, Modules, bare};
 use super::{Qual, kind, role, vis};
 use crate::index::SiteRow;
 use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
@@ -174,6 +174,10 @@ pub(super) struct World {
     redeclared: HashMap<(Vec<SymbolKey>, String), Option<Vec<Sym>>>,
     /// The files a `declare module` may add to: those it resolves to and those they re-export from.
     augmented: Option<Arc<HashSet<String>>>,
+    /// The names of the ambient modules script files declare ([R::import]).
+    ambient: Option<Arc<HashSet<String>>>,
+    /// [R::allow_js].
+    allow_js: Option<bool>,
 }
 
 impl World {
@@ -217,6 +221,8 @@ impl World {
             name_edges: HashMap::new(),
             name_spans: HashMap::new(),
             augmented: None,
+            ambient: None,
+            allow_js: None,
         })
     }
 }
@@ -489,6 +495,18 @@ impl R<'_> {
             Ok(t) => t,
             Err(why) => return Ok(Res::none(why)),
         };
+        // tsc binds a bare specifier to an ambient module of that name before the file it resolves to: one an indexed
+        // script file declares, or one a file the walk did not read may declare (an installed package, in the root or
+        // above it, an ignored file, a link's target; architecture §7)
+        if bare(spec) {
+            let (ambient, js) = (self.ambient()?, self.allow_js()?);
+            if ambient.contains(spec)
+                || ambient.contains("")
+                || self.w.modules.package_ambient(spec, js)
+            {
+                return Ok(Res::none(Reason::CfgUnknown));
+            }
+        }
         if name == "=" && is_typescript(&target) {
             // `import x = require(…)`: what the module's `export =` names, else the module
             let f = self.file(&target)?;
@@ -972,6 +990,77 @@ impl R<'_> {
         Ok(out)
     }
 
+    /// The names of the ambient modules declared at the top level of script files (`declare module 'x'` in a module
+    /// file augments the module instead), JavaScript files only when [R::allow_js]; `""` when one may declare any (an
+    /// indexed file whose text was not read, or a JavaScript file that cannot be lexed).
+    fn ambient(&mut self) -> store::Result<Arc<HashSet<String>>> {
+        if let Some(a) = &self.w.ambient {
+            return Ok(a.clone());
+        }
+        let js = self.allow_js()?;
+        let counts = |p: &str| is_typescript(p) || (js && is_javascript(p));
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT path, name FROM symbols WHERE kind = ?1 AND visibility = ?2")?;
+        let mut names = stmt
+            .query_map([kind::AMBIENT_MODULE, vis::GLOBAL], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .filter(|r| r.as_ref().is_ok_and(|(p, _)| counts(p)) || r.is_err())
+            .map(|r| r.map(|(_, n)| n))
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT path FROM files WHERE parse_status != 'ok'")?;
+        let unread = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if unread.iter().any(|p| counts(p)) {
+            names.insert(String::new());
+        }
+        let a = Arc::new(names);
+        self.w.ambient = Some(a.clone());
+        Ok(a)
+    }
+
+    /// Whether some config may set `allowJs`, under which tsc takes JavaScript files into the program (tsc 7.0.2 binds a
+    /// `declare module` in one, reporting an error, and ignores it otherwise): a `jsconfig*.json` (where it defaults to
+    /// true), a config whose text names it, or one that extends a config outside the root or in a package.
+    /// shortcut: a relative `extends` whose target the index lacks is not counted; count it when such configs appear.
+    fn allow_js(&mut self) -> store::Result<bool> {
+        if let Some(a) = self.w.allow_js {
+            return Ok(a);
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT path, signature FROM symbols WHERE kind = ?1")?;
+        let configs = stmt
+            .query_map([kind::CONFIG], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, Option<String>)>>>()?;
+        let a = configs.iter().any(|(path, text)| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+            if name.ends_with(".gitignore") {
+                return false;
+            }
+            let Some(text) = text else { return true };
+            let outside = |v: &serde_json::Value| {
+                v.as_str()
+                    .is_none_or(|e| !e.starts_with('.') || e.contains("node_modules"))
+            };
+            name.starts_with("jsconfig")
+                || text.to_ascii_lowercase().contains("allowjs")
+                || super::modules::parse_jsonc(text).is_none_or(|j| match &j["extends"] {
+                    serde_json::Value::Null => false,
+                    serde_json::Value::Array(a) => a.iter().any(outside),
+                    v => outside(v),
+                })
+        });
+        self.w.allow_js = Some(a);
+        Ok(a)
+    }
+
     /// Whether a `declare module` may add to what a lookup in `path` found: the file is augmented, and the lookup found
     /// a global or may have left a namespace or enum body.
     fn may_augment(&mut self, path: &str, global: bool) -> store::Result<bool> {
@@ -1442,6 +1531,12 @@ impl R<'_> {
         self.w.narrowed_imports.insert(b.key.clone(), v);
         Ok(v)
     }
+}
+
+fn is_javascript(path: &str) -> bool {
+    [".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|e| path.ends_with(e))
 }
 
 fn is_typescript(path: &str) -> bool {
