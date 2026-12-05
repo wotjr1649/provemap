@@ -301,24 +301,24 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`provemap-eval`: 28 tests).
+  `cargo test --workspace --locked` pass (`provemap-eval`: 29 tests).
 - Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`, on hand-encoded LSP answers): UTF-16
   columns of BOM-less lines, a lone CR as a line break, a position inside a character fails, Content-Length framing,
   `targetSelectionRange` name spans, module answers as the empty span at the start of the file, an import binding tsc
-  cannot follow as `external`, import bindings followed to their definitions (a shorthand property answers with the binding), empty answers in imports of unresolved modules as `external`, nameless definitions taking the name they are assigned to, declarations dropped, both
+  cannot follow as `external`, import bindings followed to their definitions (a shorthand property answers with the binding), empty answers in imports of unresolved modules as `external`, a missing export of a corpus module as "none" however it is reached, names re-exported from an unresolved module as `external` edges, nameless definitions taking the name they are assigned to, declarations dropped, both
   grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached in TS and TSX; the `compact-1` format
   reads back to the same edges as JSON lines and refuses out-of-range indices, short or truncated rows, a bad
   `external` and an unknown format. 13 of the converter fixes and 4 of the format checks were undone one at a time and
   their tests failed.
 - Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
-  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,049 edges (65,956 external,
-  62,333 none), 10.8 MB in `compact-1`. By kind: references 204,824, calls 112,860, type_ref 28,198, imports 14,381,
-  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,720
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,064 edges (66,096 external,
+  62,188 none), 10.8 MB in `compact-1`. By kind: references 204,828, calls 112,860, type_ref 28,198, imports 14,392,
+  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,705
   declarations and 1,547 declarations with other definitions. Checked by a script: every site is an identifier; 1,541
   targets are module (empty) spans; 6,266 targets have no name token (call and construct signatures, string names,
   unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,965 targets are named differently from
   their site (constructors, renamed imports and exports, default imports, value aliases). The compact goldens decode to
-  the JSON-lines run edge for edge. A second run by the lead into another directory (35 s) gave identical files. 125 `imports` edges stay "none": names missing from the partial `declare module 'vscode'` declarations in vscode-languageserver-node, a module tsc therefore resolves.
+  the JSON-lines run edge for edge. A second run by the lead into another directory (35 s) gave identical files.
 
 ## Log
 
@@ -726,7 +726,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   package).
 - 2026-12-05 — PR #13 review 1 (head `58b611b`, posted on the pull request): 2 open findings, fixed in the next commit.
   (1, blocking) tsc answers a shorthand property with the import binding even when the import resolves, and the
-  converter wrote those 145 edges as `external`; it now asks tsc again at an import binding (at most 4 steps, a loop
-  fails the run) and keeps `external` only when the binding answers itself, nothing, or only outside the corpus. (2)
+  converter wrote those 145 edges as `external`; it now asks tsc again at an import binding (a binding already seen in
+  the chain counts as answering itself; a chain longer than 4 bindings fails the run) and keeps `external` only when the binding answers itself, nothing, or only outside the corpus. (2)
   Empty answers inside imports of unresolved modules were "none" while the bound names were `external`; they are now
   `external` when the module does not resolve. Regression tests failed first; goldens regenerated.
+- 2026-12-05 — PR #13 review 2 (head `1476732`, posted on the pull request): review 1's findings resolved; 3 open,
+  fixed in the next commit. (3, blocking) A name in `export … from` a package that is not installed answers itself and
+  was dropped as a declaration (15 sites); it is now an `external` edge. (4) A missing export of a module was "none" or
+  `external` depending on how the import was written; one rule now applies: a name tsc cannot follow is "none" when
+  its module resolves to a TypeScript file of the corpus that does not re-export the name from outside, and `external`
+  otherwise (a missing file, a non-TypeScript file, a module declared only by `declare module`, a re-export of a
+  package); the 125 `imports` edges from `'vscode'` are therefore `external`. (5) Two claims in this file were wrong
+  ("62,333 none" was 62,313; a loop of bindings does not fail the run); corrected. Regression tests failed first;
+  goldens regenerated (the compact path table renumbers when a file gains its first edge, so the headlessui diff is
+  large for one edge).

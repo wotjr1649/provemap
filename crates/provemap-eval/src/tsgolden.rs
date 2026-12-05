@@ -12,13 +12,13 @@
 //!   `Location`'s `range`. Any other target (TypeScript's `lib.*.d.ts`) makes the edge `external`. An empty answer
 //!   is a "none" edge: no targets, not external. A site with several definitions (a shorthand property, merged
 //!   declarations, a call through a value alias, a class and its constructor) keeps them all. Module answers, imports
-//!   tsc cannot follow and targets without a name token are handled as [`targets`] says.
+//!   tsc cannot follow and targets without a name token are handled as [`targets`] and [`edge`] say.
 //! - tsc runs on the fetched tree in place without `PATH`; the caller re-checks the tree digest afterwards.
 //! - `method_call` is false: no `[typescript]` rule sets it (A1 excludes only Rust method calls).
 //! - Positions are UTF-16 code units in lines split at `\n`, `\r\n` and `\r`; a position past its line or inside a
 //!   character fails the run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -199,6 +199,18 @@ impl<'a> Corpus<'a> {
 
     /// The corpus path of a `file:` URI, or `None` for a URI outside the corpus.
     fn corpus_path(&self, uri: &str) -> Result<Option<String>> {
+        let Some(rel) = self.relative(uri)? else {
+            return Ok(None);
+        };
+        self.names
+            .get(&rel)
+            .cloned()
+            .map(Some)
+            .with_context(|| format!("{uri} is under the corpus root but not one of its files"))
+    }
+
+    /// The lower-case path under the corpus root of a `file:` URI, whether or not a file has it.
+    fn relative(&self, uri: &str) -> Result<Option<String>> {
         let Some(path) = uri.strip_prefix("file://") else {
             return Ok(None);
         };
@@ -208,14 +220,7 @@ impl<'a> Corpus<'a> {
             .strip_prefix('/')
             .filter(|p| p.get(1..2) == Some(":"))
             .unwrap_or(&lower);
-        let Some(rel) = lower.strip_prefix(&self.key) else {
-            return Ok(None);
-        };
-        self.names
-            .get(rel)
-            .cloned()
-            .map(Some)
-            .with_context(|| format!("{uri} is under the corpus root but not one of its files"))
+        Ok(lower.strip_prefix(&self.key).map(str::to_owned))
     }
 
     pub fn uri(&self, rel: &str) -> String {
@@ -261,9 +266,11 @@ fn percent_decode(s: &str) -> Result<Vec<u8>> {
 ///
 /// A target that is a name bound by an import (tsc answers a shorthand property `{ x }` with the import binding of `x`,
 /// and an import it cannot follow with the binding itself) is asked again with `ask`, the definition request at that
-/// binding, and replaced by that answer. A binding that answers itself, answers nothing or answers only outside the
-/// corpus (a package, since nothing is installed, a missing file or a missing export) is an outside definition.
-/// Following more than [`FOLLOW`] bindings in a row fails.
+/// binding, and replaced by that answer; a binding answering one already asked is not followed again, and following
+/// more than [`FOLLOW`] bindings in a row fails. A binding answering only outside the corpus is an outside definition.
+/// One that tsc cannot follow (it answers itself or nothing) is outside when its module does not resolve in the corpus
+/// or re-exports the name from one that does not, and adds nothing ("none") when the module resolves but has no such
+/// export ([`unfollowed_outside`]).
 pub fn targets(answer: &Value, corpus: &mut Corpus, ask: &mut Ask) -> Result<(Vec<Span>, bool)> {
     follow(answer, corpus, ask, &[])
 }
@@ -344,8 +351,8 @@ fn follow(
         let (start, end, nameless) = match located {
             Located::Span(start, end, nameless) => (start, end, nameless),
             Located::Binding(binding, (line, character)) => {
+                // a binding that answers itself (or one before it): nothing to follow
                 if seen.contains(&binding) {
-                    external = true;
                     continue;
                 }
                 if seen.len() >= FOLLOW {
@@ -362,7 +369,13 @@ fn follow(
                 let mut seen = seen.to_vec();
                 seen.push(binding);
                 let (found, outside) = follow(&next, corpus, ask, &seen)?;
-                external |= outside || found.is_empty();
+                if found.is_empty() && !outside {
+                    // tsc cannot follow the binding: outside the corpus unless its module resolves there, when the
+                    // export is missing ("none")
+                    let binding = seen.last().context("no binding")?;
+                    external |= unfollowed_outside(binding, corpus, ask)? != Some(false);
+                }
+                external |= outside;
                 spans.extend(found);
                 continue;
             }
@@ -510,12 +523,259 @@ fn in_import(tree: &tree_sitter::Tree, start: usize, end: usize) -> bool {
     false
 }
 
+/// What the module of an import or `export … from` resolves to in the corpus.
+enum Module {
+    /// Nothing in the corpus: a package, since nothing is installed, a missing file, a file that is no TypeScript, or
+    /// a module only declared (`declare module "x"`) in the corpus, which may augment one outside it.
+    Outside,
+    /// The corpus files it is (none for `import X = a.b`, whose value resolves to corpus definitions).
+    Corpus(Vec<String>),
+}
+
+/// The module of the import or `export … from` around `span`, asked inside its module string (for `import X = a.b`,
+/// at `a`, following import bindings); `None` outside imports and re-exports.
+fn module(span: &Span, corpus: &mut Corpus, ask: &mut Ask) -> Result<Option<Module>> {
+    let f = corpus.get(&span.path)?;
+    let Some(((line, character), is_string)) = f
+        .tree
+        .as_ref()
+        .and_then(|t| module_probe(t, span.start, span.end))
+        .map(|(at, is_string)| (f.text.position(at), is_string))
+    else {
+        return Ok(None);
+    };
+    let answer = ask(json!({
+        "textDocument": {"uri": corpus.uri(&span.path)},
+        "position": {"line": line, "character": character},
+    }))?;
+    if !is_string {
+        let resolves = !targets_of(&answer, corpus, ask)?.is_empty();
+        return Ok(Some(if resolves {
+            Module::Corpus(vec![])
+        } else {
+            Module::Outside
+        }));
+    }
+    let items = match &answer {
+        Value::Array(a) => a.clone(),
+        Value::Null => vec![],
+        other => vec![other.clone()],
+    };
+    let mut files = vec![];
+    for it in &items {
+        let (uri, range) = match it.get("targetUri") {
+            Some(uri) => (uri, &it["targetSelectionRange"]),
+            None => (&it["uri"], &it["range"]),
+        };
+        // tsc answers a module file with its start; a `declare module` with its name
+        let start = json!({"line": 0, "character": 0});
+        if range["start"] != start || range["end"] != start {
+            continue;
+        }
+        // a path under the root that is no file (`./icon.svg?react`) is a missing file; a file that is no TypeScript
+        // (an image, a `.vue` file) gets its exports from a wildcard `declare module`
+        if let Some(rel) = uri
+            .as_str()
+            .map(|u| corpus.relative(u))
+            .transpose()?
+            .flatten()
+            && let Some(path) = corpus.names.get(&rel)
+            && is_typescript(path)
+        {
+            files.push(path.clone());
+        }
+    }
+    Ok(Some(if files.is_empty() {
+        Module::Outside
+    } else {
+        Module::Corpus(files)
+    }))
+}
+
+/// Whether a name tsc cannot follow at `span`, in an import or an `export … from`, is defined outside the corpus: its
+/// module does not resolve there, or the module re-exports the name from one that does not; `None` outside imports
+/// and re-exports. Otherwise the module resolves but has no such export.
+fn unfollowed_outside(span: &Span, corpus: &mut Corpus, ask: &mut Ask) -> Result<Option<bool>> {
+    outside_from(span, corpus, ask, &mut BTreeSet::new())
+}
+
+/// [`unfollowed_outside`], with the (file, name) pairs already looked into.
+fn outside_from(
+    span: &Span,
+    corpus: &mut Corpus,
+    ask: &mut Ask,
+    seen: &mut BTreeSet<(String, String)>,
+) -> Result<Option<bool>> {
+    let files = match module(span, corpus, ask)? {
+        None => return Ok(None),
+        Some(Module::Outside) => return Ok(Some(true)),
+        Some(Module::Corpus(files)) => files,
+    };
+    let f = corpus.get(&span.path)?;
+    let Some(name) = f
+        .tree
+        .as_ref()
+        .and_then(|t| imported_name(t, &f.text.text, span.start, span.end))
+    else {
+        return Ok(Some(false));
+    };
+    for file in files {
+        if reexported_from_outside(&file, &name, corpus, ask, seen)? {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
+}
+
+/// The name an import or re-export at exactly `start..end` takes from its module: `x` for both names of
+/// `{ x as y }`, `default` for a default import; `None` for a namespace.
+fn imported_name(tree: &tree_sitter::Tree, text: &str, start: usize, end: usize) -> Option<String> {
+    let node = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, end)
+        .filter(|n| n.start_byte() == start && n.end_byte() == end)?;
+    let parent = node.parent()?;
+    match parent.kind() {
+        "import_specifier" | "export_specifier" => {
+            let name = parent.child_by_field_name("name")?;
+            Some(text[name.byte_range()].trim_matches(['"', '\'']).to_owned())
+        }
+        "import_clause" => Some("default".to_owned()),
+        _ => None,
+    }
+}
+
+/// Whether the corpus file `path` re-exports `name` from a module that does not resolve in the corpus, directly or
+/// through other corpus files: with `export … from`, or `export { x }` of an import binding; `export * from` such a
+/// module counts, as it may hold the name.
+fn reexported_from_outside(
+    path: &str,
+    name: &str,
+    corpus: &mut Corpus,
+    ask: &mut Ask,
+    seen: &mut BTreeSet<(String, String)>,
+) -> Result<bool> {
+    if !seen.insert((path.to_owned(), name.to_owned())) {
+        return Ok(false);
+    }
+    // names in imports and `export … from` to ask about, and the module strings of `export *` with the name to look
+    // for in their modules (`None` for `export * as name`)
+    let mut names = vec![];
+    let mut stars: Vec<(Span, Option<String>)> = vec![];
+    {
+        let f = corpus.get(path)?;
+        let Some(tree) = &f.tree else {
+            return Ok(false);
+        };
+        let text = &f.text.text;
+        let unquote =
+            |n: tree_sitter::Node| text[n.byte_range()].trim_matches(['"', '\'']).to_owned();
+        let span = |n: tree_sitter::Node| Span {
+            path: path.to_owned(),
+            start: n.start_byte(),
+            end: n.end_byte(),
+        };
+        let root = tree.root_node();
+        let mut c = root.walk();
+        for statement in root.named_children(&mut c) {
+            if statement.kind() != "export_statement" {
+                continue;
+            }
+            let source = statement.child_by_field_name("source");
+            let mut c = statement.walk();
+            let clause = statement
+                .named_children(&mut c)
+                .find(|n| matches!(n.kind(), "export_clause" | "namespace_export"));
+            match (clause, source) {
+                (Some(clause), _) if clause.kind() == "export_clause" => {
+                    let mut c = clause.walk();
+                    for spec in clause.named_children(&mut c) {
+                        let Some(inner) = spec.child_by_field_name("name") else {
+                            continue;
+                        };
+                        let outer = spec.child_by_field_name("alias").unwrap_or(inner);
+                        if unquote(outer) != name {
+                            continue;
+                        }
+                        if source.is_some() {
+                            names.push(span(inner));
+                        } else if let Some(binding) = import_binding(root, text, &unquote(inner)) {
+                            names.push(span(binding));
+                        }
+                    }
+                }
+                (Some(ns), Some(source)) => {
+                    if ns.named_child(0).is_some_and(|n| unquote(n) == name) {
+                        stars.push((span(source), None));
+                    }
+                }
+                (None, Some(source)) => stars.push((span(source), Some(name.to_owned()))),
+                _ => {}
+            }
+        }
+    }
+    for span in names {
+        if outside_from(&span, corpus, ask, seen)? == Some(true) {
+            return Ok(true);
+        }
+    }
+    for (span, inner) in stars {
+        match module(&span, corpus, ask)? {
+            Some(Module::Outside) => return Ok(true),
+            Some(Module::Corpus(files)) => {
+                if let Some(inner) = inner {
+                    for file in files {
+                        if reexported_from_outside(&file, &inner, corpus, ask, seen)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The name an import of the file binds as `local`.
+fn import_binding<'t>(
+    root: tree_sitter::Node<'t>,
+    text: &str,
+    local: &str,
+) -> Option<tree_sitter::Node<'t>> {
+    let mut c = root.walk();
+    let imports: Vec<_> = root
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "import_statement")
+        .collect();
+    let mut stack = imports;
+    while let Some(n) = stack.pop() {
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+        let Some(p) = n.parent() else { continue };
+        let binds = match p.kind() {
+            "import_specifier" => {
+                p.child_by_field_name("alias")
+                    .or(p.child_by_field_name("name"))
+                    == Some(n)
+            }
+            "import_clause" | "namespace_import" => n.kind() == "identifier",
+            _ => false,
+        };
+        if binds && &text[n.byte_range()] == local {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// The edge of one site from its answer, or why the site is dropped: an answer that includes the site's own span
 /// marks a declaration.
 ///
-/// An empty answer at a site inside an import or an `export … from` whose module tsc cannot resolve (asked inside the
-/// module string; for `import X = a.b`, at `a`, following import bindings) is an outside definition, as the names
-/// such an import binds are.
+/// In an import or an `export … from`, an empty answer, and a re-exported name answering itself, are outside
+/// definitions when the module does not resolve in the corpus or re-exports the name from one that does not
+/// ([`unfollowed_outside`]), as the names such an import binds are; otherwise an empty answer is a missing export
+/// ("none").
 pub fn edge(
     site: Span,
     kind: (String, bool),
@@ -524,45 +784,12 @@ pub fn edge(
     ask: &mut Ask,
 ) -> Result<std::result::Result<Edge, &'static str>> {
     let context = || format!("the answer at {}:{}", site.path, site.start);
-    let (targets, mut external) = targets(answer, corpus, ask).with_context(context)?;
-    if targets.is_empty() && !external {
-        let f = corpus.get(&site.path)?;
-        let probe = f
-            .tree
-            .as_ref()
-            .and_then(|t| module_probe(t, site.start, site.end))
-            .map(|(at, is_string)| (f.text.position(at), is_string));
-        if let Some(((line, character), is_string)) = probe {
-            let module = ask(json!({
-                "textDocument": {"uri": corpus.uri(&site.path)},
-                "position": {"line": line, "character": character},
-            }))
-            .with_context(context)?;
-            let resolves = if is_string {
-                let items = match &module {
-                    Value::Array(a) => a.clone(),
-                    Value::Null => vec![],
-                    other => vec![other.clone()],
-                };
-                let mut any = false;
-                for it in &items {
-                    let uri = it
-                        .get("targetUri")
-                        .or(it.get("uri"))
-                        .and_then(Value::as_str);
-                    any |= match uri {
-                        Some(u) => corpus.corpus_path(u)?.is_some(),
-                        None => false,
-                    };
-                }
-                any
-            } else {
-                !targets_of(&module, corpus, ask)
-                    .with_context(context)?
-                    .is_empty()
-            };
-            external = !resolves;
-        }
+    let (mut targets, mut external) = targets(answer, corpus, ask).with_context(context)?;
+    if ((targets.is_empty() && !external) || targets.contains(&site))
+        && unfollowed_outside(&site, corpus, ask).with_context(context)? == Some(true)
+    {
+        targets.retain(|t| t != &site);
+        external = true;
     }
     if targets.contains(&site) {
         return Ok(Err(if targets.len() == 1 && !external {
@@ -1004,10 +1231,13 @@ mod tests {
         );
         let a = a.trim_start_matches('\u{feff}');
         // tsc answers at the binding of an import of a package with the binding itself
-        let mut ask = asker(vec![(
-            ("src/b.ts", 0, 9),
-            json!([link(&uri("src/b.ts"), [0, 9, 0, 12], [0, 9, 0, 12])]),
-        )]);
+        let mut ask = asker(vec![
+            (("src/b.ts", 0, 21), json!([])), // the module string "pkg": no definition
+            (
+                ("src/b.ts", 0, 9),
+                json!([link(&uri("src/b.ts"), [0, 9, 0, 12], [0, 9, 0, 12])]),
+            ),
+        ]);
         let mut t = |answer: Value| targets(&answer, &mut c, &mut ask).unwrap();
         // a LocationLink: its selection range, not the declaration's range, in the BOM-less text after a CRLF
         let foo = a.find("foo").unwrap();
@@ -1178,6 +1408,8 @@ mod tests {
             (("src/f.ts", 0, 9), json!([at("src/a.ts", 0, 13, 14)])),
             (("src/f.ts", 1, 14), json!([at("src/a.ts", 1, 13, 14)])),
             (("src/f.ts", 2, 9), json!([at("src/f.ts", 2, 9, 10)])),
+            (("src/f.ts", 2, 19), json!([])), // "pkg"
+            (("src/f.ts", 3, 48), json!([at("src/a.ts", 0, 0, 0)])), // "./a"
             (("src/f.ts", 3, 9), json!([at("src/f.ts", 3, 13, 15)])),
             (("src/f.ts", 3, 13), json!([at("src/f.ts", 3, 9, 11)])),
             (("src/f.ts", 3, 17), json!([at("src/f.ts", 3, 21, 23)])),
@@ -1201,10 +1433,11 @@ mod tests {
             t(json!([at("src/f.ts", 2, 9, 10)])).unwrap(),
             (vec![], true)
         );
-        // two bindings that answer each other, and a chain longer than FOLLOW
+        // two bindings that answer each other in an import of a corpus module: a missing export, "none"; a chain longer
+        // than FOLLOW fails
         assert_eq!(
             t(json!([at("src/f.ts", 3, 9, 11)])).unwrap(),
-            (vec![], true)
+            (vec![], false)
         );
         assert!(t(json!([at("src/f.ts", 3, 17, 19)])).is_err());
     }
@@ -1230,6 +1463,7 @@ mod tests {
                 ("src/f.ts", 3, 12),
                 json!([link(&uri("src/f.ts"), [3, 12, 3, 14], [3, 12, 3, 14])]),
             ),
+            (("src/f.ts", 3, 21), json!([])),
         ]);
         // the first word of `ctx` in its line
         let at = |line: usize, ctx: &str| {
@@ -1254,10 +1488,114 @@ mod tests {
             (e.targets.len(), e.external)
         };
         assert_eq!(none_at(at(0, "q as")), (0, true)); // `import { q as r } from "pkg"`
-        assert_eq!(none_at(at(1, "m as")), (0, false)); // a missing export of a corpus module stays "none"
+        assert_eq!(none_at(at(1, "m as")), (0, false)); // the left name of a missing export of a corpus module: "none"
         assert_eq!(none_at(at(2, "e as")), (0, true)); // `export { e as g } from "pkg"`
         assert_eq!(none_at(at(4, "Member")), (0, true)); // `import X = cp.Member` with `cp` from a package
         assert_eq!(none_at(at(5, "q")), (0, false)); // outside imports, nothing is asked
+    }
+
+    #[test]
+    fn missing_exports_are_none_and_reexports_of_packages_external() {
+        let a = "export const x = 2;\n";
+        let f = "import { missing as mm } from \"./a\";\nimport { gone } from \"./a\";\nexport { rx } from \"pkg\";\n\
+            export { fn as fn2 } from \"pkg\";\nexport { x as x2 } from \"./a\";\nmm; gone;\nimport { w } from \"./a?raw\";\n\
+            import { useId, nope, fireEvent } from \"./r\";\nimport { Languages } from \"vscode\";\nimport logo from \"./logo.png\";\nimport { star } from \"./s\";\n";
+        let re = "export { useId } from \"react\";\nimport { fe } from \"dom\";\nexport { fe as fireEvent };\n";
+        let star = "export * from \"pkg2\";\n";
+        let (mut c, _tmp, uri) = corpus(
+            "missing",
+            &[
+                ("src/a.ts", a),
+                ("src/f.ts", f),
+                ("src/r.ts", re),
+                ("src/logo.png", "PNG"),
+                ("src/s.ts", star),
+            ],
+        );
+        let line = |n: usize| f.lines().nth(n).unwrap();
+        let col = |n: usize, needle: &str| line(n).find(needle).unwrap();
+        let site = |n: usize, word: &str| {
+            let start = f.lines().take(n).map(|l| l.len() + 1).sum::<usize>() + col(n, word);
+            sp("src/f.ts", start, start + word.len())
+        };
+        let own = |n: usize, word: &str| {
+            let s = col(n, word);
+            json!([link(
+                &uri("src/f.ts"),
+                [n, s, n, s + word.len()],
+                [n, s, n, s + word.len()]
+            )])
+        };
+        let a_file = json!([link(&uri("src/a.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]);
+        let mut ask = asker(vec![
+            (("src/f.ts", 0, col(0, "mm")), own(0, "mm")), // a binding tsc cannot follow answers itself
+            (("src/f.ts", 1, col(1, "gone")), own(1, "gone")),
+            (("src/f.ts", 0, col(0, "\"./a") + 1), a_file.clone()),
+            (("src/f.ts", 1, col(1, "\"./a") + 1), a_file.clone()),
+            (("src/f.ts", 4, col(4, "\"./a") + 1), a_file),
+            (("src/f.ts", 2, col(2, "\"pkg") + 1), json!([])),
+            (("src/f.ts", 3, col(3, "\"pkg") + 1), json!([])),
+            // a module path under the root that is no file
+            (
+                ("src/f.ts", 6, col(6, "\"./a") + 1),
+                json!([link(&uri("src/a.ts%3Fraw"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 7, col(7, "\"./r") + 1),
+                json!([link(&uri("src/r.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (("src/r.ts", 0, 23), json!([])), // "react"
+            (("src/r.ts", 1, 20), json!([])), // "dom"
+            (("src/s.ts", 0, 15), json!([])), // "pkg2"
+            (
+                ("src/f.ts", 10, col(10, "\"./s") + 1),
+                json!([link(&uri("src/s.ts"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            (
+                ("src/f.ts", 9, col(9, "\"./logo") + 1),
+                json!([link(&uri("src/logo.png"), [0, 0, 0, 0], [0, 0, 0, 0])]),
+            ),
+            // a module only declared in the corpus answers with its `declare module` name
+            (
+                ("src/f.ts", 8, col(8, "\"vscode") + 1),
+                json!([link(&uri("src/a.ts"), [0, 0, 0, 19], [0, 13, 0, 14])]),
+            ),
+        ]);
+        let mut answer_at = |site: Span, answer: Value| {
+            edge(
+                site,
+                ("imports".to_owned(), false),
+                &answer,
+                &mut c,
+                &mut ask,
+            )
+            .unwrap()
+            .map(|e| (e.targets.len(), e.external))
+        };
+        // a missing export of a module that resolves in the corpus is "none" however the import names it: the left
+        // name of `missing as mm` (an empty answer), the bound name, its use, and `gone` (bindings that answer themselves)
+        assert_eq!(answer_at(site(0, "missing"), json!([])), Ok((0, false)));
+        assert_eq!(answer_at(site(0, "mm"), own(0, "mm")), Ok((0, false)));
+        assert_eq!(answer_at(site(5, "mm"), own(0, "mm")), Ok((0, false)));
+        assert_eq!(answer_at(site(1, "gone"), own(1, "gone")), Ok((0, false)));
+        assert_eq!(answer_at(site(5, "gone"), own(1, "gone")), Ok((0, false)));
+        // a name re-exported from a package answers itself: external, not a declaration; so does its alias
+        assert_eq!(answer_at(site(2, "rx"), own(2, "rx")), Ok((0, true)));
+        assert_eq!(answer_at(site(3, "fn2"), own(3, "fn2")), Ok((0, true)));
+        // from a module that resolves, a name answering itself is still a declaration
+        assert_eq!(answer_at(site(4, "x2"), own(4, "x2")), Err("declaration"));
+        // a module that resolves to no corpus file is a missing file: external
+        assert_eq!(answer_at(site(6, "w"), json!([])), Ok((0, true)));
+        // a name the corpus module re-exports from a package is external; one it lacks is "none"
+        assert_eq!(answer_at(site(7, "useId"), json!([])), Ok((0, true)));
+        assert_eq!(answer_at(site(7, "nope"), json!([])), Ok((0, false)));
+        // so is one it exports from an import of a package, or may get from `export * from` a package
+        assert_eq!(answer_at(site(7, "fireEvent"), json!([])), Ok((0, true)));
+        assert_eq!(answer_at(site(10, "star"), json!([])), Ok((0, true)));
+        // a module only declared in the corpus may augment one outside it: external
+        assert_eq!(answer_at(site(8, "Languages"), json!([])), Ok((0, true)));
+        // so may a file that is no TypeScript, through a wildcard `declare module "*.png"`
+        assert_eq!(answer_at(site(9, "logo"), json!([])), Ok((0, true)));
     }
 
     #[test]
