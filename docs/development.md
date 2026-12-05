@@ -105,12 +105,52 @@ version rule as dependencies.
   `mod x;`, which is then not a site; a crate root's is the empty span at the start of its root file; a site with
   several symbols, such as a shorthand field, has all their targets), and `external` when a symbol there has no
   definition in the corpus.
+- TypeScript goldens: `cargo run -p provemap-eval --locked --release -- golden-typescript <id>... --tsc <path>
+  --generated <date> [--timeout <seconds>]` re-checks each fetched tree's digest, starts `<tsc> --lsp --stdio` on it in
+  place with no `PATH` (so automatic type acquisition could install nothing), opens each `.ts`, `.mts`, `.cts` and `.tsx`
+  file (declaration files included) in path order, asks `textDocument/definition` at every site the kind table covers
+  (tree-sitter-typescript, its TSX grammar for `.tsx`), re-checks the digest afterwards (tsc must have written nothing)
+  and writes `eval/goldens/typescript/<id>.jsonl` and `eval/goldens/SHA256SUMS`. It refuses held-out corpora, and fails
+  when an answer takes longer than the timeout (300 s by default). `<tsc>` is the native `tsc.exe` of npm `typescript`
+  7.0.2 (package `@typescript/typescript-win32-x64`), installed with `npm install --ignore-scripts` outside the repository
+  (on the development machine under `%LOCALAPPDATA%\provemap-eval\tools\typescript-7.0.2`). TypeScript goldens use
+  the compact format `compact-1` (owner decision 2026-12-05; Rust goldens keep JSON lines): the header line is the JSON
+  header with `"format": "compact-1"`, `"kinds"` and `"paths"` (sorted; every kind and every site or target path
+  used), then one edge per line in site order as a JSON array of integers `[path, start, end, kind, (path, start,
+  end)*]` (indices into `paths` and `kinds`, UTF-8 byte offsets, then the in-corpus targets). TypeScript goldens
+  record no "external"/"none" split (owner decision 2026-12-05): an edge has its in-corpus targets, or none, and
+  `golden::read` gives an edge without targets `external`, as A1 counts it (A1 treats an empty answer as it treats an
+  external one). There is no `method_call`, which is false for TypeScript (no `[typescript]` rule sets it).
+  `golden::read` reads both formats. The oracle rules (also in `crates/provemap-eval/src/tsgolden.rs`): positions are
+  UTF-16 columns in lines split at `\n`, `\r\n` and `\r` of the BOM-less text, and a position past its line or inside a
+  character fails the run; a site whose targets include its own span is a declaration and is dropped (counted); a
+  target under the corpus root gives a `LocationLink`'s `targetSelectionRange` or a `Location`'s `range`, and any
+  other target (TypeScript's `lib.*.d.ts`; nothing else is installed) is left out; a module answer (a namespace
+  import, `import x = require(…)`, `export * as ns`: the file from its first statement to its end, or a whole JSON
+  file) becomes the empty span at the start of that file; a target that is a name in an import (`import`, `import x =
+  require(…)`, `import X = a.b`, `export import X = …`; tsc answers a shorthand property `{ x }` with the import
+  binding of `x`, and an import it cannot follow with the binding itself) is asked again at that binding and replaced
+  by that answer, at most 4 bindings in a row (a fifth fails the run; a binding answering one already asked adds
+  nothing); a target that is a name of an export clause (`export { x }`, either name of `export { x as y }` with or
+  without a module, `export * as x from`, the `x` of `export default x` or `export = x`) adds nothing, since tsc
+  answers with one only when it cannot follow it. So a name of an import or export clause that tsc cannot follow is a
+  site without targets, never a dropped declaration. A constructor's whole declaration (an overload's with its `;`)
+  becomes its `constructor` name, and a function or class expression the name it is assigned to (a variable,
+  property, field or member); other targets without a name token (call and construct signatures, unassigned
+  functions, `export default` expressions, string and computed names, JSON values) keep tsc's span. A site with
+  several definitions (merged declarations, a call through a value alias, a constructor and its class) keeps them all.
+  Every site inside a tree-sitter `ERROR` node is left out and dropped as "inside a parse error" (owner decision
+  2026-12-05): node types there are unreliable (an interface with consecutive generic call signatures makes
+  tree-sitter wrap the rest of its file in an `ERROR` node, where keywords become names that tsc answers as the
+  construct they start), so would sites and kinds be. Each run prints per corpus the files, sites, edges by kind, edges
+  without targets, dropped sites by reason, the files tree-sitter parses with errors, and the targets without a name
+  token by node type.
 - `cargo run -p provemap-eval --locked --release -- differential-rust <id> [--seeds N] [--first S] [--jobs N]
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
   `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
-- TypeScript corpora install only with `npm ci --ignore-scripts` from a reviewed lockfile of registry tarballs with
-  integrity hashes; git and URL specifiers are rejected.
+- Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
+  provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
   deployed only if every statement in it is `CREATE` or `ALTER` of a schema, type, table, view, function, procedure,
   index, sequence or synonym, a DML trigger on a table, or a `SET` option; this is decided by the oracle runner, never

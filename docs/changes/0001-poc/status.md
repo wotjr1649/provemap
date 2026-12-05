@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
-| Current step | P4a — branch `poc/p04a-ts-corpora`: the TypeScript corpus list (spec A1: frozen and merged before the TypeScript extractor) and the oracle pin |
+| Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
 | Last commit | see `git log` |
-| Next action | Review and merge the P4a pull request (it touches `eval/` and status approval entries, so the owner approves the merge); then P4b: install the TypeScript oracle, write the LSP-to-golden converter and generate the development goldens. |
+| Next action | Review and merge PR #13 (P4b; it touches `crates/provemap-eval/`, a Cargo.toml, Cargo.lock, `docs/architecture.md`, `docs/development.md` and status approval entries, so the owner approves the merge); then P4c. |
 
 ## Open items
 
@@ -296,6 +296,36 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `typescript-fp-ts`, `typescript-ky`, `typescript-switchhosts`, `typescript-ts-pattern`; their candidate copies were
   deleted after their entries were written. The other 10 were re-fetched with `provemap-eval fetch` (digest ok), and
   `fetch typescript-ky` without `--held-out-approved` is refused.
+
+### P4b
+
+- Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass (`provemap-eval`: 29 tests); `a1-rust` on the 12 Rust development corpora
+  still gives 22,214 resolved, precision 1.0000, every gate holding.
+- Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`): UTF-16 columns of BOM-less lines, a
+  lone CR as a line break, a position inside a character fails, Content-Length framing, `targetSelectionRange` name
+  spans, module answers as the empty span at the start of the file, nameless definitions taking the name they are
+  assigned to, declarations dropped, sites inside parse errors dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
+  in TS and TSX; names of import and export clauses (every form, `declare module` blocks included) checked against tsc
+  7.0.2's recorded answers on a synthetic project (79 sites): import bindings are followed to their in-corpus
+  definitions, and a clause name tsc cannot follow is a site without targets, never a dropped declaration; the
+  `compact-1` format reads back to the same edges and refuses out-of-range indices, short or truncated rows and an
+  unknown format. Each fix was undone in turn and its test failed.
+- Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files, 450,316 sites: 360,275 edges, 232,503
+  with in-corpus targets and 127,772 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`.
+  By kind: references 204,663, calls 112,840, type_ref 27,611, imports 14,377, extends 591, implements 193 (the last two
+  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,343 declarations, 1,543 declarations with
+  other definitions and 1,155 sites inside parse errors (`ERROR` nodes in seven files: swr `src/_internal/types.ts`,
+  `src/infinite/types.ts`, `src/mutation/types.ts`; mobx `packages/mobx/src/api/action.ts`, `api/computed.ts`,
+  `api/observable.ts`, `packages/mobx/src/mobx.ts`); targets inside those regions may still be named by edges from
+  other files. Counted from the goldens (site and target texts sliced by UTF-8 byte offsets from the BOM-less file bytes, without newline translation; a target
+  is named when its text is an identifier or private name): every site is an identifier or property name; 1,541
+  (edge, target) pairs are module (empty) spans; 6,266 pairs have nameless targets (call and construct signatures,
+  string names, unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,940 pairs name a target
+  other than the site's text (constructors, renamed imports and exports, default imports, value aliases). A second run
+  by the lead into another directory gave identical files.
 
 ## Log
 
@@ -680,3 +710,81 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   dependencies). Offered instead: 10 small ones, or all 25, whose goldens were estimated above 200 MB (Rust goldens
   hold about 155 bytes per edge and 170 edges per file) and would need another golden format. The 15 hold about 2,470
   TypeScript files; six have substantial TSX.
+- 2026-12-05 — PR #12 (P4a) merged at `fe9c63c` after the owner wrote "PR #12 (head 75c70b1) 병합을 승인한다" (approve
+  merging PR #12, head 75c70b1); the quote is on the pull request. The TypeScript corpus list is frozen.
+- 2026-12-05 — Development machine, for the TypeScript oracle (P4b): npm `typescript` 7.0.2 installed outside the
+  repository under `%LOCALAPPDATA%\provemap-eval\tools\typescript-7.0.2` with `npm install --ignore-scripts` (npm 12.2.1,
+  Node.js v26.13.1): 2 packages, `typescript` and `@typescript/typescript-win32-x64` (the native `tsc.exe`). `tsc
+  --version` prints "Version 7.0.2"; `tsc.exe --lsp --help` lists `-stdio`, `-pipe` and `-socket`, so the spec's
+  `tsc --lsp --stdio` applies as written.
+- 2026-12-05 — Owner decision on the TypeScript golden format (AskUserQuestion), quoted: "간결한 텍스트 형식 (추천)" (a
+  compact text format, recommended). The first converter run wrote the 10 development goldens in the Rust JSONL format:
+  361,049 edges, 71.2 MB (about 197 bytes per edge), above the 40 MB told to the owner with the corpus list. Offered
+  instead: keep that format (git stores it compressed, about 4 MB per regeneration; over 100 MB of working tree once the
+  held-out goldens are added at P9), or gzip-compressed JSONL (3.5 MB, binary, no reviewable diff). TypeScript goldens
+  use a path table in the header and one edge per line as an array (about 12.9 MB); Rust goldens are unchanged.
+- 2026-12-05 — P4b built by a subagent (opus) under the lead's brief and checked by the lead (goldens regenerated
+  independently with the same sums; checks rerun). Converter rules (docs/development.md): a site whose answer includes
+  its own span is a declaration and is dropped; an empty answer is a "none" line; a target outside the corpus root
+  makes the edge `external`; an import binding tsc cannot follow (a package not installed, a missing file) counts as
+  `external`, following the owner's decision to install nothing; a TypeScript module target is the empty span at the
+  start of its file, as the owner chose for Rust crate roots (docs/architecture.md §3). `provemap-eval` now also uses
+  the pinned `tree-sitter-typescript` (already a workspace dependency; `Cargo.lock` gains one dependency line, no
+  package).
+- 2026-12-05 — PR #13 review 1 (head `58b611b`, posted on the pull request): 2 open findings, fixed in the next commit.
+  (1, blocking) tsc answers a shorthand property with the import binding even when the import resolves, and the
+  converter wrote those 145 edges as `external`; it now asks tsc again at an import binding (a binding already seen in
+  the chain counts as answering itself; a chain longer than 4 bindings fails the run) and keeps `external` only when the binding answers itself, nothing, or only outside the corpus. (2)
+  Empty answers inside imports of unresolved modules were "none" while the bound names were `external`; they are now
+  `external` when the module does not resolve. Regression tests failed first; goldens regenerated.
+- 2026-12-05 — PR #13 review 2 (head `1476732`, posted on the pull request): review 1's findings resolved; 3 open,
+  fixed in the next commit. (3, blocking) A name in `export … from` a package that is not installed answers itself and
+  was dropped as a declaration (15 sites); it is now an `external` edge. (4) A missing export of a module was "none" or
+  `external` depending on how the import was written; one rule now applies: a name tsc cannot follow is "none" when
+  its module resolves to a TypeScript file of the corpus that does not re-export the name from outside, and `external`
+  otherwise (a missing file, a non-TypeScript file, a module declared only by `declare module`, a re-export of a
+  package); the 125 `imports` edges from `'vscode'` are therefore `external`. (5) Two claims in this file were wrong
+  ("62,333 none" was 62,313; a loop of bindings does not fail the run); corrected. Regression tests failed first;
+  goldens regenerated (the compact path table renumbers when a file gains its first edge, so the headlessui diff is
+  large for one edge).
+- 2026-12-05 — PR #13 review 3 (head `1f68d05`, posted on the pull request): review 2's findings resolved; 2 open,
+  fixed in the next commit. (6) tsc answers an `export … from` module string with the whole file, not the empty span at
+  its start, so every re-export from a corpus file counted as an outside module (no development golden changed; the
+  test fixtures did not use tsc's real answer); whole-file answers now count as corpus modules, and the fixtures are
+  tsc 7.0.2's recorded answers. (7, blocking) `export { x }` of an import binding tsc cannot follow answered itself and
+  was dropped (3 sites in headlessui), and could give the export specifier as a target; such names are now followed to
+  their import binding in every export form, with `import x = require(…)` and `import X = a.b` bindings recognised.
+  Regression tests failed first; goldens regenerated (3 edges added).
+- 2026-12-05 — PR #13 review 4 (head `ffac998`, posted on the pull request): review 3's findings resolved; 4 open:
+  (8, blocking) `export { x }` inside a `declare module` was not followed to its import binding and was dropped; (9, 10)
+  more alias forms recorded "none" where the definition lies outside the corpus (about 3,200 edges for members of
+  namespace imports). Owner decision on findings 9 and 10 (AskUserQuestion; options: merge the two answers for
+  TypeScript, recommended, or keep distinguishing and fix each form), quoted: "하나로 합치기 (추천)" (merge them,
+  recommended). A1 treats "external" and "none" alike (a `resolved` edge there is wrong; both are outside the recall
+  and coverage denominators), and reviews 1–4 found six defects in that split alone; TypeScript goldens now record only
+  in-corpus targets, and an edge without one, so the external share is not reported for TypeScript.
+- 2026-12-05 — Review 4's findings fixed in the next commit under that decision: the external/none classification is
+  removed (about 450 lines of converter code), `compact-1` rows lose the external column, and a name of an import or
+  export clause that tsc cannot follow is a site without targets in every form, `declare module` blocks included
+  (finding 8, with a regression test). The development goldens keep the same sites and target sets.
+- 2026-12-05 — PR #13 review 5 (head `5b3979d`, posted on the pull request): finding 8 resolved, 9 and 10 moot under
+  the owner's decision; 3 open, fixed in the next commit. (11, blocking) tree-sitter-typescript misreads interfaces with
+  consecutive generic call signatures and wraps the rest of the file in an `ERROR` node, where keywords became sites
+  and tsc's answers at them (`const` → the declared variable) became 37 edges; reserved words (the 45 ECMAScript
+  reserved and strict-mode reserved words, not contextual keywords) read as `identifier` or `property_identifier` inside
+  an `ERROR` node are now dropped and counted, with a regression test. (12) The Next action above was stale. (13) A doc
+  comment still described a "none" answer.
+- 2026-12-05 — PR #13 review 6 (head `749f2fd`, posted on the pull request): review 5's findings resolved; 2 open. (14,
+  blocking) deciding by the word alone inside an `ERROR` node still made edges at contextual keywords (`async` → the
+  function) and dropped reserved words used as names (`x.delete`); no development golden had such a case. (15) A count
+  in the P4b proof was not updated. Owner decision on finding 14 (AskUserQuestion; options: leave out every site
+  inside an `ERROR` node, recommended, or keep words in name positions only), quoted: "ERROR 안 사이트 전부 제외 (추천)"
+  (leave out every site inside an `ERROR` node, recommended): node types there are unreliable, so kinds would be too;
+  such sites are counted under one dropped reason.
+- 2026-12-05 — Review 6's findings fixed in the next commit: every site inside an `ERROR` node is dropped (the
+  reserved-word rule is gone; 755 edges removed, none added or changed), and the target counts in the P4b proof are
+  recounted from the goldens with the method stated there.
+- 2026-12-05 — PR #13 review 7 (head `b0ea8cb`, posted on the pull request): finding 14 resolved; 2 open, fixed in
+  the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
+  on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
+  `## Log` heading; restored.

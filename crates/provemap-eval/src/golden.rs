@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::corpora::Corpus;
@@ -26,7 +27,7 @@ pub struct Header<'a> {
     pub generated: &'a str,
 }
 
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord, Clone, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Clone, Debug)]
 pub struct Span {
     pub path: String,
     pub start: usize,
@@ -35,8 +36,9 @@ pub struct Span {
 
 /// One oracle edge: the site, its kind, and the definitions of the symbols there. `external` is set when a symbol at
 /// the site has no definition in the corpus (the standard library). A site with several symbols (a shorthand field)
-/// is one edge with all their targets.
-#[derive(Serialize, PartialEq, Debug)]
+/// is one edge with all their targets. A TypeScript edge has only its in-corpus targets: one without targets is always
+/// `external` (owner decision 2026-12-05).
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
 pub struct Edge {
     #[serde(flatten)]
     pub site: Span,
@@ -270,6 +272,130 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The tag of the compact golden format.
+pub const COMPACT: &str = "compact-1";
+
+/// The compact golden text (TypeScript goldens): the header line is the JSON header plus `"format": "compact-1"`,
+/// `"kinds"` and `"paths"` (each sorted, every kind and every site or target path the edges use); then one edge per
+/// line, in site order, as a JSON array of integers `[path, start, end, kind, (path, start, end)*]`: indices into
+/// `paths` and `kinds`, UTF-8 byte offsets, then each in-corpus target. There is no "external" or "none" (owner
+/// decision 2026-12-05): an edge without targets has no definition in the corpus, and reads back with `external` set,
+/// as A1 counts it; an edge with targets is not `external`. There is no `method_call`: it is false for every
+/// TypeScript edge.
+pub fn render_compact(header: &Header, edges: &[Edge]) -> Result<String> {
+    let mut paths = std::collections::BTreeSet::new();
+    let mut kinds = std::collections::BTreeSet::new();
+    for e in edges {
+        if e.method_call {
+            bail!("the compact format has no method calls");
+        }
+        if e.external != e.targets.is_empty() {
+            bail!(
+                "the compact format has no external edge with targets, nor one without targets that is not \
+                 external: {}:{}",
+                e.site.path,
+                e.site.start
+            );
+        }
+        kinds.insert(e.kind.as_str());
+        paths.insert(e.site.path.as_str());
+        paths.extend(e.targets.iter().map(|t| t.path.as_str()));
+    }
+    let index = |set: &std::collections::BTreeSet<&str>| -> BTreeMap<String, usize> {
+        set.iter()
+            .enumerate()
+            .map(|(i, s)| (s.to_string(), i))
+            .collect()
+    };
+    let (path_ix, kind_ix) = (index(&paths), index(&kinds));
+    let mut head = serde_json::to_value(header)?;
+    head["format"] = COMPACT.into();
+    head["kinds"] = serde_json::to_value(&kinds)?;
+    head["paths"] = serde_json::to_value(&paths)?;
+    let mut s = serde_json::to_string(&head)? + "\n";
+    let mut previous: Option<&Span> = None;
+    for e in edges {
+        if previous.is_some_and(|p| p >= &e.site) {
+            bail!(
+                "edges are not in site order at {}:{}",
+                e.site.path,
+                e.site.start
+            );
+        }
+        previous = Some(&e.site);
+        let mut row = vec![
+            path_ix[&e.site.path],
+            e.site.start,
+            e.site.end,
+            kind_ix[&e.kind],
+        ];
+        for t in &e.targets {
+            row.extend([path_ix[&t.path], t.start, t.end]);
+        }
+        s += &serde_json::to_string(&row)?;
+        s.push('\n');
+    }
+    Ok(s)
+}
+
+/// The edges of a golden in either format: JSON lines (Rust) or [`COMPACT`] (TypeScript).
+pub fn read(text: &str) -> Result<Vec<Edge>> {
+    let mut lines = text.lines().enumerate().map(|(i, l)| (i + 1, l));
+    let (_, first) = lines.next().context("an empty golden")?;
+    let head: Value = serde_json::from_str(first).context("the header line")?;
+    match head.get("format") {
+        None => lines
+            .map(|(n, l)| serde_json::from_str(l).with_context(|| format!("golden line {n}")))
+            .collect(),
+        Some(f) if f == COMPACT => {
+            let table = |key: &str| -> Result<Vec<String>> {
+                serde_json::from_value(head.get(key).cloned().unwrap_or_default())
+                    .with_context(|| format!("the header's {key}"))
+            };
+            let (paths, kinds) = (table("paths")?, table("kinds")?);
+            let at = |list: &[String], i: usize, what: &str| {
+                list.get(i)
+                    .cloned()
+                    .with_context(|| format!("{what} index {i} is out of range"))
+            };
+            lines
+                .map(|(n, l)| -> Result<Edge> {
+                    let row: Vec<usize> =
+                        serde_json::from_str(l).with_context(|| format!("golden line {n}"))?;
+                    if row.len() < 4 || !(row.len() - 4).is_multiple_of(3) {
+                        bail!("golden line {n} has {} numbers", row.len());
+                    }
+                    let targets: Vec<Span> = row[4..]
+                        .chunks(3)
+                        .map(|t| {
+                            Ok(Span {
+                                path: at(&paths, t[0], "path")?,
+                                start: t[1],
+                                end: t[2],
+                            })
+                        })
+                        .collect::<Result<_>>()
+                        .with_context(|| format!("golden line {n}"))?;
+                    Ok(Edge {
+                        site: Span {
+                            path: at(&paths, row[0], "path")
+                                .with_context(|| format!("golden line {n}"))?,
+                            start: row[1],
+                            end: row[2],
+                        },
+                        kind: at(&kinds, row[3], "kind")
+                            .with_context(|| format!("golden line {n}"))?,
+                        method_call: false,
+                        external: targets.is_empty(),
+                        targets,
+                    })
+                })
+                .collect()
+        }
+        Some(f) => bail!("unknown golden format {f}"),
+    }
+}
+
 /// The golden file text: the header line, then one line per edge.
 pub fn render(header: &Header, edges: &[Edge]) -> Result<String> {
     let mut s = serde_json::to_string(header)? + "\n";
@@ -308,12 +434,12 @@ pub fn sums(goldens: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Writes the golden of `corpus` and refreshes `SHA256SUMS`; returns the golden path and its edge count.
-pub fn write(goldens: &Path, corpus: &Corpus, header: &Header, edges: &[Edge]) -> Result<PathBuf> {
+/// Writes the golden text of `corpus` and refreshes `SHA256SUMS`; returns the golden path.
+pub fn write(goldens: &Path, corpus: &Corpus, text: &str) -> Result<PathBuf> {
     let dir = goldens.join(&corpus.language);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.jsonl", corpus.id));
-    fs::write(&path, render(header, edges)?)?;
+    fs::write(&path, text)?;
     fs::write(goldens.join("SHA256SUMS"), sums(goldens)?)?;
     Ok(path)
 }
@@ -322,6 +448,85 @@ pub fn write(goldens: &Path, corpus: &Corpus, header: &Header, edges: &[Edge]) -
 mod tests {
     use super::*;
     use crate::scip::tests::encode;
+
+    fn header() -> Header<'static> {
+        Header {
+            corpus: "c",
+            repository: "r",
+            commit: "0",
+            tree_digest: "d",
+            oracle: "o".into(),
+            platform: "p".into(),
+            generated: "g",
+        }
+    }
+
+    fn edges() -> Vec<Edge> {
+        let sp = |path: &str, start, end| Span {
+            path: path.into(),
+            start,
+            end,
+        };
+        let e = |site, kind: &str, targets, external| Edge {
+            site,
+            kind: kind.into(),
+            method_call: false,
+            targets,
+            external,
+        };
+        vec![
+            e(
+                sp("a.ts", 1, 2),
+                "calls",
+                vec![sp("b.ts", 0, 0), sp("z/c.ts", 5, 9)],
+                false,
+            ),
+            e(sp("a.ts", 4, 6), "references", vec![], true),
+            e(sp("a.ts", 4, 7), "references", vec![], true),
+            e(sp("b.ts", 0, 3), "imports", vec![sp("a.ts", 1, 2)], false),
+        ]
+    }
+
+    #[test]
+    fn both_formats_read_back_to_the_same_edges() {
+        let compact = render_compact(&header(), &edges()).unwrap();
+        assert_eq!(
+            compact.lines().nth(1),
+            Some("[0,1,2,0,1,0,0,2,5,9]"),
+            "paths a.ts, b.ts, z/c.ts and kinds calls, imports, references are indexed in sorted order"
+        );
+        assert_eq!(compact.lines().nth(3), Some("[0,4,7,2]"));
+        assert_eq!(read(&compact).unwrap(), edges());
+        assert_eq!(
+            read(&render(&header(), &edges()).unwrap()).unwrap(),
+            edges()
+        );
+        // edges out of site order are refused
+        let mut swapped = edges();
+        swapped.swap(1, 2);
+        assert!(render_compact(&header(), &swapped).is_err());
+        // an edge without targets is external, one with targets is not: there is nothing else to write
+        for (i, external) in [(1, false), (3, true)] {
+            let mut e = edges();
+            e[i].external = external;
+            assert!(render_compact(&header(), &e).is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_compact_lines_are_refused() {
+        let compact = render_compact(&header(), &edges()).unwrap();
+        let head = compact.lines().next().unwrap();
+        let with = |line: &str| read(&format!("{head}\n{line}\n"));
+        assert!(with("[0,1,2,0]").is_ok());
+        assert!(with("[3,1,2,0]").is_err()); // path index out of range
+        assert!(with("[0,1,2,0,3,0,1]").is_err()); // target path index out of range
+        assert!(with("[0,1,2,3]").is_err()); // kind index out of range
+        assert!(with("[0,1,2,0,1,0").is_err()); // a truncated line
+        assert!(with("[0,1,2,0,1,0]").is_err()); // a target cut short
+        assert!(with("[0,1,2]").is_err());
+        assert!(read(&head.replace(COMPACT, "compact-0")).is_err());
+    }
 
     #[test]
     fn the_committed_goldens_match_their_sums() {

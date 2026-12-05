@@ -1170,6 +1170,7 @@ dependencies = [
  "toml",
  "tree-sitter",
  "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

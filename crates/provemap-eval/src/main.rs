@@ -10,6 +10,7 @@ mod golden;
 mod index;
 mod kinds;
 mod scip;
+mod tsgolden;
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,27 @@ enum Command {
         /// The generation date written to the header (YYYY-MM-DD).
         #[arg(long)]
         generated: String,
+        #[arg(long, default_value = "eval/goldens")]
+        goldens: PathBuf,
+        #[arg(long, default_value = "eval/kinds.toml")]
+        kinds: PathBuf,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Write the TypeScript goldens of fetched development corpora with `tsc --lsp --stdio` (spec, "Oracle contract")
+    /// and refresh eval/goldens/SHA256SUMS.
+    GoldenTypescript {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// The native `tsc` executable of the TypeScript version docs/development.md records.
+        #[arg(long)]
+        tsc: PathBuf,
+        /// The generation date written to the header (YYYY-MM-DD).
+        #[arg(long)]
+        generated: String,
+        /// Seconds to wait for any answer before failing.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
         #[arg(long, default_value = "eval/goldens")]
         goldens: PathBuf,
         #[arg(long, default_value = "eval/kinds.toml")]
@@ -262,8 +284,87 @@ fn main() -> Result<()> {
                     platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
                     generated: &generated,
                 };
-                let path = golden::write(&goldens, c, &header, &edges)?;
+                let path = golden::write(&goldens, c, &golden::render(&header, &edges)?)?;
                 println!("{id}: {} edges: {}", edges.len(), path.display());
+            }
+        }
+        Command::GoldenTypescript {
+            ids,
+            tsc,
+            generated,
+            timeout,
+            goldens,
+            kinds,
+            paths,
+        } => {
+            let list = corpora::load(&paths.corpora)?;
+            let table = kinds::load(&kinds)?;
+            let dest = paths.dest()?;
+            let version = tsgolden::version(&tsc)?;
+            for id in &ids {
+                let c = list
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .with_context(|| format!("{id} is not listed"))?;
+                if c.held_out {
+                    bail!("{id} is held out: its golden is generated only at P9 (spec A1)");
+                }
+                if c.language != "typescript" {
+                    bail!("{id} is not a TypeScript corpus");
+                }
+                let tree_dir = dest.join(id).join(&c.commit);
+                // re-hashes a fetched tree, or fetches it
+                let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
+                if tree.digest != c.tree_digest {
+                    bail!(
+                        "{id}: tree digest {} differs from the listed one",
+                        tree.digest
+                    );
+                }
+                let started = std::time::Instant::now();
+                let (edges, stats) = tsgolden::golden(
+                    &tsc,
+                    &tree_dir,
+                    &table.typescript,
+                    std::time::Duration::from_secs(timeout),
+                )?;
+                // tsc reads the fetched tree in place: it must not have written anything there
+                let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
+                if tree.digest != c.tree_digest {
+                    bail!(
+                        "{id}: tree digest {} differs from the listed one after the run",
+                        tree.digest
+                    );
+                }
+                let header = golden::Header {
+                    corpus: id,
+                    repository: &c.repository,
+                    commit: &c.commit,
+                    tree_digest: &c.tree_digest,
+                    oracle: format!(
+                        "tsc {version} (--lsp --stdio; textDocument/definition with linkSupport; no packages installed)"
+                    ),
+                    platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                    generated: &generated,
+                };
+                let path = golden::write(&goldens, c, &golden::render_compact(&header, &edges)?)?;
+                let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+                for e in &edges {
+                    *kinds.entry(&e.kind).or_default() += 1;
+                }
+                println!(
+                    "{id}: {} files, {} sites, {} edges ({} without targets) in {:.1} s: {}\n  by kind: {kinds:?}\n  dropped: {:?}\n  files with parse errors: {:?}\n  targets without a name token: {:?}\n  follow-up requests: {}",
+                    stats.files,
+                    stats.sites,
+                    edges.len(),
+                    edges.iter().filter(|e| e.targets.is_empty()).count(),
+                    started.elapsed().as_secs_f64(),
+                    path.display(),
+                    stats.dropped,
+                    stats.files_with_errors,
+                    stats.nameless,
+                    stats.follow_ups
+                );
             }
         }
         Command::A1Rust {
