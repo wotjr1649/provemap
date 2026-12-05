@@ -276,15 +276,25 @@ pub const COMPACT: &str = "compact-1";
 
 /// The compact golden text (TypeScript goldens): the header line is the JSON header plus `"format": "compact-1"`,
 /// `"kinds"` and `"paths"` (each sorted, every kind and every site or target path the edges use); then one edge per
-/// line, in site order, as a JSON array of integers `[path, start, end, kind, external, (path, start, end)*]`: indices
-/// into `paths` and `kinds`, UTF-8 byte offsets, `external` 0 or 1, then each target. An edge with no target and
-/// `external` 0 is a "none" answer. There is no `method_call`: it is false for every TypeScript edge.
+/// line, in site order, as a JSON array of integers `[path, start, end, kind, (path, start, end)*]`: indices into
+/// `paths` and `kinds`, UTF-8 byte offsets, then each in-corpus target. There is no "external" or "none" (owner
+/// decision 2026-12-05): an edge without targets has no definition in the corpus, and reads back with `external` set,
+/// as A1 counts it; an edge with targets is not `external`. There is no `method_call`: it is false for every
+/// TypeScript edge.
 pub fn render_compact(header: &Header, edges: &[Edge]) -> Result<String> {
     let mut paths = std::collections::BTreeSet::new();
     let mut kinds = std::collections::BTreeSet::new();
     for e in edges {
         if e.method_call {
             bail!("the compact format has no method calls");
+        }
+        if e.external != e.targets.is_empty() {
+            bail!(
+                "the compact format has no external edge with targets, nor one without targets that is not \
+                 external: {}:{}",
+                e.site.path,
+                e.site.start
+            );
         }
         kinds.insert(e.kind.as_str());
         paths.insert(e.site.path.as_str());
@@ -317,7 +327,6 @@ pub fn render_compact(header: &Header, edges: &[Edge]) -> Result<String> {
             e.site.start,
             e.site.end,
             kind_ix[&e.kind],
-            usize::from(e.external),
         ];
         for t in &e.targets {
             row.extend([path_ix[&t.path], t.start, t.end]);
@@ -352,15 +361,10 @@ pub fn read(text: &str) -> Result<Vec<Edge>> {
                 .map(|(n, l)| -> Result<Edge> {
                     let row: Vec<usize> =
                         serde_json::from_str(l).with_context(|| format!("golden line {n}"))?;
-                    if row.len() < 5 || !(row.len() - 5).is_multiple_of(3) {
+                    if row.len() < 4 || !(row.len() - 4).is_multiple_of(3) {
                         bail!("golden line {n} has {} numbers", row.len());
                     }
-                    let external = match row[4] {
-                        0 => false,
-                        1 => true,
-                        x => bail!("golden line {n}: external is {x}"),
-                    };
-                    let targets = row[5..]
+                    let targets: Vec<Span> = row[4..]
                         .chunks(3)
                         .map(|t| {
                             Ok(Span {
@@ -381,8 +385,8 @@ pub fn read(text: &str) -> Result<Vec<Edge>> {
                         kind: at(&kinds, row[3], "kind")
                             .with_context(|| format!("golden line {n}"))?,
                         method_call: false,
+                        external: targets.is_empty(),
                         targets,
-                        external,
                     })
                 })
                 .collect()
@@ -476,9 +480,9 @@ mod tests {
                 vec![sp("b.ts", 0, 0), sp("z/c.ts", 5, 9)],
                 false,
             ),
-            e(sp("a.ts", 4, 6), "references", vec![], true), // external
-            e(sp("a.ts", 4, 7), "references", vec![], false), // none
-            e(sp("b.ts", 0, 3), "imports", vec![sp("a.ts", 1, 2)], true), // in and out
+            e(sp("a.ts", 4, 6), "references", vec![], true),
+            e(sp("a.ts", 4, 7), "references", vec![], true),
+            e(sp("b.ts", 0, 3), "imports", vec![sp("a.ts", 1, 2)], false),
         ]
     }
 
@@ -487,10 +491,10 @@ mod tests {
         let compact = render_compact(&header(), &edges()).unwrap();
         assert_eq!(
             compact.lines().nth(1),
-            Some("[0,1,2,0,0,1,0,0,2,5,9]"),
+            Some("[0,1,2,0,1,0,0,2,5,9]"),
             "paths a.ts, b.ts, z/c.ts and kinds calls, imports, references are indexed in sorted order"
         );
-        assert_eq!(compact.lines().nth(3), Some("[0,4,7,2,0]"));
+        assert_eq!(compact.lines().nth(3), Some("[0,4,7,2]"));
         assert_eq!(read(&compact).unwrap(), edges());
         assert_eq!(
             read(&render(&header(), &edges()).unwrap()).unwrap(),
@@ -500,6 +504,12 @@ mod tests {
         let mut swapped = edges();
         swapped.swap(1, 2);
         assert!(render_compact(&header(), &swapped).is_err());
+        // an edge without targets is external, one with targets is not: there is nothing else to write
+        for (i, external) in [(1, false), (3, true)] {
+            let mut e = edges();
+            e[i].external = external;
+            assert!(render_compact(&header(), &e).is_err());
+        }
     }
 
     #[test]
@@ -507,14 +517,13 @@ mod tests {
         let compact = render_compact(&header(), &edges()).unwrap();
         let head = compact.lines().next().unwrap();
         let with = |line: &str| read(&format!("{head}\n{line}\n"));
-        assert!(with("[0,1,2,0,0]").is_ok());
-        assert!(with("[3,1,2,0,0]").is_err()); // path index out of range
-        assert!(with("[0,1,2,0,0,3,0,1]").is_err()); // target path index out of range
-        assert!(with("[0,1,2,3,0]").is_err()); // kind index out of range
-        assert!(with("[0,1,2,0,2]").is_err()); // external neither 0 nor 1
-        assert!(with("[0,1,2,0,0,1,0").is_err()); // a truncated line
-        assert!(with("[0,1,2,0,0,1,0]").is_err()); // a target cut short
-        assert!(with("[0,1,2,0]").is_err());
+        assert!(with("[0,1,2,0]").is_ok());
+        assert!(with("[3,1,2,0]").is_err()); // path index out of range
+        assert!(with("[0,1,2,0,3,0,1]").is_err()); // target path index out of range
+        assert!(with("[0,1,2,3]").is_err()); // kind index out of range
+        assert!(with("[0,1,2,0,1,0").is_err()); // a truncated line
+        assert!(with("[0,1,2,0,1,0]").is_err()); // a target cut short
+        assert!(with("[0,1,2]").is_err());
         assert!(read(&head.replace(COMPACT, "compact-0")).is_err());
     }
 

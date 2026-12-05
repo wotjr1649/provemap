@@ -301,25 +301,26 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`provemap-eval`: 30 tests).
-- Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`, on hand-encoded LSP answers): UTF-16
-  columns of BOM-less lines, a lone CR as a line break, a position inside a character fails, Content-Length framing,
-  `targetSelectionRange` name spans, module answers as the empty span at the start of the file, an import binding tsc
-  cannot follow as `external`, import bindings followed to their definitions (a shorthand property answers with the binding), empty answers in imports of unresolved modules as `external`, a missing export of a corpus module as "none" however it is reached, names re-exported from an unresolved module as `external` edges, whole-file answers at `export … from` module strings as corpus modules, one answer per symbol across import and export forms (`export { x }`, `export default x`, `export = x`, `import x = require(…)`, `import X = a.b`, re-exports reached through a namespace import), nameless definitions taking the name they are assigned to, declarations dropped, both
-  grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached in TS and TSX; the `compact-1` format
-  reads back to the same edges as JSON lines and refuses out-of-range indices, short or truncated rows, a bad
-  `external` and an unknown format. 13 of the converter fixes and 4 of the format checks were undone one at a time and
-  their tests failed.
+  `cargo test --workspace --locked` pass (`provemap-eval`: 28 tests); `a1-rust` on the 12 Rust development corpora
+  still gives 22,214 resolved, precision 1.0000, every gate holding.
+- Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`): UTF-16 columns of BOM-less lines, a
+  lone CR as a line break, a position inside a character fails, Content-Length framing, `targetSelectionRange` name
+  spans, module answers as the empty span at the start of the file, nameless definitions taking the name they are
+  assigned to, declarations dropped, both grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached
+  in TS and TSX; names of import and export clauses (every form, `declare module` blocks included) checked against tsc
+  7.0.2's recorded answers on a synthetic project (79 sites): import bindings are followed to their in-corpus
+  definitions, and a clause name tsc cannot follow is a site without targets, never a dropped declaration; the
+  `compact-1` format reads back to the same edges and refuses out-of-range indices, short or truncated rows and an
+  unknown format. Each fix was undone in turn and its test failed.
 - Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
-  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,067 edges (66,099 external,
-  62,188 none), 10.8 MB in `compact-1`. By kind: references 204,831, calls 112,860, type_ref 28,198, imports 14,392,
-  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,702
-  declarations and 1,547 declarations with other definitions. Checked by a script: every site is an identifier; 1,541
-  targets are module (empty) spans; 6,266 targets have no name token (call and construct signatures, string names,
-  unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,965 targets are named differently from
-  their site (constructors, renamed imports and exports, default imports, value aliases). The compact goldens decode to
-  the JSON-lines run edge for edge. A second run by the lead into another directory (35 s) gave identical files.
-
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,067 edges, 233,255 with
+  in-corpus targets and 127,812 without (TypeScript records no external/none split; Log), 10.1 MB in `compact-1`. By
+  kind: references 204,831, calls 112,860, type_ref 28,198, imports 14,392, extends 593, implements 193 (the last two
+  stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,706 declarations and 1,543 declarations with
+  other definitions. Checked by a script: every site is an identifier; 1,541 targets are module (empty) spans; 6,266
+  targets have no name token (call and construct signatures, string names, unnamed functions; 1,365 edges have only
+  such targets); outside `imports`, 1,965 targets are named differently from their site (constructors, renamed imports
+  and exports, default imports, value aliases). A second run by the lead into another directory gave identical files.
 ## Log
 
 - 2026-12-03 — Repository workspace created locally; design records drafted from the research in
@@ -748,3 +749,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   was dropped (3 sites in headlessui), and could give the export specifier as a target; such names are now followed to
   their import binding in every export form, with `import x = require(…)` and `import X = a.b` bindings recognised.
   Regression tests failed first; goldens regenerated (3 edges added).
+- 2026-12-05 — PR #13 review 4 (head `ffac998`, posted on the pull request): review 3's findings resolved; 4 open:
+  (8, blocking) `export { x }` inside a `declare module` was not followed to its import binding and was dropped; (9, 10)
+  more alias forms recorded "none" where the definition lies outside the corpus (about 3,200 edges for members of
+  namespace imports). Owner decision on findings 9 and 10 (AskUserQuestion; options: merge the two answers for
+  TypeScript, recommended, or keep distinguishing and fix each form), quoted: "하나로 합치기 (추천)" (merge them,
+  recommended). A1 treats "external" and "none" alike (a `resolved` edge there is wrong; both are outside the recall
+  and coverage denominators), and reviews 1–4 found six defects in that split alone; TypeScript goldens now record only
+  in-corpus targets, and an edge without one, so the external share is not reported for TypeScript.
+- 2026-12-05 — Review 4's findings fixed in the next commit under that decision: the external/none classification is
+  removed (about 450 lines of converter code), `compact-1` rows lose the external column, and a name of an import or
+  export clause that tsc cannot follow is a site without targets in every form, `declare module` blocks included
+  (finding 8, with a regression test). The development goldens keep the same sites and target sets.

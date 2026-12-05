@@ -116,43 +116,31 @@ version rule as dependencies.
   (on the development machine under `%LOCALAPPDATA%\provemap-eval\tools\typescript-7.0.2`). TypeScript goldens use
   the compact format `compact-1` (owner decision 2026-12-05; Rust goldens keep JSON lines): the header line is the JSON
   header with `"format": "compact-1"`, `"kinds"` and `"paths"` (sorted; every kind and every site or target path
-  used), then one edge per line in site order as a JSON array of integers `[path, start, end, kind, external, (path,
-  start, end)*]` (indices into `paths` and `kinds`, UTF-8 byte offsets, `external` 0 or 1, then the targets). No target
-  and `external` 0 is a "none" answer; there is no `method_call`, which is false for TypeScript (no `[typescript]` rule
-  sets it). `golden::read` reads both formats. The oracle rules (also in
-  `crates/provemap-eval/src/tsgolden.rs`): positions are UTF-16 columns in lines split at `\n`, `\r\n` and `\r` of the
-  BOM-less text, and a position past its line or inside a character fails the run; a site whose answer includes its own
-  span is a declaration and is dropped (counted); a target under the corpus root gives a `LocationLink`'s
-  `targetSelectionRange` or a `Location`'s `range`, any other target (TypeScript's `lib.*.d.ts`) makes the edge
-  `external`, and an empty answer is a line with no targets and `external: false`; a module answer (a namespace import,
-  `import x = require(…)`, `export * as ns`: the file from its first statement to its end, or a whole JSON file) becomes
-  the empty span at the start of that file; a target that is a name bound by an import (tsc answers a shorthand property `{ x }`
-  with the import binding of `x`, and an import it cannot follow with the binding itself), or a name exported without a
-  module whose local is an import binding (`export { x }`, either name of `export { x as y }`, `export default x`,
-  `export = x`; tsc answers such a name, as a site or as a target, with itself), is asked again at that binding
-  and replaced by that answer, at most 4 bindings in a row (a fifth fails the run; a binding answering one already
-  asked is not followed again); a binding that answers only outside the corpus makes the edge `external`. A name tsc
-  cannot follow (a binding that answers itself or nothing, an empty answer at a site inside an import or an `export …
-  from`, a re-exported name or alias that answers itself, and a name of an `export … from` or `export * as x from`
-  that tsc gives as the target of another site) is `external` when its module does not resolve to a
-  TypeScript file of the corpus (a package, since nothing is installed, a missing file, a file such as an image whose
-  exports come from a wildcard `declare module`, or a module only declared with `declare module "x"` in the corpus,
-  which may augment one outside it) or when that file re-exports the name from such a module (`export { x } from`,
-  `export { x }`, `export default x` or `export = x` of an import binding, including `import x = require(…)` and
-  `import X = a.b`, or `export * from`, which may hold it, followed through corpus files); it is a
-  "none" answer when the module resolves but has no such export, however the import names it (`x` and `y` of
-  `import { x as y }`, the uses of `y`, `import { x }`). Whether the module resolves is asked inside the module
-  string (tsc answers a file with its start in an import and with its whole text in an `export … from`, a `declare
-  module` with its name), or for `import X = a.b` at `a`,
-  following bindings. A re-exported name answering itself from a module that resolves and has no such export stays a
-  dropped declaration; a constructor's whole
-  declaration (an overload's with its `;`) becomes its `constructor` name, and a function or class expression the name
-  it is assigned to (a variable, property, field or member); other targets without a name token (call and construct
-  signatures, unassigned functions, `export default` expressions, string and computed names, JSON values) keep tsc's
-  span. A site with several definitions (merged declarations, a call through a value alias, a constructor and its class)
-  keeps them all. Each run prints per corpus the files, sites, edges by kind, `external` and empty answers, dropped
-  sites by reason, files tree-sitter parses with errors and the sites kept inside them, and the targets without a name
-  token by node type.
+  used), then one edge per line in site order as a JSON array of integers `[path, start, end, kind, (path, start,
+  end)*]` (indices into `paths` and `kinds`, UTF-8 byte offsets, then the in-corpus targets). TypeScript goldens
+  record no "external"/"none" split (owner decision 2026-12-05): an edge has its in-corpus targets, or none, and
+  `golden::read` gives an edge without targets `external`, as A1 counts it (A1 treats an empty answer as it treats an
+  external one). There is no `method_call`, which is false for TypeScript (no `[typescript]` rule sets it).
+  `golden::read` reads both formats. The oracle rules (also in `crates/provemap-eval/src/tsgolden.rs`): positions are
+  UTF-16 columns in lines split at `\n`, `\r\n` and `\r` of the BOM-less text, and a position past its line or inside a
+  character fails the run; a site whose targets include its own span is a declaration and is dropped (counted); a
+  target under the corpus root gives a `LocationLink`'s `targetSelectionRange` or a `Location`'s `range`, and any
+  other target (TypeScript's `lib.*.d.ts`; nothing else is installed) is left out; a module answer (a namespace
+  import, `import x = require(…)`, `export * as ns`: the file from its first statement to its end, or a whole JSON
+  file) becomes the empty span at the start of that file; a target that is a name in an import (`import`, `import x =
+  require(…)`, `import X = a.b`, `export import X = …`; tsc answers a shorthand property `{ x }` with the import
+  binding of `x`, and an import it cannot follow with the binding itself) is asked again at that binding and replaced
+  by that answer, at most 4 bindings in a row (a fifth fails the run; a binding answering one already asked adds
+  nothing); a target that is a name of an export clause (`export { x }`, either name of `export { x as y }` with or
+  without a module, `export * as x from`, the `x` of `export default x` or `export = x`) adds nothing, since tsc
+  answers with one only when it cannot follow it. So a name of an import or export clause that tsc cannot follow is a
+  site without targets, never a dropped declaration. A constructor's whole declaration (an overload's with its `;`)
+  becomes its `constructor` name, and a function or class expression the name it is assigned to (a variable,
+  property, field or member); other targets without a name token (call and construct signatures, unassigned
+  functions, `export default` expressions, string and computed names, JSON values) keep tsc's span. A site with
+  several definitions (merged declarations, a call through a value alias, a constructor and its class) keeps them all.
+  Each run prints per corpus the files, sites, edges by kind, edges without targets, dropped sites by reason, files
+  tree-sitter parses with errors and the sites kept inside them, and the targets without a name token by node type.
 - `cargo run -p provemap-eval --locked --release -- differential-rust <id> [--seeds N] [--first S] [--jobs N]
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
