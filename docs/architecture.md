@@ -87,7 +87,8 @@ value against the directory of the `.git` file and checking that they are local 
   for the `(db_epoch, graph_version)` that returned it; reordering same-named definitions changes ordinals.
 - Each symbol stores its **name span** (the identifier token) and its **item span**. Oracle comparisons use name spans.
   A Rust file module's name span is the name in its `mod x;` declaration; a crate root has no name token, so its name
-  span is the empty span at the start of its root file (owner decision 2026-12-04).
+  span is the empty span at the start of its root file (owner decision 2026-12-04). Likewise a TypeScript module target (of a namespace
+  import, `import x = require(…)`, `export * as ns` or a JSON module) is the empty span at the start of its file.
 - A **reference site** is `(path, start byte, end byte, site kind)`. Edges join a site to symbol keys, so replacing one
   file's facts never orphans edges from other files.
 

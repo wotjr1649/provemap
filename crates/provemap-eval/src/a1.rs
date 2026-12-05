@@ -39,12 +39,24 @@ pub struct Edge {
     pub targets: Vec<Target>,
 }
 
-/// The oracle edges of a golden file (its first line is the header).
+/// The oracle edges of a golden file, in either format ([`crate::golden::read`]).
 pub fn golden(text: &str) -> Result<Vec<OracleEdge>> {
-    text.lines()
-        .skip(1)
-        .map(|l| Ok(serde_json::from_str(l)?))
-        .collect()
+    let target = |t: crate::golden::Span| Target {
+        path: t.path,
+        start: t.start,
+        end: t.end,
+    };
+    Ok(crate::golden::read(text)?
+        .into_iter()
+        .map(|e| OracleEdge {
+            path: e.site.path,
+            start: e.site.start,
+            end: e.site.end,
+            kind: e.kind,
+            method_call: e.method_call,
+            targets: e.targets.into_iter().map(target).collect(),
+        })
+        .collect())
 }
 
 /// Counts of one group (a kind, method calls, or a whole language).

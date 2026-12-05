@@ -10,7 +10,8 @@ use tree_sitter::{Node, Tree};
 #[derive(Deserialize)]
 pub struct Table {
     pub rust: Lang,
-    // shortcut: [typescript] and [tsql] are not read until P4 and P5 add their goldens
+    pub typescript: Lang,
+    // shortcut: [tsql] is not read until P5 adds its goldens
 }
 
 #[derive(Deserialize)]
@@ -156,5 +157,69 @@ mod tests {
         assert_eq!(at("{ n }", "n"), k("references", false)); // shorthand field
         assert_eq!(at("self.k", "self"), None); // `self` is not a covered node type
         assert_eq!(table.rust.classify(&tree, 0, 3), None); // a keyword span
+    }
+
+    #[test]
+    fn typescript_sites_get_the_kinds_of_the_table() {
+        let table =
+            load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/kinds.toml")).unwrap();
+        let src = "import { ia as ib } from \"m\";\nimport X = N.Y;\nexport { ea as eb } from \"m\";\nexport { loc };\n\
+            class A extends Base implements I1, n1.I2, I3<T1>, n2.I4<T2> { #p() {} q() { this.#p(); } }\n\
+            class B extends n3.Base2 {}\n\
+            interface K extends L1, n4.L2, L3<T3>, n5.L4<T4> {}\n\
+            f(); o.g(); new C1(); new n6.C2(); let v: Z = w.u; ({ s });\n";
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+            .unwrap();
+        let tree = p.parse(src, None).unwrap();
+        let at = |ctx: &str, needle: &str| {
+            let s = src.find(ctx).unwrap() + ctx.find(needle).unwrap();
+            table.typescript.classify(&tree, s, s + needle.len())
+        };
+        let k = |kind| {
+            Some(Kind {
+                kind,
+                method_call: false,
+            })
+        };
+        assert_eq!(at("ia as", "ia"), k("imports"));
+        assert_eq!(at("as ib", "ib"), k("imports"));
+        assert_eq!(at("X = N.Y", "X"), k("imports"));
+        assert_eq!(at("N.Y", "Y"), k("imports"));
+        assert_eq!(at("ea as", "ea"), k("imports"));
+        assert_eq!(at("as eb", "eb"), k("references")); // only the exported name is an import
+        assert_eq!(at("{ loc }", "loc"), k("references")); // no source
+        assert_eq!(at("implements I1", "I1"), k("implements"));
+        assert_eq!(at("n1.I2", "I2"), k("implements"));
+        assert_eq!(at("n1.I2", "n1"), k("references"));
+        assert_eq!(at("I3<T1>", "I3"), k("implements"));
+        assert_eq!(at("I3<T1>", "T1"), k("type_ref"));
+        assert_eq!(at("n2.I4", "I4"), k("implements"));
+        assert_eq!(at("extends Base", "Base"), k("extends"));
+        assert_eq!(at("n3.Base2", "Base2"), k("extends"));
+        assert_eq!(at("n3.Base2", "n3"), k("references"));
+        assert_eq!(at("extends L1", "L1"), k("extends"));
+        assert_eq!(at("n4.L2", "L2"), k("extends"));
+        assert_eq!(at("L3<T3>", "L3"), k("extends"));
+        assert_eq!(at("L3<T3>", "T3"), k("type_ref"));
+        assert_eq!(at("n5.L4", "L4"), k("extends"));
+        assert_eq!(at("f()", "f"), k("calls"));
+        assert_eq!(at("o.g()", "g"), k("calls"));
+        assert_eq!(at("o.g()", "o"), k("references"));
+        assert_eq!(at("this.#p()", "#p"), k("calls"));
+        assert_eq!(at("new C1", "C1"), k("calls"));
+        assert_eq!(at("n6.C2", "C2"), k("calls"));
+        assert_eq!(at(": Z", "Z"), k("type_ref"));
+        assert_eq!(at("w.u", "u"), k("references"));
+        assert_eq!(at("{ s }", "s"), k("references")); // shorthand property
+        assert_eq!(at("this.#p", "this"), None); // `this` is not a covered node type
+        // the TSX grammar shares the table
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_typescript::LANGUAGE_TSX.into())
+            .unwrap();
+        let jsx = "<D e={h()} />;\n";
+        let tree = p.parse(jsx, None).unwrap();
+        assert_eq!(table.typescript.classify(&tree, 1, 2), k("references"));
+        assert_eq!(table.typescript.classify(&tree, 6, 7), k("calls"));
     }
 }

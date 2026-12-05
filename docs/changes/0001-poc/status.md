@@ -297,6 +297,29 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   deleted after their entries were written. The other 10 were re-fetched with `provemap-eval fetch` (digest ok), and
   `fetch typescript-ky` without `--held-out-approved` is refused.
 
+### P4b
+
+- Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), cargo run with `CC`/`CXX` unset:
+  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass (`provemap-eval`: 26 tests).
+- Converter tests (`crates/provemap-eval/src/tsgolden.rs`, `golden.rs`, `kinds.rs`, on hand-encoded LSP answers): UTF-16
+  columns of BOM-less lines, a lone CR as a line break, a position inside a character fails, Content-Length framing,
+  `targetSelectionRange` name spans, module answers as the empty span at the start of the file, an import binding tsc
+  cannot follow as `external`, nameless definitions taking the name they are assigned to, declarations dropped, both
+  grammars' covered sites, every `[typescript]` rule of `eval/kinds.toml` reached in TS and TSX; the `compact-1` format
+  reads back to the same edges as JSON lines and refuses out-of-range indices, short or truncated rows, a bad
+  `external` and an unknown format. 13 of the converter fixes and 4 of the format checks were undone one at a time and
+  their tests failed.
+- Goldens of the 10 development corpora, 2026-12-05: `golden-typescript` with `tsc --lsp --stdio` 7.0.2 on the fetched
+  trees (digests checked before and after; tsc writes nothing there), 1,778 files: 361,049 edges (66,025 external,
+  62,389 none), 10.8 MB in `compact-1`. By kind: references 204,824, calls 112,860, type_ref 28,198, imports 14,381,
+  extends 593, implements 193 (the last two stay below the 1,000 edges a kind needs to be gated alone). Dropped: 87,720
+  declarations and 1,547 declarations with other definitions. Checked by a script: every site is an identifier; 1,541
+  targets are module (empty) spans; 6,266 targets have no name token (call and construct signatures, string names,
+  unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,965 targets are named differently from
+  their site (constructors, renamed imports and exports, default imports, value aliases). The compact goldens decode to
+  the JSON-lines run edge for edge. A second run by the lead into another directory (38 s) gave identical files.
+
 ## Log
 
 - 2026-12-03 — Repository workspace created locally; design records drafted from the research in
@@ -687,3 +710,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Node.js v26.13.1): 2 packages, `typescript` and `@typescript/typescript-win32-x64` (the native `tsc.exe`). `tsc
   --version` prints "Version 7.0.2"; `tsc.exe --lsp --help` lists `-stdio`, `-pipe` and `-socket`, so the spec's
   `tsc --lsp --stdio` applies as written.
+- 2026-12-05 — Owner decision on the TypeScript golden format (AskUserQuestion), quoted: "간결한 텍스트 형식 (추천)" (a
+  compact text format, recommended). The first converter run wrote the 10 development goldens in the Rust JSONL format:
+  361,049 edges, 71.2 MB (about 197 bytes per edge), above the 40 MB told to the owner with the corpus list. Offered
+  instead: keep that format (git stores it compressed, about 4 MB per regeneration; over 100 MB of working tree once the
+  held-out goldens are added at P9), or gzip-compressed JSONL (3.5 MB, binary, no reviewable diff). TypeScript goldens
+  use a path table in the header and one edge per line as an array (about 12.9 MB); Rust goldens are unchanged.
+- 2026-12-05 — P4b built by a subagent (opus) under the lead's brief and checked by the lead (goldens regenerated
+  independently with the same sums; checks rerun). Converter rules (docs/development.md): a site whose answer includes
+  its own span is a declaration and is dropped; an empty answer is a "none" line; a target outside the corpus root
+  makes the edge `external`; an import binding tsc cannot follow (a package not installed, a missing file) counts as
+  `external`, following the owner's decision to install nothing; a TypeScript module target is the empty span at the
+  start of its file, as the owner chose for Rust crate roots (docs/architecture.md §3). `provemap-eval` now also uses
+  the pinned `tree-sitter-typescript` (already a workspace dependency; `Cargo.lock` gains one dependency line, no
+  package).
