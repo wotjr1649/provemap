@@ -320,12 +320,14 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   other definitions and 1,155 sites inside parse errors (`ERROR` nodes in seven files: swr `src/_internal/types.ts`,
   `src/infinite/types.ts`, `src/mutation/types.ts`; mobx `packages/mobx/src/api/action.ts`, `api/computed.ts`,
   `api/observable.ts`, `packages/mobx/src/mobx.ts`); targets inside those regions may still be named by edges from
-  other files. Counted from the goldens (site and target texts sliced by byte offsets from the BOM-less files; a target
+  other files. Counted from the goldens (site and target texts sliced by UTF-8 byte offsets from the BOM-less file bytes, without newline translation; a target
   is named when its text is an identifier or private name): every site is an identifier or property name; 1,541
-  (edge, target) pairs are module (empty) spans; 6,962 pairs have nameless targets (call and construct signatures,
-  string names, unnamed functions; 1,968 edges have only such targets); outside `imports`, 2,251 pairs name a target
+  (edge, target) pairs are module (empty) spans; 6,266 pairs have nameless targets (call and construct signatures,
+  string names, unnamed functions; 1,365 edges have only such targets); outside `imports`, 1,940 pairs name a target
   other than the site's text (constructors, renamed imports and exports, default imports, value aliases). A second run
   by the lead into another directory gave identical files.
+
+## Log
 
 - 2026-12-03 — Repository workspace created locally; design records drafted from the research in
   [docs/research/2026-12-03-landscape.md](../../research/2026-12-03-landscape.md).
@@ -782,3 +784,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-05 — Review 6's findings fixed in the next commit: every site inside an `ERROR` node is dropped (the
   reserved-word rule is gone; 755 edges removed, none added or changed), and the target counts in the P4b proof are
   recounted from the goldens with the method stated there.
+- 2026-12-05 — PR #13 review 7 (head `b0ea8cb`, posted on the pull request): finding 14 resolved; 2 open, fixed in
+  the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
+  on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
+  `## Log` heading; restored.
