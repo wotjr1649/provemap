@@ -1040,3 +1040,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   tool rule: the owner said "모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다 … 다른 도구들이랑 비교 테스트 요청을 했을때
   막히는것을 막고 싶다" and chose to allow comparison and evaluation tools standing, under fixed safety conditions, in a
   separate pull request.
+- 2026-12-06 — The informational `linux` CI job had failed on every PR #14 commit since `e294c23`, unrecorded until
+  now: two unit tests in `typescript/modules.rs` still expected `case_mismatch` (and no file) where a directory is
+  spelled in another case. On a case-sensitive file system that is another directory, one the index lacks and which
+  may exist unindexed (§3), so the answer is `cfg_unknown`; the code is right and the tests' non-Windows expectations
+  were stale. They now expect `cfg_unknown` and check `spelling` and `phantom` directly. The required `ci` job
+  (Windows) passed on every one of those commits.

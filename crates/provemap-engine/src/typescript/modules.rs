@@ -1722,9 +1722,12 @@ mod tests {
             assert!(fs.read_to_string(p).is_err(), "read {f}");
             assert!(fs.canonicalize(p).is_err(), "canonicalize {f}");
         }
-        // another case names the indexed file where file systems ignore case
+        // another case names the indexed file where file systems ignore case; elsewhere it is another path, under a
+        // directory the index lacks, which may exist unindexed
         let other = format!("{root}{sep}SRC{sep}A.TS");
-        assert_eq!(fs.metadata(Path::new(&other)).is_ok(), cfg!(windows));
+        assert!(fs.metadata(Path::new(&other)).is_ok());
+        assert_eq!(fs.spelling("SRC/A.TS").is_some(), cfg!(windows));
+        assert_eq!(fs.phantom("SRC/A.TS"), !cfg!(windows));
         // nothing is a link
         assert!(!fs.symlink_metadata(&ok).unwrap().is_symlink());
         assert!(fs.read_link(&ok).is_err());
@@ -1775,7 +1778,8 @@ mod tests {
     }
 
     /// On Windows a specifier names the one indexed path its spelling matches whatever the case; one that matches
-    /// several only so, or (elsewhere) any only so, is `case_mismatch`.
+    /// several only so, or (elsewhere) any only so in an indexed directory, is `case_mismatch`. Elsewhere a directory
+    /// spelled in another case is another directory, which may exist unindexed, so nothing is proven.
     #[test]
     fn specifiers_spelled_in_another_case() {
         let files = ["lib/Util.ts", "src/Ab.ts", "src/aB.ts", "src/main.ts"].map(String::from);
@@ -1784,7 +1788,7 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(one, Ok("lib/Util.ts".into()));
         } else {
-            assert_eq!(one, Err(Reason::CaseMismatch));
+            assert_eq!(one, Err(Reason::CfgUnknown));
         }
         assert_eq!(
             m.resolve("src/main.ts", "./ab", false),
