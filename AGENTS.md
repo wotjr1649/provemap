@@ -33,12 +33,18 @@ MCP (stdio). These rules hold for every change; other documents may add detail b
 
 - You may build and run provemap's own code and tests, its pinned toolchain and dependencies, git, gh, and the tools
   `docs/development.md` lists, at the version and from the source it records (npm-distributed tools installed
-  with `--ignore-scripts`). Never run any other third-party code or binary — corpus content, other downloaded tools,
-  package install scripts, SQL from a corpus — except as `docs/development.md` allows for reviewed corpora.
+  with `--ignore-scripts`). A code or documentation analysis tool named in the owner's request for a comparison or
+  evaluation, or in an approved plan, may also be installed and run, without further approval and by any agent the
+  work is delegated to, under the conditions in `docs/development.md` ("Comparison and evaluation tools"); those
+  conditions are the isolation the owner chose for such tools, in place of a VM or MXC. Never run any other
+  third-party code or binary — corpus content, other downloaded tools, package install scripts, SQL from a corpus —
+  except as `docs/development.md` allows for reviewed corpora. This machine holds the owner's credentials and other
+  projects, and install scripts and tools run unreviewed are a known route for stealing them (D-028).
 - When isolation is needed, use only Microsoft Execution Containers (MXC); never Windows Sandbox or a virtual machine.
-  MXC is a development and evaluation harness, never part of the product, and may be used only after the owner says this machine supports it and a trial run of
-  MXC on a harmless command succeeds; until then, do not
-  run what would need it. Inside MXC, run only what an approved plan or the owner allows.
+  Comparison and evaluation tools run under their conditions need none. MXC is a development and evaluation harness,
+  never part of the product, and may be used only after the owner says this machine supports it and a trial run of
+  MXC on a harmless command succeeds; until then, do not run what would need it. Inside MXC, run only what an
+  approved plan or the owner allows.
 - The repository is public: commit no secrets, host paths, account data or large binaries.
 - Push, tag, comment, open issues or publish nothing outside this repository's own branches, pull requests and issues
   without the owner's approval. Changes reach `main` only by merging a pull request; never push to `main` directly.

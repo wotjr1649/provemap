@@ -54,8 +54,61 @@ the change's `status.md`):
 | `dumpbin` | MSVC developer environment | binary dependency check |
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
-Tools not in this table are not run (AGENTS.md). Tools installed with `cargo install` or npm follow the same 7-day
-version rule as dependencies.
+Tools not in this table are not run (AGENTS.md), except comparison and evaluation tools under the next section.
+Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+
+## Comparison and evaluation tools
+
+A code or documentation analysis tool named in the owner's request for a comparison or evaluation, or in an approved
+plan, may be installed and run by any agent the work is delegated to, without further approval (D-028), when all of
+these conditions hold. They are the isolation the owner chose for such tools, in place of a VM or MXC. They limit
+accidental exposure and side effects; against a malicious tool the barrier is the age rule and the static review,
+since the tool still runs as the owner's Windows user. A tool that cannot meet one is not run; ask the owner.
+
+1. **Request:** the delegating brief and the record (8) quote what names each tool: the owner's words in the current
+   session or in a `status.md` Log entry, with the date, or the approved plan's text with its file, step and revision.
+   A request that names no tool is answered by proposing candidates; the owner naming them is the request. An agent
+   never adds a tool.
+2. **Version:** the newest release published at least 7 days before the run, or the version the owner or the plan
+   names if it is that old, from the tool's own registry or release page (npm, PyPI, crates.io, GitHub releases). Its
+   whole dependency tree is resolved against the same cutoff (npm `--before <date>`, uv `--exclude-newer <date>`);
+   record the resolved packages with their publication dates.
+3. **Static review first:** read how it installs and what it does at run time: telemetry, update checks, downloads,
+   LLM or other network calls, files read or written outside the directories it is given, background processes,
+   commands that change host, editor or agent configuration, and whether it executes, loads or installs anything
+   from the analysed tree (build scripts, procedural macros, package managers, plugins, analyzers, commands set in
+   configuration). Record the switches that turn the first ones off. A tool that executes code from the analysed tree
+   is not one of these; it needs MXC.
+4. **Install:** only npm with `--ignore-scripts`, PyPI wheels (`--only-binary :all:`), or a release archive or
+   prebuilt binary checked against its published SHA-256 (where none is published, prefer the npm or PyPI route, else
+   record the computed SHA-256 and the download URL). Never a source build (`cargo install`, a
+   pip sdist, an npm build step), an installer (`.exe`, `.msi`) or a package whose install needs a lifecycle
+   script. Install into the tool's own directory under `%LOCALAPPDATA%\provemap-eval\`, never globally or inside the
+   repository, with a runtime already installed from its official installer (Node, Python), and run it from there
+   by path, never through `npx`, `uvx`, `pipx run` or `cargo run`.
+5. **Environment, for install and run:** start each process from an explicit environment (`env -i` in Git Bash, or
+   a process environment block in PowerShell) holding only `PATH` (the runtime's and the system directories),
+   `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`,
+   `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` (the last six pointing at a throwaway directory),
+   `DO_NOT_TRACK=1` and the tool's own switches from (3). No tokens, keys or credentials. Install and input paths are
+   passed as arguments. Record the variable names, never their values.
+6. **Commands and inputs:** only commands that index, sync and query, and a watcher or daemon the agent starts for the
+   run, listening on loopback or a named pipe only. Never ones that install hooks, write host, editor or agent
+   configuration, upgrade the tool, or send code to an LLM or another service; a tool whose useful mode needs one is
+   compared in its local mode only, and the report says so. Inputs are copies under `%LOCALAPPDATA%\provemap-eval\` of
+   development corpora as `fetch` leaves them, of this repository made by `git archive` and stripped as the fetcher
+   strips corpora ("Corpora and oracles"), or of synthetic trees and scenario fixtures provemap's own code generates
+   (its tests or `provemap-eval`). Never held-out corpora or original checkouts, and never a corpus's dependencies or
+   scripts. Outputs and logs go under `%LOCALAPPDATA%\provemap-eval\`, never into the repository; what a tool can
+   only write into the throwaway directory is copied out if kept as evidence.
+7. **Before and after:** before the install, snapshot running processes, listening ports, scheduled tasks, services,
+   `Run` keys, the Startup folder, the user's environment and `PATH`, the repository's `git status` and the user's
+   agent, editor, git and shell configuration. While a watcher or daemon runs, list the listening ports and record
+   that each new one is on loopback. Afterwards stop every process the run started, compare the snapshot (nothing new
+   may remain), keep the outputs as evidence and delete the throwaway directory.
+8. **Record:** the request (1), tool, version, source, resolved dependencies, conditions and results, bound to the
+   commit, inputs, versions and platform, in the change's `status.md` or the pull-request description, without host
+   paths.
 
 ## CI
 

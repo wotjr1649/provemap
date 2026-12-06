@@ -6,7 +6,7 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log) |
 | Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
 | Last commit | see `git log` |
 | Next action | Finish P4c: PR #14 review 16, CI, then the owner's merge approval (it touches `crates/provemap-eval/`, `docs/architecture.md` and `docs/decisions.md`). Then TypeScript indexing speed and storage (D-027, after a plan.md revision), then P4d (TypeScript A2 and invalidation rules). |
@@ -1031,7 +1031,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | Slowest corpus (headlessui) | 17 s | 7 s | 12 s |
   | Corpora where provemap is slower than CodeGraph | — | 6 of 10 | — |
   | Peak memory | 21–190 MB | 249–1,195 MB | 121–1,174 MB |
-  | Storage, sum | 236 MB | 184 MB | 41 MB |
+  | Storage, sum | 247.8 MB | 184.5 MB | 40.6 MB |
   | Edges stored | 353,302 | 115,250 | 48,507 |
   | One-file edit then revert equals full build | 10 of 10 | 10 of 10 | 5 of 10 |
 
@@ -1051,7 +1051,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   spelled in another case. On a case-sensitive file system that is another directory, one the index lacks and which
   may exist unindexed (§3), so the answer is `cfg_unknown`; the code is right and the tests' non-Windows expectations
   were stale. They now expect `cfg_unknown` and check `spelling` and `phantom` directly. The required `ci` job
-  (Windows) passed on every one of those commits.
+  (Windows) passed on each of those commits but `a6325af`, where the wall-clock test
+  `many_recorded_paths_keep_a_sweep_linear` failed (review 17, finding 78).
 - 2026-12-06 — PR #14 review 16 (head `644c6db`, posted on the pull request): findings 70 and 71 recorded as limits
   under assumption 1 (every scenario needs text tsc 7.0.2 rejects, TS1005 or TS1185, the JSDoc `@import` without
   `from` included); 4 open: a JSDoc `import(…)` type continued after a line-start `*` (72, valid syntax, a wrong
@@ -1065,3 +1066,24 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   row is measured again at this commit in the next entry.
 - 2026-12-06 — Finding 74: provemap measured again at `60d34f7` by the comparison's wrapper and scorer; the
   comparison entry and D-027 now cite those numbers.
+- 2026-12-06 — Third-party tool rule. After a one-time run of CodeGraph and graphify for a comparison, the owner wrote:
+  "현재 결정에서 추가로 모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다. 완화 하는것은 어떤가? 예를 들어 다른 도구들이랑 비교
+  테스트 요청을 했을때 막히는것을 막고 싶다." (the ban on running any other tool is too strict; relax it so that a request
+  to compare with other tools is not blocked), and chose, from proposed options, standing permission for comparison
+  and evaluation tools under fixed conditions (D-028). AGENTS.md, docs/development.md, decisions.md, intent.md and
+  plan.md (P11) change accordingly in PR #15; the intent.md and plan.md lines are revision 8 of the
+  approved records. The owner's merge approval of PR #15 is the approval of revision 8 and of D-028's text; an
+  independent review checks it first. That one-time run and its results are recorded in PR #14's Log entry of the
+  same date (on PR #14's branch until it merges).
+- 2026-12-06 — PR #15 merged at `c5009bf` after the owner wrote "PR #15 (head 969584c) 병합을 승인한다" (approve
+  merging PR #15, head 969584c); the quote is on the pull request. Merged into this branch.
+- 2026-12-06 — PR #14 review 17 (head `296f1f3`, posted on the pull request): findings 72–75 resolved; 3 open: the
+  claim that `ci` passed on every commit since `e294c23` (76: it failed on `a6325af`), storage in mixed units (77:
+  provemap's 236 was MiB; 247.8 MB in decimal units), and the wall-clock bound of
+  `many_recorded_paths_keep_a_sweep_linear` failing under load (78).
+- 2026-12-06 — Owner decisions: on 78 (AskUserQuestion; options: a ratio of two sizes, recommended; an operation
+  counter; keep 8 s): "크기 비율로 검사 (추천)" (check the ratio of sizes, recommended), so the test now times the second
+  sweep over 1,500 and over 6,000 recorded paths in one run and requires less than 8 times (4.8 in the lead's release
+  run). On D-027, typed: "1. 저장 용량은 타협 해도 된다. 2. corpus는 codegraph와 graphify 보다 provemap이 전부 빨라야
+  한다." (storage size may be compromised; provemap must be faster than CodeGraph and graphify on every corpus); D-027
+  now states that goal. 76 and 77 fixed in the text.
