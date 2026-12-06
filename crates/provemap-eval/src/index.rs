@@ -4,21 +4,24 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use provemap_engine::confine::Root;
-use provemap_engine::index::Indexer;
-use provemap_engine::rust::Rust;
+use provemap_engine::index::{Extractor, Indexer};
 use provemap_engine::store::{Reader, Writer};
 
 use crate::a1::{Edge, Target};
 
-/// A full build of `tree` in a scratch data directory, then every edge with its targets' name spans.
-pub fn rust_edges(tree: &Path) -> Result<Vec<Edge>> {
+/// A full build of `tree` in a scratch data directory, then every edge with its targets' name spans, and how long the
+/// build took.
+pub fn edges<E: Extractor>(tree: &Path, extractor: E) -> Result<(Vec<Edge>, std::time::Duration)> {
     let data = std::env::temp_dir().join(format!("provemap-eval-a1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
+    let mut took = std::time::Duration::ZERO;
     let result = (|| -> Result<Vec<Edge>> {
         let writer =
             Writer::open(&data)?.context("another writer holds the scratch data directory")?;
-        let mut ix = Indexer::new(Root::new(tree)?, writer, Rust);
+        let started = std::time::Instant::now();
+        let mut ix = Indexer::new(Root::new(tree)?, writer, extractor);
         ix.sweep()?;
+        took = started.elapsed();
         drop(ix);
         let answer = Reader::open(&data)?.read(|conn| {
             let mut stmt = conn.prepare(
@@ -62,10 +65,11 @@ pub fn rust_edges(tree: &Path) -> Result<Vec<Edge>> {
         Ok(answer.value)
     })();
     let _ = std::fs::remove_dir_all(&data);
-    result
+    Ok((result?, took))
 }
 
-/// A corpus file's text and tree-sitter-rust tree, for classifying sites (`None` when it cannot be read).
+/// A corpus file's text and its tree-sitter tree (Rust, or TypeScript with its TSX grammar for `.tsx`), for
+/// classifying sites (`None` when it cannot be read).
 pub fn parse(tree: &Path, path: &str) -> (String, Option<tree_sitter::Tree>) {
     let Ok(bytes) = std::fs::read(tree.join(path)) else {
         return (String::new(), None);
@@ -73,7 +77,14 @@ pub fn parse(tree: &Path, path: &str) -> (String, Option<tree_sitter::Tree>) {
     let text =
         String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned();
     let mut p = tree_sitter::Parser::new();
-    if p.set_language(&tree_sitter_rust::LANGUAGE.into()).is_err() {
+    let lang = if path.ends_with(".tsx") {
+        tree_sitter_typescript::LANGUAGE_TSX
+    } else if path.ends_with(".rs") {
+        tree_sitter_rust::LANGUAGE
+    } else {
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+    };
+    if p.set_language(&lang.into()).is_err() {
         return (text, None);
     }
     let t = p.parse(&text, None);

@@ -2,7 +2,7 @@
 //! startup, every 10 s, on watcher overflow and when git `HEAD` changes.
 
 use crate::confine::{Root, fold_case};
-use crate::discover::{Admission, Rules};
+use crate::discover::{Admission, Rules, ambient_source, package_cache};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
 use notify::event::ModifyKind;
@@ -46,6 +46,8 @@ pub enum Signal {
     Head,
     /// Run a stat sweep.
     Sweep,
+    /// Something under a `node_modules` directory changed: a sweep that reads the packages again.
+    Packages,
 }
 
 /// The work collected since the last commit.
@@ -54,6 +56,7 @@ pub struct Pending {
     pub paths: BTreeSet<String>,
     pub head: bool,
     pub sweep: bool,
+    pub packages: bool,
     first: Option<Instant>,
     last: Option<Instant>,
 }
@@ -66,6 +69,7 @@ impl Pending {
             }
             Signal::Head => self.head = true,
             Signal::Sweep => self.sweep = true,
+            Signal::Packages => (self.sweep, self.packages) = (true, true),
         }
         self.first.get_or_insert(now);
         self.last = Some(now);
@@ -82,7 +86,8 @@ impl Pending {
 }
 
 /// Decides what an event path asks for. Paths discovery ignores are dropped here, before they arm the timer, except
-/// those that change the rules: ignore files, nested repositories, the root's `.git/info/exclude` and `HEAD`.
+/// those that change the rules: ignore files, nested repositories, the root's `.git/info/exclude` and `HEAD`, and
+/// those under `node_modules`, whose packages resolution reads.
 ///
 /// `modified` is true for a content or metadata modification (not a rename): on a directory it only says that an entry
 /// inside changed, which has its own event, so it is dropped (a created, removed or renamed directory is kept: its
@@ -90,7 +95,7 @@ impl Pending {
 pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool) -> Option<Signal> {
     // a name that is not UTF-8, the root itself or a path the confined module refuses: a sweep decides
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
-        return Some(Signal::Sweep);
+        return ancestor(root.path(), path, modified);
     };
     let parts: Vec<String> = rel.split('/').map(fold_case).collect();
     if parts[0] == ".GIT" {
@@ -98,6 +103,13 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             [] | ["INFO"] | ["INFO", "EXCLUDE"] => Some(Signal::Sweep),
             ["HEAD"] => Some(Signal::Head),
             _ => None, // objects, index, logs: git's own churn
+        };
+    }
+    if let Some(i) = parts.iter().position(|p| p == "NODE_MODULES") {
+        // the package scan skips `.bin`, `.cache` and the like (architecture §7), whose churn would sweep on and on
+        return match parts.get(i + 1) {
+            Some(next) if package_cache(next) => None,
+            _ => Some(Signal::Packages),
         };
     }
     // an 8.3 alias may name anything; the update resolves it
@@ -117,8 +129,37 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
         rules.admit(&rel)
     };
     match admission {
+        // an ignored TypeScript file, or an ignored directory appearing or going, may hold an ambient module (§7)
+        Admission::Ignored if !modified || ambient_source(&rel) => {
+            (is_dir || ambient_source(&rel)).then_some(Signal::Packages)
+        }
         Admission::Ignored => None,
         _ => Some(Signal::Path(rel)),
+    }
+}
+
+/// An event outside the root, from the watches on its ancestors (§4): under an ancestor's `node_modules`, or the
+/// directory itself appearing or going, reads the packages again; another entry of an ancestor, or a modification of
+/// the root directory, is nothing; the root itself renamed or deleted, or any other path, sweeps.
+fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
+    if path == root {
+        return (!modified).then_some(Signal::Sweep);
+    }
+    let Some(rest) = root
+        .ancestors()
+        .skip(1)
+        .find_map(|a| path.strip_prefix(a).ok())
+    else {
+        return Some(Signal::Sweep);
+    };
+    let mut parts = rest.iter().map(|p| p.to_string_lossy());
+    match parts.next() {
+        Some(p) if p.eq_ignore_ascii_case("node_modules") => match parts.next() {
+            Some(next) if package_cache(&next) => None,
+            _ => Some(Signal::Packages),
+        },
+        _ if root.starts_with(path) => Some(Signal::Sweep),
+        _ => None,
     }
 }
 
@@ -134,7 +175,36 @@ pub fn watch<E: Extractor>(
     watcher
         .watch(ix.root().path(), RecursiveMode::Recursive)
         .map_err(std::io::Error::other)?;
-    run(ix, &rx, timing, stop)
+    // the ancestors (non-recursively) show a `node_modules` appearing or going; each ancestor `node_modules` is
+    // watched recursively while it exists (architecture §3, §4)
+    let root = Root::new(ix.root().path())?;
+    let mut parents = true;
+    for a in root.path().ancestors().skip(1) {
+        parents &= watcher.watch(a, RecursiveMode::NonRecursive).is_ok();
+    }
+    let mut watched: Vec<std::path::PathBuf> = vec![];
+    let mut resync = move || {
+        let want: Vec<_> = root
+            .ancestor_packages()
+            .into_iter()
+            .filter_map(|(_, r)| Some(r?.path().to_path_buf()))
+            .collect();
+        for p in watched.iter().filter(|p| !want.contains(p)) {
+            let _ = watcher.unwatch(p);
+        }
+        watched.retain(|p| want.contains(p));
+        let mut all = parents;
+        for p in want {
+            if !watched.contains(&p) {
+                match watcher.watch(&p, RecursiveMode::Recursive) {
+                    Ok(()) => watched.push(p),
+                    Err(_) => all = false,
+                }
+            }
+        }
+        all
+    };
+    run_with(ix, &rx, timing, stop, &mut resync)
 }
 
 /// The loop of [`watch`], fed by any event source.
@@ -143,6 +213,18 @@ pub fn run<E: Extractor>(
     events: &Receiver<notify::Result<Event>>,
     timing: &Timing,
     stop: &AtomicBool,
+) -> store::Result<()> {
+    run_with(ix, events, timing, stop, &mut || true)
+}
+
+/// [`run`], calling `resync` before every sweep to watch the ancestors' `node_modules`; when it reports a watch
+/// missing, the sweep reads the packages again (§4).
+fn run_with<E: Extractor>(
+    ix: &mut Indexer<E>,
+    events: &Receiver<notify::Result<Event>>,
+    timing: &Timing,
+    stop: &AtomicBool,
+    resync: &mut dyn FnMut() -> bool,
 ) -> store::Result<()> {
     let root = Root::new(ix.root().path())?;
     let mut rules = Rules::new(&root);
@@ -174,7 +256,7 @@ pub fn run<E: Extractor>(
                     }
                 }
                 // an overflow (ERROR_NOTIFY_ENUM_DIR) or a watcher error: events were lost
-                Ok(_) => pending.add(Signal::Sweep, Instant::now()),
+                Ok(_) => pending.add(Signal::Packages, Instant::now()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(StoreError::Invalid("the watcher stopped".into()));
@@ -189,6 +271,9 @@ pub fn run<E: Extractor>(
             // a HEAD signal only arms the timer: HEAD is compared before every commit below
             let work = std::mem::take(&mut pending);
             sweep |= work.sweep;
+            if work.packages {
+                ix.packages_changed();
+            }
             paths = work.paths.into_iter().collect();
         } else if pending.is_empty() && now >= last_sweep + timing.sweep_every {
             (due, sweep) = (true, true);
@@ -202,6 +287,9 @@ pub fn run<E: Extractor>(
         let rehash = ix.writer().head()? != ix.head();
         let result = if sweep || rehash {
             last_sweep = now;
+            if !resync() {
+                ix.packages_changed();
+            }
             if rehash { ix.rehash() } else { ix.sweep() }
         } else {
             ix.update(&paths)

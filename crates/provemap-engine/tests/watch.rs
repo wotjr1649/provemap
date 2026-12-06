@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{dump, full_dump, indexer, put, tmp};
+use common::{dump, full_dump, indexer, put, tmp, ts_full_dump, ts_indexer};
 use provemap_engine::confine::Root;
 use provemap_engine::discover::Rules;
 use provemap_engine::store::{Reader, StoreError};
@@ -47,11 +47,21 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
     let path = |p: &str| Some(Signal::Path(p.to_string()));
     assert_eq!(c("logs/x.toy"), None);
     assert_eq!(c("debug.log"), None);
-    assert_eq!(c("node_modules/m/index.js"), None);
+    // a package may declare ambient modules: a change under node_modules sweeps, except in its dot-directories
+    assert_eq!(c("node_modules/m/index.js"), Some(Signal::Packages));
+    assert_eq!(c("node_modules"), Some(Signal::Packages));
+    assert_eq!(c("node_modules/.cache/x"), None);
+    assert_eq!(
+        c("node_modules/.pnpm/m@1/node_modules/m/index.d.ts"),
+        Some(Signal::Packages)
+    );
     assert_eq!(c("nested/n.toy"), None);
+    // an ignored TypeScript file, or an ignored directory appearing or going, may declare an ambient module (§7)
+    assert_eq!(c("logs/types.d.ts"), Some(Signal::Packages));
+    assert_eq!(c("nested/n.ts"), Some(Signal::Packages));
     // directories are decided as directories: `logs/` ignores the directory itself (review 1 of PR #7)
-    assert_eq!(c("logs"), None);
-    assert_eq!(c("nested"), None);
+    assert_eq!(c("logs"), Some(Signal::Packages));
+    assert_eq!(c("nested"), Some(Signal::Packages));
     assert_eq!(c("src"), path("src"));
     assert_eq!(c(".git/objects/ab/cdef"), None);
     assert_eq!(c(".git/index"), None);
@@ -177,6 +187,60 @@ fn the_watcher_alone_keeps_the_graph_equal_to_a_full_build() {
         }
         put(&root, "a.toy", "def x\n");
     });
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// A `node_modules` in an ancestor of the root reaches the graph through the watcher: the ancestor directory is
+/// watched for it appearing and going, and it is watched while it exists (architecture §3, §4).
+#[test]
+fn the_watcher_reads_ancestor_packages() {
+    let base = tmp("watch_ancestor_packages");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("root");
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    // no periodic sweep: only events may bring the changes in
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| watch(&mut ts_indexer(&r2, &d2), &timing, stop));
+    wait_built(&data);
+    let proven = dump(&data);
+    let step = |what: &str, f: &dyn Fn()| {
+        f();
+        let want = ts_full_dump(&root, &base.join("full"));
+        let took = wait_for(&data, &want, Duration::from_secs(10));
+        eprintln!("{what}: {took:?}");
+    };
+    let decl = "node_modules/lib/index.d.ts";
+    step("ancestor node_modules created", &|| {
+        put(&parent, decl, "declare module 'x';\n")
+    });
+    assert_ne!(
+        dump(&data),
+        proven,
+        "a colliding declaration above the root counts"
+    );
+    step("its package becomes a module file", &|| {
+        put(&parent, decl, "export {};\ndeclare module 'x' {}\n")
+    });
+    assert_eq!(dump(&data), proven);
+    step("declared again", &|| {
+        put(&parent, decl, "declare module 'x';\n")
+    });
+    assert_ne!(dump(&data), proven);
+    step("ancestor node_modules deleted", &|| {
+        std::fs::remove_dir_all(parent.join("node_modules")).unwrap()
+    });
+    assert_eq!(dump(&data), proven);
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
 }

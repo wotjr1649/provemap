@@ -10,4 +10,5 @@ pub mod model;
 pub mod rust;
 pub mod store;
 pub mod toy;
+pub mod typescript;
 pub mod watch;

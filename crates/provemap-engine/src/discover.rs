@@ -172,13 +172,45 @@ impl<'a> Rules<'a> {
     }
 }
 
-/// Admitted files (sorted by path) and the paths skipped by §10, with reasons.
-pub type Discovery = (Vec<Entry>, Vec<(String, Refusal)>);
+/// An entry the walk did not enter or read that resolution needs to know of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hidden {
+    /// A nested repository or worktree.
+    Repository,
+    /// A `node_modules` directory; `false` when it is a link or placeholder, which nothing may enter.
+    Packages(bool),
+    /// Another ignored entry (`true`: a directory), which tsc's default `include` may still take, or a file the walk
+    /// skipped (too large, a name it refuses) that may declare an ambient module.
+    Ignored(bool),
+    /// A link or placeholder the walk does not follow (`true`: it may be a directory).
+    Link(bool),
+}
+
+/// Whether an entry directly inside a `node_modules` is left out of the package scan and its watch (architecture §7):
+/// no package name starts with `.`, so `.bin` and `.cache` are reached by no specifier; `.pnpm` stays, being where
+/// pnpm's links point.
+pub fn package_cache(name: &str) -> bool {
+    name.starts_with('.') && !name.eq_ignore_ascii_case(".pnpm")
+}
+
+/// Whether a file name is one that may declare an ambient module (a TypeScript file, or a JavaScript file under
+/// `allowJs`); one the walk ignores or skips is scanned.
+pub fn ambient_source(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|e| name.ends_with(e))
+}
+
+/// Admitted files (sorted by path), the paths skipped by §10 with reasons, and the nested repositories, worktrees,
+/// `node_modules` directories, other ignored directories and TypeScript files, links and placeholders the walk did not
+/// enter or read (sorted).
+pub type Discovery = (Vec<Entry>, Vec<(String, Refusal)>, Vec<(String, Hidden)>);
 
 /// Walks the root: admitted files (sorted by path) and the paths skipped by §10, with reasons.
 pub fn discover(root: &Root) -> io::Result<Discovery> {
     let mut rules = Rules::new(root);
-    let (mut files, mut skipped) = (Vec::new(), Vec::new());
+    let (mut files, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     let mut stack = vec![String::new()];
     while let Some(dir) = stack.pop() {
         let abs = if dir.is_empty() {
@@ -203,18 +235,46 @@ pub fn discover(root: &Root) -> io::Result<Discovery> {
             };
             // the entry's own metadata comes from the directory listing; nothing is opened
             let meta = entry.metadata()?;
+            let packages = name.eq_ignore_ascii_case("node_modules");
             if let Some(r) = refusal_of(&meta) {
-                if rules.entry(&rel, &name, false) != Admission::Ignored {
-                    skipped.push((rel, r));
+                if packages {
+                    hidden.push((rel, Hidden::Packages(false)));
+                    continue;
                 }
+                if rules.entry(&rel, &name, false) != Admission::Ignored {
+                    skipped.push((rel.clone(), r));
+                }
+                hidden.push((rel, Hidden::Link(maybe_dir(&meta))));
                 continue;
             }
             let is_dir = meta.is_dir();
             match rules.entry(&rel, &name, is_dir) {
-                Admission::Ignored => {}
-                Admission::Skipped(r) => skipped.push((rel, r)),
+                Admission::Ignored if is_dir && packages => {
+                    hidden.push((rel, Hidden::Packages(true)))
+                }
+                Admission::Ignored if name.eq_ignore_ascii_case(".git") => {}
+                Admission::Ignored => {
+                    if is_dir
+                        && !built_in(&name)
+                        && root.exists(&format!("{rel}/.git")).unwrap_or(false)
+                    {
+                        hidden.push((rel, Hidden::Repository));
+                    } else if is_dir || ambient_source(&name) {
+                        hidden.push((rel, Hidden::Ignored(is_dir)));
+                    }
+                }
+                Admission::Skipped(r) => {
+                    // a directory skipped for its name is not entered: what it may declare is unknown
+                    if is_dir || ambient_source(&name) {
+                        hidden.push((rel.clone(), Hidden::Ignored(is_dir)));
+                    }
+                    skipped.push((rel, r))
+                }
                 Admission::Admitted if is_dir => stack.push(rel),
                 Admission::Admitted if meta.len() > MAX_FILE => {
+                    if ambient_source(&name) {
+                        hidden.push((rel.clone(), Hidden::Ignored(false)));
+                    }
                     skipped.push((rel, Refusal::TooLarge))
                 }
                 Admission::Admitted => files.push(Entry {
@@ -227,11 +287,12 @@ pub fn discover(root: &Root) -> io::Result<Discovery> {
     }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     skipped.sort();
-    Ok((files, skipped))
+    hidden.sort();
+    Ok((files, skipped, hidden))
 }
 
 #[cfg(windows)]
-fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
+pub(crate) fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
     use std::os::windows::fs::MetadataExt;
     if meta.file_type().is_symlink() {
         return Some(Refusal::ReparsePoint);
@@ -239,8 +300,20 @@ fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
     crate::confine::attribute_refusal(meta.file_attributes(), 0)
 }
 
+/// Whether a link or placeholder may be a directory, from its own directory entry.
+#[cfg(windows)]
+pub(crate) fn maybe_dir(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x10 != 0
+}
+
 #[cfg(not(windows))]
-fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
+pub(crate) fn maybe_dir(_meta: &std::fs::Metadata) -> bool {
+    true // a symbolic link's own entry does not say
+}
+
+#[cfg(not(windows))]
+pub(crate) fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
     meta.file_type()
         .is_symlink()
         .then_some(Refusal::ReparsePoint)

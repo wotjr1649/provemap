@@ -304,6 +304,14 @@ impl Writer {
             .optional()?)
     }
 
+    /// A `meta` value stored as text, if the key is present.
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
     /// Starts a write transaction (`BEGIN IMMEDIATE`). Dropping it uncommitted rolls it back.
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -370,6 +378,19 @@ impl WriteTxn<'_> {
     /// Records the git `HEAD` the version was built from.
     pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
         let result = self.set_head_inner(head);
+        self.track(result)
+    }
+
+    /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        let result = self
+            .conn()
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                [key, value],
+            )
+            .map(|_| ())
+            .map_err(StoreError::from);
         self.track(result)
     }
 
