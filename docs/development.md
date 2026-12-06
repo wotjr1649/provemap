@@ -99,12 +99,12 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
    development corpora as `fetch` leaves them, of this repository made by `git archive` and stripped as the fetcher
    strips corpora ("Corpora and oracles"), or of synthetic trees and scenario fixtures provemap's own code generates
    (its tests or `provemap-eval`). Never held-out corpora or original checkouts, and never a corpus's dependencies or
-   scripts. Outputs and logs go under `%LOCALAPPDATA%\provemap-eval\`, never into the repository or the throwaway
-   directory.
-7. **Before and after:** before the run, snapshot running processes, listening ports, scheduled tasks, services,
-   `Run` keys, the user's environment and `PATH`, the repository's `git status` and the user's agent, editor, git
-   and shell configuration. Afterwards stop every process the run started, compare the snapshot (nothing new may
-   remain), keep the outputs as evidence and delete the throwaway directory.
+   scripts. Outputs and logs go under `%LOCALAPPDATA%\provemap-eval\`, never into the repository; what a tool can
+   only write into the throwaway directory is copied out if kept as evidence.
+7. **Before and after:** before the install, snapshot running processes, listening ports, scheduled tasks, services,
+   `Run` keys, the Startup folder, the user's environment and `PATH`, the repository's `git status` and the user's
+   agent, editor, git and shell configuration. Afterwards stop every process the run started, compare the snapshot
+   (nothing new may remain), keep the outputs as evidence and delete the throwaway directory.
 8. **Record:** the request (1), tool, version, source, resolved dependencies, conditions and results, bound to the
    commit, inputs, versions and platform, in the change's `status.md` or the pull-request description, without host
    paths.
