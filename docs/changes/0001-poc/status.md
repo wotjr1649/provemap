@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 93 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 97 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 11): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 12): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -977,3 +977,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   TypeScript file in `node_modules` is scanned, and module specifiers, `package.json` resolution fields and config
   entries that leave the root or the scanned tree make answers unknown (55); relative `types` entries and reference
   directives follow tsc's pragma rules (56). A1 unchanged: recall 0.7907, 0 wrong.
+- 2026-12-06 — PR #14 review 12 (head `a3cb46e`, posted on the pull request): review 11's findings 53–57 resolved; 5 open:
+  `module 'x'` without `declare` in indexed TypeScript (58) and in JavaScript (59), reference directives in JavaScript
+  under `allowJs` (60), bare specifiers with `..` segments leaving the root (61), and quadratic text searches (62).
+- 2026-12-06 — Review 12's findings fixed in the next commit, with regression tests that failed first: every TypeScript
+  and JavaScript file is lexed when it holds `\u` or a `module` followed by a quote or a byte the lexer does not model,
+  with or without `declare` (58, 59; gating on any `module` made jotai's CommonJS config files unreadable and cut its
+  import recall to a third, while an ambient module can only be `module` followed by a string); JavaScript references
+  count under `allowJs` (60); bare specifiers with `..` segments leave the root (61); the text searches are linear
+  and the scan checks its time limit after each file (62). A1 unchanged: recall 0.7907, 0 wrong.

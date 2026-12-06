@@ -4202,3 +4202,103 @@ fn package_manifests_and_configs_leaving_the_root_are_unknown() {
     ];
     assert_eq!(x_after("ts_r11_pj_in", inside), x_resolved());
 }
+
+/// Review 12, 58: tsc binds `module 'x' {…}` without `declare` (`s: number`, with TS1206 for the decorator) where
+/// tree-sitter's error recovery drops it.
+#[test]
+fn ambient_modules_without_declare_count() {
+    let decl = "module 'x' { export function f(): number; }\n";
+    for (i, (path, head)) in [
+        ("types.ts", "@foo\n"),
+        ("types.d.ts", "@foo\n"),
+        ("types.ts", "let z: number\n@\nfoo\n"),
+        ("types.ts", "let z: number\n@foo.bar\n"),
+        ("gen/types.ts", "@foo\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{decl}");
+        let got = x_after(&format!("ts_r12_58_{i}"), &[(path, text.as_bytes())]);
+        assert_eq!(got, x_unknown(), "{path}: {text:?}");
+    }
+}
+
+const ALLOW_JS: &str = r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}, "allowJs": true}}"#;
+
+/// Review 12, 59 and 60: under `allowJs` a JavaScript file's `module 'x' {…}` and its references count (tsc 7.0.2:
+/// `s: number`); without it they do not.
+#[test]
+fn javascript_modules_and_references_count_under_allow_js() {
+    let module: &[u8] = b"module 'x' { export function f() { return 1; } }\n";
+    let path: &[u8] = b"/// <reference path=\"../shared/amb.d.ts\" />\n";
+    let types: &[u8] = b"/// <reference types=\"../shared/amb\" />\n";
+    for (i, (file, text)) in [
+        ("side.js", module),
+        ("gen/side.js", module),
+        ("side.js", path),
+        ("side.js", types),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let with = [("tsconfig.json", ALLOW_JS.as_bytes()), (file, text)];
+        assert_eq!(
+            x_after(&format!("ts_r12_59_{i}"), &with),
+            x_unknown(),
+            "{file} {i}"
+        );
+        let without = x_after(&format!("ts_r12_59_{i}_off"), &[(file, text)]);
+        assert_eq!(without, x_resolved(), "{file} {i} without allowJs");
+    }
+}
+
+/// Review 12, 61: tsc joins a bare specifier to a `node_modules` and normalises it, so `..` leaves the root when the
+/// package has no `exports` (tsc 7.0.2 lists `shared/amb.ts`: `s: number`, with TS5011).
+#[test]
+fn bare_specifiers_with_parent_segments_leave_the_root() {
+    let lib: (&str, &[u8]) = ("node_modules/lib/index.d.ts", b"export {};\n");
+    let up: &[u8] = b"import 'lib/../../../shared/amb';\n";
+    let cases: [&[(&str, &[u8])]; 3] = [
+        &[lib, ("side.ts", up)],
+        &[
+            lib,
+            ("side.ts", b"import 'lib\\..\\..\\..\\shared\\amb';\n"),
+        ],
+        &[
+            ("node_modules/lib/index.d.ts", up),
+            ("side.ts", b"import 'lib';\n"),
+        ],
+    ];
+    for (i, extra) in cases.into_iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r12_61_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+}
+
+/// Review 12, 62: the reference and specifier searches are linear: a 1 MiB line of `/` (indexed or in a package)
+/// and of `import/*` (in a package) each sweep in seconds (91 s, 95 s and about 15 s before, in a release build).
+#[test]
+fn long_lines_sweep_in_linear_time() {
+    let slashes = "/".repeat(1 << 20);
+    let imports = "import/*".repeat(1 << 17);
+    for (i, (path, text)) in [
+        ("big.ts", &slashes),
+        ("node_modules/lib/a.d.ts", &slashes),
+        ("node_modules/lib/a.d.ts", &imports),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = std::time::Instant::now();
+        x_after(&format!("ts_r12_62_{i}"), &[(path, text.as_bytes())]);
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(20),
+            "{path} {i}: {took:?}"
+        );
+    }
+}

@@ -325,11 +325,22 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
 /// (`spec`; `jsspec` in a JavaScript file, which counts only under `allowJs`), `/` standing for any when one cannot
 /// be read (architecture §7).
 fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
-    let mut found: Vec<(&str, String)> = if js {
-        vec![]
-    } else {
-        packages::references(text)
-    };
+    // a JavaScript file's count only under `allowJs`
+    let mut found: Vec<(&str, String)> = packages::references(text)
+        .into_iter()
+        .map(|(attr, v)| {
+            (
+                if !js {
+                    attr
+                } else if attr == "path" {
+                    "jspath"
+                } else {
+                    "jstypes"
+                },
+                v,
+            )
+        })
+        .collect();
     let spec = if js { "jsspec" } else { "spec" };
     match packages::specifiers(text) {
         Some(specs) => found.extend(
@@ -360,7 +371,7 @@ fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
 /// `allow_js`): one global symbol per name, or one named `""` when the file cannot be lexed (architecture §7).
 fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
     // a `\u` escape may spell either word in an identifier
-    if !text.contains("\\u") && (!text.contains("module") || !text.contains("declare")) {
+    if !packages::may_declare(text) {
         return vec![];
     }
     let jsx = path.ends_with(".jsx");

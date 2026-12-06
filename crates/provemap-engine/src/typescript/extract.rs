@@ -232,8 +232,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
     // its error recovery drops; a comment inside `export as namespace`) is read by the lexer of unread files too: when
     // both read a script, the names either finds count; when they disagree on script against module, or the lexer
     // cannot tell, an ambient module of any name (`""`) does
-    let maybe = |w: &str| text.contains(w) || text.contains("\\u");
-    if maybe("declare") && maybe("module") {
+    if super::packages::may_declare(text) {
         use super::packages::{Lexed, Source, lex};
         let source = if declaration_file(path) {
             Source::Declaration

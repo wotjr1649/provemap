@@ -1112,6 +1112,8 @@ impl R<'_> {
                 Some("spec") => true,
                 Some("jsspec") => js,
                 Some("path") => leaves(path, target),
+                Some("jspath") => js && leaves(path, target),
+                Some("jstypes") => js && as_path(target) && leaves(path, target),
                 _ => as_path(target) && leaves(path, target),
             });
         self.w.foreign = Some(foreign);

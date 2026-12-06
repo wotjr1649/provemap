@@ -70,12 +70,13 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             let f = root.read_up_to(rel, MAX_FILE_BYTES).ok()?;
             let text = String::from_utf8_lossy(&f.bytes);
             let manifest = name.eq_ignore_ascii_case("package.json");
+            // tsc reads a config with its own parser, which takes unquoted and single-quoted names too
             let config = [
-                "\"extends\"",
-                "\"compilerOptions\"",
-                "\"files\"",
-                "\"include\"",
-                "\"references\"",
+                "extends",
+                "compilerOptions",
+                "files",
+                "include",
+                "references",
             ];
             if !manifest && !config.iter().any(|k| text.contains(k)) {
                 return Some(());
@@ -83,9 +84,8 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             match super::modules::parse_jsonc(&text) {
                 Some(j) if config_leaves(rel, &j) => return None,
                 Some(_) => return Some(()),
-                // tsc reads no config from what does not parse; a manifest it may still read in part
-                None if manifest => return None,
-                None => return Some(()),
+                // tsc may read in part what this parser does not
+                None => return None,
             }
         }
         let Some((kind, js)) = source(name) else {
@@ -113,12 +113,15 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             }
             // a file without the words (or a `\u` escape, which may spell them in an identifier) declares no ambient
             // module, whatever else fails to lex in it
-            let escape = text.contains("\\u");
-            if !escape && (!text.contains("module") || (js && !text.contains("declare"))) {
+            if !may_declare(&text) {
                 return Some(vec![]);
             }
             ambient_names(&text, kind)
         })();
+        // a bound checked per file too, so that one file cannot hold the scan past it
+        if start.elapsed() > MAX_TIME {
+            return None;
+        }
         match lexed {
             Some(n) if js => names.extend(n.into_iter().map(|n| format!("{JS}{n}"))),
             Some(n) => names.extend(n),
@@ -352,69 +355,142 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
 /// any `///` (tsc reads only the file's leading comments: a superset).
 pub(super) fn references(text: &str) -> Vec<(&'static str, String)> {
     let mut out = vec![];
-    for (at, _) in text.match_indices("///") {
-        let line = &text[at..];
-        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
-        let b = line.as_bytes();
-        let blanks = |mut p: usize| {
-            while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
-                p += 1;
-            }
-            p
-        };
-        let name = |p: usize| {
-            let p = p.min(b.len());
-            let e = p + b[p..]
-                .iter()
-                .take_while(|c| c.is_ascii_alphabetic() || **c == b'-')
-                .count();
-            (line[p..e].to_ascii_lowercase(), e)
-        };
-        let mut p = blanks(3);
-        if b.get(p) != Some(&b'<') {
-            continue;
-        }
-        let (tag, e) = name(p + 1);
-        if tag != "reference" {
-            continue;
-        }
-        p = e;
-        let mut args = std::collections::HashMap::new();
-        loop {
-            p = blanks(p);
-            if line[p..].starts_with("/>") {
-                break;
-            }
-            let (arg, e) = name(p);
-            if arg.is_empty() {
-                break;
-            }
-            p = blanks(e);
-            if b.get(p) != Some(&b'=') {
-                break;
-            }
-            p = blanks(p + 1);
-            let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"')) else {
-                break;
+    // each line once, so a long line of `///` stays linear
+    for full in text.split(['\n', '\r']) {
+        for (at, _) in full.match_indices("///") {
+            let line = &full[at..];
+            let b = line.as_bytes();
+            let blanks = |mut p: usize| {
+                while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
+                    p += 1;
+                }
+                p
             };
-            let Some(len) = line[p + 1..].find(q as char) else {
-                break;
+            let name = |p: usize| {
+                let p = p.min(b.len());
+                let e = p + b[p..]
+                    .iter()
+                    .take_while(|c| c.is_ascii_alphabetic() || **c == b'-')
+                    .count();
+                (line[p..e].to_ascii_lowercase(), e)
             };
-            args.insert(arg, line[p + 1..p + 1 + len].to_string());
-            p += len + 2;
-        }
-        if args.get("no-default-lib").is_some_and(|v| v == "true") {
-            continue;
-        }
-        if let Some(v) = args.remove("types") {
-            out.push(("types", v));
-        } else if !args.contains_key("lib")
-            && let Some(v) = args.remove("path")
-        {
-            out.push(("path", v));
+            let mut p = blanks(3);
+            if b.get(p) != Some(&b'<') {
+                continue;
+            }
+            let (tag, e) = name(p + 1);
+            if tag != "reference" {
+                continue;
+            }
+            p = e;
+            let mut args = std::collections::HashMap::new();
+            loop {
+                p = blanks(p);
+                if line[p..].starts_with("/>") {
+                    break;
+                }
+                let (arg, e) = name(p);
+                if arg.is_empty() {
+                    break;
+                }
+                p = blanks(e);
+                if b.get(p) != Some(&b'=') {
+                    break;
+                }
+                p = blanks(p + 1);
+                let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"')) else {
+                    break;
+                };
+                // ends at the next quote of its kind, which a later directive would open: linear
+                let Some(len) = line[p + 1..].find(q as char) else {
+                    break;
+                };
+                args.insert(arg, line[p + 1..p + 1 + len].to_string());
+                p += len + 2;
+            }
+            if args.get("no-default-lib").is_some_and(|v| v == "true") {
+                continue;
+            }
+            if let Some(v) = args.remove("types") {
+                out.push(("types", v));
+            } else if !args.contains_key("lib")
+                && let Some(v) = args.remove("path")
+            {
+                out.push(("path", v));
+            }
         }
     }
     out
+}
+
+/// The first `needle` at or after a position, remembering the last answer: `found` is the first at or after `from`.
+/// A later position up to `found` costs nothing; an earlier one searches only up to `from`; so the positions a scan
+/// asks for in rising order, with returns into what a skip passed over, search the text about once.
+struct After<'a> {
+    hay: &'a str,
+    needle: &'a str,
+    from: usize,
+    found: Option<usize>,
+}
+
+impl After<'_> {
+    fn at(&mut self, p: usize) -> Option<usize> {
+        if p < self.from {
+            let end = (self.from + self.needle.len() - 1).min(self.hay.len());
+            if let Some(x) = self.hay.get(p..end).and_then(|s| s.find(self.needle)) {
+                self.found = Some(p + x);
+            }
+            self.from = p;
+        } else if self.found.is_some_and(|f| p > f) {
+            self.from = p;
+            self.found = self.hay[p..].find(self.needle).map(|x| p + x);
+        }
+        self.found
+    }
+}
+
+/// Whether a text may declare an ambient module, so that it needs lexing: it has a `\u` escape (which may spell the
+/// keyword), or a `module` that, past whitespace and comments, comes before a quote or a byte the lexer does not
+/// model (other whitespace tsc reads). `module.exports` and `module: 1` name none.
+pub(super) fn may_declare(text: &str) -> bool {
+    if text.contains("\\u") {
+        return true;
+    }
+    let b = text.as_bytes();
+    let after = |needle| After {
+        hay: text,
+        needle,
+        from: text.len(),
+        found: None,
+    };
+    let mut close = after("*/");
+    // what ends a line comment for tsc
+    let mut ends = ["\n", "\r", "\u{2028}", "\u{2029}"].map(after);
+    for (at, _) in text.match_indices("module") {
+        let mut p = at + "module".len();
+        loop {
+            match b.get(p) {
+                Some(b' ' | b'\t' | b'\n' | b'\r') => p += 1,
+                Some(b'/') if b.get(p + 1) == Some(&b'/') => {
+                    p = ends
+                        .iter_mut()
+                        .filter_map(|e| e.at(p))
+                        .min()
+                        .unwrap_or(b.len());
+                }
+                Some(b'/') if b.get(p + 1) == Some(&b'*') => {
+                    p = close.at(p + 2).map_or(b.len(), |x| x + 2);
+                }
+                _ => break,
+            }
+        }
+        if b.get(p)
+            .is_some_and(|c| matches!(c, b'\'' | b'"') || *c >= 0x7F || *c < 0x20)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The module specifiers a text may name: the string after `from`, `import` or `require` (past blanks, comments
@@ -424,6 +500,14 @@ pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
     let ident = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
     let mut out = vec![];
     for word in ["from", "import", "require"] {
+        // nothing searched yet: `from` at the end
+        let after = |needle| After {
+            hay: text,
+            needle,
+            from: text.len(),
+            found: None,
+        };
+        let (mut newline, mut close) = (after("\n"), after("*/"));
         for (at, _) in text.match_indices(word) {
             let e = at + word.len();
             if at.checked_sub(1).is_some_and(|i| ident(&b[i])) || b.get(e).is_some_and(ident) {
@@ -434,13 +518,10 @@ pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
                 match b.get(p) {
                     Some(c) if c.is_ascii_whitespace() => p += 1,
                     Some(b'/') if b.get(p + 1) == Some(&b'/') => {
-                        p += b[p..]
-                            .iter()
-                            .position(|c| *c == b'\n')
-                            .unwrap_or(b.len() - p);
+                        p = newline.at(p).unwrap_or(b.len())
                     }
                     Some(b'/') if b.get(p + 1) == Some(&b'*') => {
-                        p = text[p + 2..].find("*/").map_or(b.len(), |x| p + 2 + x + 2);
+                        p = close.at(p + 2).map_or(b.len(), |x| x + 2);
                     }
                     Some(b'(') if !paren => (p, paren) = (p + 1, true),
                     _ => break,
@@ -449,6 +530,7 @@ pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
             let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"' | b'`')) else {
                 continue;
             };
+            // ends at the next quote of its kind or line break: what one word scans, the next does not
             let Some(len) = b[p + 1..].iter().position(|c| *c == q || *c == b'\n') else {
                 continue;
             };
@@ -466,7 +548,15 @@ pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
 /// `path` reference is relative even without `./`.
 pub(super) fn leaves(rel: &str, spec: &str, path: bool) -> bool {
     let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-    outside_root_specifier(spec) || ((path || !bare(spec)) && join_inside(dir, spec).is_none())
+    let spec = spec.replace('\\', "/");
+    // a bare specifier is joined to a `node_modules` and normalised (without `exports`), so `..` may leave the root
+    let up = || spec.split('/').any(|c| c == "..");
+    outside_root_specifier(&spec)
+        || if path || !bare(&spec) {
+            join_inside(dir, &spec).is_none()
+        } else {
+            up()
+        }
 }
 
 /// Whether a file names something outside the root by a specifier or reference, or cannot be told.
@@ -622,6 +712,44 @@ fn template(b: &[u8], mut i: usize, holes: &mut Vec<usize>, depth: &mut usize) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_module_before_a_string_needs_lexing() {
+        use super::may_declare;
+        for t in [
+            "module 'x' {}",
+            "declare module\n  \"x\" {}",
+            "module /* c */ 'x' {}",
+            "module // c\r'x' {}",
+            "module // c\u{2028}'x' {}",
+            "module\u{A0}'x' {}",
+            "mod\\u0075le 'x' {}",
+        ] {
+            assert!(may_declare(t), "{t:?}");
+        }
+        for t in [
+            "module.exports = 1 / 2;",
+            "const o = { module: 'x' };",
+            "module /* 'x' */.a",
+            "/module/",
+        ] {
+            assert!(!may_declare(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn after_answers_the_first_needle_at_or_after_any_position() {
+        let hay = "a*/bb*/c*/";
+        let mut after = super::After {
+            hay,
+            needle: "*/",
+            from: hay.len(),
+            found: None,
+        };
+        for p in [2, 0, 1, 4, 9, 3, 6, 8, 0, 10, 5] {
+            assert_eq!(after.at(p), hay[p..].find("*/").map(|x| p + x), "{p}");
+        }
+    }
+
     use super::{Source, ambient_names};
 
     #[test]

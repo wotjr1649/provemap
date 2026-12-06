@@ -298,7 +298,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   ignored. `allowArbitraryExtensions` is modelled: an answer that is a declaration file with an arbitrary extension
   (`styles.d.css.ts`, `data.d.json.ts`), imported from a file that is not a declaration file, is `cfg_unknown` unless
   the governing config sets it to `true` (tsc binds nothing otherwise). A bare specifier that an indexed script file
-  declares as an ambient module (`declare module 'x'`, exactly that name) is `cfg_unknown` when it resolves inside
+  declares as an ambient module (`declare module 'x'`, or `module 'x'` without `declare`, exactly that name) is `cfg_unknown` when it resolves inside
   the root: tsc binds the ambient module first (a `declare module` in a module file augments instead; a pattern name
   with `*` never wins over a resolved file). Files the walk does not read may declare one too, and each sweep scans
   them for the exact names their files declare at top level, with a lexer that skips comments, strings and templates,
@@ -318,7 +318,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   whitespace, which the lexer does not model), a comment between `export` or `import` and the tokens that tell
   whether it makes a module, and such a word that would make one anywhere but a clear statement start (the file's
   start, after `;` or `}`, or on a new line after a name, literal, `)`, `]`, `>` or `!`; after `.` or `?.` it is
-  a property name). An indexed TypeScript file whose text holds `declare` and `module` (or a `\u`) is run through
+  a property name). An indexed TypeScript file whose text may declare an ambient module (a `\u`, or a `module` that
+  comes, past whitespace and comments, before a quote or a byte the lexer does not model) is run through
   the same lexer too, since tree-sitter misses an escaped keyword (`declare mod\u0075le 'x'`, which tsc 7.0.2 binds
   while reporting TS1260), drops a declaration in error recovery, or reads a comment as a token: when both read a
   script, the names either finds count; when they disagree on script against module, or the lexer cannot tell, the
@@ -341,15 +342,17 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `compilerOptions.types` entry written as a path, a `package.json` `types`, `typings`, `main`, `exports`,
   `imports` or `typesVersions` path, a config's `references` path or `extends` written as a path, a
   `/// <reference path>` target (or a `types` one written as a path), or a
-  module specifier (the string after `from`, `import` or `require`, wherever it stands; one in a JavaScript file
-  under `allowJs`) in an indexed or scanned file, that leaves the root (`package.json` `files` are npm's). The scan of a `node_modules` reads the same fields of each
+  module specifier (the string after `from`, `import` or `require`, wherever it stands; a bare one with a `..`
+  segment, which tsc joins to a `node_modules` and normalises; one in a JavaScript file under `allowJs`, as are a
+  JavaScript file's references) in an indexed or scanned file, that leaves the root (`package.json` `files` are npm's). The scan of a `node_modules` reads the same fields of each
   `package.json` and of each other `.json` file whose text names a config key (one a config may extend by package
   name); one that leaves the scanned root, or a `package.json` that does not parse, makes the scan unknown. References are
   read as tsc 7.0.2 reads them: `///`, blanks, `<reference`, then attributes named in any case with blanks around
-  `=`; `types` wins over `lib`, which wins over `path`, and `no-default-lib="true"` voids the directive. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
+  `=`; `types` wins over `lib`, which wins over `path`, and `no-default-lib="true"` voids the directive. Both
+  searches read a text once, however long its lines. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
   may set `allowJs` (a `jsconfig*.json`, a config whose text names `allowJs` or `checkJs`, which implies it in tsc
   7's `GetAllowJS`, or one that extends a config outside the root or in a package): tsc 7.0.2 then binds a `declare module` in one (reporting TS8017), and without `allowJs`
-  the file is not in the program. An indexed JavaScript file that contains both `declare` and `module` (or a `\u`) is lexed when
+  the file is not in the program. An indexed JavaScript file that may declare one in the same sense (`module.exports` does not) is lexed when
   indexed, its names stored as global ambient-module symbols; an ignored or skipped one is scanned like an ignored
   TypeScript file, its names kept apart; one that cannot be lexed is unknown only under `allowJs`. §4 says which
   changes make the next sweep scan again; otherwise a sweep reuses the last scan while the set of unread entries is the same. A directory answer whose `package.json` sets `typesVersions`, or a `typings`,
@@ -572,7 +575,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | `wait_ms` / `fresh_paths` | at most 2,000 ms / 16 paths |
 | Hook | at most 1,000 characters and 100 ms p95 |
 | `tsconfig` `extends` chain | at most 64 configs; a longer one is `parse_error` |
-| Ambient-module scan of each unread entry (a `node_modules` in the root or in an ancestor of the root, another ignored directory or file, a nested repository) | at most 1,000,000 entries, 200,000 files read, 1 GiB in total, 32 MiB per file and 30 s; past any, its ambient module names are unknown |
+| Ambient-module scan of each unread entry (a `node_modules` in the root or in an ancestor of the root, another ignored directory or file, a nested repository) | at most 1,000,000 entries, 200,000 files read, 1 GiB in total, 32 MiB per file and 30 s (checked after each file too); past any, its ambient module names are unknown |
 | Names shorter than 3 characters | exact and prefix match on a B-tree index over names (trigram search needs 3) |
 
 ## 11. Verification
