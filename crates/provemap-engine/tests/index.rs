@@ -591,3 +591,33 @@ fn a_read_record_never_outlives_a_later_read() {
     ix.sweep().unwrap();
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
+
+/// A record whose path's row changed without a read of that path (here a read of another spelling) is not used.
+#[cfg(windows)]
+#[test]
+fn a_read_record_needs_the_index_hash_it_was_made_against() {
+    use std::time::SystemTime;
+
+    let base = tmp("read_record_spelling");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\n");
+    put(&root, "b.toy", "use a\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("a.toy"))
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+    // the record for a.toy
+    assert!(ix.sweep().unwrap().version.is_none());
+    std::fs::rename(root.join("a.toy"), root.join("A.toy")).unwrap();
+    // the row a.toy is removed, the record a.toy kept
+    ix.update(&["A.toy".to_string()]).unwrap();
+    // a rename keeps size and mtime
+    std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}

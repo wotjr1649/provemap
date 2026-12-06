@@ -1726,7 +1726,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-06 — Review 1 of PR #20 (head `10adfd2`): 6 findings, all applied. Blocking: a binary record survived an
   update that found the file gone, so a different file created there with the same size and mtime stayed skipped
   (reproduced; now any read outcome other than unchanged or binary drops the record, with a regression test).
-  Should-fix: the record's hash check was untested (the new test covers records changed by updates; with the removal
-  above the check is a second guard); the stat test did not show later edits being read or a skipped file read
+  Should-fix: the record's hash check was untested (it guards a record whose path's row changed without a read of
+  that path, as after another spelling's read or a failed commit; tested by
+  `a_read_record_needs_the_index_hash_it_was_made_against`, which fails without it); the stat test did not show later edits being read or a skipped file read
   after a restart (now asserted); architecture §3 and §10 now name the record and the read batch; the Log gives the
   dumps' digests. Nit: two equality tests run with every read its own batch.
+- 2026-12-06 — Review 2 of PR #20 (head `feeb640`): round 1's findings resolved; 1 should-fix, applied: the hash check
+  had no test that fails without it (round 1's own test is covered by the record's removal too). Added
+  `a_read_record_needs_the_index_hash_it_was_made_against` (Windows: a touched file recorded by a sweep, renamed to
+  another case and reported, renamed back; equal to a full build), which fails with the check removed. Only tests
+  and this file changed, so the checks above, run with the code of `db749a5`, still apply; `index` now has 11 tests.
