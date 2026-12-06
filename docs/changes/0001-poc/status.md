@@ -1756,9 +1756,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these same installed
     files, now precedes this session. Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper
-    and driver are identical, apart from line endings, to the source text recorded in that entry, so the environment, switches and every
-    command line are those recorded there; inputs were copies of the 10 corpora as `fetch` left them, one new copy per
-    run, deleted after it; no held-out corpus was read.
+    and driver are identical, apart from line endings, to the source text recorded in that entry, so the environment,
+    switches and every command line are those recorded there; inputs were copies of the 10 corpora as `fetch` left them,
+    one new copy per run, deleted after it; no held-out corpus was read.
   - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
     tsyringe, not part of the session; all three exited 0) and after the session: nothing new remained. The other
     differences were processes that started or exited outside the runs (browser processes; this agent's shells and
