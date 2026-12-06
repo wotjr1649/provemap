@@ -3992,21 +3992,27 @@ fn link_targets_with_short_names_are_unknown() {
 }
 
 /// Review 10, 52: thousands of recorded paths (one-line binary `.js` files, each skipped and recorded) keep a sweep
-/// linear: the second, unchanged sweep stays far below the quadratic cost measured (48 s for 6,000 in a debug build).
+/// linear: the second, unchanged sweep over 6,000 takes less than 8 times as long as over 1,500 (linear is about 4
+/// times; the quadratic cost measured, 48 s for 6,000 in a debug build, about 16). A ratio of two sweeps in one run, so
+/// machine load weighs on both (owner decision 2026-12-06).
 #[test]
 fn many_recorded_paths_keep_a_sweep_linear() {
-    let base = tmp("ts_r10_52");
-    let (root, data) = (base.join("root"), base.join("data"));
-    for i in 0..6000 {
-        put(&root, &format!("d{}/f{i}.js", i % 60), b"x\0\n");
-    }
-    let mut ix = ts_indexer(&root, &data);
-    ix.sweep().unwrap();
-    let t0 = std::time::Instant::now();
-    ix.sweep().unwrap();
-    let took = t0.elapsed();
-    eprintln!("second sweep over 6,000 recorded paths: {took:?}");
-    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+    let second_sweep = |n: usize, name: &str| {
+        let base = tmp(name);
+        let (root, data) = (base.join("root"), base.join("data"));
+        for i in 0..n {
+            put(&root, &format!("d{}/f{i}.js", i % 60), b"x\0\n");
+        }
+        let mut ix = ts_indexer(&root, &data);
+        ix.sweep().unwrap();
+        let t0 = std::time::Instant::now();
+        ix.sweep().unwrap();
+        t0.elapsed()
+    };
+    let small = second_sweep(1500, "ts_r10_52_small");
+    let large = second_sweep(6000, "ts_r10_52");
+    eprintln!("second sweep over 1,500 recorded paths: {small:?}; over 6,000: {large:?}");
+    assert!(large < small * 8, "{small:?} then {large:?}");
 }
 
 /// An indexed file's `declare module` written with whitespace or an escaped keyword tree-sitter does not read (tsc
