@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6, with H1 of the 2026-12-06 audit added by the owner, is the step's second pull request (owner decisions, Log), and the step ends when the speed comparison passes at its merged head (plan.md, P4s) |
+| Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s) |
 | Last commit | see `git log` |
-| Next action | This pull request (P4s's second: O-6 and H1, with the graph equality of plan.md; the application of O-3 and O-7): independent review, then the owner's merge approval (it changes architecture §3 and §10 and marks O-3 and O-7 done in their rows). Then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log). If that session passes, P4s ends at that head and O-9's measurements run there; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the record of the session at `8235403`): independent review, then merge. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1736,3 +1736,50 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `a_read_record_needs_the_index_hash_it_was_made_against` (Windows: a touched file recorded by a sweep, renamed to
   another case and reported, renamed back; equal to a full build), which fails with the check removed. Only tests
   and this file changed, so the checks above, run with the code of `db749a5`, still apply; `index` now has 11 tests.
+- 2026-12-06 — PR #20 merged into `main` as `8235403` (head `ef65bce`) after the owner's approval in the session:
+  "PR #20 (head ef65bce) 병합을 승인한다" (I approve merging PR #20, head ef65bce; quoted on the pull request). Its
+  reviews: round 1, 6 findings; round 2, 1; round 3, 0 open findings at the head, where `ci` passed.
+- 2026-12-06 — P4s speed comparison session (plan.md revision 9, "Speed comparison (P4s, D-027)") at `8235403`, the
+  merged head of P4s's second pull request (a commit that changes indexing code since the session at `4b65929`):
+  **passed**, so P4s ends here. On each of the 10 TypeScript development corpora the faster of CodeGraph and graphify
+  took at least 1.10 times provemap's median: the lowest ratio is 1.3430 (vscode-languageserver-node), then 1.3927
+  (headlessui). All 90 runs exited 0, none was killed and none wrote into its copy, so every median is over three
+  runs. Medians and ratios are computed from the unrounded times; the table rounds them.
+  - Request (D-028 condition 1): plan.md revision 9, step P4s; the owner's decisions of 2026-12-06 (Log: P4s's second
+    pull request, and the next session reusing the installations); the session followed the owner's merge approval of
+    PR #20 in the session.
+  - Platform, tools and installations: as in the session at `4b65929` (Log): Windows 11 Pro build 26200.8873, Intel
+    Core Ultra 9 285H, 32 GB; CodeGraph 1.6.5 and graphify 0.9.123, the same installations, reused (owner decision,
+    Log). provemap: `8235403` from `git archive`, outside the repository, with the same throwaway `zz_index`, built
+    with `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
+  - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these same installed
+    files, now precedes this session. Environment, commands and inputs (conditions 5 and 6): the same wrapper, driver,
+    switches and command lines as that session; inputs were copies of the 10 corpora as `fetch` left them, one new
+    copy per run, deleted after it; no held-out corpus was read.
+  - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
+    tsyringe, not part of the session; all three exited 0) and after the session: nothing new remained. Apart from
+    processes that started or exited outside the runs (browser processes; this agent's shells; processes of a Codex
+    session already running on the machine, which exited; none of them among the top CPU users sampled before each
+    round), the mDNS port passing between `svchost.exe` processes, and state files of Codex in its own directory,
+    there was no difference. No process of the runs remained. `git status` of the repository was the same before and
+    after. The run homes held only CodeGraph's `node-compile-cache` and were deleted; outputs and logs are kept outside
+    the repository. As the owner decided for this session (Log), the installations still lack a snapshot from before
+    they were made, so condition 7 is not met for them; the snapshots above cover this session only.
+  - Results (seconds, medians of three; peak working set of provemap's process tree over its three runs, MiB; the
+    highest of all runs: provemap 229.6, CodeGraph 1065.4, graphify 1179.8):
+
+  | Corpus | provemap | CodeGraph | graphify | Ratio | provemap peak |
+  |---|---|---|---|---|---|
+  | jotai | 1.041 | 2.114 | 3.588 | 2.0309 | 72.6 |
+  | swr | 1.037 | 2.320 | 3.959 | 2.2363 | 61.7 |
+  | react-window | 0.870 | 2.155 | 2.844 | 2.4780 | 60.2 |
+  | headlessui | 3.860 | 5.375 | 6.652 | 1.3927 | 229.6 |
+  | yaml | 0.714 | 1.610 | 2.612 | 2.2540 | 66.9 |
+  | tsyringe | 0.199 | 1.355 | 1.292 | 6.4923 | 19.4 |
+  | class-validator | 0.635 | 1.683 | 2.776 | 2.6518 | 51.5 |
+  | vscode-languageserver-node | 2.627 | 3.528 | 6.094 | 1.3430 | 186.3 |
+  | mobx | 1.133 | 19.726 | 8.468 | 7.4751 | 91.1 |
+  | h3 | 1.623 | 2.824 | 5.191 | 1.7400 | 124.1 |
+
+  - The machine was otherwise idle by the CPU samples taken before each round (Defender's scanner at most 3.2 CPU-s in
+    5 s, before round 2); no build, test or other agent work of this task ran during the session.
