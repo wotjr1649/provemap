@@ -1907,3 +1907,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
       "plan.md에 두 해석을 적고, 이 PR의 병합 승인이 그 해석의 승인이라고 기록합니다. development.md는 그대로 둡니다." (allowed by the approval of revision
       10: plan.md states both readings, and this pull request's merge approval approves them; `docs/development.md`
       stays as it is).
+- 2026-12-07 — PR #22 review 3 (head `99a2868`, posted on the pull request): round 2's 11 and the owner's two decisions
+  resolved; 3 new, resolved in the next commit: how a cycle treats a kind a tool is excluded from (1); exclusions
+  settled before each session, for the installation it uses, as the owner's "세션 전에" says (2); every exclusion confirmed
+  by a probe run as well as the code, as the owner's option names both as evidence (3).

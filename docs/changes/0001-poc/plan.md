@@ -110,12 +110,12 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   settings; a second run with its smallest wait (CodeGraph with `CODEGRAPH_WATCH_DEBOUNCE_MS=100`, the smallest value it
   accepts; graphify's watcher with `--debounce 0`) is report only, and a loss there is recorded as a reason to review
   the design. A tool is compared for freshness in a language and kind of change only when its local watcher reflects
-  that kind there; this is settled before the first session by the extended static review (below) and, where reading
-  cannot settle it, a probe run on a synthetic tree provemap's own code generates, and recorded with the evidence
-  (owner, 2026-12-07). A tool so excluded is left out of that ratio; when no compared tool remains, the corpus and kind
-  have no freshness gate. graphify's watcher, for one, rebuilds only for code changes and deletions; a Markdown add or
-  change only sets its flag for an LLM update (`watch.py`). A3's limits still apply to provemap. Held-out corpora are
-  never used.
+  that kind there; this is settled before each session, for the installation and language it uses, by the extended
+  static review (below) and a probe run on a synthetic tree provemap's own code generates, and every exclusion is
+  recorded with both, the code locations and the probe's result (owner, 2026-12-07). A tool so excluded is left out of
+  that ratio; when no compared tool remains, the corpus and kind have no freshness gate. graphify's watcher, for one,
+  rebuilds only for code changes and deletions; a Markdown add or change only sets its flag for an LLM update
+  (`watch.py`). A3's limits still apply to provemap. Held-out corpora are never used.
 - **When.** Preliminary, report only, in P4r: on the TypeScript and Rust corpora, with provemap's engine run directly,
   since its MCP server comes at P8. A preliminary result where provemap is not faster goes to the owner, who decides
   whether design work comes before P4d. The verdict at P9, through provemap's MCP server, on every language the steps
@@ -138,8 +138,8 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   CodeGraph's stdin and stdout, and reads CodeGraph's answer over MCP, graphify's file, and provemap's store opened
   read-only through the engine's read path (preliminary) or its MCP server's `relations` as A3 defines (P9). The
   preliminary read of provemap's store skips the MCP serialisation that CodeGraph's answer includes, a bias in
-  provemap's favour that the record states. Before the first run, the static review of D-028's condition 3 is extended
-  to these modes and recorded.
+  provemap's favour that the record states. Before the first session with each installation, the static review of
+  D-028's condition 3 is extended to these modes and recorded.
 - **Inputs.** A copy of the development corpus as `fetch` leaves it, under `%LOCALAPPDATA%\provemap-eval\`, which the
   harness changes only by writing, renaming and deleting the files it generates (D-028 condition 6: scenario fixtures
   provemap's own code generates). Condition 7's listing of ports applies while a watcher runs. The owner's approval of
@@ -163,6 +163,10 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   and a leading `.` removed, on a node whose `source_file` is the changed file. t1 is when the last response of the
   first poll arrives whose answers hold every new name and none of the removed ones; polls start every 10 ms, or as soon
   as the previous poll ends.
+- **Exclusions.** For a tool excluded from a kind, the harness still makes that change in the cycle but neither times it
+  nor waits for it, and records it as excluded, not failed. A kind whose starting state the tool cannot reflect (a
+  delete of a file whose names it never reflected) is excluded for it too. The warm-up and the untimed set-ups use only
+  kinds the tool reflects; a tool that reflects no change in a language is not compared for that language's freshness.
 - **Failures.** A change not reflected within 60 s is failed, kept and reported. After a failed change, or when a tool
   exits or reports that its watching stopped (its changes not yet reflected then count as failed, kept with the tool's
   output), the tool is stopped and started again on a fresh copy with its warm-up change; the file the next kind changes
