@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log); the step ends when the owner accepts it |
+| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6 is the step's second pull request (owner decision), and the step ends at its head with another session |
 | Last commit | see `git log` |
-| Next action | This pull request (the session's record; PR #17's reviews and merge): independent review, then the owner's merge approval (it touches approval entries). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the session's record; PR #17's reviews and merge; the owner's decisions): independent review, then the owner's merge approval (it touches approval entries). Then O-6 as P4s's second pull request (graph equality as in plan.md), then the speed comparison session at its merged head (the installations reused). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -20,7 +20,7 @@ Working handoff. Update it whenever work stops.
 | O-4 | Reparse points: every reparse point is refused during the PoC (owner decision, 2026-12-04, Log). With the A10 cloud-folder test, on a machine with a OneDrive folder, narrow the refusal by tag (refuse name surrogates and unknown tags; allow cloud and deduplication tags, placeholders still skipped by attributes) and verify reads of hydrated cloud files. | agent; needs a machine with a cloud folder | A10 |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
 | O-5 | Architecture §10's 10 s wall-clock parse timeout (`parse_timeout`) is not implemented: no extractor bounds a parse (found 2026-12-06 while moving extraction to worker threads). Owner decision 2026-12-06 (Log): recorded here and implemented in its own pull request after P4s's first one, apart from the speed work's graph equality. | agent | §10 conformance |
-| O-6 | Since PR #17 a sweep or update reads every changed file before extracting any, so it holds all their bytes at once: each file is capped at 4 MiB, the total is not (Codex's automated review of PR #17, index.rs:696; recorded 2026-12-06). Fix: extract in batches bounded by their total bytes, the facts still recorded in read order, with P4s's graph equality. | agent; the owner decides whether it is a P4s pull request | bounded memory on large repositories |
+| O-6 | Since PR #17 a sweep or update reads every changed file before extracting any, so it holds all their bytes at once: each file is capped at 4 MiB, the total is not (Codex's automated review of PR #17, index.rs:696; recorded 2026-12-06). Fix: extract in batches bounded by their total bytes, the facts still recorded in read order, with P4s's graph equality. | agent; P4s's second pull request (owner decision 2026-12-06, Log) | bounded memory on large repositories |
 
 ## Proof
 
@@ -1205,9 +1205,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   characters. Fixed in `3880aee`. Review 2 (head `3880aee`, posted on the pull request): 1–3 resolved, 0 open. `ci`
   passed on that head (run 47628978220). PR #17 merged at `4b65929` after the owner wrote "PR #17 (head 3880aee) 병합을
   승인한다" (approve merging PR #17, head 3880aee); the quote is on the pull request. Codex's automated review of `e36a682`
-  left one inline comment that was not answered on the pull request (index.rs:696, "Bound pending file bytes before
-  starting extraction"): a sweep now holds every changed file's bytes until extraction starts, without a bound on the
-  total. It is recorded as O-6.
+  left one inline comment (index.rs:696, "Bound pending file bytes before starting extraction"): a sweep now holds every
+  changed file's bytes until extraction starts, without a bound on the total. It is recorded as O-6, and the comment was
+  answered on the pull request on 2026-12-06 with a pointer to O-6.
 - 2026-12-06 — P4s speed comparison session (plan.md revision 9, "Speed comparison (P4s, D-027)") at `4b65929`:
   **passed**. On each of the 10 TypeScript development corpora the faster of CodeGraph and graphify took at least 1.10
   times provemap's median: the lowest ratio is 1.5506 (vscode-languageserver-node), then 1.6768 (headlessui). All 90
@@ -1244,7 +1244,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     one was done after the session, by reading the installed files without running them, for the install and the
     commands used. CodeGraph: no lifecycle scripts. Telemetry, on by default and sent to its own server, returns before
     sending when `DO_NOT_TRACK` or `CODEGRAPH_TELEMETRY=0` is set; the update check runs only in its MCP server and the
-    binary download only in the npm shim, neither on the path used; no LLM call was found. `init -y` writes only
+    binary download only in the npm shim, neither on the path used; its `upgrade` and `install` commands, not used, also
+    reach the network (a release check and download, a sign-up form); no LLM call was found. `init -y` writes only
     `<copy>\.codegraph\` and Node's compile cache under `TEMP`; it uses worker threads, one watchdog `node` child that
     exits with its parent, and short `git` commands. Its `install`, `uninstall` and `upgrade` commands and the command
     without arguments write agent configuration; `init` installs git hooks only when `CODEGRAPH_NO_WATCH` is set or on
@@ -1276,13 +1277,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Before and after (condition 7): snapshots of processes, listening ports, scheduled tasks, services, `Run` keys,
     Startup folders, the user's environment and `PATH`, `git status` and the user's agent, editor, git and shell
     configuration, taken before the tools' first run below (on tsyringe) and after the session: nothing new remained.
-    Apart from processes that started or exited outside the runs (browser processes that closed, one `svchost.exe`
-    started during round 2, the after-snapshot's own shells) and the mDNS port passing from the browser to an
-    `svchost.exe` already running, the only differences were state files of Codex, which was already running on the
-    machine, in its own directory. No process of the runs remained. The home directories of the runs and of the tool
-    checks held only CodeGraph's `node-compile-cache` and were deleted; outputs and logs are kept outside the
-    repository. No snapshot was taken before the installations of 2026-12-06, which were made for the earlier comparison
-    before D-028; condition 7 is met around the session only.
+    Apart from processes that started or exited outside the runs (processes that closed, among them browser, agent and
+    shell processes and a compiler helper; one `svchost.exe` started at the end of round 1; the after-snapshot's own
+    shells) and the mDNS port passing from the browser to an `svchost.exe` already running, the only differences were
+    state files of Codex, which was already running on the machine, in its own directory. No process of the runs
+    remained. The home directories of the runs and of the tool checks held only CodeGraph's `node-compile-cache` and
+    were deleted; outputs and logs are kept outside the repository. No snapshot was taken before the installations of
+    2026-12-06, which were made for the earlier comparison before D-028; so conditions 3 (a static review before the
+    run) and 7 (a snapshot before the install) were not met for this session: the review was done after it and the
+    snapshots only around it. The owner accepted the session with these gaps (Log, below).
   - Session: the driver `drive.mjs` below under `jobrun --timeout 7200`, 09:33–09:44 UTC; nothing else the agents
     started ran meanwhile. Three rounds, each over the corpora in the order of the table, each corpus running the tools
     in the round's order: provemap, CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap,
@@ -1604,3 +1607,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   ```
 
   </details>
+- 2026-12-06 — Owner decisions on PR #18 (AskUserQuestion, recommended options): "공백 기록 후 인정 (추천)" (the session at
+  `4b65929` stands, with the gaps of D-028 conditions 3 and 7 recorded and what was done instead; any later installation
+  meets all eight conditions; other: install both tools again under all eight and give P4s's verdict at a new session),
+  and "P4s 두 번째 PR (추천)" (O-6 is fixed as P4s's second pull request, with the graph equality, and the speed comparison
+  runs again at the head that ends the step; other: P4s ends at `4b65929` and O-6 is fixed in its own pull request after
+  it, with no new session).
