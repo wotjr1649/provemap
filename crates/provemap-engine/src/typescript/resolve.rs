@@ -1082,11 +1082,11 @@ impl R<'_> {
         if let Some(f) = self.w.foreign {
             return Ok(f);
         }
-        let as_path = |v: &str| v.starts_with(['.', '/', '\\']) || v.contains(':');
-        let leaves =
-            |file: &str, v: &str| super::packages::leaves(file, &v.replace('\\', "/"), true);
+        let leaves = super::packages::leaves;
         let mut foreign = false;
         for (path, text) in self.configs()? {
+            // one that cannot be read governs files answered `parse_error`, and only its own program takes what it
+            // lists
             let Some(j) = text.as_deref().and_then(super::modules::parse_jsonc) else {
                 continue;
             };
@@ -1111,10 +1111,10 @@ impl R<'_> {
                 // recorded only when it leaves the root
                 Some("spec") => true,
                 Some("jsspec") => js,
-                Some("path") => leaves(path, target),
-                Some("jspath") => js && leaves(path, target),
-                Some("jstypes") => js && as_path(target) && leaves(path, target),
-                _ => as_path(target) && leaves(path, target),
+                Some("path") => leaves(path, target, true),
+                Some("jspath") => js && leaves(path, target, true),
+                Some("jstypes") => js && leaves(path, target, false),
+                _ => leaves(path, target, false),
             });
         self.w.foreign = Some(foreign);
         Ok(foreign)

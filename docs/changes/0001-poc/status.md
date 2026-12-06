@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 97 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 101 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 12): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 13): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -986,3 +986,14 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   import recall to a third, while an ambient module can only be `module` followed by a string); JavaScript references
   count under `allowJs` (60); bare specifiers with `..` segments leave the root (61); the text searches are linear
   and the scan checks its time limit after each file (62). A1 unchanged: recall 0.7907, 0 wrong.
+- 2026-12-06 — PR #14 review 13 (head `a6325af`, posted on the pull request): review 12's findings 58–62 resolved; the
+  narrower lex gate missed no ambient spelling tsc binds; 4 open: a search helper skipping text after non-ASCII
+  characters (63), specifier scanning that missed tsc's whitespace and line terminators (64), a remaining quadratic
+  query pattern (65), and `..` in bare names used by `types` references, `compilerOptions.types` and
+  `jsxImportSource` (66).
+- 2026-12-06 — Review 13's findings fixed in the next commit, with regression tests that failed first: text searches
+  use sorted byte positions built once (63, 65); the specifier search skips exactly the whitespace, line terminators and
+  comments tsc 7.0.2 skips, and a backslash there makes a text that may leave the root unknown (64); one rule decides
+  whether a bare name may leave the root for specifiers, `types` references and options, `extends` and
+  `jsxImportSource` (66). The implementer also attacked the change's text helpers itself before handing over.
+  A1 unchanged: recall 0.7907, 0 wrong.

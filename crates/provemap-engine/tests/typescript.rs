@@ -4302,3 +4302,161 @@ fn long_lines_sweep_in_linear_time() {
         );
     }
 }
+
+/// Review 13, 63: a search that began inside a character skipped what followed a comment (tsc 7.0.2: `s: number`
+/// for each; `/*e*/` in place of `/*é*/` was already unknown).
+#[test]
+fn searches_past_non_ascii_comments_still_see_what_follows() {
+    let js =
+        "const t = \"module //\"; module /* */ 'x' { export function f() { return 1; } }\n/*é*/\n";
+    let dts = "declare const t: \"module //\"; declare module /* */ 'x' { export function f(): number; }\n/*é*/\n";
+    let ts = "const t = \"import //\"; import /* */ '../shared/amb';\n/*é*/\n";
+    let pkg = "declare const t: \"import //\"; import /* */ '../../../shared/amb';\n/*é*/\n";
+    let allow: (&str, &[u8]) = ("tsconfig.json", ALLOW_JS.as_bytes());
+    let cases: [&[(&str, &[u8])]; 5] = [
+        &[allow, ("side.js", js.as_bytes())],
+        &[allow, ("gen/side.js", js.as_bytes())],
+        &[("gen/types.d.ts", dts.as_bytes())],
+        &[("side.ts", ts.as_bytes())],
+        &[
+            ("node_modules/lib/index.d.ts", pkg.as_bytes()),
+            ("side.ts", b"import 'lib';\n"),
+        ],
+    ];
+    for (i, extra) in cases.into_iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r13_63_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+}
+
+/// Review 13, 64: tsc ends a line comment at CR, U+2028 and U+2029 too, and reads other whitespace (VT, NBSP)
+/// between a keyword and its specifier (tsc 7.0.2 lists `shared/amb.ts`: `s: number`).
+#[test]
+fn specifiers_past_other_whitespace_and_line_ends_are_seen() {
+    let heads = [
+        "import // c\r",
+        "import // c\u{2028}",
+        "import\u{A0}",
+        "import\u{B}",
+        "export * from\u{A0}",
+        "import\u{85}",
+        "import\u{200B}",
+        "import\u{3000}",
+    ];
+    for (i, head) in heads.into_iter().enumerate() {
+        for (path, up) in [("side.ts", "../"), ("gen/side.ts", "../../")] {
+            let text = format!("{head}'{up}shared/amb';\n");
+            let got = x_after(
+                &format!("ts_r13_64_{i}_{}", path.len()),
+                &[(path, text.as_bytes())],
+            );
+            assert_eq!(got, x_unknown(), "{path}: {text:?}");
+        }
+        let pkg = format!("{head}'../../../shared/amb';\n");
+        let extra: [(&str, &[u8]); 2] = [
+            ("node_modules/lib/index.d.ts", pkg.as_bytes()),
+            ("side.ts", b"import 'lib';\n"),
+        ];
+        assert_eq!(
+            x_after(&format!("ts_r13_64_{i}_pkg"), &extra),
+            x_unknown(),
+            "{pkg:?}"
+        );
+    }
+    let js: [(&str, &[u8]); 2] = [
+        ("tsconfig.json", ALLOW_JS.as_bytes()),
+        ("side.js", b"require( // c\r'../shared/amb');\n"),
+    ];
+    assert_eq!(x_after("ts_r13_64_js", &js), x_unknown());
+    // after a character tsc rejects (TS1127) it reads no specifier
+    for (i, head) in ["import\u{2019}", "import\u{BD}", "import\u{1}"]
+        .into_iter()
+        .enumerate()
+    {
+        let text = format!("{head}'../shared/amb';\n");
+        let got = x_after(
+            &format!("ts_r13_64_no_{i}"),
+            &[("side.ts", text.as_bytes())],
+        );
+        assert_eq!(got, x_resolved(), "{text:?}");
+    }
+}
+
+/// Review 13, 66: tsc joins a `types` name and a `jsxImportSource` to `node_modules` (or `node_modules/@types`) and
+/// normalises it, so `..` leaves the root there too (tsc 7.0.2 lists the outside file: `s: number`).
+#[test]
+fn bare_names_tsc_joins_with_parent_segments_leave_the_root() {
+    let lib: (&str, &[u8]) = ("node_modules/lib/index.d.ts", b"export {};\n");
+    let config = |extra: &str| {
+        format!(r#"{{"compilerOptions": {{"paths": {{"x": ["./x.ts"]}}, {extra}}}}}"#)
+    };
+    let types = config(r#""types": ["lib/../../../shared/amb"]"#);
+    let jsx = config(r#""jsx": "react-jsx", "jsxImportSource": "lib/../../../shared""#);
+    let cases: [Vec<(&str, &[u8])>; 6] = [
+        vec![
+            lib,
+            (
+                "side.ts",
+                b"/// <reference types=\"lib/../../../shared/amb\" />\n",
+            ),
+        ],
+        vec![
+            ("node_modules/@types/other/index.d.ts", b"export {};\n"),
+            (
+                "side.ts",
+                b"/// <reference types=\"lib/../../../../shared/amb\" />\n",
+            ),
+        ],
+        vec![lib, ("tsconfig.json", types.as_bytes())],
+        vec![lib, ("tsconfig.json", jsx.as_bytes())],
+        vec![
+            lib,
+            (
+                "v.tsx",
+                b"/** @jsxImportSource lib/../../../shared */\nexport const v = <div />;\n",
+            ),
+        ],
+        vec![
+            lib,
+            (
+                "gen/types.d.ts",
+                b"/// <reference types=\"lib/../../../shared/amb\" />\n",
+            ),
+        ],
+    ];
+    for (i, extra) in cases.iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r13_66_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+}
+
+/// Review 13, 65: queries that return into what a skip passed over stay linear: 1 MiB of `module/* ` or
+/// `import/* `, indexed or in a package, sweeps in seconds (18.2 s and more before, in a release build).
+#[test]
+fn comment_skips_that_return_stay_linear() {
+    for (i, (path, word)) in [
+        ("big.ts", "module"),
+        ("big.ts", "import"),
+        ("node_modules/lib/a.d.ts", "module"),
+        ("node_modules/lib/a.d.ts", "import"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut text = format!("{word}/* ").repeat((1 << 20) / 9);
+        text.push_str("*/ /* */\n");
+        let start = std::time::Instant::now();
+        x_after(&format!("ts_r13_65_{i}"), &[(path, text.as_bytes())]);
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "{path} {word}: {took:?}"
+        );
+    }
+}

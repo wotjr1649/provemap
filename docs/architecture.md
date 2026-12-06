@@ -319,7 +319,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   whether it makes a module, and such a word that would make one anywhere but a clear statement start (the file's
   start, after `;` or `}`, or on a new line after a name, literal, `)`, `]`, `>` or `!`; after `.` or `?.` it is
   a property name). An indexed TypeScript file whose text may declare an ambient module (a `\u`, or a `module` that
-  comes, past whitespace and comments, before a quote or a byte the lexer does not model) is run through
+  comes, past what tsc skips between tokens, before a quote or a backslash) is run through
   the same lexer too, since tree-sitter misses an escaped keyword (`declare mod\u0075le 'x'`, which tsc 7.0.2 binds
   while reporting TS1260), drops a declaration in error recovery, or reads a comment as a token: when both read a
   script, the names either finds count; when they disagree on script against module, or the lexer cannot tell, the
@@ -339,17 +339,24 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   link target with a `~` in any component (an 8.3 alias may hide a `node_modules`) counts as outside the root.
   Files tsc takes into a program that no scan reads leave every bare specifier answered in the root `cfg_unknown`: a
   config's `files`, `include`, `compilerOptions.typeRoots`, `paths`, `baseUrl` or `rootDirs` entry, a
-  `compilerOptions.types` entry written as a path, a `package.json` `types`, `typings`, `main`, `exports`,
-  `imports` or `typesVersions` path, a config's `references` path or `extends` written as a path, a
-  `/// <reference path>` target (or a `types` one written as a path), or a
-  module specifier (the string after `from`, `import` or `require`, wherever it stands; a bare one with a `..`
-  segment, which tsc joins to a `node_modules` and normalises; one in a JavaScript file under `allowJs`, as are a
-  JavaScript file's references) in an indexed or scanned file, that leaves the root (`package.json` `files` are npm's). The scan of a `node_modules` reads the same fields of each
-  `package.json` and of each other `.json` file whose text names a config key (one a config may extend by package
-  name); one that leaves the scanned root, or a `package.json` that does not parse, makes the scan unknown. References are
-  read as tsc 7.0.2 reads them: `///`, blanks, `<reference`, then attributes named in any case with blanks around
-  `=`; `types` wins over `lib`, which wins over `path`, and `no-default-lib="true"` voids the directive. Both
-  searches read a text once, however long its lines. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
+  `package.json` `types`, `typings`, `main`, `exports`, `imports` or `typesVersions` path, a config's `references`
+  path, a `/// <reference path>` target, or a name tsc resolves (a config's `extends`, `compilerOptions.types` or
+  `jsxImportSource`, a `/// <reference types>`, a `@jsxImportSource` pragma in any case, or a module specifier: the
+  string after `from`, `import`, `require` or `module`, wherever it stands; ones in a JavaScript file count under
+  `allowJs`) in an indexed or scanned file or config, that leaves the root (`package.json` `files` are npm's). A
+  name leaves when it is absolute, a drive path or a `file:` URL, relative and above the root, or bare with a `..`
+  segment, which tsc joins to a `node_modules` (or `node_modules/@types`) and normalises. Between a keyword and its
+  specifier the search skips what tsc 7.0.2 skips: comments (a line comment ends at LF, CR, U+2028 or U+2029) and
+  every whitespace `IsWhiteSpaceSingleLine` or `IsLineBreak` names (VT, form feed, NBSP, U+FEFF and others); after
+  any other character tsc reads no specifier (TS1127 or an identifier). A backslash there or in the specifier (an
+  escape) makes the text unknown when it may hold a specifier that leaves (it holds `..`, a backslash, or a quote
+  before `/`, a drive letter or `file:`). The scan of a `node_modules` reads the same fields of each
+  `package.json` and of each other `.json` file whose text names a config key or holds a backslash (one a config may
+  extend by package name); one that leaves the scanned root, one that does not parse, or one in UTF-16 makes the scan
+  unknown. References are read as tsc 7.0.2 reads them: `///`, blanks, `<reference`, then attributes named in any
+  case with blanks around `=`; `types` wins over `lib`, which wins over `path`, and `no-default-lib="true"` voids
+  the directive. The searches find line and comment ends once per text and look them up by binary search, so they are
+  linear however their inputs alternate. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
   may set `allowJs` (a `jsconfig*.json`, a config whose text names `allowJs` or `checkJs`, which implies it in tsc
   7's `GetAllowJS`, or one that extends a config outside the root or in a package): tsc 7.0.2 then binds a `declare module` in one (reporting TS8017), and without `allowJs`
   the file is not in the program. An indexed JavaScript file that may declare one in the same sense (`module.exports` does not) is lexed when

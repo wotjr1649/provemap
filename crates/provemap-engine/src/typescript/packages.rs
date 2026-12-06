@@ -68,6 +68,10 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
                 return None;
             }
             let f = root.read_up_to(rel, MAX_FILE_BYTES).ok()?;
+            // tsc decodes UTF-16, whose keys no byte search sees
+            if f.bytes.starts_with(&[0xFF, 0xFE]) || f.bytes.starts_with(&[0xFE, 0xFF]) {
+                return None;
+            }
             let text = String::from_utf8_lossy(&f.bytes);
             let manifest = name.eq_ignore_ascii_case("package.json");
             // tsc reads a config with its own parser, which takes unquoted and single-quoted names too
@@ -78,7 +82,8 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
                 "include",
                 "references",
             ];
-            if !manifest && !config.iter().any(|k| text.contains(k)) {
+            // an escape may spell a key
+            if !manifest && !text.contains('\\') && !config.iter().any(|k| text.contains(k)) {
                 return Some(());
             }
             match super::modules::parse_jsonc(&text) {
@@ -423,129 +428,204 @@ pub(super) fn references(text: &str) -> Vec<(&'static str, String)> {
     out
 }
 
-/// The first `needle` at or after a position, remembering the last answer: `found` is the first at or after `from`.
-/// A later position up to `found` costs nothing; an earlier one searches only up to `from`; so the positions a scan
-/// asks for in rising order, with returns into what a skip passed over, search the text about once.
-struct After<'a> {
-    hay: &'a str,
-    needle: &'a str,
-    from: usize,
-    found: Option<usize>,
+/// The sorted byte offsets of some needles in a text, collected once on first use, and the first at or after a
+/// position by binary search: linear whatever order the positions come in, and no slicing at a char boundary.
+struct Positions<'a> {
+    hay: &'a [u8],
+    needles: &'a [&'a [u8]],
+    list: Option<Vec<usize>>,
 }
 
-impl After<'_> {
-    fn at(&mut self, p: usize) -> Option<usize> {
-        if p < self.from {
-            let end = (self.from + self.needle.len() - 1).min(self.hay.len());
-            if let Some(x) = self.hay.get(p..end).and_then(|s| s.find(self.needle)) {
-                self.found = Some(p + x);
-            }
-            self.from = p;
-        } else if self.found.is_some_and(|f| p > f) {
-            self.from = p;
-            self.found = self.hay[p..].find(self.needle).map(|x| p + x);
+impl<'a> Positions<'a> {
+    fn new(hay: &'a [u8], needles: &'a [&'a [u8]]) -> Self {
+        Positions {
+            hay,
+            needles,
+            list: None,
         }
-        self.found
+    }
+
+    fn at(&mut self, p: usize) -> Option<usize> {
+        let (hay, needles) = (self.hay, self.needles);
+        let list = self.list.get_or_insert_with(|| {
+            (0..hay.len())
+                .filter(|&i| needles.iter().any(|n| hay[i..].starts_with(n)))
+                .collect()
+        });
+        list.get(list.partition_point(|&x| x < p)).copied()
     }
 }
 
+/// What ends a line comment for tsc: LF, CR, U+2028 and U+2029.
+const LINE_ENDS: [&[u8]; 4] = [b"\n", b"\r", "\u{2028}".as_bytes(), "\u{2029}".as_bytes()];
+
+/// The length of the whitespace or line break tsc 7.0.2 reads at `p` (`IsWhiteSpaceSingleLine`, `IsLineBreak`):
+/// space, tab, VT, FF, CR, LF, U+0085, NBSP, U+1680, U+2000 to U+200B, U+2028, U+2029, U+202F, U+205F, U+3000 and
+/// U+FEFF.
+fn space(b: &[u8], p: usize) -> Option<usize> {
+    let c = *b.get(p)?;
+    if c < 0x80 {
+        return matches!(c, b' ' | b'\t' | 0x0B | 0x0C | b'\n' | b'\r').then_some(1);
+    }
+    let n = match c {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        _ => 4,
+    };
+    let ch = std::str::from_utf8(b.get(p..p + n)?).ok()?.chars().next()?;
+    matches!(
+        ch,
+        '\u{85}' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200B}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
+    .then_some(n)
+}
+
+/// From `p`, past what tsc skips between tokens ([`space`], comments: a line comment ending at any of
+/// [`LINE_ENDS`], an unterminated block comment at the end) and, when `paren`, one `(`: the position of the next
+/// byte.
+fn skip(
+    b: &[u8],
+    mut p: usize,
+    ends: &mut Positions,
+    close: &mut Positions,
+    mut paren: bool,
+) -> usize {
+    loop {
+        match b.get(p) {
+            Some(b'/') if b.get(p + 1) == Some(&b'/') => p = ends.at(p).unwrap_or(b.len()),
+            Some(b'/') if b.get(p + 1) == Some(&b'*') => {
+                p = close.at(p + 2).map_or(b.len(), |x| x + 2)
+            }
+            Some(b'(') if paren => (p, paren) = (p + 1, false),
+            _ => match space(b, p) {
+                Some(n) => p += n,
+                None => return p,
+            },
+        }
+    }
+}
+
+/// Whether a byte after a keyword starts an escape, which may spell anything: what follows cannot be told. (Another
+/// byte that [`space`] does not take is an identifier character, so the word is no keyword, or a character tsc
+/// rejects, after which tsc 7.0.2 reads no specifier.)
+fn unmodelled(c: u8) -> bool {
+    c == b'\\'
+}
+
 /// Whether a text may declare an ambient module, so that it needs lexing: it has a `\u` escape (which may spell the
-/// keyword), or a `module` that, past whitespace and comments, comes before a quote or a byte the lexer does not
-/// model (other whitespace tsc reads). `module.exports` and `module: 1` name none.
+/// keyword), or a `module` that, past what tsc skips ([`skip`]), comes before a quote or a backslash. `module.exports`
+/// and `module: 1` name none.
 pub(super) fn may_declare(text: &str) -> bool {
     if text.contains("\\u") {
         return true;
     }
     let b = text.as_bytes();
-    let after = |needle| After {
-        hay: text,
-        needle,
-        from: text.len(),
-        found: None,
-    };
-    let mut close = after("*/");
-    // what ends a line comment for tsc
-    let mut ends = ["\n", "\r", "\u{2028}", "\u{2029}"].map(after);
-    for (at, _) in text.match_indices("module") {
-        let mut p = at + "module".len();
-        loop {
-            match b.get(p) {
-                Some(b' ' | b'\t' | b'\n' | b'\r') => p += 1,
-                Some(b'/') if b.get(p + 1) == Some(&b'/') => {
-                    p = ends
-                        .iter_mut()
-                        .filter_map(|e| e.at(p))
-                        .min()
-                        .unwrap_or(b.len());
-                }
-                Some(b'/') if b.get(p + 1) == Some(&b'*') => {
-                    p = close.at(p + 2).map_or(b.len(), |x| x + 2);
-                }
-                _ => break,
-            }
-        }
-        if b.get(p)
-            .is_some_and(|c| matches!(c, b'\'' | b'"') || *c >= 0x7F || *c < 0x20)
-        {
-            return true;
-        }
-    }
-    false
+    let (mut ends, mut close) = (Positions::new(b, &LINE_ENDS), Positions::new(b, &[b"*/"]));
+    text.match_indices("module").any(|(at, _)| {
+        let p = skip(b, at + "module".len(), &mut ends, &mut close, false);
+        b.get(p)
+            .is_some_and(|c| matches!(c, b'\'' | b'"') || unmodelled(*c))
+    })
 }
 
-/// The module specifiers a text may name: the string after `from`, `import` or `require` (past blanks, comments
-/// and one `(`) wherever the word stands, a superset; `None` when one holds an escape.
+/// Whether a text may hold a module specifier that leaves the root, as raw text that cannot miss one: a `..`, a
+/// backslash (an escape may spell anything), or a quote before `/`, a drive letter or `file:`.
+fn may_leave(b: &[u8]) -> bool {
+    b.windows(2).any(|w| w == b".." || w[0] == b'\\')
+        || b.last() == Some(&b'\\')
+        || b.windows(3).any(|w| {
+            matches!(w[0], b'\'' | b'"' | b'`')
+                && (w[1] == b'/' || (w[1].is_ascii_alphabetic() && w[2] == b':'))
+        })
+        || b.windows(6)
+            .any(|w| matches!(w[0], b'\'' | b'"' | b'`') && w[1..].eq_ignore_ascii_case(b"file:"))
+}
+
+/// The module specifiers a text may name: the string after `from`, `import`, `require` or `module` (an augmentation
+/// resolves its name) past what [`skip`] passes and one `(`, wherever the word stands, cut at its quote or a line
+/// break (also at U+2028 or U+2029, both kept); and `<source>/jsx-runtime` for each `@jsxImportSource <source>`
+/// (tsc's pragma, in any case). A superset. `None` when one cannot be told (a byte [`unmodelled`] after a word, or an
+/// escape in a specifier) in a text that [`may_leave`]; elsewhere nothing it hides can leave the root.
 pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
     let b = text.as_bytes();
+    let gated = may_leave(b);
     let ident = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
+    let (mut ends, mut close) = (Positions::new(b, &LINE_ENDS), Positions::new(b, &[b"*/"]));
     let mut out = vec![];
-    for word in ["from", "import", "require"] {
-        // nothing searched yet: `from` at the end
-        let after = |needle| After {
-            hay: text,
-            needle,
-            from: text.len(),
-            found: None,
-        };
-        let (mut newline, mut close) = (after("\n"), after("*/"));
+    for word in ["from", "import", "require", "module"] {
         for (at, _) in text.match_indices(word) {
             let e = at + word.len();
             if at.checked_sub(1).is_some_and(|i| ident(&b[i])) || b.get(e).is_some_and(ident) {
                 continue;
             }
-            let (mut p, mut paren) = (e, false);
-            loop {
-                match b.get(p) {
-                    Some(c) if c.is_ascii_whitespace() => p += 1,
-                    Some(b'/') if b.get(p + 1) == Some(&b'/') => {
-                        p = newline.at(p).unwrap_or(b.len())
-                    }
-                    Some(b'/') if b.get(p + 1) == Some(&b'*') => {
-                        p = close.at(p + 2).map_or(b.len(), |x| x + 2);
-                    }
-                    Some(b'(') if !paren => (p, paren) = (p + 1, true),
-                    _ => break,
+            let p = skip(b, e, &mut ends, &mut close, true);
+            let Some(&q) = b.get(p) else { continue };
+            if unmodelled(q) {
+                if gated {
+                    return None;
                 }
-            }
-            let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"' | b'`')) else {
                 continue;
-            };
-            // ends at the next quote of its kind or line break: what one word scans, the next does not
-            let Some(len) = b[p + 1..].iter().position(|c| *c == q || *c == b'\n') else {
-                continue;
-            };
-            let s = &text[p + 1..p + 1 + len];
-            if s.contains('\\') {
-                return None;
             }
-            out.push(s.to_string());
+            if !matches!(q, b'\'' | b'"' | b'`') {
+                continue;
+            }
+            // what one string scans, the next does not (it ends at the next quote of its kind)
+            // a template may span lines
+            let len = b[p + 1..]
+                .iter()
+                .position(|c| *c == q || (q != b'`' && matches!(c, b'\n' | b'\r')))
+                .unwrap_or(b.len() - p - 1);
+            let s = &b[p + 1..p + 1 + len];
+            if s.contains(&b'\\') {
+                if gated {
+                    return None;
+                }
+                continue;
+            }
+            let cut = s
+                .windows(3)
+                .position(|w| w == "\u{2028}".as_bytes() || w == "\u{2029}".as_bytes());
+            if let Some(c) = cut {
+                out.push(String::from_utf8_lossy(&s[..c]).into_owned());
+            }
+            out.push(String::from_utf8_lossy(s).into_owned());
         }
+    }
+    for (at, _) in text.match_indices('@') {
+        let name = b"jsximportsource";
+        if !b[at + 1..]
+            .get(..name.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let mut p = at + 1 + name.len();
+        while matches!(b.get(p), Some(b' ' | b'\t')) {
+            p += 1;
+        }
+        let len = b[p..]
+            .iter()
+            .position(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+            .unwrap_or(b.len() - p);
+        let source = &b[p..p + len];
+        let source = source.strip_suffix(b"*/").unwrap_or(source);
+        out.push(format!("{}/jsx-runtime", String::from_utf8_lossy(source)));
     }
     Some(out)
 }
 
-/// Whether a specifier written in the file `rel` names a path outside the root (as `outside_root` answers it); a
-/// `path` reference is relative even without `./`.
+/// Whether a name written in the file `rel` may load a file outside the root, for every name tsc resolves (a module
+/// specifier, a `types` reference or `compilerOptions.types` entry, a `jsxImportSource`, an `extends`): an absolute
+/// or drive path or `file:` URL, a relative one that leaves, or a bare one with a `..` segment, which tsc joins to a
+/// `node_modules` (or `node_modules/@types`) and normalises; a `path` (a `/// <reference path>`, a config's `files`)
+/// is relative even without `./`.
 pub(super) fn leaves(rel: &str, spec: &str, path: bool) -> bool {
     let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
     let spec = spec.replace('\\', "/");
@@ -570,8 +650,8 @@ fn names_outside(rel: &str, text: &str) -> bool {
 /// Whether a config at `rel` names a path that leaves the root: for a `package.json`, a string under the fields
 /// resolution reads (`types`, `typings`, `main`, `exports`, `imports`, `typesVersions`; its `files` are npm's);
 /// for another config, a `files`, `include`, `references` path or `compilerOptions` `typeRoots`, `paths` (from its
-/// own directory and from `baseUrl`), `baseUrl` or `rootDirs` entry, or an `extends` or `types` entry written as a
-/// path.
+/// own directory and from `baseUrl`), `baseUrl` or `rootDirs` entry; or an `extends`, `types` or `jsxImportSource`
+/// name (see [`leaves`]).
 pub(super) fn config_leaves(rel: &str, j: &serde_json::Value) -> bool {
     use serde_json::Value;
     // every string under a value (an `exports` or `paths` map)
@@ -591,7 +671,6 @@ pub(super) fn config_leaves(rel: &str, j: &serde_json::Value) -> bool {
             .collect::<Vec<_>>()
     };
     let out = |file: &str, v: &str| leaves(file, v, true);
-    let as_path = |v: &str| v.starts_with(['.', '/']) || v.contains(':');
     let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
     if name == "package.json" {
         let fields = [
@@ -629,7 +708,10 @@ pub(super) fn config_leaves(rel: &str, j: &serde_json::Value) -> bool {
     .any(|v| out(rel, v))
         || all(&[&j["extends"], &o["types"]])
             .iter()
-            .any(|v| as_path(v) && out(rel, v))
+            .any(|v| leaves(rel, v, false))
+        || o["jsxImportSource"]
+            .as_str()
+            .is_some_and(|s| leaves(rel, &format!("{s}/jsx-runtime"), false))
         || match from_base {
             Some(Some(base)) => paths.iter().any(|v| out(&base, v)),
             Some(None) => true,
@@ -712,6 +794,8 @@ fn template(b: &[u8], mut i: usize, holes: &mut Vec<usize>, depth: &mut usize) -
 
 #[cfg(test)]
 mod tests {
+    use super::{Source, ambient_names};
+
     #[test]
     fn only_a_module_before_a_string_needs_lexing() {
         use super::may_declare;
@@ -737,20 +821,14 @@ mod tests {
     }
 
     #[test]
-    fn after_answers_the_first_needle_at_or_after_any_position() {
-        let hay = "a*/bb*/c*/";
-        let mut after = super::After {
-            hay,
-            needle: "*/",
-            from: hay.len(),
-            found: None,
-        };
-        for p in [2, 0, 1, 4, 9, 3, 6, 8, 0, 10, 5] {
-            assert_eq!(after.at(p), hay[p..].find("*/").map(|x| p + x), "{p}");
+    fn positions_answer_the_first_needle_at_or_after_any_position() {
+        let hay = "a*/bb/*é*/c*/".as_bytes();
+        let mut close = super::Positions::new(hay, &[b"*/"]);
+        for p in [2, 0, 1, 4, 13, 3, 7, 8, 9, 0, 12, 5] {
+            let want = (p..hay.len()).find(|&i| hay[i..].starts_with(b"*/"));
+            assert_eq!(close.at(p), want, "{p}");
         }
     }
-
-    use super::{Source, ambient_names};
 
     #[test]
     fn script_files_declare_exact_ambient_module_names() {
