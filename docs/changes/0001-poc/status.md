@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
 | Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s). Next: P4r (D-029), once plan.md revision 10 is on `main` |
 | Last commit | see `git log` |
-| Next action | This pull request (plan.md revision 10 and D-029, from the owner's decisions of 2026-12-07): independent review, then the owner's merge approval (it changes an approved record and `docs/decisions.md`, and records the owner's merge approval of PR #21). Then P4r: the Rust speed session at `main`'s head, then the preliminary freshness comparison; then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (plan.md revision 10 and D-029, from the owner's decisions of 2026-12-07): independent review, then the owner's merge approval (it changes an approved record and `docs/decisions.md`, and records the owner's merge approval of PR #21). Then P4r: the Rust speed session at `main`'s head; then, for the preliminary freshness comparison, graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison; then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1887,3 +1887,23 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   preliminary's read of provemap's store stated as a bias (8); the harness as a `provemap-eval` command and the inputs
   under condition 6 (9); graphify's watcher rebuilding its whole code graph (10); the preliminary TypeScript figures
   before P4d (11).
+- 2026-12-07 — PR #22 review 2 (head `5046ec7`, posted on the pull request): round 1's 11 resolved; 11 new, resolved in
+  the next commit after the owner's two decisions below: graphify's watcher does not rebuild for a Markdown add or
+  change (1, blocking); after a failed change, the cycle goes on at the next kind (2); a rename-save over a `.pmtmp`
+  file may be dropped by graphify's extension filter (3); `python -I` and a working directory outside the copy (4);
+  exact matches per tool (5); five-file polls sent together (6); the harness starts every process (7); the same
+  `GRAPHIFY_OUT` for `extract` and the watcher (8); the readings of D-028 conditions 5 and 6 as the owner's (9); the
+  Next action row (10); a wrap (11).
+  - Decisions (AskUserQuestion selections; the chosen option texts verbatim, with translations):
+    - A compared tool whose local watcher does not reflect a language or kind of change (graphify's watcher for a
+      Markdown add or change; possibly its rename-save, settled only by a run): "그 항목만 비교 제외 (추천)" — "속도 비교에서 고르신 원칙과
+      같습니다. 반영하는 도구와만 비교하고, 제외 사실과 근거(코드 위치, 합성 트리 사전 시험 결과)를 기록합니다. 제외는 세션 전에 정하고, 세션 중 실패는 지금처럼 실패로 셉니다. 남는 도구가 없으면 그
+      항목은 A3만 적용합니다." (exclude only that item: the principle chosen for speed; compare only with the tools that reflect
+      it, recording the exclusion and its evidence, code locations and a probe run on a synthetic tree; exclusions are
+      settled before the session, and failures during a session still count as failures; when no tool remains, only A3
+      applies to that item).
+    - Readings of D-028 conditions 5 and 6 (setting `CODEGRAPH_WATCH_DEBOUNCE_MS=100` for the report-only run; a corpus
+      copy with files the harness generates added and removed, the corpus's own files untouched): "개정 10 승인으로 허용 (추천)" —
+      "plan.md에 두 해석을 적고, 이 PR의 병합 승인이 그 해석의 승인이라고 기록합니다. development.md는 그대로 둡니다." (allowed by the approval of revision
+      10: plan.md states both readings, and this pull request's merge approval approves them; `docs/development.md`
+      stays as it is).

@@ -109,7 +109,13 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   both unrounded, is at least 1.10 (owner, 2026-12-07, status Log; D-029). The verdict uses each tool's default
   settings; a second run with its smallest wait (CodeGraph with `CODEGRAPH_WATCH_DEBOUNCE_MS=100`, the smallest value it
   accepts; graphify's watcher with `--debounce 0`) is report only, and a loss there is recorded as a reason to review
-  the design. A3's limits still apply to provemap. Held-out corpora are never used.
+  the design. A tool is compared for freshness in a language and kind of change only when its local watcher reflects
+  that kind there; this is settled before the first session by the extended static review (below) and, where reading
+  cannot settle it, a probe run on a synthetic tree provemap's own code generates, and recorded with the evidence
+  (owner, 2026-12-07). A tool so excluded is left out of that ratio; when no compared tool remains, the corpus and kind
+  have no freshness gate. graphify's watcher, for one, rebuilds only for code changes and deletions; a Markdown add or
+  change only sets its flag for an LLM update (`watch.py`). A3's limits still apply to provemap. Held-out corpora are
+  never used.
 - **When.** Preliminary, report only, in P4r: on the TypeScript and Rust corpora, with provemap's engine run directly,
   since its MCP server comes at P8. A preliminary result where provemap is not faster goes to the owner, who decides
   whether design work comes before P4d. The verdict at P9, through provemap's MCP server, on every language the steps
@@ -120,20 +126,26 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   CodeGraph: `init -y`, then `serve --mcp --path <copy>` over stdio, its watcher on (the default), its daemon off
   (`CODEGRAPH_NO_DAEMON=1`), telemetry and its update check off (`DO_NOT_TRACK=1`, `--no-telemetry`); the answer is its
   `codegraph_search` tool's. graphify: `extract --code-only` (for Markdown, the local mode P7 chooses), then
-  `graphify watch <copy>` (the report-only run: `python -m graphify.watch <copy> --debounce 0`, with the installation's
-  Python by path), with the `watch` extra (watchdog) added to the installation as a wheel resolved against the same
-  cutoff; its watcher rebuilds its code graph after each batch of changes, and the answer is the `graph.json` its query
-  commands read, read and parsed each time its modification time changes, the parse counted as part of the answer.
-  provemap: its engine's full index, then its watcher and writer on the copy, in a process of its own (preliminary: a
-  throwaway program like the timing one; P9: its MCP server). The harness is a `provemap-eval` command (its pull request
-  needs the owner's merge approval) running in its own process; it reads CodeGraph's answer over MCP, graphify's file,
-  and provemap's store opened read-only through the engine's read path (preliminary) or its MCP server's `relations` as
-  A3 defines (P9). The preliminary read of provemap's store skips the MCP serialisation that CodeGraph's answer
-  includes, a bias in provemap's favour that the record states. Before the first run, the static review of D-028's
-  condition 3 is extended to these modes and recorded.
+  `graphify watch <copy>` (the report-only run: `python -I -m graphify.watch <copy> --debounce 0`, with the
+  installation's Python by path; `-I` keeps the working directory off its module path), both started in the same
+  `GRAPHIFY_OUT` output directory outside the copy, with the `watch` extra (watchdog) added to the installation as a
+  wheel resolved against the same cutoff; its watcher rebuilds its code graph after each batch of changes, and the
+  answer is the `graph.json` in that directory, read and parsed each time its modification time changes, the parse
+  counted as part of the answer. provemap: its engine's full index, then its watcher and writer on the copy, in a
+  process of its own (preliminary: a throwaway program like the timing one; P9: its MCP server). The harness is a
+  `provemap-eval` command (its pull request needs the owner's merge approval). It starts every tool and provemap process
+  with the wrapper's cleared environment and memory sampling, its own process outside each measured tree, holds
+  CodeGraph's stdin and stdout, and reads CodeGraph's answer over MCP, graphify's file, and provemap's store opened
+  read-only through the engine's read path (preliminary) or its MCP server's `relations` as A3 defines (P9). The
+  preliminary read of provemap's store skips the MCP serialisation that CodeGraph's answer includes, a bias in
+  provemap's favour that the record states. Before the first run, the static review of D-028's condition 3 is extended
+  to these modes and recorded.
 - **Inputs.** A copy of the development corpus as `fetch` leaves it, under `%LOCALAPPDATA%\provemap-eval\`, which the
   harness changes only by writing, renaming and deleting the files it generates (D-028 condition 6: scenario fixtures
-  provemap's own code generates). Condition 7's listing of ports applies while a watcher runs.
+  provemap's own code generates). Condition 7's listing of ports applies while a watcher runs. The owner's approval of
+  this revision covers two readings of D-028 (owner, 2026-12-07, status Log): `CODEGRAPH_WATCH_DEBOUNCE_MS` counts among
+  the tool's own switches of condition 5, and a corpus copy to which the harness adds files it generates, the corpus's
+  own files untouched, counts among condition 6's inputs.
 - **Changes.** Names are fresh (`pmfresh_<run>_<n>`), absent from the corpus before the run (checked) and unique in it.
   After its initial index, each tool gets one untimed warm-up change, a file added and then deleted, which must be
   reflected before the first timed change; a tool that does not reflect it within 60 s fails its run on that corpus.
@@ -145,22 +157,25 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   together, each renaming its function; the five are added before and removed after, untimed, each reflected before the
   next change). A run makes exactly 10 cycles per corpus (preliminary) or 20 (P9). t0 is when the last file the change
   writes is closed, or its last rename or delete returns (as in A3). Each poll asks for every name the change adds or
-  removes (ten for five-file), in one request where the tool allows it, else one after another; a name counts only on an
-  exact match of a definition's name. t1 is when the last response of the first poll arrives whose answers hold every
-  new name and none of the removed ones; polls start every 10 ms, or as soon as the previous poll ends.
+  removes (ten for five-file), with the requests sent together where the tool allows several in flight. A name counts
+  only on an exact match, defined per tool and recorded with the harness source: provemap's definition name; among
+  CodeGraph's `codegraph_search` results with `limit` 100, a result's name; graphify's node label with a trailing `()`
+  and a leading `.` removed, on a node whose `source_file` is the changed file. t1 is when the last response of the
+  first poll arrives whose answers hold every new name and none of the removed ones; polls start every 10 ms, or as soon
+  as the previous poll ends.
 - **Failures.** A change not reflected within 60 s is failed, kept and reported. After a failed change, or when a tool
   exits or reports that its watching stopped (its changes not yet reflected then count as failed, kept with the tool's
-  output), the rest of that cycle is not timed for that tool, and the tool is stopped and started again on a fresh copy,
-  with its warm-up change, for the next cycle. A failed provemap change is reported in the preliminary and fails the
-  session at P9. Another tool's failed changes are left out of its median; a corpus and kind where a compared tool
-  reflected none has no verdict, so the session does not pass and the owner decides what follows. A failure caused by
-  the harness, the wrapper or the copies voids the session, which is recorded as void; after a void session, one more
-  may run at the same commit.
-- **Session.** One session per measured commit: the wrapper's cleared environment and memory sampling, without its 1,200
-  s limit (each change is bounded by 60 s, each initial index by 1,200 s); nothing else running; one tool at a time on
-  its own fresh copy and output directory, the tool order rotated from corpus to corpus. A later session needs a commit
-  that changes indexing, storage or watcher code since the last one. Every session is recorded whatever its verdict, and
-  a measurement is never repeated to change its verdict.
+  output), the tool is stopped and started again on a fresh copy with its warm-up change; the file the next kind changes
+  is set up untimed and reflected, and the cycle goes on with that kind. A failed provemap change is reported in the
+  preliminary and fails the session at P9. Another tool's failed changes are left out of its median; a corpus and kind
+  where a compared tool reflected none has no verdict, so the session does not pass and the owner decides what follows.
+  A failure caused by the harness, the wrapper or the copies voids the session, which is recorded as void; after a void
+  session, one more may run at the same commit.
+- **Session.** One session per measured commit: the wrapper's cleared environment and memory sampling, without its
+  1,200 s limit (each change is bounded by 60 s, each initial index by 1,200 s); nothing else running; one tool at a
+  time on its own fresh copy and output directory, the tool order rotated from corpus to corpus. A later session needs a
+  commit that changes indexing, storage or watcher code since the last one. Every session is recorded whatever its
+  verdict, and a measurement is never repeated to change its verdict.
 - **Record.** The status Log entry gives what the speed comparison's record gives, plus each change's t1 − t0 per tool
   and run, the settings of each run, and the query or file each answer came from.
 
