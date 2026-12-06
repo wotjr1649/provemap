@@ -63,24 +63,26 @@ D-027; see status.md for the approval records). Implements [spec.md](spec.md).
   its verdict, and a measurement is never repeated to change its verdict.
 - **Verdict.** Per tool and corpus, the median of the three runs. A failed or killed run is kept and reported with its
   output. A failed or killed provemap run fails the session. A failed or killed run of another tool is left out of
-  that tool's median, which is then taken over its successful runs (the faster of two, or the one); a tool with no
-  successful run on a corpus is compared through the other tool alone. A failure caused by the wrapper or the copies
-  voids the session, which is recorded as void.
+  that tool's median, which is then taken over its successful runs (the faster of two, or the one). A corpus where
+  CodeGraph or graphify has no successful run has no verdict, so the session does not pass; the owner decides what
+  follows. A failure caused by the wrapper or the copies voids the session, which is recorded as void; after a void
+  session, one more session may run at the same commit.
 - **Graph equality.** At each pull request of P4s, on every TypeScript and Rust development corpus, after a full index
   closes the store: the canonical store dump (architecture §11) is byte-identical to the dump at the commit the step
-  started from (`61394b0`); `meta` without `db_epoch` and `commit_time_ms`, and the `names` rows (path and text,
-  sorted), equal those at `61394b0`; and every table, index and trigger of `61394b0`'s schema still exists. A pull
-  request that cannot keep these stops for an owner decision. The dumps and rows come from throwaway programs like the
-  timing one, the `61394b0` ones once from a `61394b0` build. The same pull request passes
-  `cargo test --workspace --locked` (the TypeScript tests whose names end in `_a_full_build` among them),
-  `differential-rust rust-crawdad --seeds 50` and `--mutation --seeds 100` in release, and `a1-typescript` and
-  `a1-rust` in release with the same counts and metrics. P4s changes none of architecture §5's contracts (WAL mode,
-  one write transaction per version, the read protocol) without an architecture.md change in the same pull request.
+  started from (`61394b0`); `meta` without `db_epoch`, `commit_time_ms` and `components` (whose schema number a storage
+  change raises, architecture §2), and the `names` rows (path and text, sorted), equal those at `61394b0`; and every
+  table, index and trigger of `61394b0`'s schema still exists. A pull request that cannot keep these stops for an owner
+  decision. The dumps and rows come from throwaway programs like the timing one, the `61394b0` ones once from a
+  `61394b0` build. The same pull request passes `cargo test --workspace --locked` (the TypeScript tests whose names end
+  in `_a_full_build` among them), `differential-rust rust-crawdad --seeds 50` and `--mutation --seeds 100` in release,
+  and `a1-typescript` and `a1-rust` in release with the same counts and metrics. P4s changes none of architecture §5's
+  contracts (WAL mode, one write transaction per version, the read protocol) without an architecture.md change in the
+  same pull request.
 - **Record.** Each P4s pull request's status Log entry gives, per corpus, the BLAKE3 digest of the dump at `61394b0` and
-  at its head, the A1 lines and the test results. Each session's entry gives the commit, tool versions and resolved
-  packages, platform (Windows build, CPU, logical cores, Node, Python), the source text of the wrapper and of the
-  throwaway programs, every command line, every run's time and exit, the medians and ratios, and peak memory (MiB)
-  and storage (decimal MB) as report only. No host paths.
+  at its head, the result of the `meta`, `names` and schema checks, the A1 lines and the test results. Each session's
+  entry gives the commit, tool versions and resolved packages, platform (Windows build, CPU, logical cores, Node,
+  Python), the source text of the wrapper and of the throwaway programs, every command line, every run's time and exit,
+  the medians and ratios, and peak memory (MiB) and storage (decimal MB) as report only. No host paths.
 
 ## Dependency pins
 

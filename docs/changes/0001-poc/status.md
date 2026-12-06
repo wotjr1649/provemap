@@ -1116,8 +1116,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   1,200 s (1), "session" undefined, so a new session could re-run until green (2), what is timed for CodeGraph, fresh
   home directories and the wrapper's source (3), the dependency cutoff (4), the dump-format exception (5), what the
   dump leaves out (6), how equality is produced and recorded (7), and revision 9 missing from Approved records (8).
-  Fixed in the next commit as the review proposed, the plan stating the stricter rule where there was a choice: a
-  failed run of another tool is left out of its median (never scored 1,200 s), and a harness failure voids the
+  Fixed in the next commit along the review's proposals, the plan stating the stricter rule where there was a choice:
+  a failed run of another tool is left out of its median (never scored 1,200 s), and a harness failure voids the
   session. For (3): the earlier CodeGraph times were of `init -y` alone, which builds the full index; the plan says so.
 - 2026-12-06 — Prototype for P4s, outside the repository, on a copy of `61394b0` (not a comparison; same platform as
   the timing entry, other work idle): file extraction on min(logical cores − 1, 8) = 8 rayon threads after the
@@ -1126,3 +1126,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   a third run whose commit took 2.02 s instead of 0.5; vscode-languageserver-node 3.80 s, yaml 1.14 s,
   react-window 1.28 s. Ordering the files largest first made parallel extraction slower (2.67 s against 0.59 s on
   headlessui) and was dropped.
+- 2026-12-06 — PR #16 review 2 (head `6318e39`, posted on the pull request): 1–8 resolved; 3 open: a competitor
+  without a successful run was dropped from the comparison (9), `meta` equality included `components`, whose schema
+  number a storage change raises, and the record lacked the `meta`, `names` and schema checks (10), and a void session
+  used up the commit's one session (11). Fixed in the next commit: such a corpus has no verdict and the owner decides;
+  `components` is left out and the checks are recorded; one more session may follow a void one at the same commit.
