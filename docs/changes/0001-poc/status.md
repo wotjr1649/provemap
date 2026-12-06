@@ -1752,8 +1752,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     285H, 16 cores, 16 logical processors, 32 GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
   - Tools, installations and resolved packages: those of the session at `4b65929` (Log), reused unchanged (owner
     decision): CodeGraph 1.6.5 and graphify 0.9.123. provemap: `8235403` from `git archive`, outside the repository,
-    with the throwaway `zz_index` identical, apart from line endings, to the source text recorded there, built with `cargo build --release --locked
-    -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
+    with the throwaway `zz_index` identical, apart from line endings, to the source text recorded there, built with
+    `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these same installed
     files, now precedes this session. Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper
     and driver are identical, apart from line endings, to the source text recorded in that entry, so the environment, switches and every
