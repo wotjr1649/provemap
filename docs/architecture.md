@@ -529,7 +529,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
   `graph_version`, `index_state` (`ready` or `building`), `reached` (when `fresh_paths` or `min_version` was given),
   `pending` (`{count, files[]}`), `unchecked` (`{count, files[]}`), `skipped` (`{count, files[]}` with reasons:
-  size, binary, placeholder, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
+  size, binary, placeholder, `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
   `db_epoch` and `graph_version`; a cursor from another version is rejected with an error).
 - Common optional inputs: `fresh_paths` (at most 16 paths), `min_version` (with `db_epoch`), `wait_ms` (0–2,000,
   default 0), `cursor`.

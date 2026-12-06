@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
 | Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6, with H1 of the 2026-12-06 audit added by the owner, is the step's second pull request (owner decisions, Log), and the step ends when the speed comparison passes at its merged head (plan.md, P4s) |
 | Last commit | see `git log` |
-| Next action | This pull request (the owner's decisions of 2026-12-06 on the audit, O-3, O-4 and repository settings; it is a records pull request, not one of P4s's, so it has no graph-equality run): independent review, then the owner's merge approval (it touches architecture.md and approval entries). After it merges, and outside any speed session, the agent applies O-3 and O-7 and records what it reads back in the next pull request. P4s's second pull request (O-6 and H1, graph equality as in plan.md) is built meanwhile and reviewed after this one merges; then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log); then O-9's measurements at that head; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the owner's decisions of 2026-12-06 on the audit, O-3, O-4 and repository settings; it is a records pull request, not one of P4s's, so it has no graph-equality run): independent review, then the owner's merge approval (it touches architecture.md and approval entries). After it merges, and outside any speed session, the agent applies O-3 and O-7 and records what it reads back in the next pull request. P4s's second pull request (O-6 and H1, graph equality as in plan.md) is built meanwhile and reviewed after this one merges; then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log). If that session passes, P4s ends at that head and O-9's measurements run there; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -18,11 +18,11 @@ Working handoff. Update it whenever work stops.
 | O-1 | Windows update for MXC (D-008). When the owner says it is done: check `cmd /c ver` against the MXC requirement, then P11 starts by writing the probe procedure from the MXC documentation. Record the owner's message in the Log. | owner | P11 |
 | O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 (the fork-approval level after PR #3 merged; Log) | D-010 merges |
 | O-4 | Reparse points: every reparse point is refused during the PoC (owner decision, 2026-12-04, Log). **Closed** by the owner on 2026-12-06 (Log): cloud-synced folders are not supported in the PoC, so the refusal is not narrowed by tag and no cloud-folder test runs (architecture §10, §12). A10's placeholder rule is tested without a cloud folder in O-8. | owner; closed 2026-12-06 | — |
-| O-3 | Tag rulesets on the three grammar repositories, so their tags cannot be moved or deleted. **Authorized** by the owner on 2026-12-06 (Log): once this record is on `main`, the agent creates exactly one ruleset on each of `wotjr1649/tree-sitter-rust`, `wotjr1649/tree-sitter-typescript` and `wotjr1649/tree-sitter-mssql` with `POST /repos/{owner}/{repo}/rulesets` and the body `{"name":"protect-tags","target":"tag","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"update"},{"type":"deletion"}]}`, reads each back and records it in the Log. Creating tags stays allowed, and builds never depend on tags (Cargo.toml pins each `rev`; CI checks the resolved commits). An administrator can still edit or disable a ruleset, so this guards against mistakes and non-administrator credentials only. A mistaken tag is fixed only with the owner's approval: disable the ruleset, fix the tag, enable it again, and record it in the Log. | agent (authorized 2026-12-06) | supply-chain hardening |
+| O-3 | Tag rulesets on the three grammar repositories, so their tags cannot be moved or deleted. **Authorized** by the owner on 2026-12-06 (an AskUserQuestion selection, quoted with its option text in the Log): once this record is on `main`, the agent creates exactly one ruleset on each of `wotjr1649/tree-sitter-rust`, `wotjr1649/tree-sitter-typescript` and `wotjr1649/tree-sitter-mssql` with `POST /repos/{owner}/{repo}/rulesets` and the body `{"name":"protect-tags","target":"tag","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"update"},{"type":"deletion"}]}`, reads each back and records it in the Log. Creating tags stays allowed, and builds never depend on tags (Cargo.toml pins each `rev`; CI checks the resolved commits). An administrator can still edit or disable a ruleset, so this guards against mistakes and non-administrator credentials only. A mistaken tag is fixed only with the owner's approval: disable the ruleset, fix the tag, enable it again, and record it in the Log. | agent (authorized 2026-12-06) | supply-chain hardening |
 | O-5 | Architecture §10's 10 s wall-clock parse timeout (`parse_timeout`) is not implemented: no extractor bounds a parse (found 2026-12-06 while moving extraction to worker threads). Owner decisions 2026-12-06 (Log): implemented after P4s ends, in one pull request with the failure isolation the 2026-12-06 audit found missing (H2: one I/O error fails a whole sweep or update; H3: any other error, or a panic, ends the writer loop) and the architecture.md change it needs; its design points are in the Log. | agent | §10 conformance |
-| O-6 | Since PR #17 a sweep or update reads every changed file before extracting any, so it holds all their bytes at once: each file is capped at 4 MiB, the total is not (Codex's automated review of PR #17, index.rs:696; recorded 2026-12-06). Fix: extract in batches bounded by their total bytes, the facts still recorded in read order, with P4s's graph equality. The owner added H1 to the same pull request (2026-12-06, Log): a file whose content is unchanged though its size or mtime changed, or one skipped as binary, is read and hashed again at every 10 s sweep. | agent; P4s's second pull request (owner decision 2026-12-06, Log) | bounded memory on large repositories |
-| O-7 | Repository settings chosen by the owner on 2026-12-06 (Log), applied by the agent once this record is on `main`: Dependabot alerts on (`PUT /repos/wotjr1649/provemap/vulnerability-alerts`; before: off); Dependabot security updates stay off (no automatic pull requests); Actions permissions `{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}` (`PUT /repos/wotjr1649/provemap/actions/permissions`, every field sent; before: the same with `sha_pinning_required` false). Each is read back and recorded in the Log. Not chosen: cargo-deny advisories in CI, Dependabot security-update pull requests. | agent (authorized 2026-12-06) | supply-chain hardening |
-| O-8 | Contract alignment before P4d (owner decision 2026-12-06, Log), in one pull request after P4s ends, since it changes `meta` and the dump that P4s's graph equality compares: the engine id with the extractor and resolver versions (architecture §2; `data_dir.rs` has the schema version only); A1 in CI (spec.md names CI as A1's place, but CI runs only rust-crawdad's A2); tree walks and `parse_status` aligned between the code and architecture §10 (the walks recurse to a depth of 128; `parse_status` is always `ok` with no error ranges); and A10's placeholder rule tested without a cloud folder: a unit test of `attribute_refusal`, and a Windows test that sets `FILE_ATTRIBUTE_OFFLINE` on files and checks that discovery, updates, `fresh_paths` and the confined read report `placeholder`. | agent | P4d; §2, §10, A1 and A10 conformance |
+| O-6 | Since PR #17 a sweep or update reads every changed file before extracting any, so it holds all their bytes at once: each file is capped at 4 MiB, the total is not (Codex's automated review of PR #17, index.rs:696; recorded 2026-12-06). Fix: extract in batches bounded by their total bytes, the facts still recorded in read order, with P4s's graph equality. The owner added H1 to the same pull request (2026-12-06, Log): a file whose mtime changed but whose content did not is read and hashed again at every 10 s sweep, and one skipped as binary is read again. | agent; P4s's second pull request (owner decision 2026-12-06, Log) | bounded memory on large repositories |
+| O-7 | Repository settings chosen by the owner on 2026-12-06 (an AskUserQuestion selection, quoted with its option text in the Log), applied by the agent once this record is on `main`: Dependabot alerts on (`PUT /repos/wotjr1649/provemap/vulnerability-alerts`; before: off, `GET` answers 404); Dependabot security updates stay off (no automatic pull requests; `GET /repos/wotjr1649/provemap/automated-security-fixes` answers `{"enabled":false,"paused":false}` before and after); Actions permissions `{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}` (`PUT /repos/wotjr1649/provemap/actions/permissions`, every field sent; before: the same with `sha_pinning_required` false). Each of the three is read back and recorded in the Log. Not chosen: cargo-deny advisories in CI, Dependabot security-update pull requests. | agent (authorized 2026-12-06) | supply-chain hardening |
+| O-8 | Contract alignment before P4d (owner decision 2026-12-06, Log), in one pull request after P4s ends, since it changes the canonical dump that P4s's graph equality compares: the engine id with the extractor and resolver versions (architecture §2; `data_dir.rs` has the schema version only); A1's development part in CI (spec.md names CI as A1's place, but CI runs only rust-crawdad's A2; the held-out part still runs once, at P9), which touches `.github/` and so needs the owner's merge approval; tree walks and parse status aligned between the code and architecture §10 (the walks recurse to a depth of 128; `parse_status` is `ok` or `unsupported_encoding`, never a parse error, and `error_ranges` is always empty); and A10's placeholder rule tested without a cloud folder: a unit test of `attribute_refusal` for the offline and both recall attributes (the recall attributes cannot be set with `SetFileAttributesW`), and a Windows test that sets `FILE_ATTRIBUTE_OFFLINE` on a file and on a directory and checks that discovery, updates, `fresh_paths`, the confined read and the TypeScript resolver's probes report or treat them as `placeholder`. | agent | P4d; §2, §10, A1 and A10 conformance |
 | O-9 | Measurements before any storage redesign (owner decision 2026-12-06, Log), at the head that ends P4s and never during a speed session: the WAL's peak during a full build (one write transaction, so no checkpoint can finish before it commits), peak memory, and save-to-commit latency, on the largest development corpora and a synthetic tree of 5,000 files, each bound to commit, inputs, tool versions and platform. A4's "WAL under 256 MiB" and the P2b latency figures were measured on a toy graph before PR #17. | agent | A4 evidence; storage decisions |
 
 ## Proof
@@ -1621,53 +1621,59 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   after it; other: install both again under all eight conditions before it, departing from plan.md's "installed once for
   the step").
 - 2026-12-06 — Two read-only audits of `4b65929` (subagents: one of the engine, one of conformance with the
-  architecture and approved records). High: H1, a file whose content is unchanged though its size or mtime changed,
-  or one skipped as binary, is read and hashed again at every 10 s sweep (no stat is written back; a skipped file has
-  no `files` row); H2, one I/O error (a sharing violation, say) fails a whole sweep or update, and a first build
-  starts over every 10 s; H3, any other error, or a panic in an extractor, ends the writer loop (no `catch_unwind`;
-  `Writer::rebuild` has no caller); H4, O-6. Medium: M1, the WAL grows past the database's size during a full build,
-  which is one transaction; M2, work per commit or sweep proportional to the graph; M3, the TypeScript resolver's
-  cache is kept after each commit; M4, an unbounded watcher channel; M5, extra sweeps (`~` paths, nested `.git`
-  churn); M6, a parse that hangs holds the lease (O-5); M7, data directories are never cleaned (§12). Conformance:
-  the engine id lacks the extractor and resolver versions; tree walks recurse; `parse_status` is always `ok`; A1
-  does not run in CI; a worktree's `HEAD` is not followed (a `shortcut:`); the P2b latency and A4 WAL figures
-  come from a toy graph; the P4a–P4c proofs name no commit or platform. Owner decisions (AskUserQuestion,
-  recommended options; each question set out the findings above): "O-6 + H1 함께 (추천)" (fix H1 with O-6 in P4s's
-  second pull request); "O-5 + 실패 격리 한 PR (추천)" (O-5 with failure isolation for H2 and H3, in one pull
-  request); "측정 먼저 (추천)" (measure before any storage redesign: O-9); "P4d 전에 정합 PR (추천)" (a
-  contract-alignment pull request before P4d: O-8). Design points for O-5's pull request, from the independent
-  review of these decisions: a file that cannot be read keeps its previous facts and is listed as pending rather than
-  dropped, or full and incremental builds must otherwise still agree, with any new reason code in architecture §8;
-  `catch_unwind` covers Rust panics only (a crash in tree-sitter's C code, or a panic in the progress callback, which
-  crosses the FFI boundary, aborts the process); a caught panic discards that file's partial facts and sets a defined
-  parse status; a `parse_timeout` in an equality or differential run is a failure, since a wall-clock limit depends
-  on load; the progress callback's cost is measured once and recorded.
+  architecture and approved records). High: H1, a file whose mtime changed but whose content did not is read and
+  hashed again at every 10 s sweep (no stat is written back), and one skipped as binary is read again (it has no
+  `files` row); H2, one I/O error (a sharing violation, say) fails a whole sweep or update, and a first build starts
+  over every 10 s; H3, any other error, or a panic in an extractor, ends the writer loop (no `catch_unwind`;
+  `Writer::rebuild` has no caller outside tests); H4, O-6. Medium: M1, the WAL grows past the database's size during a
+  full build, which is one transaction; M2, work per commit or sweep proportional to the graph; M3, the TypeScript
+  resolver's cache is kept after each commit; M4, an unbounded watcher channel; M5, extra sweeps (`~` paths, nested
+  `.git` churn); M6, a parse that hangs holds the lease (O-5); M7, data directories are never cleaned (§12).
+  Conformance: the engine id lacks the extractor and resolver versions; tree walks recurse; no parse error is ever
+  recorded; A1 does not run in CI; a worktree's `HEAD` is not followed (a `shortcut:`); the P2b latency and A4 WAL
+  figures come from a toy graph; the P4a–P4c proofs name no commit or platform. Owner decisions (AskUserQuestion,
+  recommended options; each question set out the findings above): "O-6 + H1 함께 (추천)" (O-6 + H1 together
+  (recommended): H1 is fixed with O-6 in P4s's second pull request); "O-5 + 실패 격리 한 PR (추천)" (O-5 + failure
+  isolation in one PR (recommended): H2 and H3 with O-5); "측정 먼저 (추천)" (measure first (recommended): O-9);
+  "P4d 전에 정합 PR (추천)" (an alignment PR before P4d (recommended): O-8). Design points for O-5's pull request, from
+  the independent review of these decisions: a file that cannot be read keeps its previous facts and is listed as
+  pending rather than dropped, or full and incremental builds must otherwise still agree, with any new reason code in
+  architecture §8; `catch_unwind` covers Rust panics only (a crash in tree-sitter's C code, or a panic in the progress
+  callback, which crosses the FFI boundary, aborts the process); a caught panic discards that file's partial facts and
+  sets a defined parse status; a `parse_timeout` in an equality or differential run is a failure, since a wall-clock
+  limit depends on load; the progress callback's cost is measured once and recorded.
 - 2026-12-06 — Owner decisions on the other open items (AskUserQuestion, after a web search and read-only checks).
   O-3: the question set out that the three grammar repositories are the owner's own (not forks), that the pinned
   commits carry the tags `v1.0.0`, `v3.1.0` and `v2.9.0`, that no ruleset exists, that builds are pinned by
   commit and CI checks the resolved commits, so a moved tag changes no build but the tag's provenance could no longer
-  be checked, and that GitHub replaced tag protection rules with rulesets in 2024. Answer: "태그 룰셋 적용 (추천)",
-  whose text was: one tag ruleset on each of the three repositories, forbidding moving or deleting any tag, with no
-  bypass; creating tags stays allowed; the owner's words are recorded in this file on `main` and the agent applies
-  it with `gh api`; free. Other options: archive the three repositories; close O-3 as unnecessary. Recorded in O-3.
-  O-4: the question set out that this machine has no OneDrive account or process while the Cloud Files filter driver
-  runs, that OneDrive uses the same Cloud Files API and reparse tags, and that a local sync root like Microsoft's
-  Cloud Mirror sample could make placeholders, unverified for a program without package identity. Options: a
-  synthetic sync root after a probe (recommended); a machine with OneDrive; keep refusing every reparse point for the
-  PoC. The owner typed instead: "클라우드 기능은 현재 미지원으로 하고 로컬 로만 목표를 잡는다. 클라우드는 과설계이다."
-  (cloud features are unsupported for now; the target is local folders only; cloud is over-design). O-4 is closed;
-  architecture §10 and §12 say so. This replaces the P2a proof's note that a test with real placeholders runs with
-  the A10 work: A10's placeholder rule is tested without a cloud folder in O-8, and spec.md is unchanged. NOTICE: the
-  question set out that the copyright line names the owner, as the commit metadata already does. Answer: "그대로 유지
-  (추천)" (NOTICE unchanged; other option: a GitHub handle). Repository settings (several answers allowed): "Dependabot
-  경보 켜기 (추천)" (alerts only; upgrades keep this file's rules: versions published at least 7 days earlier, one pull
-  request each) and "SHA 고정 강제 (추천)" (`sha_pinning_required`; `ci.yml` already pins `actions/checkout` by
-  commit). Not chosen: cargo-deny advisories in CI (a new advisory could fail unrelated pull requests); Dependabot
-  security-update pull requests (Dependabot's cooldown applies to version updates only, per GitHub's documentation, so
-  they would skip the 7-day rule). Recorded in O-7.
+  be checked, and that GitHub replaced tag protection rules with rulesets in 2024. The owner selected "태그 룰셋 적용
+  (추천)" (apply tag rulesets (recommended)), whose option text was: "세 저장소에 태그 룰셋 하나씩: 모든 태그의 이동·삭제를
+  금지하고 예외는 두지 않습니다. 새 태그 생성은 허용합니다. 소유자 말씀을 main의 status.md에 기록한 뒤 에이전트가 gh api로
+  적용합니다. 무료입니다." (one tag ruleset on each of the three repositories: moving or deleting any tag is forbidden,
+  with no exceptions; creating new tags stays allowed; the agent applies it with gh api after the owner's words are
+  recorded in status.md on main; it is free). Other options: archive the three repositories; close O-3 as
+  unnecessary. Recorded in O-3. O-4: the question set out that this machine has no OneDrive account or process while
+  the Cloud Files filter driver runs, that OneDrive uses the same Cloud Files API and reparse tags, and that a local
+  sync root like Microsoft's Cloud Mirror sample could make placeholders, unverified for a program without package
+  identity. Options: a synthetic sync root after a probe (recommended); a machine with OneDrive; keep refusing every
+  reparse point for the PoC. The owner typed instead: "클라우드 기능은 현재 미지원으로 하고 로컬 로만 목표를 잡는다.
+  클라우드는 과설계이다." (cloud features are unsupported for now, and the target is local only; cloud is
+  over-design). O-4 is closed; architecture §10 and §12 say so. This replaces the P2a proof's note that a test with
+  real placeholders runs with the A10 work: A10's placeholder rule is tested without a cloud folder in O-8, and
+  spec.md is unchanged. NOTICE: the question set out that the copyright line names the owner, as the commit metadata
+  already does. The owner selected "그대로 유지 (추천)" (keep as is (recommended)); NOTICE is unchanged (other option:
+  a GitHub handle). Repository settings (several answers allowed): the owner selected "Dependabot 경보 켜기 (추천)"
+  (turn on Dependabot alerts (recommended)), whose option text was: "알림만 받고 PR은 자동으로 만들지 않습니다.
+  업그레이드는 지금 규칙대로(7일 경과, 업그레이드마다 PR 하나) 진행합니다." (alerts only; no pull request is made
+  automatically; upgrades follow the current rules: 7 days after publication, one pull request per upgrade), and "SHA
+  고정 강제 (추천)" (enforce SHA pinning (recommended)), whose option text was: "sha_pinning_required를 켭니다. 태그로 참조한
+  액션은 실패합니다. 현재 워크플로는 바로 통과합니다." (turns on sha_pinning_required; an action referenced by a tag
+  fails; the current workflow passes as it is). Not chosen: cargo-deny advisories in CI (a new advisory could fail
+  unrelated pull requests); Dependabot security-update pull requests (Dependabot's cooldown applies to version updates
+  only, per GitHub's documentation, so they would skip the 7-day rule). Recorded in O-7.
 - 2026-12-06 — An independent adversarial review (subagent, read only, `a905540`) of the decisions above and their
   order. Applied here: O-3 and O-7 name the exact settings, request bodies and values before; closing O-4 keeps A10's
   placeholder rule with tests in O-8; H1's pull request adds tests that a touched but unchanged file is not read
   again, that later edits are still found, that a skipped file is read again when its size or mtime changes and after
-  a restart, and settles there whether it changes §5's write rules; O-8 follows P4s because it changes `meta` and the
+  a restart, and settles there whether it changes §5's write rules; O-8 follows P4s because it changes the canonical
   dump; O-9 measures at P4s's final head; O-3 and O-7 are applied outside any speed session.
