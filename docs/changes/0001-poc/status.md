@@ -6,10 +6,10 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s) |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
+| Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s). Next: P4r (D-029), once plan.md revision 10 is on `main` |
 | Last commit | see `git log` |
-| Next action | This pull request (the record of the session at `8235403`): independent review, then the owner's merge approval (it records the owner's merge approval of PR #20 and a decision). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (plan.md revision 10 and D-029, from the owner's decisions of 2026-12-07): independent review, then the owner's merge approval (it changes an approved record and `docs/decisions.md`, and records the owner's merge approval of PR #21). Then P4r: the Rust speed session at `main`'s head; then, for the preliminary freshness comparison, graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison; then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1826,3 +1826,92 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | vscode-languageserver-node | 186.3, 457.0, 530.9 | 51.47, 24.17, 7.36 |
   | mobx | 91.1, 1065.4, 1179.8 | 20.43, 33.70, 6.17 |
   | h3 | 124.1, 393.4, 385.2 | 25.79, 13.50, 1.76 |
+- 2026-12-07 — PR #21 merged at `3535032` after the owner wrote "PR #21 (head 3907b50) 병합을 승인한다" (approve merging PR
+  #21, head 3907b50); the quote is on the pull request. Its later reviews, each posted on the pull request: round 2
+  (head `0f3a4b9`) 2 nits, round 3 (`afded2d`) 1, round 4 (`e87c1ea`) 1, round 5 (`3907b50`) 0 open; `ci` passed on
+  `3907b50`.
+- 2026-12-07 — Scope of the speed proof. Asked whether the speed comparison proved provemap faster in every supported
+  language, the agent reported that it covers TypeScript only, D-027's scope: Rust, which provemap supports and both
+  tools process, had never been timed, and T-SQL (P5) and Markdown (P7) are not built. It recommended a Rust comparison
+  as a new step, starting with a plan revision that extends D-027, before O-9. The owner wrote: "추천대로 진행한다. 결국은
+  provemap의 모든 지원 언어를 비교 검증을 할것이고,codegraph, graphify 보다 빠르다는것이 증명되어야 한다. 또한 실시간으로 수정 및 삭제, 추가 되는 것도 감지를 해서 반영되어야 한다.
+  codegraph와 graphify에서 실시간 성이 있는것이 있는지 확인한다. 사용자 결정이 필요한 부분이 있으면 UI 선택형으로 제안하라." (proceed as recommended; in the end
+  every supported language of provemap is compared and verified, and provemap must be proven faster than CodeGraph and
+  graphify; additions, modifications and deletions must also be detected and reflected in real time; check whether
+  CodeGraph and graphify have real-time features; propose what needs the owner's decision as selections).
+  - Real-time features, found by reading the installed packages of P4s (not by running them) and checked against their
+    public pages:
+    - CodeGraph 1.6.5: its MCP server (`serve --mcp`) watches the project with a recursive `fs.watch` by default
+      (`--no-watch` turns it off) and syncs its index after 300 ms without events while at most 2 files are pending,
+      otherwise after its debounce, 2,000 ms by default; `CODEGRAPH_WATCH_DEBOUNCE_MS` accepts 100 to 60,000 and also
+      lowers the 300 ms to at most its value (`sync/watcher.js`, `mcp/engine.js`). It can install git hooks
+      (`sync/git-hooks.js`), which D-028 condition 6 rules out. Its extractors include Rust and TypeScript and no SQL or
+      Markdown (`extraction/languages`).
+    - graphify 0.9.123: `graphify watch` (watchdog, from its `watch` extra, which P4s did not install) rebuilds its code
+      graph, all code files, with no LLM once 3 s pass without events, checked every 0.5 s (`watch.py`;
+      `python -m graphify.watch --debounce` sets the wait, the `graphify watch` command does not); a document change
+      also sets a flag asking for an LLM update, and for a graph not built with `--code-only` its rebuild (`update`, the
+      watcher) scans Markdown headings without an LLM (`watch.py`), while `extract` without `--code-only` sends
+      documents to an LLM, which condition 6 rules out. Its git hooks (`hook install`) are ruled out by condition 6. It
+      lists `.rs`, `.ts` and `.sql` as code (`.sql` needs `tree-sitter-sql`, its `sql` extra, not installed) and `.md`
+      as a document.
+    - provemap: the engine's watcher (architecture §4: `notify`, commit after 300 ms without events and at most 1,000 ms
+      after the first, a sweep every 10 s) handles additions, modifications, deletions and renames (P2); A3 bounds
+      save-to-answer latency; its MCP server comes at P8.
+  - Decisions (AskUserQuestion selections; the chosen option texts verbatim, with translations). A first round asked
+    four questions; in it the agent gave CodeGraph's wait as 2 s. Reading on, it found the 300 ms path for at most 2
+    pending files, told the owner, and asked the two questions that depend on it again with the correction; the owner
+    chose the same options.
+    - Languages a tool does not process: "지원 도구와만 비교 (추천)" — "언어마다 그 언어를 로컬 모드로 처리하는 도구와만 비교합니다. 처리하는 도구가 없으면 관문 없이 "비교
+      대상 없음"과 근거를 기록합니다. 판정은 P5(T-SQL)·P7(Markdown)에서 그때 설치본으로 합니다." (compare each language only with the tools that
+      process it in their local mode; when none does, record "no comparison target" with the evidence, with no gate;
+      decided at P5 and P7 with the installations of that time).
+    - Freshness gate, as asked again: "관문 유지 (추천)" — "한 파일 추가·수정·삭제·이름변경 저장과 A3의 다섯 파일 동시 수정을 각 코퍼스에서 반복해 중앙값을 비교합니다(≥
+      1.10). 지면 설계를 고칩니다(예: provemap 대기 단축, architecture §10 변경). A3 절대 기준도 유지합니다." (keep the gate: single-file add,
+      modify, delete and rename saves and A3's five-file edit, repeated on each corpus, medians compared, at least 1.10;
+      a loss means revising the design, for example a shorter provemap wait; A3's absolute limits stay). The first
+      round's choice was "관문으로 비교 (추천)" (compare as a gate). The option named architecture §10; the wait is in §4.
+    - Competitor settings, as asked again: "기본값 관문+최소값 참고 (추천)" — "사용자가 실제로 쓰는 기본값으로 판정하고, 최소 설정 결과는 기록만 합니다. 최소 설정에서 지면
+      기록에 남고 설계 재검토 근거가 됩니다." (decide with the defaults users run, and only record the results with the smallest
+      settings; a loss there stays on record as a reason to review the design).
+    - Timing: "지금 예비+P9 정식 (추천)" — "Rust 속도 비교 다음에 엔진 직접 측정으로 예비 비교(참고 기록)를 해서 설계 위험을 일찍 찾습니다. MCP가 생기면 P9 지연 하네스로 정식
+      판정합니다." (after the Rust speed comparison, a preliminary comparison measured on the engine directly, for reference,
+      to find design risks early; the verdict with P9's latency harness once the MCP server exists).
+  - plan.md revision 10 (step P4r; the speed comparison for every supported language; the freshness comparison; P5, P7
+    and P9 name their comparisons) and D-029 record these decisions.
+- 2026-12-07 — PR #22 review 1 (head `814d093`, posted on the pull request): 11 open, all resolved in the next commit:
+  the language rule narrower than the owner's choice, leaving graphify's local Markdown scan out (1, blocking); the
+  smallest-wait loss as a reason to review the design (2); tool versions at P5, P7 and P9 installed then (3); the
+  Verdict rule for one compared tool (4); exactly 10 and 20 cycles (5); failed changes, watcher exits, void sessions and
+  the wrapper's limit (6); warm-up, t0 as in A3, polls, exact names and the temporary file's extension (7); the
+  preliminary's read of provemap's store stated as a bias (8); the harness as a `provemap-eval` command and the inputs
+  under condition 6 (9); graphify's watcher rebuilding its whole code graph (10); the preliminary TypeScript figures
+  before P4d (11).
+- 2026-12-07 — PR #22 review 2 (head `5046ec7`, posted on the pull request): round 1's 11 resolved; 11 new, resolved in
+  the next commit after the owner's two decisions below: graphify's watcher does not rebuild for a Markdown add or
+  change (1, blocking); after a failed change, the cycle goes on at the next kind (2); a rename-save over a `.pmtmp`
+  file may be dropped by graphify's extension filter (3); `python -I` and a working directory outside the copy (4);
+  exact matches per tool (5); five-file polls sent together (6); the harness starts every process (7); the same
+  `GRAPHIFY_OUT` for `extract` and the watcher (8); the readings of D-028 conditions 5 and 6 as the owner's (9); the
+  Next action row (10); a wrap (11).
+  - Decisions (AskUserQuestion selections; the chosen option texts verbatim, with translations):
+    - A compared tool whose local watcher does not reflect a language or kind of change (graphify's watcher for a
+      Markdown add or change; possibly its rename-save, settled only by a run): "그 항목만 비교 제외 (추천)" — "속도 비교에서 고르신 원칙과
+      같습니다. 반영하는 도구와만 비교하고, 제외 사실과 근거(코드 위치, 합성 트리 사전 시험 결과)를 기록합니다. 제외는 세션 전에 정하고, 세션 중 실패는 지금처럼 실패로 셉니다. 남는 도구가 없으면 그
+      항목은 A3만 적용합니다." (exclude only that item: the principle chosen for speed; compare only with the tools that reflect
+      it, recording the exclusion and its evidence, code locations and a probe run on a synthetic tree; exclusions are
+      settled before the session, and failures during a session still count as failures; when no tool remains, only A3
+      applies to that item).
+    - Readings of D-028 conditions 5 and 6 (setting `CODEGRAPH_WATCH_DEBOUNCE_MS=100` for the report-only run; a corpus
+      copy with files the harness generates added and removed, the corpus's own files untouched): "개정 10 승인으로 허용 (추천)" —
+      "plan.md에 두 해석을 적고, 이 PR의 병합 승인이 그 해석의 승인이라고 기록합니다. development.md는 그대로 둡니다." (allowed by the approval of revision
+      10: plan.md states both readings, and this pull request's merge approval approves them; `docs/development.md`
+      stays as it is).
+- 2026-12-07 — PR #22 review 3 (head `99a2868`, posted on the pull request): round 2's 11 and the owner's two decisions
+  resolved; 3 new, resolved in the next commit: how a cycle treats a kind a tool is excluded from (1); exclusions
+  settled before each session, for the installation it uses, as the owner's "세션 전에" says (2); every exclusion confirmed
+  by a probe run as well as the code, as the owner's option names both as evidence (3).
+- 2026-12-07 — PR #22 review 4 (head `b584247`, posted on the pull request): round 3's 3 resolved, the first in part; 1
+  new, resolved in the next commit: an excluded change no longer excludes the next kind; its file is set up untimed and
+  reflected, as after a failed change, and a later kind is excluded only when no reflected kind can produce its starting
+  state, with that reason recorded (1).
