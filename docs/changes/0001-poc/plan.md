@@ -164,9 +164,11 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   first poll arrives whose answers hold every new name and none of the removed ones; polls start every 10 ms, or as soon
   as the previous poll ends.
 - **Exclusions.** For a tool excluded from a kind, the harness still makes that change in the cycle but neither times it
-  nor waits for it, and records it as excluded, not failed. A kind whose starting state the tool cannot reflect (a
-  delete of a file whose names it never reflected) is excluded for it too. The warm-up and the untimed set-ups use only
-  kinds the tool reflects; a tool that reflects no change in a language is not compared for that language's freshness.
+  nor waits for it, and records it as excluded, not failed. After an excluded change, the file the next kind changes is
+  set up untimed and reflected, as after a failed change. A later kind is excluded too only when no kind the tool
+  reflects can produce its starting state (for example, when it reflects no add), and the record gives that reason. The
+  warm-up and the untimed set-ups use only kinds the tool reflects; a tool that reflects no change in a language is not
+  compared for that language's freshness.
 - **Failures.** A change not reflected within 60 s is failed, kept and reported. After a failed change, or when a tool
   exits or reports that its watching stopped (its changes not yet reflected then count as failed, kept with the tool's
   output), the tool is stopped and started again on a fresh copy with its warm-up change; the file the next kind changes

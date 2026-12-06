@@ -1911,3 +1911,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   resolved; 3 new, resolved in the next commit: how a cycle treats a kind a tool is excluded from (1); exclusions
   settled before each session, for the installation it uses, as the owner's "세션 전에" says (2); every exclusion confirmed
   by a probe run as well as the code, as the owner's option names both as evidence (3).
+- 2026-12-07 — PR #22 review 4 (head `b584247`, posted on the pull request): round 3's 3 resolved, the first in part; 1
+  new, resolved in the next commit: an excluded change no longer excludes the next kind; its file is set up untimed and
+  reflected, as after a failed change, and a later kind is excluded only when no reflected kind can produce its starting
+  state, with that reason recorded (1).
