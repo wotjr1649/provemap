@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 101 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 104 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 13): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 14): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -997,3 +997,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   whether a bare name may leave the root for specifiers, `types` references and options, `extends` and
   `jsxImportSource` (66). The implementer also attacked the change's text helpers itself before handing over.
   A1 unchanged: recall 0.7907, 0 wrong.
+- 2026-12-06 — PR #14 review 14 (head `cc46fab`, posted on the pull request): review 13's findings 63–66 resolved; the
+  position lists' memory is bounded by the §10 input limits; 3 open: relative `types` and `jsxImportSource` values in
+  extended configs (67) and relative `types` references (68) resolved from another base than the one checked, and
+  `import.defer(…)` and `require?.(…)` specifiers (69).
+- 2026-12-06 — Review 14's findings fixed in the next commit, with regression tests that failed first: relative
+  `types` and `jsxImportSource` values and `types` references, whose base tsc does not fix, are also checked from the
+  root (67, 68); after `import` or `require`, only tokens tsc 7.0.2 was shown to read no specifier after count as "no
+  specifier", and any other token makes a text that may leave the root unknown (69). A1 unchanged: recall 0.7907, 0 wrong.

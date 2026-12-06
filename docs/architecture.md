@@ -342,15 +342,21 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `package.json` `types`, `typings`, `main`, `exports`, `imports` or `typesVersions` path, a config's `references`
   path, a `/// <reference path>` target, or a name tsc resolves (a config's `extends`, `compilerOptions.types` or
   `jsxImportSource`, a `/// <reference types>`, a `@jsxImportSource` pragma in any case, or a module specifier: the
-  string after `from`, `import`, `require` or `module`, wherever it stands; ones in a JavaScript file count under
+  string after `from`, `module`, `import`, `import(` or `require(`, wherever it stands; ones in a JavaScript file count under
   `allowJs`) in an indexed or scanned file or config, that leaves the root (`package.json` `files` are npm's). A
   name leaves when it is absolute, a drive path or a `file:` URL, relative and above the root, or bare with a `..`
-  segment, which tsc joins to a `node_modules` (or `node_modules/@types`) and normalises. Between a keyword and its
+  segment, which tsc joins to a `node_modules` (or `node_modules/@types`) and normalises. A relative `types` name (in a
+  config or a reference) and a `jsxImportSource` option are checked from the root directory, since tsc resolves them
+  from the config a program opens with, each `typeRoots` entry or each JSX file, all at or below the root. Between a keyword and its
   specifier the search skips what tsc 7.0.2 skips: comments (a line comment ends at LF, CR, U+2028 or U+2029) and
-  every whitespace `IsWhiteSpaceSingleLine` or `IsLineBreak` names (VT, form feed, NBSP, U+FEFF and others); after
-  any other character tsc reads no specifier (TS1127 or an identifier). A backslash there or in the specifier (an
-  escape) makes the text unknown when it may hold a specifier that leaves (it holds `..`, a backslash, or a quote
-  before `/`, a drive letter or `file:`). The scan of a `node_modules` reads the same fields of each
+  every whitespace `IsWhiteSpaceSingleLine` or `IsLineBreak` names (VT, form feed, NBSP, U+FEFF and others). tsc
+  7.0.2 also reads a specifier in `import<…>(…)`, `import.defer(…)` and `require?.(…)`: these, any `import.` but
+  `import.meta`, and a backslash after a keyword or in a specifier (an escape) make the text unknown when it may hold
+  a specifier that leaves (it holds `..`, a backslash, or a quote
+  before `/`, a drive letter or `file:`); no specifier only after the tokens tsc was shown to read none after (`import` before an identifier, `{`, `*`,
+  `,`, `;`, `-`, `=`, `!`, `?`, `:`, `)`, `|`, `/`, `.meta` or `.` and no name; `require` before an identifier, `.`
+  and a name, `<`, `!`, `)`, `-`, `:`, `=`, `,` or `/`; a character tsc rejects; the end): any other token after
+  either is unknown too. The scan of a `node_modules` reads the same fields of each
   `package.json` and of each other `.json` file whose text names a config key or holds a backslash (one a config may
   extend by package name); one that leaves the scanned root, one that does not parse, or one in UTF-16 makes the scan
   unknown. References are read as tsc 7.0.2 reads them: `///`, blanks, `<reference`, then attributes named in any

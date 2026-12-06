@@ -4460,3 +4460,108 @@ fn comment_skips_that_return_stay_linear() {
         );
     }
 }
+
+/// Review 14, 67 and 68: tsc resolves a relative `types` name from the config a program opens with (or each
+/// `typeRoots` entry), and a `jsxImportSource` from each JSX file, not from where it is written (tsc 7.0.2 lists
+/// the outside file: `s: number`).
+#[test]
+fn names_tsc_resolves_from_other_bases_are_checked_from_the_root() {
+    let ext =
+        r#"{"extends": "./cfg/sub/base.json", "compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#;
+    let roots = r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}, "typeRoots": ["./t"]}}"#;
+    let refs: &[u8] = b"/// <reference types=\"../../shared/amb\" />\n";
+    let cases: [Vec<(&str, &[u8])>; 4] = [
+        vec![
+            ("tsconfig.json", ext.as_bytes()),
+            (
+                "cfg/sub/base.json",
+                br#"{"compilerOptions": {"types": ["../shared/amb"]}}"#,
+            ),
+        ],
+        vec![
+            ("tsconfig.json", ext.as_bytes()),
+            (
+                "cfg/sub/base.json",
+                br#"{"compilerOptions": {"jsx": "react-jsx", "jsxImportSource": "../shared"}}"#,
+            ),
+            ("v.tsx", b"export const v = <div />;\n"),
+        ],
+        vec![
+            ("tsconfig.json", roots.as_bytes()),
+            ("t/keep.d.ts", b"export {};\n"),
+            ("a/b/side.ts", refs),
+        ],
+        vec![
+            ("tsconfig.json", roots.as_bytes()),
+            ("t/keep.d.ts", b"export {};\n"),
+            ("gen/b/side.ts", refs),
+        ],
+    ];
+    for (i, extra) in cases.iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r14_67_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+}
+
+/// Review 14, 69: tsc 7.0.2 reads a specifier in `import.defer(…)`, `import<…>(…)` and `require?.(…)`, comments
+/// around the tokens included (`s: number`); after `import.meta` or `require.resolve` it reads none.
+#[test]
+fn other_import_and_require_forms_are_unknown() {
+    let allow: (&str, &[u8]) = ("tsconfig.json", ALLOW_JS.as_bytes());
+    let cases: [Vec<(&str, &[u8])>; 7] = [
+        vec![("side.ts", b"import.defer('../shared/amb');\n")],
+        vec![(
+            "side.ts",
+            b"import /*c*/ . /*c*/ defer /*c*/ ('../shared/amb');\n",
+        )],
+        vec![("side.ts", b"import<any>('../shared/amb');\n")],
+        vec![("gen/side.ts", b"import.defer('../../shared/amb');\n")],
+        vec![
+            (
+                "node_modules/lib/index.d.ts",
+                b"import.defer('../../../shared/amb');\n",
+            ),
+            ("side.ts", b"import 'lib';\n"),
+        ],
+        vec![allow, ("side.js", b"require?.('../shared/amb');\n")],
+        vec![
+            allow,
+            ("side.js", b"require /*c*/ ?. /*c*/ ('../shared/amb');\n"),
+        ],
+    ];
+    for (i, extra) in cases.iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r14_69_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+    let none: &[(&str, &[u8])] = &[(
+        "a/side.ts",
+        b"import '../x';\nexport const u = import.meta.url;\nexport const r = require.resolve('../x');\n",
+    )];
+    assert_eq!(x_after("ts_r14_69_none", none), x_resolved());
+}
+
+/// After `import` or `require`, a token tsc 7.0.2 was not shown to read no specifier after is unknown in a text that
+/// may name a path out of the root, and nothing elsewhere.
+#[test]
+fn unlisted_tokens_after_import_and_require_are_unknown_when_gated() {
+    for (i, token) in ["import@", "require[", "import#"].into_iter().enumerate() {
+        let gated = format!("import '../x';\n// {token} c\n");
+        let got = x_after(
+            &format!("ts_r14_tok_{i}"),
+            &[("a/side.ts", gated.as_bytes())],
+        );
+        assert_eq!(got, x_unknown(), "{gated:?}");
+        let plain = format!("export const a = 1;\n// {token} c\n");
+        let got = x_after(
+            &format!("ts_r14_tok_{i}_plain"),
+            &[("a/side.ts", plain.as_bytes())],
+        );
+        assert_eq!(got, x_resolved(), "{plain:?}");
+    }
+}

@@ -433,7 +433,7 @@ pub(super) fn references(text: &str) -> Vec<(&'static str, String)> {
 struct Positions<'a> {
     hay: &'a [u8],
     needles: &'a [&'a [u8]],
-    list: Option<Vec<usize>>,
+    list: Option<Vec<u32>>,
 }
 
 impl<'a> Positions<'a> {
@@ -448,11 +448,14 @@ impl<'a> Positions<'a> {
     fn at(&mut self, p: usize) -> Option<usize> {
         let (hay, needles) = (self.hay, self.needles);
         let list = self.list.get_or_insert_with(|| {
+            // a text is at most 32 MiB
             (0..hay.len())
                 .filter(|&i| needles.iter().any(|n| hay[i..].starts_with(n)))
+                .map(|i| i as u32)
                 .collect()
         });
-        list.get(list.partition_point(|&x| x < p)).copied()
+        list.get(list.partition_point(|&x| (x as usize) < p))
+            .map(|&x| x as usize)
     }
 }
 
@@ -548,11 +551,16 @@ fn may_leave(b: &[u8]) -> bool {
             .any(|w| matches!(w[0], b'\'' | b'"' | b'`') && w[1..].eq_ignore_ascii_case(b"file:"))
 }
 
-/// The module specifiers a text may name: the string after `from`, `import`, `require` or `module` (an augmentation
-/// resolves its name) past what [`skip`] passes and one `(`, wherever the word stands, cut at its quote or a line
-/// break (also at U+2028 or U+2029, both kept); and `<source>/jsx-runtime` for each `@jsxImportSource <source>`
-/// (tsc's pragma, in any case). A superset. `None` when one cannot be told (a byte [`unmodelled`] after a word, or an
-/// escape in a specifier) in a text that [`may_leave`]; elsewhere nothing it hides can leave the root.
+/// The module specifiers a text may name: the string after `from`, `module` (an augmentation resolves its name),
+/// `import` or `import(`, or `require(`, past what [`skip`] passes, wherever the word stands, cut at its quote or a
+/// line break (also at U+2028 or U+2029, both kept); and `<source>/jsx-runtime` for each `@jsxImportSource <source>`
+/// (tsc's pragma, in any case). A superset. `None` when one cannot be told, in a text that [`may_leave`] (elsewhere
+/// nothing it hides can leave the root): an escape after a word or in a specifier, or, after `import` or `require`,
+/// any token but those tsc 7.0.2 was shown to read no specifier after: `import` before `,`, `;`, `-`, `=`, `!`, `?`,
+/// `:`, `)`, `|`, `/` (no comment), `.meta` or `.` and no name, or an identifier, `{` or `*` (a clause whose specifier follows
+/// `from`); `require` before an identifier, `.` and a name (`.resolve`, `.call`, `.main`), `<`, `!`, `)`, `-`, `:`,
+/// `=`, `,` or `/`; either before a character tsc rejects (TS1127) or the end. So `import<…>(…)`,
+/// `import.defer(…)` and `require?.(…)`, which tsc reads, are unknown.
 pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
     let b = text.as_bytes();
     let gated = may_leave(b);
@@ -565,14 +573,50 @@ pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
             if at.checked_sub(1).is_some_and(|i| ident(&b[i])) || b.get(e).is_some_and(ident) {
                 continue;
             }
-            let p = skip(b, e, &mut ends, &mut close, true);
-            let Some(&q) = b.get(p) else { continue };
-            if unmodelled(q) {
+            let mut p = skip(b, e, &mut ends, &mut close, false);
+            // the word after `.`, past what tsc skips; empty when none starts there
+            let mut member = || {
+                let m = skip(b, p + 1, &mut ends, &mut close, false);
+                &b[m..ident_end(b, m)]
+            };
+            // after `import` and `require`, no specifier only after the tokens tsc 7.0.2 was shown to read none after
+            // (or a character it rejects, or one in an identifier); any other token cannot be told
+            let unclear = match (word, b.get(p).copied()) {
+                (_, Some(c)) if unmodelled(c) => true,
+                ("import" | "require", Some(b'(')) => {
+                    p = skip(b, p + 1, &mut ends, &mut close, false);
+                    false
+                }
+                (_, None | Some(b'\'' | b'"' | b'`')) | ("from" | "module", _) => false,
+                (_, Some(c)) if !(0x20..0x7F).contains(&c) => false,
+                // `import.meta`, or no name (TS1003); `import.defer(…)` is read
+                ("import", Some(b'.')) => !matches!(member(), b"" | b"meta"),
+                // `require.resolve`, `.call`, `.main` or any member
+                ("require", Some(b'.')) => member().is_empty(),
+                (_, Some(c)) if c.is_ascii_alphabetic() || matches!(c, b'_' | b'$') => false,
+                ("import", Some(c)) => !matches!(
+                    c,
+                    b'{' | b'*'
+                        | b','
+                        | b';'
+                        | b'-'
+                        | b'='
+                        | b'!'
+                        | b'?'
+                        | b':'
+                        | b')'
+                        | b'|'
+                        | b'/'
+                ),
+                (_, Some(c)) => !matches!(c, b'<' | b'!' | b')' | b'-' | b':' | b'=' | b',' | b'/'),
+            };
+            if unclear {
                 if gated {
                     return None;
                 }
                 continue;
             }
+            let Some(&q) = b.get(p) else { continue };
             if !matches!(q, b'\'' | b'"' | b'`') {
                 continue;
             }
@@ -642,9 +686,17 @@ pub(super) fn leaves(rel: &str, spec: &str, path: bool) -> bool {
 /// Whether a file names something outside the root by a specifier or reference, or cannot be told.
 fn names_outside(rel: &str, text: &str) -> bool {
     specifiers(text).is_none_or(|s| s.iter().any(|s| leaves(rel, s, false)))
-        || references(text)
-            .iter()
-            .any(|(attr, v)| leaves(rel, v, *attr == "path"))
+        || references(text).iter().any(|(attr, v)| match *attr {
+            "path" => leaves(rel, v, true),
+            _ => leaves_anywhere(v),
+        })
+}
+
+/// [`leaves`] for a name tsc resolves from a base it does not fix (a `types` name, joined to each `typeRoots` entry
+/// or the directory of the config a program opens with; a `jsxImportSource`, from each JSX file): checked from the
+/// root, which leaves whenever a base at or below it would.
+pub(super) fn leaves_anywhere(name: &str) -> bool {
+    leaves("", name, false)
 }
 
 /// Whether a config at `rel` names a path that leaves the root: for a `package.json`, a string under the fields
@@ -706,12 +758,11 @@ pub(super) fn config_leaves(rel: &str, j: &serde_json::Value) -> bool {
     .chain(&paths)
     .chain(&all(&refs))
     .any(|v| out(rel, v))
-        || all(&[&j["extends"], &o["types"]])
-            .iter()
-            .any(|v| leaves(rel, v, false))
+        || all(&[&j["extends"]]).iter().any(|v| leaves(rel, v, false))
+        || all(&[&o["types"]]).iter().any(|v| leaves_anywhere(v))
         || o["jsxImportSource"]
             .as_str()
-            .is_some_and(|s| leaves(rel, &format!("{s}/jsx-runtime"), false))
+            .is_some_and(|s| leaves_anywhere(&format!("{s}/jsx-runtime")))
         || match from_base {
             Some(Some(base)) => paths.iter().any(|v| out(&base, v)),
             Some(None) => true,

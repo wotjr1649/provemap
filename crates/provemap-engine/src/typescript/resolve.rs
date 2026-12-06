@@ -1113,8 +1113,8 @@ impl R<'_> {
                 Some("jsspec") => js,
                 Some("path") => leaves(path, target, true),
                 Some("jspath") => js && leaves(path, target, true),
-                Some("jstypes") => js && leaves(path, target, false),
-                _ => leaves(path, target, false),
+                Some("jstypes") => js && super::packages::leaves_anywhere(target),
+                _ => super::packages::leaves_anywhere(target),
             });
         self.w.foreign = Some(foreign);
         Ok(foreign)
