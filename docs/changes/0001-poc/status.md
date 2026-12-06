@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log) |
-| Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
+| Current step | P4s — branch `poc/p04s-speed-plan`: plan.md revision 9 (step P4s and the speed comparison for D-027) and this file brought up to date after PR #14 |
 | Last commit | see `git log` |
-| Next action | Finish P4c: PR #14 review 18, CI, then the owner's merge approval (it touches `crates/provemap-eval/`, `docs/architecture.md` and `docs/decisions.md`). Then TypeScript indexing speed (D-027: faster than CodeGraph and graphify on every corpus; after a plan.md revision), then P4d (TypeScript A2 and invalidation rules). |
+| Next action | plan.md revision 9: independent review, then the owner's merge approval (it changes an approved record). Then P4s: parallel extraction on worker threads (architecture §10) and cached SQL statements first, each pull request with the graph equality of plan.md; the speed comparison at the end of the step. Then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1092,3 +1092,23 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   once (7.4; 10.2 and, in debug, 14.5 otherwise) (80). Fixed in the next commit: the row is labelled MiB, and within the
   owner's ratio choice the test compares 1,000 with 8,000 paths, each the fastest of two sweeps, against 16 times
   (lead's runs at this head: 4.0 in release, 7.4 in debug). D-027 was rewritten in place before reaching `main`.
+- 2026-12-06 — PR #14 review 19 (head `cc19f7a`, posted on the pull request): findings 79 and 80 resolved, 0 open.
+  The ratio gate of `many_recorded_paths_keep_a_sweep_linear` (1,000 against 8,000 paths, each the fastest of two
+  sweeps, bound 16) separated the quadratic code of `4d348a2` from the head in 8 of 8 runs: `4d348a2` 19.5–88.1,
+  head 3.4–9.1. The weakest margin was `4d348a2` in release at 19.5, 1.2 times the bound.
+- 2026-12-06 — PR #14 merged at `61394b0` after the owner wrote "PR #14 (head cc19f7a) 병합을 승인한다" (approve merging
+  PR #14, head cc19f7a); the quote is on the pull request. P4c is done.
+- 2026-12-06 — Where a full index spends its time, at `61394b0`, measured to plan P4s (not a comparison): one sweep per
+  corpus, release, timers added to a throwaway copy outside the repository, Windows 11 x64, 16 logical cores. On
+  headlessui (101,629 sites): reading, hashing and extracting the files 4.40 s, single-threaded; inserting files,
+  symbols and sites 1.48 s; loading the sites and computing their reach 0.68 s; resolving 0.73 s; inserting edges
+  1.78 s; commit 1.08 s; the whole sweep 10.26 s, the process 11.06 s. On every other development corpus extraction is
+  also the largest part (32–55% of the sweep). The store prepares each insert's SQL again for every row. Run-to-run
+  noise is large: jotai took 4.63 s and 2.38 s in two runs of the same build.
+- 2026-12-06 — Owner decisions (AskUserQuestion, recommended options): "plan PR + 시제품 병행 (추천)" (a pull request for
+  the plan revision, while a throwaway prototype outside the repository measures parallel extraction and cached SQL
+  statements; product changes wait for the approval), and "3회 중앙값, 10% 이상 (추천)" (three rounds measuring all
+  three tools in one session, and on every corpus provemap's median at least 10% faster than the faster other tool's).
+  Other options offered: prototype first, then the plan; the plan alone without a prototype; five rounds with a ratio
+  above 1.00; three runs reusing the earlier medians of CodeGraph and graphify. plan.md revision 9 states the step and
+  the comparison; it names CodeGraph 1.6.5 and graphify 0.9.123, since graphify publishes releases almost daily.

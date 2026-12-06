@@ -1,6 +1,8 @@
 # 0001-poc — Plan
 
-Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes only the toolchain pin; see status.md for the approval records). Implements [spec.md](spec.md).
+Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes only the toolchain pin; revision 8,
+2026-12-06, the CodeGraph comparison under D-028; revision 9, 2026-12-06, adds step P4s and the speed comparison for
+D-027; see status.md for the approval records). Implements [spec.md](spec.md).
 
 ## Execution
 
@@ -28,6 +30,7 @@ Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes on
 | P2 | Confined filesystem module, discovery, hashing, watcher, debounce and periodic sweep; full and incremental indexing with a toy extractor (one definition per line `def NAME`, one reference per `use NAME`); differential harness and invalidator mutation test. **Latency spike:** save-to-commit p95 with the toy extractor on the development machine, on a 5,000-file synthetic tree; above 500 ms stops the plan for a design revision. | A10 confinement tests; `fresh_paths`; A2 harness green on the toy extractor; spike result in status. |
 | P3 | `eval/corpora.toml` and fetcher; Rust extractor and binder; SCIP-to-golden converter; Rust goldens. Edit-fan-out and commit time for a definition named `new` recorded in status. | A1 on the development part and A2 for Rust; A5. |
 | P4 | TypeScript/TSX extractor, `oxc_resolver` over the index, binder; LSP-to-golden converter; TypeScript goldens. | A1 on the development part and A2 for TypeScript. |
+| P4s | *(D-027, after P4c, before P4d)* TypeScript full-index speed: changes to indexing and storage that leave the graph unchanged. Storage size may grow (D-027). Within the existing design (architecture §10: parsing on worker threads) and dependencies; a new direct dependency is an owner question. | The speed comparison below passes at the head that ends the step; the graph equality below holds at every pull request of the step. |
 | P5 | T-SQL extractor and binder, `tree-check` dynamic SQL; the .NET catalog runner; T-SQL goldens. | A1 on the development part and A6; A2 for T-SQL. |
 | P6 | TypeScript → T-SQL edges; labelled set committed and reviewed before the extractor code. | A7. |
 | P7 | Markdown extractor, slugger, document rules 1–3, `drift`; labelled sets, drift sets and the GitHub-rendered heading golden committed and reviewed before the extractor code. | A8; A2 for Markdown. |
@@ -35,6 +38,33 @@ Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes on
 | P9 | Held-out goldens and evaluation; latency harness with its variants; the full 1,000-seed differential run (one corpus per language, at most 2,000 files each; expect an overnight run); held-out evaluation; storage stress on a synthetic 1M-edge graph (report only, for D-011); evaluation report. | A3; A2 full; A1 on the held-out part; report. |
 | P10 | Third-party notices (`cargo-about`, pinned), single-binary and `dumpbin` check, runtime no-socket test. | A11; A10 network. |
 | P11 | *(after the owner reports the Windows update, D-008)* MXC harness: rust-analyzer SCIP on corpora that have dependencies, build scripts or proc macros. Not waiting for that update (D-028, without MXC): CodeGraph v1.6.x on the A5 scenario and the latency corpus (the synthetic tree of P2 and P9), once those inputs exist. | Comparison report; MXC probe output. |
+
+## Speed comparison (P4s, D-027)
+
+- **Goal.** On each of the 10 TypeScript development corpora of `eval/corpora.toml`, provemap's full index is at least
+  10% faster than the faster of CodeGraph and graphify: the faster tool's median divided by provemap's median is at
+  least 1.10 (owner, 2026-12-06, status Log). Held-out corpora are never used.
+- **Tools.** CodeGraph 1.6.5 (npm `@colbymchenry/codegraph` with its `codegraph-win32-x64` package), `init` then
+  `sync`; graphify 0.9.123 (PyPI `graphifyy`), `extract --code-only`. Both are installed and run under the
+  conditions of `docs/development.md`, "Comparison and evaluation tools" (D-028); this plan names these versions so the
+  comparison keeps one baseline. provemap: one full sweep of the engine's indexer into a fresh data directory, then
+  the store closed, by a throwaway program that is not committed, built in release with `--locked` from a
+  `git archive` of the measured commit outside the repository; its source text goes into the record.
+- **Wrapper.** One wrapper runs every tool: the cleared environment of D-028 condition 5, stdin closed, wall time from
+  process start to the exit of the whole process tree, peak working set of the tree sampled at least every 150 ms,
+  and a limit of 1,200 s, after which the tree is killed.
+- **Runs.** On the development machine, in one session, three rounds; each round runs every tool once on every corpus,
+  each run on a fresh copy of its inputs and a fresh output directory, with the tool order rotated from round to
+  round. The median of the three runs per tool and corpus is compared. A failed or killed run is kept and counts as
+  1,200 s; a failed provemap run fails the comparison. A measurement is never repeated to change its verdict: every
+  run of a session is reported.
+- **Graph equality.** At each pull request of P4s, on every TypeScript and Rust development corpus, the canonical store
+  dump of a full index equals the dump at the commit the step started from (`61394b0`), unless the pull request
+  changes the dump format, which it then states and checks against the old dump by content; A1 (`a1-typescript` and
+  `a1-rust` in release) gives the same counts and metrics; and the incremental-equals-full tests pass.
+- **Record.** The status Log keeps each comparison: commit, tool versions, platform (Windows build, CPU, logical
+  cores, Node, Python), every run's time, the medians and ratios, peak memory (MiB) and storage (decimal MB), the
+  latter two as report only. No host paths.
 
 ## Dependency pins
 
