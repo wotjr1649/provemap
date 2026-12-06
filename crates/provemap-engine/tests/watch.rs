@@ -21,14 +21,28 @@ fn debounce_waits_for_quiet_and_caps_the_delay() {
     let ms = Duration::from_millis;
     let mut p = Pending::default();
     assert!(p.is_empty() && p.due(&t).is_none());
+    // a few paths: the quick wait
     p.add(Signal::Path("a.toy".into()), t0);
-    assert_eq!(p.due(&t), Some(t0 + ms(300)));
-    p.add(Signal::Path("b.toy".into()), t0 + ms(200));
-    assert_eq!(p.due(&t), Some(t0 + ms(500)));
+    assert_eq!(p.due(&t), Some(t0 + ms(50)));
+    p.add(Signal::Path("b.toy".into()), t0 + ms(40));
+    assert_eq!(p.due(&t), Some(t0 + ms(90)));
+    // more than `few` paths: the full wait
+    for i in 0..7 {
+        p.add(Signal::Path(format!("c{i}.toy")), t0 + ms(80));
+    }
+    assert_eq!(p.paths.len(), 9);
+    assert_eq!(p.due(&t), Some(t0 + ms(380)));
     // events every 200 ms never let it go quiet; the first event bounds the wait
     p.add(Signal::Path("a.toy".into()), t0 + ms(900));
     assert_eq!(p.due(&t), Some(t0 + ms(1000)));
-    assert_eq!(p.paths.len(), 2);
+    assert_eq!(p.paths.len(), 9);
+    // one path with a sweep, packages or HEAD pending: the full wait
+    for s in [Signal::Sweep, Signal::Packages, Signal::Head] {
+        let mut q = Pending::default();
+        q.add(Signal::Path("a.toy".into()), t0);
+        q.add(s, t0);
+        assert_eq!(q.due(&t), Some(t0 + ms(300)));
+    }
 }
 
 #[test]
@@ -554,5 +568,205 @@ fn latency_spike_5000_files() {
     assert!(
         gate,
         "p95 above 500 ms: the plan stops for a design revision"
+    );
+}
+
+/// One way an editor or tool saves: the files it writes, given the root and the save's number.
+type Save = fn(&Path, usize) -> Vec<String>;
+
+/// The body of save `n` of a file: `lines` toy lines, so a save always changes the hash.
+fn toy_body(n: usize, lines: usize) -> String {
+    (0..lines)
+        .map(|i| format!("def s{n}_{i}\nuse x\n"))
+        .collect()
+}
+
+fn in_place(root: &Path, n: usize) -> Vec<String> {
+    std::fs::write(root.join("p/a.toy"), toy_body(n, 4)).unwrap();
+    vec!["p/a.toy".into()]
+}
+
+/// A large file written in 64 KiB pieces, each its own write call.
+fn in_place_chunked(root: &Path, n: usize) -> Vec<String> {
+    use std::io::Write;
+    let body = toy_body(n, 40_000);
+    let mut f = std::fs::File::create(root.join("p/big.toy")).unwrap();
+    for c in body.as_bytes().chunks(64 << 10) {
+        f.write_all(c).unwrap();
+    }
+    vec!["p/big.toy".into()]
+}
+
+/// A temporary file renamed over the original (the freshness comparison's rename-save).
+fn rename_save(root: &Path, n: usize) -> Vec<String> {
+    let tmp = root.join("p/a.toy.pmtmp");
+    std::fs::write(&tmp, toy_body(n, 4)).unwrap();
+    std::fs::rename(&tmp, root.join("p/a.toy")).unwrap();
+    vec!["p/a.toy".into()]
+}
+
+/// A temporary file written, the original deleted, then the temporary renamed to it.
+fn delete_then_rename(root: &Path, n: usize) -> Vec<String> {
+    let tmp = root.join("p/a.toy.pmtmp");
+    std::fs::write(&tmp, toy_body(n, 4)).unwrap();
+    std::fs::remove_file(root.join("p/a.toy")).unwrap();
+    std::fs::rename(&tmp, root.join("p/a.toy")).unwrap();
+    vec!["p/a.toy".into()]
+}
+
+/// The original renamed to a backup, the new content written, the backup deleted.
+fn backup_save(root: &Path, n: usize) -> Vec<String> {
+    let bak = root.join("p/a.toy.orig");
+    std::fs::rename(root.join("p/a.toy"), &bak).unwrap();
+    std::fs::write(root.join("p/a.toy"), toy_body(n, 4)).unwrap();
+    std::fs::remove_file(&bak).unwrap();
+    vec!["p/a.toy".into()]
+}
+
+/// Five files saved in place one after another (the freshness comparison's five-file change).
+fn five_files(root: &Path, n: usize) -> Vec<String> {
+    (0..5)
+        .map(|i| {
+            let rel = format!("p/f{i}.toy");
+            std::fs::write(root.join(&rel), toy_body(n * 5 + i, 4)).unwrap();
+            rel
+        })
+        .collect()
+}
+
+/// The save-pattern test of D-031: for each way of saving, the watcher's events of one save (from a second watcher
+/// on the same root) and the save-to-commit latency at the default timing. A save whose events are further apart
+/// than `Timing::quick` would be committed in parts. Run on the development machine:
+/// `cargo test --release --locked -p provemap-engine --test watch -- --ignored save_patterns --nocapture`.
+#[test]
+#[ignore = "save-pattern test: run explicitly, in release"]
+fn save_patterns() {
+    use notify::Watcher;
+    const SAVES: usize = 50;
+    let base = tmp("watch_save_patterns");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for i in 0..200 {
+        put(
+            &root,
+            &format!("t/f{i:03}.toy"),
+            format!("def t{i}\nuse x\n"),
+        );
+    }
+    put(&root, "p/a.toy", toy_body(0, 4));
+    put(&root, "p/big.toy", toy_body(0, 4));
+    for i in 0..5 {
+        put(&root, &format!("p/f{i}.toy"), toy_body(i, 4));
+    }
+    let timing = Timing::default();
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| watch(&mut indexer(&r2, &d2), &timing, stop));
+    wait_built(&data);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut events = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+        let _ = tx.send((Instant::now(), e.map(|e| e.need_rescan()).unwrap_or(true)));
+    })
+    .unwrap();
+    events
+        .watch(&root, notify::RecursiveMode::Recursive)
+        .unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let mut read = |sql: &str, p: &str| -> Option<String> {
+        reader
+            .read(|c| Ok(c.query_row(sql, [p], |r| r.get::<_, String>(0)).ok()))
+            .unwrap()
+            .value
+    };
+    let patterns: [(&str, Save); 6] = [
+        ("in-place", in_place),
+        ("in-place, 1.6 MB in 64 KiB writes", in_place_chunked),
+        ("rename-save", rename_save),
+        ("delete, then rename", delete_then_rename),
+        ("backup rename", backup_save),
+        ("five files", five_files),
+    ];
+    let mut split = 0;
+    let mut n = 1;
+    for (name, save) in patterns {
+        let (mut lat, mut gaps, mut spans, mut counts, mut versions) =
+            (vec![], vec![], vec![], vec![], vec![]);
+        for _ in 0..SAVES {
+            n += 1;
+            let version = |read: &mut dyn FnMut(&str, &str) -> Option<String>| -> u64 {
+                read(
+                    "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
+                    "graph_version",
+                )
+                .unwrap()
+                .parse()
+                .unwrap()
+            };
+            let v0 = version(&mut read);
+            while rx.try_recv().is_ok() {}
+            let start = Instant::now();
+            let files = save(&root, n);
+            let saved = Instant::now();
+            let want: Vec<String> = files
+                .iter()
+                .map(|f| provemap_engine::index::hash(&std::fs::read(root.join(f)).unwrap()))
+                .collect();
+            while files
+                .iter()
+                .zip(&want)
+                .any(|(f, w)| read("SELECT hash FROM files WHERE path = ?1", f).as_ref() != Some(w))
+            {
+                assert!(
+                    saved.elapsed() < Duration::from_secs(10),
+                    "{name}: never committed"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            lat.push(saved.elapsed());
+            // let late events and commits land before the next save
+            std::thread::sleep(Duration::from_millis(700));
+            let mut times: Vec<Instant> = vec![];
+            while let Ok((t, rescan)) = rx.try_recv() {
+                assert!(!rescan, "{name}: the watcher overflowed");
+                times.push(t);
+            }
+            let first = *times.first().expect("no event");
+            let gap = times
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .max()
+                .unwrap_or_default();
+            split += usize::from(gap >= timing.quick);
+            gaps.push(gap);
+            spans.push(*times.last().unwrap() - start.min(first));
+            counts.push(times.len());
+            versions.push(version(&mut read) - v0);
+        }
+        for v in [&mut lat, &mut gaps, &mut spans] {
+            v.sort();
+        }
+        let at =
+            |v: &[Duration], q: f64| v[((v.len() as f64 * q).ceil() as usize).saturating_sub(1)];
+        eprintln!(
+            "{name}: save-to-commit p50 {:?}, p95 {:?}, max {:?}; largest gap between a save's events p50 {:?}, \
+             max {:?}; save start to last event max {:?}; events per save {}..{}; versions per save {}..{}",
+            at(&lat, 0.5),
+            at(&lat, 0.95),
+            lat[SAVES - 1],
+            at(&gaps, 0.5),
+            gaps[SAVES - 1],
+            spans[SAVES - 1],
+            counts.iter().min().unwrap(),
+            counts.iter().max().unwrap(),
+            versions.iter().min().unwrap(),
+            versions.iter().max().unwrap(),
+        );
+    }
+    drop(events);
+    let want = full_dump(&root, &base.join("full"));
+    assert_eq!(dump(&data), want);
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+    assert_eq!(
+        split, 0,
+        "{split} saves had events further apart than the quick wait"
     );
 }
