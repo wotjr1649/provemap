@@ -6,7 +6,7 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log) |
 | Current step | P4b — branch `poc/p04b-ts-goldens`: the LSP-to-golden converter (`golden-typescript`) and the goldens of the 10 TypeScript development corpora |
 | Last commit | see `git log` |
 | Next action | Review and merge PR #13 (P4b; it touches `crates/provemap-eval/`, a Cargo.toml, Cargo.lock, `docs/architecture.md`, `docs/development.md` and status approval entries, so the owner approves the merge); then P4c. |
@@ -788,3 +788,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
   on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
   `## Log` heading; restored.
+- 2026-12-06 — Third-party tool rule. After a one-time run of CodeGraph and graphify for a comparison, the owner wrote:
+  "현재 결정에서 추가로 모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다. 완화 하는것은 어떤가? 예를 들어 다른 도구들이랑 비교
+  테스트 요청을 했을때 막히는것을 막고 싶다." (the ban on running any other tool is too strict; relax it so that a request
+  to compare with other tools is not blocked), and chose, from proposed options, standing permission for comparison
+  and evaluation tools under fixed conditions (D-028). AGENTS.md, docs/development.md, decisions.md, intent.md and
+  plan.md (P11) change accordingly in PR #15; the intent.md and plan.md lines are revision 8 of the
+  approved records. The owner's merge approval of PR #15 is the approval of revision 8 and of D-028's text; an
+  independent review checks it first. That one-time run and its results are recorded in PR #14's Log entry of the
+  same date (on PR #14's branch until it merges).
