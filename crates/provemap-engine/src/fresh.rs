@@ -69,6 +69,7 @@ pub fn read_fresh<T>(
             Look::Absent => expected.push((rel, None)),
             Look::Ignored => skipped.push((rel, "ignored".to_string())),
             Look::Skipped(reason) => skipped.push((rel, reason.to_string())),
+            Look::Binary { .. } => skipped.push((rel, "binary".to_string())),
         }
     }
     if cfg!(windows) {

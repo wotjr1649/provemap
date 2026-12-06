@@ -18,6 +18,8 @@ fn hard_links_stay_equal_to_a_full_build() {
     put(&root, "b.toy", "use x\nuse y\n");
     std::fs::hard_link(root.join("a.toy"), root.join("h.toy")).unwrap();
     let mut ix = indexer(&root, &data);
+    // every read its own batch, so a removal can meet an earlier batch's facts
+    ix.batch_bytes = 1;
     ix.sweep().unwrap();
     // the same size through one name; the watcher names only that one
     std::fs::write(root.join("a.toy"), "def y\n").unwrap();
@@ -63,6 +65,8 @@ fn spellings_and_ignored_links_stay_equal_to_a_full_build() {
     put(&root, "b.toy", "use x\nuse y\nuse z\n");
     put(&root, "sub/c.toy", "def z\n");
     let mut ix = indexer(&root, &data);
+    // every read its own batch, so a removal can meet an earlier batch's facts
+    ix.batch_bytes = 1;
     ix.sweep().unwrap();
     check(&mut ix, &["a.toy"], "f1");
     // fresh_paths decides on the stored name too: A.toy is indexed, not ignored
@@ -432,4 +436,188 @@ fn files_are_extracted_on_worker_threads() {
             .is_some_and(|n| n.starts_with("provemap-extract-"))),
         "{names:?}"
     );
+}
+
+#[test]
+fn extraction_in_batches_equals_one_batch() {
+    let base = tmp("batches");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for i in 0..30 {
+        put(
+            &root,
+            &format!("f{i}.toy"),
+            format!("def x{i}\nuse x{}\n", (i + 1) % 30),
+        );
+    }
+    let mut ix = indexer(&root, &data);
+    // every file read is extracted as a batch of its own
+    ix.batch_bytes = 1;
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+    let rels: Vec<String> = (0..10).map(|i| format!("f{i}.toy")).collect();
+    for (i, rel) in rels.iter().enumerate() {
+        put(&root, rel, format!("def y{i}\nuse x{}\n", i + 10));
+    }
+    ix.update(&rels).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+    for (i, rel) in rels.iter().enumerate() {
+        put(&root, rel, format!("def z{i}\nuse y{i}\n"));
+    }
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full3")));
+}
+
+#[test]
+fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
+    use provemap_engine::index::Indexer;
+    use provemap_engine::store::Writer;
+    use provemap_engine::toy::Toy;
+    use std::time::SystemTime;
+
+    let base = tmp("read_stats");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\nuse c\n");
+    put(&root, "b.toy", b"def b\0\n");
+    put(&root, "c.toy", "def c\nuse a\n");
+    put(&root, "d.toy", b"def d\0\n");
+    let set = |rel: &str, t: SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    let mtime = |rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let (b_mtime, d_mtime) = (mtime("b.toy"), mtime("d.toy"));
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let first = dump(&data);
+    assert!(!files_of(&first).contains(&"b.toy".to_string()));
+    // a is touched and read by an update, c by a sweep: both unchanged, so nothing is committed
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    set("a.toy", t);
+    assert!(ix.update(&["a.toy".to_string()]).unwrap().version.is_none());
+    set("c.toy", t);
+    assert!(ix.sweep().unwrap().version.is_none());
+    // new content of the same size under the same mtimes: a sweep trusts size and mtime and reads none of them
+    put(&root, "a.toy", "def A\nuse c\n");
+    set("a.toy", t);
+    put(&root, "b.toy", "def bb\n");
+    set("b.toy", b_mtime);
+    put(&root, "c.toy", "def C\nuse a\n");
+    set("c.toy", t);
+    put(&root, "d.toy", "def dd\n");
+    set("d.toy", d_mtime);
+    let r = ix.sweep().unwrap();
+    assert!(r.version.is_none());
+    for binary in ["b.toy", "d.toy"] {
+        assert!(
+            r.skipped
+                .contains(&(binary.to_string(), "binary".to_string()))
+        );
+    }
+    assert_eq!(dump(&data), first);
+    // another mtime is read
+    set("b.toy", b_mtime + Duration::from_secs(1));
+    set("c.toy", t + Duration::from_secs(1));
+    let r = ix.sweep().unwrap();
+    for changed in ["b.toy", "c.toy"] {
+        assert!(r.changed.contains(&changed.to_string()), "{changed}");
+    }
+    assert!(!r.changed.contains(&"a.toy".to_string()));
+    let now = dump(&data);
+    assert!(files_of(&now).contains(&"b.toy".to_string()));
+    assert!(!files_of(&now).contains(&"d.toy".to_string()));
+    assert_ne!(now, full_dump(&root, &base.join("full1")));
+    // a new writer keeps no such record, so it reads a and d again
+    drop(ix);
+    let writer = Writer::open(&data).unwrap().expect("lease");
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Toy);
+    ix.sweep().unwrap();
+    assert!(files_of(&dump(&data)).contains(&"d.toy".to_string()));
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+#[test]
+fn a_read_record_never_outlives_a_later_read() {
+    use std::time::SystemTime;
+
+    let base = tmp("read_records");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let set = |rel: &str, t: SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    let mtime = |rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    put(&root, "a.toy", "def a\n");
+    put(&root, "b.toy", b"def b\0\n");
+    put(&root, "c.toy", b"def c\0\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let (b_mtime, c_mtime) = (mtime("b.toy"), mtime("c.toy"));
+    // an unchanged file recorded by a sweep, changed by an update, then its recorded content and mtime again
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    set("a.toy", t);
+    assert!(ix.sweep().unwrap().version.is_none());
+    put(&root, "a.toy", "def b\n");
+    ix.update(&["a.toy".to_string()]).unwrap();
+    put(&root, "a.toy", "def a\n");
+    set("a.toy", t);
+    // a binary file an update finds deleted, then another file of its size at its mtime
+    std::fs::remove_file(root.join("b.toy")).unwrap();
+    ix.update(&["b.toy".to_string()]).unwrap();
+    put(&root, "b.toy", "def bb\n");
+    set("b.toy", b_mtime);
+    // a binary file an update finds as text, then other text of its size at the binary read's mtime
+    put(&root, "c.toy", "def cc\n");
+    ix.update(&["c.toy".to_string()]).unwrap();
+    put(&root, "c.toy", "def cd\n");
+    set("c.toy", c_mtime);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+/// A record whose path's row changed without a read of that path (here a read of another spelling) is not used.
+#[cfg(windows)]
+#[test]
+fn a_read_record_needs_the_index_hash_it_was_made_against() {
+    use std::time::SystemTime;
+
+    let base = tmp("read_record_spelling");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\n");
+    put(&root, "b.toy", "use a\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("a.toy"))
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+    // the record for a.toy
+    assert!(ix.sweep().unwrap().version.is_none());
+    std::fs::rename(root.join("a.toy"), root.join("A.toy")).unwrap();
+    // the row a.toy is removed, the record a.toy kept
+    ix.update(&["A.toy".to_string()]).unwrap();
+    // a rename keeps size and mtime
+    std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }

@@ -6,7 +6,7 @@ use crate::discover::{Admission, Hidden, Rules, ambient_source, discover, maybe_
 use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
 use crate::store::{self, StoredFile, Writer};
 use rusqlite::Connection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
@@ -147,6 +147,8 @@ pub enum Look {
     Ignored,
     /// Refused or skipped, with the reason; never indexed.
     Skipped(&'static str),
+    /// Skipped as `binary`, with the size and modification time of the read; never indexed.
+    Binary { size: u64, mtime_ns: i64 },
 }
 
 /// Text after decoding (architecture §3: UTF-8 with an optional BOM, UTF-16 with a BOM, nothing else).
@@ -230,7 +232,10 @@ pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Result<Look, std::
                 }
             }
             if is_binary(&f.bytes) {
-                Ok(Look::Skipped("binary"))
+                Ok(Look::Binary {
+                    size: f.size,
+                    mtime_ns: f.mtime_ns,
+                })
             } else {
                 Ok(Look::Present(f))
             }
@@ -253,6 +258,28 @@ pub struct Indexer<E: Extractor> {
     /// The worker threads that parse and extract (architecture §10); `None` when they could not be started, and files
     /// are then extracted on the calling thread.
     workers: Option<rayon::ThreadPool>,
+    /// A sweep or update extracts what it has read once that holds this many bytes, so it never holds more file bytes
+    /// than this plus one file (O-6); 64 MiB.
+    pub batch_bytes: usize,
+    /// Files read but not indexed again, by path, with what that read found: a sweep reads them again only when the
+    /// walk shows another size or modification time (H1), as it does for indexed files. Kept in memory only, so a new
+    /// writer reads them once more.
+    read_stats: HashMap<String, ReadStat>,
+}
+
+/// What a read found of a file it did not index again: its content unchanged (`hash`: the index's) or binary (`None`).
+#[derive(Clone)]
+struct ReadStat {
+    size: u64,
+    mtime_ns: i64,
+    hash: Option<String>,
+}
+
+/// Files read and not yet extracted, and their total bytes.
+#[derive(Default)]
+struct Reads {
+    files: Vec<(FileRead, String)>,
+    bytes: usize,
 }
 
 /// What [Extractor::packages] read, by `node_modules` directory.
@@ -279,6 +306,8 @@ impl<E: Extractor> Indexer<E> {
             invalidation: Invalidation::default(),
             packages: None,
             workers,
+            batch_bytes: 64 << 20,
+            read_stats: HashMap::new(),
         }
     }
 
@@ -296,8 +325,8 @@ impl<E: Extractor> Indexer<E> {
         &mut self.writer
     }
 
-    /// A full stat sweep: files whose size or modification time differ from the index are read and hashed, files no
-    /// longer discovered are removed. On an empty graph this is the full build.
+    /// A full stat sweep: files whose size or modification time differ from the index, or from the read that last found
+    /// a file unchanged or binary, are read and hashed; files no longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
         self.sweep_with(false)
     }
@@ -328,20 +357,37 @@ impl<E: Extractor> Indexer<E> {
         let mut seen = BTreeSet::new();
         let mut rules = Rules::new(&self.root);
         let mut linked = Vec::new();
-        let mut reads = Vec::new();
+        let mut reads = Reads::default();
+        // what earlier reads found of files they did not index again, kept for the files this walk still finds
+        let last = std::mem::take(&mut self.read_stats);
+        let mut stats = HashMap::new();
         for entry in &entries {
             seen.insert(entry.rel.clone());
-            match stored.get(&entry.rel) {
-                Some(s) if !hash_every && s.size == entry.size && s.mtime_ns == entry.mtime_ns => {}
-                _ => linked.extend(self.consider(
-                    &mut rules,
-                    &entry.rel,
-                    &stored,
-                    &mut changes,
-                    &mut skipped,
-                    &mut reads,
-                )?),
+            let indexed = stored.get(&entry.rel);
+            let same = |size: u64, mtime_ns: i64| size == entry.size && mtime_ns == entry.mtime_ns;
+            if !hash_every {
+                if indexed.is_some_and(|s| same(s.size, s.mtime_ns)) {
+                    continue;
+                }
+                if let Some(r) = last.get(&entry.rel).filter(|r| {
+                    same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
+                }) {
+                    if r.hash.is_none() {
+                        skipped.push((entry.rel.clone(), "binary".to_string()));
+                    }
+                    stats.insert(entry.rel.clone(), r.clone());
+                    continue;
+                }
             }
+            linked.extend(self.consider(
+                &mut rules,
+                &entry.rel,
+                &stored,
+                &mut changes,
+                &mut skipped,
+                &mut reads,
+                &mut stats,
+            )?);
         }
         for rel in &linked {
             self.consider(
@@ -351,9 +397,11 @@ impl<E: Extractor> Indexer<E> {
                 &mut changes,
                 &mut skipped,
                 &mut reads,
+                &mut stats,
             )?;
         }
         self.extract_reads(reads, &mut changes);
+        self.read_stats = stats;
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
         }
@@ -601,7 +649,8 @@ impl<E: Extractor> Indexer<E> {
         let mut changes = Changes::new();
         let mut rules = Rules::new(&self.root);
         let mut linked = Vec::new();
-        let mut reads = Vec::new();
+        let mut reads = Reads::default();
+        let mut stats = std::mem::take(&mut self.read_stats);
         for rel in &rels {
             linked.extend(self.consider(
                 &mut rules,
@@ -610,6 +659,7 @@ impl<E: Extractor> Indexer<E> {
                 &mut changes,
                 &mut skipped,
                 &mut reads,
+                &mut stats,
             )?);
         }
         for rel in &linked {
@@ -620,9 +670,11 @@ impl<E: Extractor> Indexer<E> {
                 &mut changes,
                 &mut skipped,
                 &mut reads,
+                &mut stats,
             )?;
         }
         self.extract_reads(reads, &mut changes);
+        self.read_stats = stats;
         // a TypeScript or JavaScript file skipped (too large, say) may declare an ambient module: a sweep scans it (§7)
         if skipped.iter().any(|(p, _)| ambient_source(p)) {
             self.packages_changed();
@@ -641,6 +693,7 @@ impl<E: Extractor> Indexer<E> {
         self.apply(changes, skipped, None, inputs)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn consider(
         &self,
         rules: &mut Rules<'_>,
@@ -648,10 +701,13 @@ impl<E: Extractor> Indexer<E> {
         stored: &BTreeMap<String, StoredFile>,
         changes: &mut Changes,
         skipped: &mut Vec<(String, String)>,
-        reads: &mut Vec<(FileRead, String)>,
+        reads: &mut Reads,
+        stats: &mut HashMap<String, ReadStat>,
     ) -> store::Result<Vec<String>> {
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
+        // a record describes the latest read only: the arms below that find the file unchanged or binary add it again
+        stats.remove(rel);
         let remove = |path: &str, changes: &mut Changes| {
             if stored.contains_key(path) {
                 changes.entry(path.to_string()).or_insert(None);
@@ -691,15 +747,37 @@ impl<E: Extractor> Indexer<E> {
                 };
                 let h = hash(&f.bytes);
                 if stored.get(&f.rel).is_some_and(|s| s.hash == h) {
+                    let stat = ReadStat {
+                        size: f.size,
+                        mtime_ns: f.mtime_ns,
+                        hash: Some(h),
+                    };
+                    stats.insert(f.rel, stat);
                     return Ok(linked);
                 }
-                reads.push((f, h));
+                stats.remove(&f.rel);
+                reads.bytes += f.bytes.len();
+                reads.files.push((f, h));
+                if reads.bytes >= self.batch_bytes {
+                    self.extract_reads(std::mem::take(reads), changes);
+                }
                 return Ok(linked);
             }
             Look::Absent => remove_spellings(rel, changes),
             Look::Ignored => {
                 remove_spellings(rel, changes);
                 // a hard link's admitted names changed too
+                return Ok(self.root.other_names(rel));
+            }
+            Look::Binary { size, mtime_ns } => {
+                let stat = ReadStat {
+                    size,
+                    mtime_ns,
+                    hash: None,
+                };
+                stats.insert(rel.to_string(), stat);
+                skipped.push((rel.to_string(), "binary".to_string()));
+                remove_spellings(rel, changes);
                 return Ok(self.root.other_names(rel));
             }
             Look::Skipped(reason) => {
@@ -713,18 +791,20 @@ impl<E: Extractor> Indexer<E> {
     }
 
     /// Extracts the files read, on the worker threads, and records their facts as changes (in read order, so a path
-    /// read twice keeps its last read).
-    fn extract_reads(&self, reads: Vec<(FileRead, String)>, changes: &mut Changes) {
+    /// read twice keeps its last read, whichever batch holds it).
+    fn extract_reads(&self, reads: Reads, changes: &mut Changes) {
         use rayon::prelude::*;
         let extractor = &self.extractor;
         let all: Vec<FileFacts> = match &self.workers {
             Some(pool) => pool.install(|| {
                 reads
+                    .files
                     .into_par_iter()
                     .map(|(f, h)| Self::facts(extractor, f, h))
                     .collect()
             }),
             None => reads
+                .files
                 .into_iter()
                 .map(|(f, h)| Self::facts(extractor, f, h))
                 .collect(),
