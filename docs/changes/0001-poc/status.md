@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — branch `poc/p04s-speed`: extraction on the worker threads of architecture §10, cached write statements and a 32 MiB writer page cache |
+| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log); the step ends when the owner accepts it |
 | Last commit | see `git log` |
-| Next action | This pull request: independent review, then the owner's merge approval (it touches `docs/architecture.md` and approval entries). Then the speed comparison session of plan.md at the merged head (D-028 conditions; the installations of 2026-12-06 reused). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the session's record; PR #17's reviews and merge): independent review, then the owner's merge approval (it touches approval entries). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1198,3 +1198,385 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   that hour): jotai 2.574s, swr 1.717s, react-window 1.473s, headlessui 6.327s, 6.101s, 6.08s, yaml 1.258s, tsyringe
   0.545s, class-validator 1.017s, vscode-languageserver-node 4.238s, mobx 2.59s, h3 2.711s; peak memory up to 230 MiB
   (headlessui).
+- 2026-12-06 — PR #17 (`poc/p04s-speed`) review 1 (head `e36a682`, posted on the pull request): 3 open: a store.rs
+  comment and the Log entry counted the statements as those of the whole write transaction, though the commit's two
+  checks per touched file are not cached; "one run per corpus" where headlessui had three; added lines wider than 120
+  characters. Fixed in `3880aee`. Review 2 (head `3880aee`, posted on the pull request): 1–3 resolved, 0 open. `ci`
+  passed on that head (run 47628978220). PR #17 merged at `4b65929` after the owner wrote "PR #17 (head 3880aee) 병합을
+  승인한다" (approve merging PR #17, head 3880aee); the quote is on the pull request.
+- 2026-12-06 — P4s speed comparison session (plan.md revision 9, "Speed comparison (P4s, D-027)") at `4b65929`:
+  **passed**. On each of the 10 TypeScript development corpora the faster of CodeGraph and graphify took at least 1.10
+  times provemap's median: the lowest ratio is 1.5506 (vscode-languageserver-node), then 1.6768 (headlessui). All 90
+  runs exited 0 and none was killed, so every median is over three runs. Medians and ratios are computed from the
+  unrounded times; the table rounds them.
+  - Request (D-028 condition 1): plan.md revision 9, step P4s, "Speed comparison (P4s, D-027)", which names CodeGraph
+    1.6.5 and graphify 0.9.123; the owner in the session, 2026-12-06: "정식 속도 비교 세션 시작해" (start the formal speed
+    comparison session).
+  - Platform: Windows 11 Pro 25H2, build 26200.8873, x64; Intel Core Ultra 9 285H, 16 cores, 16 logical processors, 32
+    GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
+  - provemap: `4b65929` from `git archive`, outside the repository, with the throwaway example `zz_index` below added,
+    built with `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
+  - CodeGraph (conditions 2–4): installed on 2026-12-06 for the earlier comparison, and reused, with `npm install
+    --ignore-scripts --no-audit --no-fund --before 2026-11-29T00:00:00Z @colbymchenry/codegraph@1.6.5` into its own
+    directory (argv from npm's log). Resolved: `@colbymchenry/codegraph` 1.6.5 (published 2026-11-28T04:13Z) and, of its
+    six optional platform packages (all 1.6.5, published 2026-11-28), only `@colbymchenry/codegraph-win32-x64`
+    (2026-11-28T04:20Z) installed; publication times from the registry metadata in the install's npm cache. That package
+    carries its own Node runtime (24.22.1) and bundled modules: commander 14.0.3, fast-string-truncated-width 3.0.3,
+    fast-string-width 3.0.2, fast-wrap-ansi 0.2.0, ignore 7.0.14, jsonc-parser 3.3.1, picomatch 4.0.7, sisteransi 1.0.5,
+    tree-sitter-wasms 0.1.13, web-tree-sitter 0.25.10, @clack/core 1.3.0 and @clack/prompts 1.3.0.
+  - graphify: installed on 2026-12-06 for the earlier comparison, and reused, with uv 0.13.6 `pip install
+    --exclude-newer 2026-11-29T00:00:00Z --only-binary :all: graphifyy==0.9.123` into a virtual environment of Python
+    3.14.8; uv's cache holds no source distribution. Resolved wheels, each with the first upload of its version (PyPI
+    JSON API, read 2026-12-06): graphifyy 0.9.123 (2026-11-28T20:37Z), networkx 3.7 (2026-09-21), numpy 2.5.5
+    (2026-11-15), pyyaml 6.0.4 (2026-11-20), rapidfuzz 3.14.6 (2026-08-30), tree-sitter 0.25.2 (2025-09-25), and the
+    tree-sitter grammars bash 0.25.1 (2025-12-02), c 0.24.2 (2026-04-22), c-sharp 0.24.0 (2026-11-18), cpp 0.23.4
+    (2024-11-11), elixir 0.3.5 (2026-03-02), fortran 0.6.0 (2026-04-24), go 0.25.0 (2025-08-29), groovy 0.1.2
+    (2024-11-19), java 0.23.5 (2024-12-21), javascript 0.25.0 (2025-09-01), json 0.24.8 (2024-11-11), julia 0.23.1
+    (2024-11-11), kotlin 1.1.0 (2025-01-09), lua 0.5.0 (2026-02-26), objc 3.0.2 (2024-12-16), php 0.24.1 (2025-08-16),
+    powershell 0.26.4 (2026-05-04), python 0.25.0 (2025-09-11), ruby 0.23.1 (2024-11-11), rust 0.24.2 (2026-03-27),
+    scala 0.26.14 (2026-11-26), swift 0.7.4 (2026-10-04), typescript 0.23.2 (2024-11-11), verilog 1.0.3 (2024-11-10),
+    zig 1.1.2 (2024-12-22).
+  - Static review (condition 3): as recorded for the comparison of 2026-12-06 above; the switches below turn off
+    telemetry, update checks, the daemon and downloads, and graphify sends code to an LLM only when it finds an API key
+    in its environment, which holds none.
+  - Environment (condition 5): each process started by the wrapper below with only `PATH` (the Windows system
+    directories and Node's installation directory), `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
+    `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`
+    (the last six the run's own new, empty directory), `DO_NOT_TRACK`, and the tool's switches: CodeGraph
+    `CODEGRAPH_TELEMETRY`, `CODEGRAPH_NO_UPDATE_CHECK`, `CODEGRAPH_NO_DAEMON` and `CODEGRAPH_NO_DOWNLOAD`; graphify
+    `GRAPHIFY_OUT` (its output directory).
+  - Commands and inputs (condition 6): only `init -y` and `extract --code-only` ran. Inputs were copies of the 10
+    corpora as `fetch` left them, each commit checked against `eval/corpora.toml`, one new copy for every run, deleted
+    after it; no held-out corpus was read. Every command line is one of these, with `<copy>` the run's copy (also its
+    working directory) and `<out>` its new output directory: provemap `zz_index.exe <copy> <out>`; CodeGraph
+    `<pkg>\node.exe --liftoff-only --disable-warning=ExperimentalWarning --max-semi-space-size=16
+    <pkg>\lib\dist\bin\codegraph.js init -y <copy>`, the command line of the package's own `bin\codegraph.cmd` (`<pkg>`
+    the `codegraph-win32-x64` package), its index written to `<copy>\.codegraph` and moved to `<out>` after the run;
+    graphify `<venv>\Scripts\graphify.exe extract <copy> --code-only` with `GRAPHIFY_OUT` set to `<out>`.
+  - Before and after (condition 7): snapshots of processes, listening ports, scheduled tasks, services, `Run` keys,
+    Startup folders, the user's environment and `PATH`, `git status` and the user's agent, editor, git and shell
+    configuration, taken before the tools' first run below (on tsyringe) and after the session: nothing new remained;
+    the only differences were state files of Codex, which was already running on the machine, in its own directory. No
+    process of the runs remained. The runs' home directories held only CodeGraph's `node-compile-cache` and were
+    deleted; outputs and logs are kept outside the repository.
+  - Session: the driver `drive.mjs` below under `jobrun --timeout 7200`, 09:33–09:44 UTC; nothing else the agents
+    started ran meanwhile. Three rounds, each over the corpora in the order of the table, each corpus running the tools
+    in the round's order: provemap, CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap,
+    CodeGraph. CPU seconds over 5 s just before each round: Microsoft Defender 5.09, 2.62 and 0.39, no other process
+    above 2.0; round 1 was slower for all three tools.
+  - Before the session, as checks of the wrapper and not measurements: the wrapper on `PING.EXE` (3.06 s), on `cmd.exe`
+    that starts `PING.EXE` and exits (main process 0.04 s, tree 3.29 s), and with a 2 s limit (killed at 2.20 s); then
+    one run of each tool on tsyringe through the driver (provemap 0.790 s, CodeGraph 5.486 s, graphify 7.481 s, while
+    Microsoft Defender used 10.70 CPU seconds over 5 s; the session started once it was quiet).
+  - Runs in round order, medians, and the ratio of the faster other tool's median to provemap's:
+
+  | Corpus | provemap runs (s) | CodeGraph runs (s) | graphify runs (s) | Medians (s): provemap, CodeGraph, graphify | Ratio |
+  |---|---|---|---|---|---|
+  | jotai | 3.330, 1.123, 1.180 | 8.323, 3.675, 2.987 | 12.433, 5.096, 4.406 | 1.180, 3.675, 5.096 | 3.1149 (CodeGraph) |
+  | swr | 2.473, 1.309, 1.149 | 7.445, 4.076, 3.792 | 14.355, 5.518, 5.324 | 1.309, 4.076, 5.518 | 3.1142 (CodeGraph) |
+  | react-window | 2.345, 1.215, 1.330 | 6.952, 3.846, 3.784 | 8.749, 4.833, 4.626 | 1.330, 3.846, 4.833 | 2.8923 (CodeGraph) |
+  | headlessui | 9.984, 5.516, 4.882 | 15.232, 8.156, 9.249 | 19.164, 10.230, 8.898 | 5.516, 9.249, 10.230 | 1.6768 (CodeGraph) |
+  | yaml | 2.099, 1.048, 1.144 | 5.811, 2.628, 2.721 | 8.240, 3.630, 3.668 | 1.144, 2.721, 3.668 | 2.3780 (CodeGraph) |
+  | tsyringe | 0.466, 0.412, 0.242 | 3.490, 1.729, 1.590 | 3.594, 1.654, 1.616 | 0.412, 1.729, 1.654 | 4.0154 (graphify) |
+  | class-validator | 1.313, 0.834, 0.829 | 3.830, 2.558, 2.347 | 6.931, 3.788, 3.761 | 0.834, 2.558, 3.788 | 3.0671 (CodeGraph) |
+  | vscode-languageserver-node | 5.176, 3.311, 3.677 | 7.704, 5.702, 5.306 | 9.777, 8.987, 8.869 | 3.677, 5.702, 8.987 | 1.5506 (CodeGraph) |
+  | mobx | 1.493, 1.365, 1.500 | 35.501, 31.108, 31.165 | 13.941, 12.574, 13.137 | 1.493, 31.165, 13.137 | 8.7972 (graphify) |
+  | h3 | 2.104, 1.935, 2.068 | 4.798, 4.439, 4.885 | 7.812, 6.007, 6.326 | 2.068, 4.798, 6.326 | 2.3208 (CodeGraph) |
+
+  - Report only: peak working set of the process tree (the highest sample of the three runs) and storage (median of the
+    three runs, decimal MB; provemap's data directory after the store closed, CodeGraph's `.codegraph`, graphify's
+    output directory):
+
+  | Corpus | Peak MiB: provemap, CodeGraph, graphify | Storage MB: provemap, CodeGraph, graphify |
+  |---|---|---|
+  | jotai | 73.2, 391.5, 244.6 | 14.45, 7.99, 1.84 |
+  | swr | 64.0, 450.7, 231.5 | 11.61, 7.77, 2.15 |
+  | react-window | 64.0, 396.8, 334.1 | 12.70, 5.51, 1.61 |
+  | headlessui | 229.8, 627.0, 627.7 | 85.55, 31.64, 5.08 |
+  | yaml | 66.7, 286.6, 229.2 | 12.66, 6.06, 1.06 |
+  | tsyringe | 21.8, 241.6, 121.4 | 3.03, 2.25, 0.62 |
+  | class-validator | 55.5, 317.9, 140.9 | 10.06, 6.65, 1.40 |
+  | vscode-languageserver-node | 186.7, 524.4, 533.5 | 51.47, 24.17, 7.36 |
+  | mobx | 91.3, 1151.9, 1174.7 | 20.43, 33.70, 6.17 |
+  | h3 | 124.6, 395.8, 380.8 | 25.79, 13.50, 1.76 |
+
+  - Observed, not part of the verdict: CodeGraph started one child process in every run and graphify 4 to 17; none
+    outlived its main process. CodeGraph writes Node's compile cache into its home directory, so with a new home for
+    every run each of its runs started without that cache.
+  - The session's programs, throwaway and not committed, as run:
+
+  <details><summary>zz_index.rs, wrap.ps1, drive.mjs, cpu-top.ps1, snap.ps1</summary>
+
+  `zz_index.rs`, in `crates/provemap-engine/examples/` of the archive:
+
+  ```rust
+  use std::path::PathBuf;
+  use provemap_engine::confine::Root;
+  use provemap_engine::index::Indexer;
+  use provemap_engine::store::Writer;
+  use provemap_engine::typescript::TypeScript;
+
+  // usage: zz_index <tree> <datadir>: one full sweep into a fresh data directory, then closes the store (WAL checkpointed)
+  fn main() {
+      let a: Vec<String> = std::env::args().collect();
+      let (tree, data) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]));
+      let writer = Writer::open(&data).unwrap().unwrap();
+      let mut ix = Indexer::new(Root::new(&tree).unwrap(), writer, TypeScript::default());
+      let r = ix.sweep().unwrap();
+      drop(ix);
+      println!("{r:?}");
+  }
+  ```
+
+  `wrap.ps1`, the wrapper:
+
+  ```powershell
+  # P4s speed comparison wrapper (plan.md revision 9, "Wrapper"). Runs one process from a JSON spec
+  # {exe, args, cwd, home, env}: the environment holds only the variables of D-028 condition 5, with HOME, USERPROFILE,
+  # APPDATA, LOCALAPPDATA, TEMP and TMP at spec.home (fresh for every run), and PATH and the tool's switches from spec.env;
+  # stdin is closed. Wall time runs from process start to the exit of the whole process tree. A second runspace samples
+  # the tree's working set with a pause of 150 ms between samples, so sampling never delays noticing the exit. The tree
+  # is killed after 1,200 s.
+  param([string]$Spec, [string]$Out)
+  $ErrorActionPreference = 'Stop'
+  $s = Get-Content -Raw -Encoding utf8 $Spec | ConvertFrom-Json
+  $limit = 1200.0
+  if ($s.limitSeconds) { $limit = [double]$s.limitSeconds }   # set only by the wrapper's own self-check
+  $psi = [System.Diagnostics.ProcessStartInfo]::new($s.exe)
+  foreach ($a in $s.args) { $psi.ArgumentList.Add([string]$a) }
+  $psi.WorkingDirectory = $s.cwd
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.Environment.Clear()
+  foreach ($k in 'SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE') {
+    $psi.Environment[$k] = [Environment]::GetEnvironmentVariable($k)
+  }
+  foreach ($k in 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP') { $psi.Environment[$k] = [string]$s.home }
+  $psi.Environment['DO_NOT_TRACK'] = '1'
+  foreach ($p in $s.env.PSObject.Properties) { $psi.Environment[$p.Name] = [string]$p.Value }
+
+  $sw = [System.Diagnostics.Stopwatch]::new()
+  $shared = [hashtable]::Synchronized(@{ ready = $false; root = 0; rootStart = $null; stop = $false; peak = [int64]0
+    samples = 0; last = $null; seen = @{}; error = $null })
+  $sampler = [powershell]::Create()
+  [void]$sampler.AddScript({
+    param($shared, $sw)
+    try {
+      $null = Get-CimInstance Win32_Process -Filter 'ProcessId = 4' -Property ProcessId   # loads CIM before the clock starts
+      $shared.ready = $true
+      while ($shared.root -eq 0 -and -not $shared.stop) { Start-Sleep -Milliseconds 2 }
+      $root = $shared.root
+      while (-not $shared.stop) {
+        $t = $sw.Elapsed.TotalSeconds
+        $byId = @{}; $kids = @{}
+        foreach ($x in Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, WorkingSetSize, CreationDate) {
+          $byId[[int]$x.ProcessId] = $x
+          $pp = [int]$x.ParentProcessId
+          if (-not $kids.ContainsKey($pp)) { $kids[$pp] = [System.Collections.Generic.List[object]]::new() }
+          $kids[$pp].Add($x)
+        }
+        # Walk down from the root. A child keeps its parent's id after the parent exits, and the root's id is not reused
+        # while this wrapper holds its handle; a child created before its parent belongs to an earlier holder of that id.
+        $sum = [int64]0; $alive = 0
+        if ($byId.ContainsKey($root)) { $sum += [int64]$byId[$root].WorkingSetSize }
+        $stack = [System.Collections.Generic.Stack[object]]::new()
+        $stack.Push(@($root, $shared.rootStart))
+        $visited = @{}
+        while ($stack.Count -gt 0) {
+          $node = $stack.Pop(); $id = [int]$node[0]; $created = $node[1]
+          if ($visited.ContainsKey($id)) { continue }
+          $visited[$id] = $true
+          if (-not $kids.ContainsKey($id)) { continue }
+          foreach ($c in $kids[$id]) {
+            $cid = [int]$c.ProcessId
+            if ($cid -eq $id -or $c.CreationDate -lt $created.AddMilliseconds(-1)) { continue }
+            $sum += [int64]$c.WorkingSetSize; $alive++
+            $shared.seen[$cid] = $c.CreationDate
+            $stack.Push(@($cid, $c.CreationDate))
+          }
+        }
+        if ($sum -gt $shared.peak) { $shared.peak = $sum }
+        $shared.samples++
+        $shared.last = [pscustomobject]@{ start = $t; alive = $alive }
+        Start-Sleep -Milliseconds 150
+      }
+    } catch { $shared.error = $_.ToString(); $shared.ready = $true }
+  })
+  [void]$sampler.AddArgument($shared).AddArgument($sw)
+  $async = $sampler.BeginInvoke()
+  while (-not $shared.ready) { Start-Sleep -Milliseconds 5 }
+  if ($shared.error) { throw "sampler: $($shared.error)" }
+
+  $sw.Start()
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  $shared.rootStart = $proc.StartTime
+  $shared.root = $proc.Id
+  $proc.StandardInput.Close()
+  $o = $proc.StandardOutput.ReadToEndAsync()
+  $e = $proc.StandardError.ReadToEndAsync()
+
+  function Stop-Tree {
+    & taskkill.exe /T /F /PID $proc.Id 2>&1 | Out-Null
+    foreach ($x in Get-CimInstance Win32_Process -Property ProcessId, CreationDate) {
+      $id = [int]$x.ProcessId
+      if ($shared.seen.ContainsKey($id) -and $shared.seen[$id] -eq $x.CreationDate) {
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+  $killed = $false; $outlived = $false; $mainExit = $null
+  if ($proc.WaitForExit([int][math]::Max(0, ($limit - $sw.Elapsed.TotalSeconds) * 1000))) {
+    $mainExit = $sw.Elapsed.TotalSeconds
+    $seconds = $mainExit
+    # the tree has exited at the first sample begun after the main process exited that finds no descendant
+    while ($true) {
+      if ($shared.error) { throw "sampler: $($shared.error)" }
+      $l = $shared.last
+      if ($null -ne $l -and $l.start -gt $mainExit) {
+        if ($l.alive -eq 0) { if ($outlived) { $seconds = $l.start }; break }
+        $outlived = $true
+      }
+      if ($sw.Elapsed.TotalSeconds -gt $limit) { $killed = $true; Stop-Tree; break }
+      Start-Sleep -Milliseconds 10
+    }
+  } else { $killed = $true; Stop-Tree }
+  if ($killed) { $seconds = $sw.Elapsed.TotalSeconds }
+  $proc.WaitForExit()
+  $shared.stop = $true
+  [void]$sampler.EndInvoke($async)
+  if ($shared.error) { throw "sampler: $($shared.error)" }
+  $res = [ordered]@{ exit = $proc.ExitCode; seconds = $seconds; mainSeconds = $mainExit; outlivedMain = $outlived
+    killed = $killed; descendants = $shared.seen.Count; samples = $shared.samples; peakTreeMiB = $shared.peak / 1MB }
+  $res | ConvertTo-Json -Compress | Set-Content -Encoding utf8 $Out
+  [IO.File]::WriteAllText($Out + '.stdout.txt', $o.Result)
+  [IO.File]::WriteAllText($Out + '.stderr.txt', $e.Result)
+  ```
+
+  `drive.mjs`, the driver:
+
+  ```js
+  // P4s speed comparison session driver (plan.md revision 9, "Session"). Each round runs every tool once on every
+  // corpus through the wrapper, each run on a fresh copy of the corpus with fresh output and home directories; the tool
+  // order rotates from round to round. Usage: node drive.mjs <session-dir> <corpora-dir> <runs-subdir> <rounds> <ids...>
+  import fs from 'node:fs';
+  import path from 'node:path';
+  import { spawnSync } from 'node:child_process';
+
+  const [S, CORPORA, SUB, ROUNDS, ...IDS] = process.argv.slice(2);
+  const RES = path.dirname(S);
+  const CG = path.join(RES, 'codegraph-run/install/node_modules/@colbymchenry/codegraph-win32-x64');
+  const PATHV = 'C:\\Windows\\System32;C:\\Windows;C:\\Program Files\\nodejs';
+  const TOOLS = ['provemap', 'codegraph', 'graphify'];
+  const spec = {
+    provemap: (tree, out) => ({ exe: path.join(S, 'pm-src/target/release/examples/zz_index.exe'), args: [tree, out], env: { PATH: PATHV } }),
+    // the command line of the package's own bin/codegraph.cmd
+    codegraph: (tree) => ({
+      exe: path.join(CG, 'node.exe'),
+      args: ['--liftoff-only', '--disable-warning=ExperimentalWarning', '--max-semi-space-size=16',
+        path.join(CG, 'lib/dist/bin/codegraph.js'), 'init', '-y', tree],
+      env: { PATH: PATHV, CODEGRAPH_TELEMETRY: '0', CODEGRAPH_NO_UPDATE_CHECK: '1', CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_NO_DOWNLOAD: '1' },
+    }),
+    graphify: (tree, out) => ({ exe: path.join(RES, 'graphify-run/venv/Scripts/graphify.exe'), args: ['extract', tree, '--code-only'], env: { PATH: PATHV, GRAPHIFY_OUT: out } }),
+  };
+  const du = (p) => {
+    if (!fs.existsSync(p)) return null;
+    const st = fs.statSync(p);
+    if (!st.isDirectory()) return st.size;
+    return fs.readdirSync(p).reduce((n, e) => n + (du(path.join(p, e)) ?? 0), 0);
+  };
+  const src = Object.fromEntries(IDS.map((id) => {
+    const d = path.join(CORPORA, 'typescript-' + id);
+    const commits = fs.readdirSync(d);
+    if (commits.length !== 1) throw new Error(id + ': expected one commit directory');
+    return [id, path.join(d, commits[0])];
+  }));
+  const log = path.join(S, SUB + '.jsonl');
+  const cpuTop = (n) => {
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(RES, 'cpu-top.ps1')], { encoding: 'utf8' });
+    fs.writeFileSync(path.join(S, SUB + '-cpu-' + n + '.txt'), r.stdout + r.stderr);
+  };
+  for (let round = 1; round <= Number(ROUNDS); round++) {
+    cpuTop('before-r' + round);
+    const order = TOOLS.slice(round - 1).concat(TOOLS.slice(0, round - 1));
+    for (const id of IDS) {
+      for (const tool of order) {
+        const base = path.join(S, SUB, 'r' + round, id, tool);
+        const tree = path.join(base, 'tree'), home = path.join(base, 'home'), out = path.join(base, 'out');
+        fs.mkdirSync(home, { recursive: true });
+        fs.cpSync(src[id], tree, { recursive: true });
+        const before = new Set(fs.readdirSync(tree));
+        const t = spec[tool](tree, out);
+        const specFile = path.join(base, 'spec.json'), resFile = path.join(base, 'result.json');
+        fs.writeFileSync(specFile, JSON.stringify({ exe: t.exe, args: t.args, cwd: tree, home, env: t.env }));
+        const at = new Date().toISOString();
+        const w = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(S, 'wrap.ps1'), specFile, resFile], { encoding: 'utf8' });
+        if (w.status !== 0 || !fs.existsSync(resFile)) {
+          fs.appendFileSync(log, JSON.stringify({ round, corpus: id, tool, at, wrapperFailure: { status: w.status, out: w.stdout + w.stderr } }) + '\n');
+          console.log('WRAPPER FAILURE', round, id, tool, w.status, w.stdout + w.stderr);
+          process.exit(2);
+        }
+        const r = JSON.parse(fs.readFileSync(resFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (tool === 'codegraph' && fs.existsSync(path.join(tree, '.codegraph'))) fs.renameSync(path.join(tree, '.codegraph'), out);
+        const written = fs.readdirSync(tree).filter((n) => !before.has(n));
+        const rec = { round, corpus: id, tool, at, ...r, storageBytes: du(out), writtenIntoCopy: written };
+        fs.appendFileSync(log, JSON.stringify(rec) + '\n');
+        console.log(round, id, tool, r.exit, r.seconds, r.killed ? 'KILLED' : '', written.join(','));
+        fs.rmSync(tree, { recursive: true, force: true });
+      }
+    }
+  }
+  cpuTop('after');
+  console.log('SESSION_DONE');
+  ```
+
+  `cpu-top.ps1`, the load sample:
+
+  ```powershell
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $a = @{}; Get-Process | ForEach-Object { $a[$_.Id] = $_.CPU }
+  Start-Sleep 5
+  Get-Process | ForEach-Object { if ($a.ContainsKey($_.Id) -and $_.CPU) { [pscustomobject]@{ Name = $_.ProcessName; Id = $_.Id; Cpu5s = [math]::Round($_.CPU - $a[$_.Id], 2) } } } |
+    Sort-Object Cpu5s -Descending | Select-Object -First 12 | Format-Table -AutoSize | Out-String -Width 200
+  ```
+
+  `snap.ps1`, the condition 7 snapshot:
+
+  ```powershell
+  # D-028 condition 7 snapshot: processes, listening ports, scheduled tasks, services, Run keys, Startup folders, the user's
+  # environment (names and value hashes only) and PATH, and hashes of the user's agent, editor, git and shell configuration.
+  param([string]$Out)
+  $ErrorActionPreference = 'Continue'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  function Hash([string]$v) { if ($null -eq $v) { return $null }; [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($v))).Substring(0, 16) }
+  $up = [Environment]::GetFolderPath('UserProfile'); $ad = [Environment]::GetFolderPath('ApplicationData'); $docs = [Environment]::GetFolderPath('MyDocuments')
+  $files = @("$up\.claude\settings.json", "$up\.claude\settings.local.json", "$up\.claude\CLAUDE.md", "$up\.codex\AGENTS.md",
+    "$up\.codex\config.toml", "$up\.gitconfig", "$up\.config\git\config", "$up\.bashrc", "$up\.bash_profile", "$up\.profile",
+    "$up\.npmrc", "$up\.cursor\mcp.json", "$up\.gemini\settings.json", "$ad\Code\User\settings.json", "$ad\Code\User\mcp.json",
+    "$ad\Cursor\User\settings.json", "$docs\PowerShell\Microsoft.PowerShell_profile.ps1", "$docs\PowerShell\profile.ps1",
+    "$docs\WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+  $dirs = @("$up\.claude\skills", "$up\.claude\commands", "$up\.claude\agents", "$up\.claude\hooks", "$up\.codex", "$up\.codex\skills",
+    "$up\.cursor", "$up\.config", "$up\.agents", "$up\.gemini", "$ad\Code\User")
+  $runKeys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'
+  $snap = [ordered]@{
+    at = (Get-Date).ToString('o')
+    processes = @(Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.Name)|$($_.ExecutablePath)|$($_.CreationDate.ToString('o'))" })
+    tcpListen = @(Get-NetTCPConnection -State Listen | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)|$($_.OwningProcess)" })
+    udp = @(Get-NetUDPEndpoint | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)|$($_.OwningProcess)" })
+    tasks = @(Get-ScheduledTask | ForEach-Object { "$($_.TaskPath)$($_.TaskName)|$($_.State)" })
+    services = @(Get-CimInstance Win32_Service | ForEach-Object { "$($_.Name)|$($_.StartMode)|$(Hash $_.PathName)" })
+    runKeys = @(foreach ($k in $runKeys) { if (Test-Path $k) { $i = Get-ItemProperty $k; $i.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$k|$($_.Name)|$(Hash ([string]$_.Value))" } } })
+    startup = @(foreach ($d in [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup')) { Get-ChildItem -Force $d -ErrorAction SilentlyContinue | ForEach-Object { "$d|$($_.Name)|$($_.LastWriteTimeUtc.ToString('o'))" } })
+    userEnv = @(foreach ($e in [Environment]::GetEnvironmentVariables('User').GetEnumerator()) { "$($e.Key)|$(Hash ([string]$e.Value))" })
+    userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+    machinePathHash = Hash ([Environment]::GetEnvironmentVariable('PATH', 'Machine'))
+    configs = @(foreach ($f in $files) { if (Test-Path -LiteralPath $f -PathType Leaf) { "$f|$((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.Substring(0, 16))" } else { "$f|absent" } })
+    configDirs = @(foreach ($d in $dirs) { if (Test-Path -LiteralPath $d) { Get-ChildItem -Force -LiteralPath $d | ForEach-Object { "$d|$($_.Name)|$($_.LastWriteTimeUtc.ToString('o'))" } } else { "$d|absent" } })
+  }
+  $snap | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $Out
+  ```
+
+  </details>
