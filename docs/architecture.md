@@ -349,7 +349,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   config or a reference) and a `jsxImportSource` option are checked from the root directory, since tsc resolves them
   from the config a program opens with, each `typeRoots` entry or each JSX file, all at or below the root. Between a keyword and its
   specifier the search skips what tsc 7.0.2 skips: comments (a line comment ends at LF, CR, U+2028 or U+2029) and
-  every whitespace `IsWhiteSpaceSingleLine` or `IsLineBreak` names (VT, form feed, NBSP, U+FEFF and others). tsc
+  every whitespace `IsWhiteSpaceSingleLine` or `IsLineBreak` names (VT, form feed, NBSP, U+FEFF and others), and the
+  first `*` after a line break (tsc skips it at the start of a line in a JSDoc type; skipped anywhere, a superset). tsc
   7.0.2 also reads a specifier in `import<…>(…)`, `import.defer(…)` and `require?.(…)`: these, any `import.` but
   `import.meta`, and a backslash after a keyword or in a specifier (an escape) make the text unknown when it may hold
   a specifier that leaves (it holds `..`, a backslash, or a quote
@@ -473,8 +474,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   - **Proof boundary** (owner decision 2026-12-06, D-026): `resolved` holds under the assumptions below, which
     `status` lists (§8). A review finding that holds only when one of them is broken is added here as a limit, not
     handled in code; a finding inside the boundary that tsc 7.0.2 confirms is fixed.
-    1. Text that is not syntactically valid TypeScript or JavaScript, JSDoc included (a clause without `from`, TS1005;
-       a merge-conflict marker, TS1185), names no module the specifier search above does not find.
+    1. Text that is not syntactically valid TypeScript or JavaScript as tsc 7.0.2's syntactic diagnostics judge it,
+       JSDoc included as under `checkJs` (a clause without `from`, TS1005; a merge-conflict marker, TS1185), names no
+       module the specifier search above does not find.
 - **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
   sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
   variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)

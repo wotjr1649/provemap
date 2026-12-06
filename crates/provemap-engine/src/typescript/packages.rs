@@ -491,8 +491,9 @@ fn space(b: &[u8], p: usize) -> Option<usize> {
 }
 
 /// From `p`, past what tsc skips between tokens ([`space`], comments: a line comment ending at any of
-/// [`LINE_ENDS`], an unterminated block comment at the end) and, when `paren`, one `(`: the position of the next
-/// byte.
+/// [`LINE_ENDS`], an unterminated block comment at the end, and the first `*` after a line break, which tsc skips at
+/// the start of a line in a JSDoc type and which is skipped anywhere here, a superset) and, when `paren`, one `(`: the
+/// position of the next byte.
 fn skip(
     b: &[u8],
     mut p: usize,
@@ -500,15 +501,20 @@ fn skip(
     close: &mut Positions,
     mut paren: bool,
 ) -> usize {
+    let mut line = false;
     loop {
         match b.get(p) {
+            Some(b'*') if line => (p, line) = (p + 1, false),
             Some(b'/') if b.get(p + 1) == Some(&b'/') => p = ends.at(p).unwrap_or(b.len()),
             Some(b'/') if b.get(p + 1) == Some(&b'*') => {
                 p = close.at(p + 2).map_or(b.len(), |x| x + 2)
             }
             Some(b'(') if paren => (p, paren) = (p + 1, false),
             _ => match space(b, p) {
-                Some(n) => p += n,
+                Some(n) => {
+                    line |= LINE_ENDS.iter().any(|e| b[p..].starts_with(e));
+                    p += n
+                }
                 None => return p,
             },
         }

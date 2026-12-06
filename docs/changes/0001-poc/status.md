@@ -1009,14 +1009,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   tsc reads a specifier when `from` is missing (70, TS1005) and past merge-conflict markers (71, TS1185). A
   position-free string scan that covered both cut import recall from 0.9788 to 0.9219; it was withdrawn before commit.
 - 2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
-  session ("이번만 다른 도구 실행 허용한다"), outside MXC. CodeGraph 1.6.5 (npm, with its `codegraph-win32-x64` package,
+  session ("이번만 다른 도구 실행 허용한다": I allow running other tools this once), outside MXC. CodeGraph 1.6.5 (npm, with its `codegraph-win32-x64` package,
   `--ignore-scripts`) and graphify 0.9.123 (PyPI `graphifyy`, wheels only), both published at least 7 days before;
   installed and run outside the repository with a cleared environment (no credentials, home directories redirected,
   telemetry, update checks, daemon and downloads off), on copies of the 10 TypeScript development corpora; held-out
   corpora untouched; their processes stopped afterwards. CodeGraph ran `init` and `sync`, graphify
   `extract --code-only` (its default community clustering included). provemap: `570db79` with the withdrawn review-15
   change (its recall there is 0.7799 against 0.7907 at `570db79`), timed in process by a throwaway example; the other
-  two timed as processes, median of 3 runs. Windows 11 x64 development machine, Node 26.13.1, Python 3.14.8. One site
+  two timed as processes, median of 3 runs (the lower of 2 for graphify on swr, whose third run did not finish and was
+  stopped). Peak memory is per corpus the highest sampled working set of its runs (provemap's process polled every
+  10 ms, the others' process trees every 150 ms or more), and each range runs from the lowest corpus to the highest.
+  Windows 11 x64 development machine, Node 26.13.1, Python 3.14.8. One site
   rule scored all three against the tsc 7.0.2 goldens: a tool edge is judged at the golden sites on its line (the
   column too where the tool gives one), and is correct when a golden target's start line lies in the target node's
   line span.
@@ -1038,11 +1041,23 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   guards for constructed cases (D-026), so findings 70 and 71 become assumption 1 of architecture §7 and the
   review-15 change stays withdrawn; after P4c, indexing speed and storage before P4d (D-027). Then, on the third-party
   tool rule: the owner said "모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다 … 다른 도구들이랑 비교 테스트 요청을 했을때
-  막히는것을 막고 싶다" and chose to allow comparison and evaluation tools standing, under fixed safety conditions, in a
-  separate pull request.
+  막히는것을 막고 싶다" (the ban on running any external tool seems too strict now; a request for a comparison test with
+  other tools should not be blocked) and chose to allow comparison and evaluation tools standing, under fixed safety
+  conditions, in a separate pull request.
 - 2026-12-06 — The informational `linux` CI job had failed on every PR #14 commit since `e294c23`, unrecorded until
   now: two unit tests in `typescript/modules.rs` still expected `case_mismatch` (and no file) where a directory is
   spelled in another case. On a case-sensitive file system that is another directory, one the index lacks and which
   may exist unindexed (§3), so the answer is `cfg_unknown`; the code is right and the tests' non-Windows expectations
   were stale. They now expect `cfg_unknown` and check `spelling` and `phantom` directly. The required `ci` job
   (Windows) passed on every one of those commits.
+- 2026-12-06 — PR #14 review 16 (head `644c6db`, posted on the pull request): findings 70 and 71 recorded as limits
+  under assumption 1 (every scenario needs text tsc 7.0.2 rejects, TS1005 or TS1185, the JSDoc `@import` without
+  `from` included); 4 open: a JSDoc `import(…)` type continued after a line-start `*` (72, valid syntax, a wrong
+  `resolved`), "median of 3 runs" where graphify ran twice on swr (73), comparison numbers not bound to a commit or
+  an artifact (74), and owner quotes without a translation (75).
+- 2026-12-06 — Review 16's findings 72, 73 and 75 fixed in the next commit: the specifier search skips the first `*`
+  after a line break, as tsc 7.0.2 does at the start of a line in a JSDoc type (72, with a regression test that failed
+  first); §7 names tsc 7.0.2's syntactic diagnostics as the judge of assumption 1; the comparison entry states the
+  graphify run count and how peak memory was taken, and the quotes carry translations. A1 unchanged: TypeScript whole
+  183,842 resolved, precision 1.0000, recall 0.7907; imports 8,624, recall 0.9788; Rust 22,214. Finding 74: provemap's
+  row is measured again at this commit in the next entry.

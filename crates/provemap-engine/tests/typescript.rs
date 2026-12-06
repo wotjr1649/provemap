@@ -4546,6 +4546,50 @@ fn other_import_and_require_forms_are_unknown() {
     assert_eq!(x_after("ts_r14_69_none", none), x_resolved());
 }
 
+/// Review 16, 72: in a JSDoc type tsc 7.0.2 skips the `*` that starts a line, so an `import(…)` type continued on the
+/// next line names its module (`s: number`, and no syntax error, even under `checkJs`).
+#[test]
+fn a_jsdoc_type_continued_on_the_next_line_is_read() {
+    let allow: (&str, &[u8]) = ("tsconfig.json", ALLOW_JS.as_bytes());
+    let cases: [Vec<(&str, &[u8])>; 4] = [
+        vec![
+            allow,
+            (
+                "side.js",
+                b"/**\n * @type {import(\n *   '../shared/amb').T}\n */\nexport let t;\n",
+            ),
+        ],
+        vec![
+            allow,
+            (
+                "side.js",
+                b"/**\r\n * @type {import(\r\n *   '../shared/amb').T}\r\n */\r\nexport let t;\r\n",
+            ),
+        ],
+        vec![
+            allow,
+            (
+                "side.js",
+                b"/**\n * @param {import\n * ('../shared/amb').T} t\n */\nexport function f(t) {}\n",
+            ),
+        ],
+        vec![
+            allow,
+            (
+                "gen/side.js",
+                b"/**\n * @type {import(\n *   '../../shared/amb').T}\n */\nexport let t;\n",
+            ),
+        ],
+    ];
+    for (i, extra) in cases.iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r16_72_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+}
+
 /// After `import` or `require`, a token tsc 7.0.2 was not shown to read no specifier after is unknown in a text that
 /// may name a path out of the root, and nothing elsewhere.
 #[test]
