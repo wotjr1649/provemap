@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 88 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 93 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 10): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 11): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -966,3 +966,14 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   (48); program files from outside the root (`files`, `include`, `typeRoots`, `/// <reference>`) make bare in-root
   answers `cfg_unknown` (49); skipped directories are unknown and binary-skipped files are scanned (50); link targets
   with `~` count as outside the root (51); `walk_inputs` work is linear (52). A1 unchanged: recall 0.7907, 0 wrong.
+- 2026-12-06 — PR #14 review 11 (head `3a13403`, posted on the pull request): review 10's findings 46–52 resolved; 5 open,
+  remaining forms of the ambient-module check: comments inside `export as namespace` (53), `import`/`export` used as
+  property names (54), program files loaded through module resolution from `node_modules` or outside the root (55),
+  relative `types` entries and reference-directive spellings (56), and declarations tree-sitter's error recovery drops
+  (57). Direction: where the lexer or the script/module decision is not certain, the answer is unknown.
+- 2026-12-06 — Review 11's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: the lexer and tree-sitter both decide script or module for indexed files, and any doubt or
+  disagreement makes the file's ambient names unknown, while names only the lexer saw still count (53, 54, 57); every
+  TypeScript file in `node_modules` is scanned, and module specifiers, `package.json` resolution fields and config
+  entries that leave the root or the scanned tree make answers unknown (55); relative `types` entries and reference
+  directives follow tsc's pragma rules (56). A1 unchanged: recall 0.7907, 0 wrong.

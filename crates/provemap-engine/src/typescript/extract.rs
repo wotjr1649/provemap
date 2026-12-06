@@ -164,8 +164,15 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
     let module = named(root).iter().any(|c| match c.kind() {
         "import_statement" => true,
         "export_statement" => {
-            let token = |i| c.child(i).map(|n: Node| n.kind());
-            !(token(1) == Some("as") && token(2) == Some("namespace"))
+            // the tokens after `export`, comments left out
+            let mut cursor = c.walk();
+            let tokens: Vec<&str> = c
+                .children(&mut cursor)
+                .filter(|n| !n.is_extra())
+                .take(3)
+                .map(|n| n.kind())
+                .collect();
+            tokens.get(1..3) != Some(&["as", "namespace"][..])
         }
         _ => false,
     });
@@ -221,11 +228,13 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
             s.attributes.extend(m.iter().cloned());
         }
     }
-    // a script's `declare module` that tree-sitter does not read (an escaped keyword; tsc 7.0.2 binds it, reporting
-    // TS1260) is caught by the lexer of unread files: what it cannot clear is an ambient module of any name (`""`)
+    // a `declare module` tree-sitter may misread (an escaped keyword, tsc 7.0.2 binding it with TS1260; a declaration
+    // its error recovery drops; a comment inside `export as namespace`) is read by the lexer of unread files too: when
+    // both read a script, the names either finds count; when they disagree on script against module, or the lexer
+    // cannot tell, an ambient module of any name (`""`) does
     let maybe = |w: &str| text.contains(w) || text.contains("\\u");
-    if !module && maybe("declare") && maybe("module") {
-        use super::packages::{Source, ambient_names};
+    if maybe("declare") && maybe("module") {
+        use super::packages::{Lexed, Source, lex};
         let source = if declaration_file(path) {
             Source::Declaration
         } else if tsx {
@@ -233,18 +242,31 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
         } else {
             Source::Script
         };
-        if ambient_names(text, source).is_none() {
-            ex.symbols.push(Symbol {
-                kind: kind::AMBIENT_MODULE.into(),
-                name: String::new(),
-                qualified_name: String::new(),
-                name_span: Span { start: 0, end: 0 },
-                item_span: span(root),
-                signature: None,
-                visibility: Some(vis::GLOBAL.into()),
-                attributes: vec![],
-                parent: None,
-            });
+        let ambient = |name: String| Symbol {
+            kind: kind::AMBIENT_MODULE.into(),
+            name: name.clone(),
+            qualified_name: name,
+            name_span: Span { start: 0, end: 0 },
+            item_span: span(root),
+            signature: None,
+            visibility: Some(vis::GLOBAL.into()),
+            attributes: vec![],
+            parent: None,
+        };
+        match lex(text, source) {
+            Some(Lexed::Module) if module => {}
+            Some(Lexed::Script(names)) if !module => {
+                let found: HashSet<String> = ex
+                    .symbols
+                    .iter()
+                    .filter(|s| s.kind == kind::AMBIENT_MODULE && s.parent.is_none())
+                    .map(|s| s.name.clone())
+                    .collect();
+                let missed: BTreeSet<String> =
+                    names.into_iter().filter(|n| !found.contains(n)).collect();
+                ex.symbols.extend(missed.into_iter().map(ambient));
+            }
+            _ => ex.symbols.push(ambient(String::new())),
         }
     }
     (ex.symbols, ex.sites)

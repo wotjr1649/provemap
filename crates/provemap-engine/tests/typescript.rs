@@ -3505,8 +3505,13 @@ fn ignored_files_may_declare_ambient_modules() {
         assert_eq!(target_of(&data, "main.ts", site), resolved, "{rel}");
         check(&base, &root, &data, &format!("full{i}b"));
     }
-    // inside a package only declaration files count; an ignored script that cannot be lexed is unknown
-    put(&root, "examples/node_modules/lib/index.ts", decl);
+    // inside a package a script counts too (review 11: resolution may load it); an ignored script that cannot be
+    // lexed is unknown
+    let script = "examples/node_modules/lib/index.ts";
+    put(&root, script, decl);
+    ix.update(&[script.to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), unknown);
+    std::fs::remove_file(root.join(script)).unwrap();
     put(&root, "gen/plain.ts", "export const half = 1 / 2;\n");
     ix.update(&["gen/plain.ts".to_string()]).unwrap();
     assert_eq!(target_of(&data, "main.ts", site), resolved);
@@ -4028,4 +4033,172 @@ fn indexed_declarations_tree_sitter_misreads_are_unknown() {
         x_after("ts_r10_idx_m", &[("types.ts", module.as_bytes())]),
         x_resolved()
     );
+}
+
+/// Review 11, 53 and 54: a comment inside `export as namespace` leaves a script (tsc: `s: number`), and `import` or
+/// `export` after `.` is a property name, in an indexed or a scanned file.
+#[test]
+fn comments_and_property_names_leave_a_script() {
+    let decl = "declare module 'x' { export function f(): number; }\n";
+    for (i, head) in [
+        "export /* c */ as namespace Foo;\n",
+        "export // c\nas namespace Foo;\n",
+        "declare const o: { import: number };\ndeclare let v: typeof o.import;\n",
+        "declare const o: { export: number };\ndeclare let v: typeof o.export;\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{head}{decl}");
+        for path in ["types.d.ts", "gen/types.d.ts"] {
+            let name = format!("ts_r11_53_{i}_{}", path.len());
+            let got = x_after(&name, &[(path, text.as_bytes())]);
+            assert_eq!(got, x_unknown(), "{path}: {text:?}");
+        }
+    }
+    let text = format!("declare const o: {{ import: number }};\nconst w = o?.import;\n{decl}");
+    for path in ["types.ts", "gen/types.ts"] {
+        let got = x_after(
+            &format!("ts_r11_54_{}", path.len()),
+            &[(path, text.as_bytes())],
+        );
+        assert_eq!(got, x_unknown(), "{path}");
+    }
+}
+
+/// Review 11, 55: tsc loads what module resolution reaches, a `.ts` file in a package or a path outside the root
+/// included; a script there may declare `x` (tsc: `s: number`).
+#[test]
+fn files_resolution_loads_may_declare_ambient_modules() {
+    let decl: &[u8] = b"declare module 'x' { export function f(): number; }\n";
+    let cases: [&[(&str, &[u8])]; 4] = [
+        &[("side.ts", b"import '../shared/amb';\n")],
+        &[
+            ("side.ts", b"import 'lib';\n"),
+            ("node_modules/lib/index.ts", decl),
+        ],
+        &[
+            (
+                "node_modules/lib/index.d.ts",
+                b"/// <reference path=\"./amb.ts\" />\nexport declare const v: number;\n",
+            ),
+            ("node_modules/lib/amb.ts", decl),
+        ],
+        &[("gen/side.ts", b"import '../../shared/amb';\n")],
+    ];
+    for (i, extra) in cases.into_iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r11_55_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+    let inside: &[(&str, &[u8])] = &[("side.ts", b"import './x';\n")];
+    assert_eq!(x_after("ts_r11_55_in", inside), x_resolved());
+}
+
+/// Review 11, 56: a relative `types` entry, a reference written in another form tsc 7.0.2 reads, or a reference in a
+/// scanned file may load a file outside the root (tsc: `s: number`).
+#[test]
+fn types_and_references_leaving_the_root_are_unknown() {
+    let types = r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}, "types": ["../shared/amb"]}}"#;
+    let cases: [(&str, &str); 4] = [
+        ("tsconfig.json", types),
+        (
+            "side.ts",
+            "///<REFERENCE PATH = \"../shared/amb.d.ts\" />\n",
+        ),
+        ("side.ts", "/// <reference\tTypes =\t'../shared/amb' />\n"),
+        (
+            "gen/types.d.ts",
+            "/// <reference path=\"../../shared/amb.d.ts\" />\n",
+        ),
+    ];
+    for (i, (path, text)) in cases.into_iter().enumerate() {
+        let got = x_after(&format!("ts_r11_56_{i}"), &[(path, text.as_bytes())]);
+        assert_eq!(got, x_unknown(), "{path}: {text}");
+    }
+    let lib: &[(&str, &[u8])] = &[(
+        "side.ts",
+        b"/// <reference lib=\"es2020\" path=\"../x.d.ts\" />\n",
+    )];
+    assert_eq!(x_after("ts_r11_56_lib", lib), x_resolved());
+}
+
+/// Review 11, 57: tree-sitter's error recovery drops a declaration the lexer reads (tsc: `s: number`).
+#[test]
+fn ambient_modules_tree_sitter_drops_still_count() {
+    let text = "declare let z: number\n@\ndeclare module 'x' { export function f(): number; }\n";
+    for path in ["types.ts", "types.d.ts"] {
+        let got = x_after(
+            &format!("ts_r11_57_{}", path.len()),
+            &[(path, text.as_bytes())],
+        );
+        assert_eq!(got, x_unknown(), "{path}");
+    }
+}
+
+/// A package's `package.json` (in the root's or an ancestor's `node_modules`) or a config a root config may extend
+/// can point resolution out of the root, where a script may declare `x` (tsc 7.0.2: `s: number` for `types`
+/// leaving the package, in-root and ancestor); one that does not parse is unknown.
+#[test]
+fn package_manifests_and_configs_leaving_the_root_are_unknown() {
+    let side: (&str, &[u8]) = ("side.ts", b"import 'lib';\n");
+    let cases: [&[(&str, &[u8])]; 5] = [
+        &[
+            side,
+            (
+                "node_modules/lib/package.json",
+                br#"{"name": "lib", "types": "../../../shared/amb.d.ts"}"#,
+            ),
+        ],
+        &[
+            side,
+            (
+                "../node_modules/lib/package.json",
+                br#"{"name": "lib", "types": "../../shared/amb.d.ts"}"#,
+            ),
+        ],
+        &[
+            side,
+            (
+                "node_modules/lib/package.json",
+                br#"{"name": "lib", "exports": {".": {"types": ["../../../a.d.ts"]}}}"#,
+            ),
+        ],
+        &[side, ("node_modules/lib/package.json", b"{\"name\": ")],
+        &[
+            (
+                "other/tsconfig.json",
+                br#"{"extends": "base-cfg/tsconfig.json"}"#,
+            ),
+            (
+                "node_modules/base-cfg/tsconfig.json",
+                br#"{"files": ["../../../shared/amb.d.ts"]}"#,
+            ),
+        ],
+    ];
+    for (i, extra) in cases.into_iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r11_pj_{i}"), extra),
+            x_unknown(),
+            "{i}"
+        );
+    }
+    let inside: &[(&str, &[u8])] = &[
+        side,
+        (
+            "node_modules/lib/package.json",
+            br#"{"name": "lib", "types": "./index.d.ts", "files": ["../x"]}"#,
+        ),
+        (
+            "node_modules/lib/index.d.ts",
+            b"export declare const v: number;\n",
+        ),
+        (
+            "node_modules/lib/data.json",
+            br#"{"files": 1, "list": ["../../.."]}"#,
+        ),
+    ];
+    assert_eq!(x_after("ts_r11_pj_in", inside), x_resolved());
 }

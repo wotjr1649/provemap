@@ -56,10 +56,14 @@ impl Extractor for TypeScript {
         match language {
             "typescript" | "tsx" => {
                 let (mut symbols, sites) = extract::extract(path, text, language == "tsx");
-                symbols.extend(reference_symbols(text));
+                symbols.extend(reference_symbols(path, text, false));
                 (symbols, sites)
             }
-            "javascript" => (javascript_symbols(path, text), vec![]),
+            "javascript" => {
+                let mut symbols = javascript_symbols(path, text);
+                symbols.extend(reference_symbols(path, text, true));
+                (symbols, vec![])
+            }
             "json" => (json_symbols(path, text), vec![]),
             "gitignore" => (vec![config_symbol(path, text)], vec![]),
             _ => (vec![], vec![]),
@@ -316,40 +320,40 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
     out
 }
 
-/// The `/// <reference path|types="…">` directives of a file, on any line (tsc reads those before the first statement).
-fn reference_symbols(text: &str) -> Vec<Symbol> {
-    let mut out = vec![];
-    for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("///") else {
-            continue;
-        };
-        if !rest.trim_start().starts_with("<reference") {
-            continue;
-        }
-        for attr in ["path", "types"] {
-            let Some(at) = rest.find(&format!("{attr}=")) else {
-                continue;
-            };
-            let v = &rest[at + attr.len() + 1..];
-            let Some(q) = v.chars().next().filter(|q| *q == '"' || *q == '\'') else {
-                continue;
-            };
-            let Some(end) = v[1..].find(q) else { continue };
-            let value = v[1..1 + end].to_string();
-            out.push(Symbol {
-                kind: kind::REFERENCE.into(),
-                name: value.clone(),
-                qualified_name: value,
-                name_span: Span { start: 0, end: 0 },
-                item_span: Span { start: 0, end: 0 },
-                signature: Some(attr.into()),
-                visibility: None,
-                attributes: vec![],
-                parent: None,
-            });
-        }
+/// What a file loads that resolution may not see, as `reference` symbols (signature: the kind): its
+/// `/// <reference path|types>` directives (`path`, `types`), and its module specifiers that leave the root
+/// (`spec`; `jsspec` in a JavaScript file, which counts only under `allowJs`), `/` standing for any when one cannot
+/// be read (architecture §7).
+fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
+    let mut found: Vec<(&str, String)> = if js {
+        vec![]
+    } else {
+        packages::references(text)
+    };
+    let spec = if js { "jsspec" } else { "spec" };
+    match packages::specifiers(text) {
+        Some(specs) => found.extend(
+            specs
+                .into_iter()
+                .filter(|s| packages::leaves(path, s, false))
+                .map(|s| (spec, s)),
+        ),
+        None => found.push((spec, "/".into())),
     }
-    out
+    found
+        .into_iter()
+        .map(|(attr, value)| Symbol {
+            kind: kind::REFERENCE.into(),
+            name: value.clone(),
+            qualified_name: value,
+            name_span: Span { start: 0, end: 0 },
+            item_span: Span { start: 0, end: 0 },
+            signature: Some(attr.into()),
+            visibility: None,
+            attributes: vec![],
+            parent: None,
+        })
+        .collect()
 }
 
 /// The ambient modules a JavaScript file declares at its top level, which count only under `allowJs` (resolve.rs

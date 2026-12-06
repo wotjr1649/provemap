@@ -1,8 +1,8 @@
 //! The ambient modules that files the walk does not read may declare (architecture §7): tsc binds a bare specifier to
-//! an ambient module of that name before the file the specifier resolves to, and a script declaration file in a
+//! an ambient module of that name before the file the specifier resolves to, and a script TypeScript file in a
 //! package the program loads, or a TypeScript file in an ignored directory or behind a link, may declare one.
 
-use super::modules::declaration_file;
+use super::modules::{bare, declaration_file, join_inside, outside_root_specifier};
 use crate::confine::Root;
 use crate::discover::{maybe_dir, package_cache, refusal_of};
 use std::collections::BTreeSet;
@@ -48,8 +48,9 @@ fn in_packages(rel: &str) -> bool {
 
 /// The exact names of the ambient modules the files under `dir` declare (a superset of what tsc loads), or `None` when
 /// they cannot all be read: a link or placeholder inside that [`linked`] does not clear, a name, file or text that
-/// cannot be read, or a bound passed. Inside a `node_modules` only declaration files count (a package's other files
-/// are not program files) and [`package_cache`] entries are skipped; elsewhere (an ignored directory or nested
+/// cannot be read, or a bound passed. Inside a `node_modules` every TypeScript file counts (resolution or a
+/// reference may load it; JavaScript there does not, `maxNodeModuleJsDepth` being 0) and [`package_cache`] entries are
+/// skipped; a file that names a path outside the root (a module specifier or reference) is unknown; elsewhere (an ignored directory or nested
 /// repository) every TypeScript file counts, as tsc's default `include` takes it, and every JavaScript file, whose
 /// names (and unknown, [`JS`] alone) are kept apart with the [`JS`] prefix. `.git` is skipped. `dir` may name a
 /// single file; `base`: the root is itself a `node_modules` (an ancestor's, scanned with `dir` empty).
@@ -58,10 +59,41 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
     let (mut entries, mut files, mut bytes) = (0usize, 0usize, 0u64);
     let mut names = BTreeSet::new();
     let mut read = |rel: &str, name: &str, len: u64| -> Option<()> {
+        let package = base || in_packages(rel);
+        // a package's `package.json`, or a config a root config may extend, may point resolution out of the root
+        if package && name.to_ascii_lowercase().ends_with(".json") {
+            files += 1;
+            bytes += len;
+            if files > MAX_FILES || bytes > MAX_BYTES {
+                return None;
+            }
+            let f = root.read_up_to(rel, MAX_FILE_BYTES).ok()?;
+            let text = String::from_utf8_lossy(&f.bytes);
+            let manifest = name.eq_ignore_ascii_case("package.json");
+            let config = [
+                "\"extends\"",
+                "\"compilerOptions\"",
+                "\"files\"",
+                "\"include\"",
+                "\"references\"",
+            ];
+            if !manifest && !config.iter().any(|k| text.contains(k)) {
+                return Some(());
+            }
+            match super::modules::parse_jsonc(&text) {
+                Some(j) if config_leaves(rel, &j) => return None,
+                Some(_) => return Some(()),
+                // tsc reads no config from what does not parse; a manifest it may still read in part
+                None if manifest => return None,
+                None => return Some(()),
+            }
+        }
         let Some((kind, js)) = source(name) else {
             return Some(());
         };
-        if (base || in_packages(rel)) && kind != Source::Declaration {
+        // in a package, every TypeScript file may be loaded (by an import or a reference); a JavaScript one is not
+        // (`maxNodeModuleJsDepth` is 0 for tsc)
+        if package && js {
             return Some(());
         }
         files += 1;
@@ -75,6 +107,10 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
                 return None;
             }
             let text = String::from_utf8_lossy(&f.bytes);
+            // a file that loads one from outside the root (which no scan reads) may declare any module
+            if names_outside(rel, &text) {
+                return None;
+            }
             // a file without the words (or a `\u` escape, which may spell them in an identifier) declares no ambient
             // module, whatever else fails to lex in it
             let escape = text.contains("\\u");
@@ -159,26 +195,39 @@ pub(super) fn linked(root: &Root, rel: &str, base: bool, maybe_dir: bool) -> boo
         && source(name) == source(parts[parts.len() - 1])
 }
 
-/// The exact names of the ambient modules a declaration file declares at its top level (`declare module "x"`; a pattern
-/// with `*` never wins over a resolved file), none for a module file (tsc's `isAnExternalModuleIndicatorNode`: a
-/// top-level `export` other than `export as namespace`, or an `import` other than `import(…)`, `import.meta` and an
-/// alias `import a = N.b`; its `declare module` augments a module instead), `None` when the text does not lex: an
+/// What a file is to tsc, as far as its ambient modules go.
+#[derive(Debug, PartialEq)]
+pub(super) enum Lexed {
+    /// An external module (tsc's `isAnExternalModuleIndicatorNode`): its `declare module` augments a module.
+    Module,
+    /// A script, with the exact names of the ambient modules it declares at its top level (`declare module "x"`; a
+    /// pattern with `*` never wins over a resolved file).
+    Script(Vec<String>),
+}
+
+/// Reads a file as tsc decides script against module and finds its ambient modules, or `None` when anything is not
+/// clearly one of the forms modelled. A module is a file with a top-level `export` other than `export as namespace`,
+/// or an `import` other than `import(…)`, `import.meta` and an alias `import a = N.b`, each at a clear statement
+/// start (the file's start, after `;` or `}`, or after a line break that follows a name, string, `)` or `]`); the
+/// word after `.` is a property. `None`: such a word elsewhere, a comment inside the tokens that decide it, an
 /// unterminated comment, string or template, unbalanced braces, a name with an escape, a `\` outside a string,
-/// template or comment (an escaped keyword), or a byte outside a string, template or comment that is neither printable
-/// ASCII nor a space, tab, CR or LF (other whitespace tsc accepts, such as NBSP or a form feed, is not modelled).
-/// Strings, comments and templates are skipped; a declaration file holds no regular expression literal.
-pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
+/// template or comment (an escaped keyword), or a byte there that is neither printable ASCII nor a space, tab, CR or LF
+/// (other whitespace tsc accepts, such as NBSP or a form feed, is not modelled). Strings, comments and templates are
+/// skipped; a declaration file holds no regular expression literal. A module is told as soon as it is seen.
+pub(super) fn lex(text: &str, kind: Source) -> Option<Lexed> {
     let b = text.strip_prefix('\u{FEFF}').unwrap_or(text).as_bytes();
     let (mut i, mut depth) = (0usize, 0usize);
     // the depths at which a template's hole opened
     let mut holes: Vec<usize> = vec![];
-    // the last two tokens
+    // the last two tokens, and whether a line break came after the last one
     let mut prev: [&[u8]; 2] = [b"", b""];
-    let (mut names, mut module) = (vec![], false);
+    let mut nl = false;
+    let mut names = vec![];
     while i < b.len() {
         let c = b[i];
         let token: &[u8] = match c {
             b' ' | b'\t' | b'\r' | b'\n' => {
+                nl |= c != b' ' && c != b'\t';
                 i += 1;
                 continue;
             }
@@ -195,7 +244,9 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
                 continue;
             }
             b'/' if b.get(i + 1) == Some(&b'*') => {
-                i = i + 2 + b[i + 2..].windows(2).position(|w| w == b"*/")? + 2;
+                let end = i + 2 + b[i + 2..].windows(2).position(|w| w == b"*/")? + 2;
+                nl |= b[i..end].iter().any(|c| matches!(c, b'\r' | b'\n'));
+                i = end;
                 continue;
             }
             b'\'' | b'"' => {
@@ -243,10 +294,25 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
                 let start = i;
                 i = ident_end(b, i);
                 let word = &b[start..i];
-                if depth == 0 && word == b"export" {
-                    module |= export_indicates(b, i)?;
-                } else if depth == 0 && word == b"import" {
-                    module |= import_indicates(b, i)?;
+                if depth == 0 && (word == b"export" || word == b"import") && prev[1] != b"." {
+                    let indicates = if word == b"export" {
+                        export_indicates(b, i)?
+                    } else {
+                        import_indicates(b, i)?
+                    };
+                    let last = prev[1];
+                    let after_name = last.first().is_some_and(|c| {
+                        c.is_ascii_alphanumeric()
+                            || matches!(c, b'_' | b'$' | b'"' | b')' | b']' | b'`' | b'>' | b'!')
+                    });
+                    let start =
+                        last.is_empty() || last == b";" || last == b"}" || (nl && after_name);
+                    if indicates && !start {
+                        return None;
+                    }
+                    if indicates {
+                        return Some(Lexed::Module);
+                    }
                 }
                 word
             }
@@ -264,11 +330,221 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
             }
         };
         prev = [prev[1], token];
+        nl = false;
     }
     if depth != 0 || !holes.is_empty() {
         return None;
     }
-    Some(if module { vec![] } else { names })
+    Some(Lexed::Script(names))
+}
+
+/// The names [`lex`] finds: none for a module.
+pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
+    Some(match lex(text, kind)? {
+        Lexed::Module => vec![],
+        Lexed::Script(names) => names,
+    })
+}
+
+/// The `/// <reference path|types="…">` directives in a text as tsc 7.0.2 reads them (`extractPragmas`: `///`, blanks,
+/// `<reference`, then attributes with names in any case, blanks around `=` and a quoted value; `no-default-lib="true"`
+/// makes it nothing, `types` comes before `lib`, which loads nothing of the root's, and `lib` before `path`), after
+/// any `///` (tsc reads only the file's leading comments: a superset).
+pub(super) fn references(text: &str) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    for (at, _) in text.match_indices("///") {
+        let line = &text[at..];
+        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
+        let b = line.as_bytes();
+        let blanks = |mut p: usize| {
+            while p < b.len() && (b[p] == b' ' || b[p] == b'\t') {
+                p += 1;
+            }
+            p
+        };
+        let name = |p: usize| {
+            let p = p.min(b.len());
+            let e = p + b[p..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphabetic() || **c == b'-')
+                .count();
+            (line[p..e].to_ascii_lowercase(), e)
+        };
+        let mut p = blanks(3);
+        if b.get(p) != Some(&b'<') {
+            continue;
+        }
+        let (tag, e) = name(p + 1);
+        if tag != "reference" {
+            continue;
+        }
+        p = e;
+        let mut args = std::collections::HashMap::new();
+        loop {
+            p = blanks(p);
+            if line[p..].starts_with("/>") {
+                break;
+            }
+            let (arg, e) = name(p);
+            if arg.is_empty() {
+                break;
+            }
+            p = blanks(e);
+            if b.get(p) != Some(&b'=') {
+                break;
+            }
+            p = blanks(p + 1);
+            let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"')) else {
+                break;
+            };
+            let Some(len) = line[p + 1..].find(q as char) else {
+                break;
+            };
+            args.insert(arg, line[p + 1..p + 1 + len].to_string());
+            p += len + 2;
+        }
+        if args.get("no-default-lib").is_some_and(|v| v == "true") {
+            continue;
+        }
+        if let Some(v) = args.remove("types") {
+            out.push(("types", v));
+        } else if !args.contains_key("lib")
+            && let Some(v) = args.remove("path")
+        {
+            out.push(("path", v));
+        }
+    }
+    out
+}
+
+/// The module specifiers a text may name: the string after `from`, `import` or `require` (past blanks, comments
+/// and one `(`) wherever the word stands, a superset; `None` when one holds an escape.
+pub(super) fn specifiers(text: &str) -> Option<Vec<String>> {
+    let b = text.as_bytes();
+    let ident = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
+    let mut out = vec![];
+    for word in ["from", "import", "require"] {
+        for (at, _) in text.match_indices(word) {
+            let e = at + word.len();
+            if at.checked_sub(1).is_some_and(|i| ident(&b[i])) || b.get(e).is_some_and(ident) {
+                continue;
+            }
+            let (mut p, mut paren) = (e, false);
+            loop {
+                match b.get(p) {
+                    Some(c) if c.is_ascii_whitespace() => p += 1,
+                    Some(b'/') if b.get(p + 1) == Some(&b'/') => {
+                        p += b[p..]
+                            .iter()
+                            .position(|c| *c == b'\n')
+                            .unwrap_or(b.len() - p);
+                    }
+                    Some(b'/') if b.get(p + 1) == Some(&b'*') => {
+                        p = text[p + 2..].find("*/").map_or(b.len(), |x| p + 2 + x + 2);
+                    }
+                    Some(b'(') if !paren => (p, paren) = (p + 1, true),
+                    _ => break,
+                }
+            }
+            let Some(&q) = b.get(p).filter(|q| matches!(q, b'\'' | b'"' | b'`')) else {
+                continue;
+            };
+            let Some(len) = b[p + 1..].iter().position(|c| *c == q || *c == b'\n') else {
+                continue;
+            };
+            let s = &text[p + 1..p + 1 + len];
+            if s.contains('\\') {
+                return None;
+            }
+            out.push(s.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// Whether a specifier written in the file `rel` names a path outside the root (as `outside_root` answers it); a
+/// `path` reference is relative even without `./`.
+pub(super) fn leaves(rel: &str, spec: &str, path: bool) -> bool {
+    let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+    outside_root_specifier(spec) || ((path || !bare(spec)) && join_inside(dir, spec).is_none())
+}
+
+/// Whether a file names something outside the root by a specifier or reference, or cannot be told.
+fn names_outside(rel: &str, text: &str) -> bool {
+    specifiers(text).is_none_or(|s| s.iter().any(|s| leaves(rel, s, false)))
+        || references(text)
+            .iter()
+            .any(|(attr, v)| leaves(rel, v, *attr == "path"))
+}
+
+/// Whether a config at `rel` names a path that leaves the root: for a `package.json`, a string under the fields
+/// resolution reads (`types`, `typings`, `main`, `exports`, `imports`, `typesVersions`; its `files` are npm's);
+/// for another config, a `files`, `include`, `references` path or `compilerOptions` `typeRoots`, `paths` (from its
+/// own directory and from `baseUrl`), `baseUrl` or `rootDirs` entry, or an `extends` or `types` entry written as a
+/// path.
+pub(super) fn config_leaves(rel: &str, j: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    // every string under a value (an `exports` or `paths` map)
+    fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => out.push(s),
+            Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let all = |vs: &[&'_ Value]| {
+        let mut out = vec![];
+        vs.iter().for_each(|v| strings(v, &mut out));
+        out.into_iter()
+            .map(|s| s.replace('\\', "/"))
+            .collect::<Vec<_>>()
+    };
+    let out = |file: &str, v: &str| leaves(file, v, true);
+    let as_path = |v: &str| v.starts_with(['.', '/']) || v.contains(':');
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    if name == "package.json" {
+        let fields = [
+            "types",
+            "typings",
+            "main",
+            "exports",
+            "imports",
+            "typesVersions",
+        ];
+        return all(&fields.map(|f| &j[f])).iter().any(|v| out(rel, v));
+    }
+    let o = &j["compilerOptions"];
+    let refs: Vec<&Value> = j["references"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| &r["path"])
+        .collect();
+    let paths = all(&[&o["paths"]]);
+    let from_base = o["baseUrl"].as_str().map(|b| {
+        let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        join_inside(dir, &b.replace('\\', "/")).map(|d| format!("{d}/_"))
+    });
+    all(&[
+        &j["files"],
+        &j["include"],
+        &o["typeRoots"],
+        &o["baseUrl"],
+        &o["rootDirs"],
+    ])
+    .iter()
+    .chain(&paths)
+    .chain(&all(&refs))
+    .any(|v| out(rel, v))
+        || all(&[&j["extends"], &o["types"]])
+            .iter()
+            .any(|v| as_path(v) && out(rel, v))
+        || match from_base {
+            Some(Some(base)) => paths.iter().any(|v| out(&base, v)),
+            Some(None) => true,
+            None => false,
+        }
 }
 
 fn ident_end(b: &[u8], mut i: usize) -> usize {
