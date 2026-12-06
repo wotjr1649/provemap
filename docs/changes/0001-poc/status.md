@@ -2024,11 +2024,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   max 167.4 ms; rename p50 73.4 ms, p95 84.4 ms, max 96.4 ms (P2b: p50 324.2 ms). Both ran while other work used the
   machine (not a session).
 
-  Graph equality (plan.md), against `ffeebc4`, the commit this pull request starts from, each built in release (the base
-  from a `git archive`) with a throwaway `zz_eq` as in P4s: on all 22 development corpora the dump, `meta` (without
-  `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical (88 comparisons), and each
-  dump's BLAKE3 is the one in P4s's first pull request's table. At `9ec2180` (`watch.rs` as here):
-  `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  Graph equality (plan.md), at `9ec2180` against `ffeebc4`, the commit this pull request starts from, each built in
+  release (the base from a `git archive`) with a throwaway `zz_eq` as in P4s: on all 22 development corpora the dump,
+  `meta` (without `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical (88
+  comparisons), and each dump's BLAKE3 is the one in P4s's first pull request's table. At `9ec2180` (`src/watch.rs` as
+  here): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
   `cargo test --workspace --locked` pass; `cargo deny check licenses sources bans` passes; `Cargo.lock` is unchanged. In
   release: `differential-rust rust-crawdad --seeds 50`, 566 operations, every dump equal to a full build;
   `--mutation --seeds 100`, each of rules 1–6 turned off makes a seed fail; `a1-typescript` on the 10 development
@@ -2039,3 +2039,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   unit test now checks 8 paths on the quick wait (1); a stale comment (2); the large pattern is 0.8 MB, not 1.6 MB, in
   the test and here (3); the save-pattern output is now given in full in the table above, from a new run with the
   corrected label (4).
+- 2026-12-07 — PR #24 review 2 (head `92de5c8`, posted on the pull request): round 1's findings resolved; 2 open,
+  resolved in the next commit: the graph equality is bound to the commit it ran on, `9ec2180` (1); `src/watch.rs` named
+  in place of `watch.rs` (2).
