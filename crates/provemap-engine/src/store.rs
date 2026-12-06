@@ -241,6 +241,10 @@ impl Writer {
         )?;
         // The graph is a derived cache: a commit lost in a power cut is rebuilt from the files.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // a full build's pages mostly stay in memory until its commit; readers keep SQLite's default (architecture §10)
+        conn.pragma_update(None, "cache_size", -32 * 1024)?;
+        // the write transaction's per-row statements (18), prepared once
+        conn.set_prepared_statement_cache_capacity(32);
         let exists: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
             [],
@@ -397,10 +401,13 @@ impl WriteTxn<'_> {
     fn remove_file_inner(&mut self, path: &str) -> Result<()> {
         self.touched.insert(path.to_string());
         let c = self.conn();
-        c.execute("DELETE FROM edge_targets WHERE site_path = ?1", [path])?;
-        c.execute("DELETE FROM edges WHERE site_path = ?1", [path])?;
+        c.prepare_cached("DELETE FROM edge_targets WHERE site_path = ?1")?
+            .execute([path])?;
+        c.prepare_cached("DELETE FROM edges WHERE site_path = ?1")?
+            .execute([path])?;
         for table in ["sites", "symbols", "anchors", "names", "files"] {
-            c.execute(&format!("DELETE FROM {table} WHERE path = ?1"), [path])?;
+            c.prepare_cached(&format!("DELETE FROM {table} WHERE path = ?1"))?
+                .execute([path])?;
         }
         Ok(())
     }
@@ -410,9 +417,11 @@ impl WriteTxn<'_> {
         self.remove_file_inner(&f.path)?;
         let c = self.conn();
         let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
-        c.execute(
+        c.prepare_cached(
             "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?
+        .execute(
             params![
                 f.path,
                 f.language,
@@ -445,10 +454,12 @@ impl WriteTxn<'_> {
                 Some(p) => return Err(invalid(format!("{}: symbol {i} has parent {p}", f.path))),
                 None => None,
             };
-            c.execute(
+            c.prepare_cached(
                 "INSERT INTO symbols (path, kind, qualified_name, ordinal, name, name_start, name_end, item_start,
                  item_end, signature, visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            )?
+            .execute(
                 params![
                     f.path,
                     s.kind,
@@ -472,15 +483,19 @@ impl WriteTxn<'_> {
         }
         for s in &facts.sites {
             check_span(s.span)?;
-            c.execute(
+            c.prepare_cached(
                 "INSERT INTO sites (path, start, end, kind, name, qualifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(
                 params![f.path, s.span.start, s.span.end, s.kind, s.name, s.qualifier],
             )?;
         }
         for a in &facts.anchors {
             check_span(a.span)?;
-            c.execute(
+            c.prepare_cached(
                 "INSERT INTO anchors (path, anchor, start, end, explicit, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(
                 params![f.path, a.anchor, a.span.start, a.span.end, a.explicit, a.text],
             )?;
             if let Some(text) = &a.text {
@@ -488,10 +503,8 @@ impl WriteTxn<'_> {
             }
         }
         for text in names {
-            c.execute(
-                "INSERT INTO names (path, text) VALUES (?1, ?2)",
-                [&f.path, text],
-            )?;
+            c.prepare_cached("INSERT INTO names (path, text) VALUES (?1, ?2)")?
+                .execute([&f.path, text])?;
         }
         Ok(())
     }
@@ -502,33 +515,35 @@ impl WriteTxn<'_> {
         let c = self.conn();
         let site = params![s.path, s.span.start, s.span.end, s.kind];
         let exists: Option<i64> = c
-            .query_row(
+            .prepare_cached(
                 "SELECT 1 FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
-                site,
-                |r| r.get(0),
-            )
+            )?
+            .query_row(site, |r| r.get(0))
             .optional()?;
         if exists.is_none() {
             return Err(invalid(format!("edge for a missing site {s:?}")));
         }
         for t in &edge.targets {
             let found: Option<i64> = c
-                .query_row(
+                .prepare_cached(
                     "SELECT 1 FROM symbols WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
-                    params![t.path, t.kind, t.qualified_name, t.ordinal],
-                    |r| r.get(0),
-                )
+                )?
+                .query_row(params![t.path, t.kind, t.qualified_name, t.ordinal], |r| r.get(0))
                 .optional()?;
             if found.is_none() {
                 return Err(invalid(format!("edge target is not a symbol: {t:?}")));
             }
         }
         let key = "site_path = ?1 AND site_start = ?2 AND site_end = ?3 AND site_kind = ?4";
-        c.execute(&format!("DELETE FROM edge_targets WHERE {key}"), site)?;
-        c.execute(&format!("DELETE FROM edges WHERE {key}"), site)?;
-        c.execute(
+        c.prepare_cached(&format!("DELETE FROM edge_targets WHERE {key}"))?
+            .execute(site)?;
+        c.prepare_cached(&format!("DELETE FROM edges WHERE {key}"))?
+            .execute(site)?;
+        c.prepare_cached(
             "INSERT INTO edges (site_path, site_start, site_end, site_kind, kind, status, reason, decider, count)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?
+        .execute(
             params![
                 s.path,
                 s.span.start,
@@ -542,9 +557,11 @@ impl WriteTxn<'_> {
             ],
         )?;
         for t in &edge.targets {
-            c.execute(
+            c.prepare_cached(
                 "INSERT INTO edge_targets (site_path, site_start, site_end, site_kind, path, kind, qualified_name,
                  ordinal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?
+            .execute(
                 params![s.path, s.span.start, s.span.end, s.kind, t.path, t.kind, t.qualified_name, t.ordinal],
             )?;
         }
