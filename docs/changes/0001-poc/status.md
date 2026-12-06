@@ -1151,8 +1151,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   recorded as O-5 and implemented in its own pull request; other: in this one).
 - 2026-12-06 — P4s, first pull request (`poc/p04s-speed`): files are read as before, then extracted on the worker
   threads of architecture §10 (min(logical cores − 1, 8), 16 MiB stacks; on the calling thread if they cannot start),
-  their facts recorded in read order; `Extractor` requires `Sync`; the write transaction's 18 per-file and per-row statements go
-  through rusqlite's statement cache (capacity 32); the writer's connection sets `cache_size` to 32 MiB
+  their facts recorded in read order; `Extractor` requires `Sync`; the 18 statements of `replace_file`, `remove_file`
+  and `set_edge` go through rusqlite's statement cache (capacity 32; the commit's two checks per touched file are not
+  cached); the writer's connection sets `cache_size` to 32 MiB
   (architecture §10 table). A new test checks that every extraction of a sweep and an update runs on a worker thread.
   Graph equality (plan.md, "Speed comparison"), at head `df48c20` against `61394b0`, each built in release from
   a `git archive` with a throwaway example (`zz_eq`: one full sweep into a fresh data directory, then the canonical
@@ -1185,15 +1186,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | rust-rust-ct-codecs | 387,938 | `5afd9dc33f08d62968872bb06e1eea1b652873c8630e27f360f94eb1ede2410d` |
   | rust-signals2 | 622,704 | `2446b39bd89bc3367f67f70ea80e73520921fcb01971ee126d887e45a8ae9f8c` |
 
-  At the head: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (engine: 17 unit, confine 6, differential 2, index 7, rust 57, smoke 3,
-  store 16, typescript 105, watch 8 and 1 ignored; eval 29), `cargo deny check licenses sources` and the bans check
-  pass, `Cargo.lock` is unchanged. In release: `differential-rust rust-crawdad --seeds 50` — 566 operations, every
-  dump equal to a full build; `--mutation --seeds 100` — each of rules 1–6 turned off makes a seed fail.
-  `a1-typescript` on the 10 development corpora: whole 183,842 resolved, precision 1.0000, recall 0.7907, coverage
-  0.8925; imports 8,624, recall 0.9788; 0 resolved edges at uncovered sites; every gate holds. `a1-rust` on the 12:
-  whole 22,214 resolved, precision 1.0000, recall 0.8427; every gate holds. Speed at the head, through the wrapper,
-  one run per corpus (not a comparison session; the machine's speed varied by up to 1.6 times between runs of the same
-  build that hour): jotai 2.574s, swr 1.717s, react-window 1.473s, headlessui 6.327s, 6.101s, 6.08s, yaml 1.258s,
-  tsyringe 0.545s, class-validator 1.017s, vscode-languageserver-node 4.238s, mobx 2.59s, h3 2.711s;
-  peak memory up to 230 MiB (headlessui).
+  At the head: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo
+  test --workspace --locked` pass (engine: 17 unit, confine 6, differential 2, index 7, rust 57, smoke 3, store 16,
+  typescript 105, watch 8 and 1 ignored; eval 29), `cargo deny check licenses sources` and the bans check pass,
+  `Cargo.lock` is unchanged. In release: `differential-rust rust-crawdad --seeds 50` — 566 operations, every dump equal
+  to a full build; `--mutation --seeds 100` — each of rules 1–6 turned off makes a seed fail. `a1-typescript` on the 10
+  development corpora: whole 183,842 resolved, precision 1.0000, recall 0.7907, coverage 0.8925; imports 8,624, recall
+  0.9788; 0 resolved edges at uncovered sites; every gate holds. `a1-rust` on the 12: whole 22,214 resolved, precision
+  1.0000, recall 0.8427; every gate holds. Speed at the head, through the wrapper, one run per corpus and three on
+  headlessui (not a comparison session; the machine's speed varied by up to 1.6 times between runs of the same build
+  that hour): jotai 2.574s, swr 1.717s, react-window 1.473s, headlessui 6.327s, 6.101s, 6.08s, yaml 1.258s, tsyringe
+  0.545s, class-validator 1.017s, vscode-languageserver-node 4.238s, mobx 2.59s, h3 2.711s; peak memory up to 230 MiB
+  (headlessui).
