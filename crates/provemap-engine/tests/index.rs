@@ -433,3 +433,96 @@ fn files_are_extracted_on_worker_threads() {
         "{names:?}"
     );
 }
+
+#[test]
+fn extraction_in_batches_equals_one_batch() {
+    let base = tmp("batches");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for i in 0..30 {
+        put(
+            &root,
+            &format!("f{i}.toy"),
+            format!("def x{i}\nuse x{}\n", (i + 1) % 30),
+        );
+    }
+    let mut ix = indexer(&root, &data);
+    // every file read is extracted as a batch of its own
+    ix.batch_bytes = 1;
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+    let rels: Vec<String> = (0..10).map(|i| format!("f{i}.toy")).collect();
+    for (i, rel) in rels.iter().enumerate() {
+        put(&root, rel, format!("def y{i}\nuse x{}\n", i + 10));
+    }
+    ix.update(&rels).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+    for (i, rel) in rels.iter().enumerate() {
+        put(&root, rel, format!("def z{i}\nuse y{i}\n"));
+    }
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full3")));
+}
+
+#[test]
+fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
+    use provemap_engine::index::Indexer;
+    use provemap_engine::store::Writer;
+    use provemap_engine::toy::Toy;
+    use std::time::SystemTime;
+
+    let base = tmp("read_stats");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\nuse c\n");
+    put(&root, "b.toy", b"def b\0\n");
+    put(&root, "c.toy", "def c\nuse a\n");
+    let set = |rel: &str, t: SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    let b_mtime = std::fs::metadata(root.join("b.toy"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let first = dump(&data);
+    assert!(!files_of(&first).contains(&"b.toy".to_string()));
+    // a is touched and read by an update, c by a sweep: both unchanged, so nothing is committed
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    set("a.toy", t);
+    assert!(ix.update(&["a.toy".to_string()]).unwrap().version.is_none());
+    set("c.toy", t);
+    assert!(ix.sweep().unwrap().version.is_none());
+    // new content of the same size under the same mtimes: a sweep trusts size and mtime and reads none of them
+    put(&root, "a.toy", "def A\nuse c\n");
+    set("a.toy", t);
+    put(&root, "b.toy", "def bb\n");
+    set("b.toy", b_mtime);
+    put(&root, "c.toy", "def C\nuse a\n");
+    set("c.toy", t);
+    let r = ix.sweep().unwrap();
+    assert!(r.version.is_none());
+    assert!(
+        r.skipped
+            .contains(&("b.toy".to_string(), "binary".to_string()))
+    );
+    assert_eq!(dump(&data), first);
+    // another mtime is read
+    set("b.toy", b_mtime + Duration::from_secs(1));
+    set("c.toy", t + Duration::from_secs(1));
+    ix.sweep().unwrap();
+    let now = dump(&data);
+    assert!(files_of(&now).contains(&"b.toy".to_string()));
+    assert_ne!(now, first);
+    assert_ne!(now, full_dump(&root, &base.join("full1")));
+    // a new writer keeps no such record, so it reads a again
+    drop(ix);
+    let writer = Writer::open(&data).unwrap().expect("lease");
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Toy);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
