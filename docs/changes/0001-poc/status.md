@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
 | Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s). Next: P4r (D-029), once plan.md revision 10 is on `main` |
 | Last commit | see `git log` |
-| Next action | This pull request (plan.md revision 10 and D-029, from the owner's decisions of 2026-12-07): independent review, then the owner's merge approval (it changes an approved record and `docs/decisions.md`, and records the owner's merge approval of PR #21). Then P4r: the Rust speed session at `main`'s head; then, for the preliminary freshness comparison, graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison; then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the owner's decisions of 2026-12-07 on the debounce and user settings): review, then the owner's merge approval (it changes `docs/decisions.md` and records the owner's merge approval of PR #22). Then P4r: the Rust speed session at `main`'s head, with the machine otherwise idle; then O-11 (tiered debounce); then, for the preliminary freshness comparison, graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison; then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -24,6 +24,8 @@ Working handoff. Update it whenever work stops.
 | O-7 | Repository settings chosen by the owner on 2026-12-06 (an AskUserQuestion selection, quoted with its option text in the Log), applied by the agent once this record is on `main`: Dependabot alerts on (`PUT /repos/wotjr1649/provemap/vulnerability-alerts`; before: off, `GET` answers 404); Dependabot security updates stay off (no automatic pull requests; `GET /repos/wotjr1649/provemap/automated-security-fixes` answers `{"enabled":false,"paused":false}` before and after); Actions permissions `{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}` (`PUT /repos/wotjr1649/provemap/actions/permissions`, every field sent; before: the same with `sha_pinning_required` false). Each of the three is read back and recorded in the Log. Not chosen: cargo-deny advisories in CI, Dependabot security-update pull requests. | agent (authorized 2026-12-06); done 2026-12-06 (Log) | supply-chain hardening |
 | O-8 | Contract alignment before P4d (owner decision 2026-12-06, Log), in one pull request after P4s ends, since it changes the canonical dump that P4s's graph equality compares: the engine id with the extractor and resolver versions (architecture §2; `data_dir.rs` has the schema version only); A1's development part in CI (spec.md names CI as A1's place, but CI runs only rust-crawdad's A2; the held-out part still runs once, at P9), which touches `.github/` and so needs the owner's merge approval; tree walks (architecture §10) and parse status (§5 `files`, §8 `status`, §11 canonical dump) aligned with the code (the walks recurse to a depth of 128; `parse_status` is `ok` or `unsupported_encoding`, never a parse error, and `error_ranges` is always empty); and A10's placeholder rule tested without a cloud folder: a unit test of `attribute_refusal` for the offline and both recall attributes (the recall attributes cannot be set with `SetFileAttributesW`), and a Windows test that sets `FILE_ATTRIBUTE_OFFLINE` on a file and on a directory and checks that discovery, updates, `fresh_paths`, the confined read and the TypeScript resolver's probes report or treat them as `placeholder`. | agent | P4d; §2, §10, A1 and A10 conformance |
 | O-9 | Measurements before any storage redesign (owner decision 2026-12-06, Log), at the head that ends P4s and never during a speed session: the WAL's peak during a full build (one write transaction, so no checkpoint can finish before it commits), peak memory, and save-to-commit latency, on the largest development corpora and a synthetic tree of 5,000 files, each bound to commit, inputs, tool versions and platform. A4's "WAL under 256 MiB" and the P2b latency figures were measured on a toy graph before PR #17. | agent | A4 evidence; storage decisions |
+| O-10 | User settings (owner decisions 2026-12-07, Log; D-030): a settings file, `settings.json` in `%USERPROFILE%\.provemap\` (the folder replaceable by `PROVEMAP_HOME`), holds every tuning value, every limit that changes graph content and every answer limit, with today's values as defaults; definitional constants (schema and format versions, symbol kind names, language facts such as Rust's prelude, Windows attribute bits, the SQL schema) stay in code. A graph-content limit is recorded in the store, and a change to one rebuilds the graph in full; gates and measurements use the defaults. Strict JSON through `serde_json`: an unknown key or an out-of-range value refuses to start, with an error naming the key and the allowed range; a JSON Schema generated with `schemars` serves editors (`$schema`). Only the user's file, read at startup; no file in a repository is read; the engine library takes the values and never reads the file, so tests run on the defaults. Designed after P4r, together with O-8, through changes to intent, spec, plan and architecture that the owner approves. | agent | — |
+| O-11 | Tiered debounce (owner decision 2026-12-07, Log; D-031): while few files are pending (for example at most 8), commit 50 ms after the last event; otherwise 300 ms, and at most 1,000 ms after the first event, as now. The threshold and waits are fixed by a test of save patterns (in-place and rename saves) and recorded. An architecture §4 change in its own pull request, which needs the owner's merge approval, before P4r's preliminary freshness comparison. Reason: with equal 300 ms waits for one file, provemap's lead over CodeGraph rests on the work after the wait (provemap's about 25–40 ms by the P2b and P3 figures; CodeGraph's unmeasured), so a ratio of 1.10 is uncertain. | agent | the freshness comparison |
 
 ## Proof
 
@@ -1915,3 +1917,54 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   new, resolved in the next commit: an excluded change no longer excludes the next kind; its file is set up untimed and
   reflected, as after a failed change, and a later kind is excluded only when no reflected kind can produce its starting
   state, with that reason recorded (1).
+- 2026-12-07 — PR #22 merged at `6f9d86d` after the owner wrote "PR #22 (head 0e5cd4d) 병합을 승인한다" (approve merging PR
+  #22, head 0e5cd4d); the quote is on the pull request. Review 5 (head `0e5cd4d`) left 0 open findings; `ci` passed on
+  that head. plan.md revision 10 and D-029 are approved, with the two readings of D-028 conditions 5 and 6 that plan.md
+  states.
+- 2026-12-07 — Debounce and user settings. The owner asked for a check before the Rust session, an analysis of whether
+  the freshness comparison needs a design change, and a proposal for a settings file: "또한 한 파일 저장에서 CodeGraph와 대기가 같아,
+  provemap이 실시간 관문에서 질 수 있습니다. 지면 대기 시간 단축 같은 설계 변경이 필요한 위험이 있는데 사전에 분석후 설계 변경이 필요한 부분이 있다면 알려줘. 나는
+  [%USERPROFILE%\.provemap] 같은 폴더를 만들고 settings.json으로 설정값들을 관리할 수 있게 할것이다. 그래서 디폴트 값을 제외하고 하드코딩된 상수값을 전부 없앨것이다. 어떻게 하면
+  좋을지 웹검색과 브레인스토밍후 UI 선택형으로 제안하라." (with one file saved, CodeGraph waits as long as provemap, so provemap may lose the
+  freshness gate; analyse beforehand whether a design change such as a shorter wait is needed; the owner will keep
+  settings in a `settings.json` in a folder such as `%USERPROFILE%\.provemap` and remove every hard-coded constant
+  except the defaults; propose how, after a web search and brainstorming, as selections). The path is written with
+  `%USERPROFILE%` here; the rest of the message, on the session's timing, is left out.
+  - Analysis: for one or two pending files CodeGraph 1.6.5 syncs 300 ms after the last event (`sync/watcher.js`), as
+    provemap commits (architecture §4); after the wait provemap spent about 25 ms on the P2b toy graph (save-to-commit
+    p50 324.2 ms) and 10–40 ms on rust-crawdad commits (P3), and CodeGraph's work after the wait is unmeasured. With
+    provemap at about 330 ms, a ratio of 1.10 needs CodeGraph's sync and answer to take at least about 63 ms after its
+    wait. A five-file edit waits 2,000 ms in CodeGraph, so provemap leads there. With CodeGraph's smallest wait (100 ms)
+    provemap's 300 ms loses; that run is report only.
+  - Constants: the engine has 115 named constants: tuning values (the debounce, the 10 s sweep, the 64 MiB read batch,
+    worker threads, the page cache, waits and retries), limits that change graph content (the 4 MiB file size, depth
+    128, resolution work 4,096, candidate counts, the package scan limits), answer limits (page sizes, token budgets,
+    `wait_ms`), and definitional constants (the schema version, symbol kind names, Rust's prelude list, Windows
+    attribute bits, the SQL schema). Web sources: Windows guidance puts per-user configuration under `%APPDATA%` while
+    many developer tools use a dot folder in the profile; strict unknown-key checking with the key and line in the error
+    is common in Rust configuration crates; `jsonc-parser` is the usual serde-capable reader of JSON with comments.
+  - Decisions (AskUserQuestion selections; the chosen option texts verbatim, with translations):
+    - Debounce: "단계형 대기로 지금 변경 (추천)" — "대기 중인 파일이 적으면(예: 8개 이하) 50 ms, 많으면 지금처럼 300 ms를 기다리고, 상한 1,000 ms는 유지합니다. 구조적으로
+      약 250 ms 여유가 생깁니다. 값은 저장 패턴 시험(제자리 저장·이름변경 저장)으로 확정합니다. architecture §4 변경이므로 PR에 소유자 병합 승인이 필요하고, 예비 측정 전에 합니다."
+      (change to a tiered wait now: with few pending files (for example at most 8) 50 ms, with more 300 ms as now, the
+      1,000 ms cap kept; about 250 ms of structural margin; the values fixed by a save-pattern test; an architecture §4
+      change, so its pull request needs the owner's merge approval, made before the preliminary measurement).
+    - Scope of the settings: "①②③ 설정화, ④는 코드 (추천)" — "정의 상수는 바꾸면 호환성·정확성이 깨지므로 설정이 아닙니다. ②를 바꾸면 그래프 내용이 달라지므로, 그 값을 DB에
+      기록하고 바뀌면 전체 재구축합니다(증분=전체 유지). 관문과 측정은 항상 기본값으로 합니다." (tuning values, graph-content limits and answer limits become
+      settings, definitional constants stay in code, since changing them breaks compatibility and correctness; a
+      graph-content limit is recorded in the store and a change rebuilds the graph in full, so incremental still equals
+      full; gates and measurements always use the defaults).
+    - Format and validation: "엄격 JSON, 오류면 시작 거부 (추천)" — "새 의존성이 없습니다. 모르는 키나 범위 밖 값은 키 이름과 허용 범위를 담은 오류로 시작을 거부합니다(오타가
+      조용히 무시되지 않음). schemars로 JSON Schema를 만들어 "$schema"로 편집기 자동완성을 지원합니다(schemars는 이미 작업공간 의존성)." (strict JSON and
+      refusing to start on an error: no new dependency; an unknown key or an out-of-range value refuses to start with an
+      error giving the key and the allowed range, so a typo is not silently ignored; a JSON Schema made with schemars,
+      already a workspace dependency, gives editors completion through "$schema").
+    - Where and when: "전역만, 시작할 때 읽기 (추천)" — "사용자 폴더의 파일 하나만 읽고, 바꾸면 재시작해야 반영됩니다. 저장소 안의 설정 파일은 읽지 않으므로, 남의 저장소가 한도를 바꾸는
+      위험이 없습니다." (the user's file only, read at startup: only the one file in the user's folder is read and a change
+      needs a restart; no settings file inside a repository is read, so another person's repository cannot change the
+      limits).
+    - Timing: "P4r 뒤, O-8과 함께 (추천)" — "Rust 속도 세션과 실시간 예비 비교를 먼저 끝내고, 설정 작업을 O-8과 한 묶음으로 설계합니다. intent·spec·plan과
+      architecture 변경이므로 승인 절차를 거칩니다." (after P4r, together with O-8: the Rust speed session and the preliminary
+      freshness comparison first, then the settings work designed together with O-8, through the approval steps of
+      intent, spec, plan and architecture changes).
+  - O-10, O-11, D-030 and D-031 record these decisions.
