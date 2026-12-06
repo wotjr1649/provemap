@@ -2026,9 +2026,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
   Graph equality (plan.md), at `9ec2180` against `ffeebc4`, the commit this pull request starts from, each built in
   release (the base from a `git archive`) with a throwaway `zz_eq` as in P4s: on all 22 development corpora the dump,
-  `meta` (without `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical (88
-  comparisons), and each dump's BLAKE3 is the one in P4s's first pull request's table. At `9ec2180` (`src/watch.rs` as
-  here): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `meta` (without `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical
+  (88 comparisons), and each dump's BLAKE3 is the one in P4s's first pull request's table. At `9ec2180` (`src/watch.rs`
+  as here): `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
   `cargo test --workspace --locked` pass; `cargo deny check licenses sources bans` passes; `Cargo.lock` is unchanged. In
   release: `differential-rust rust-crawdad --seeds 50`, 566 operations, every dump equal to a full build;
   `--mutation --seeds 100`, each of rules 1–6 turned off makes a seed fail; `a1-typescript` on the 10 development
