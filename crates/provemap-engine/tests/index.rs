@@ -375,3 +375,61 @@ fn fresh_paths_wait_for_the_index_and_report_what_they_skip() {
         .is_err()
     );
 }
+
+/// Architecture §10: files are parsed and extracted on the worker threads, never on the indexing thread (P4s).
+#[test]
+fn files_are_extracted_on_worker_threads() {
+    use provemap_engine::index::{Extractor, Indexer, SiteRow};
+    use provemap_engine::toy::Toy;
+    use std::sync::{Arc, Mutex};
+
+    /// The toy extractor, recording the name of each thread it extracts on.
+    struct Threads(Arc<Mutex<Vec<Option<String>>>>);
+    impl Extractor for Threads {
+        fn language(&self, path: &str) -> Option<&'static str> {
+            Toy.language(path)
+        }
+        fn extract(
+            &self,
+            language: &str,
+            path: &str,
+            text: &str,
+        ) -> (
+            Vec<provemap_engine::model::Symbol>,
+            Vec<provemap_engine::model::Site>,
+        ) {
+            let name = std::thread::current().name().map(str::to_string);
+            self.0.lock().unwrap().push(name);
+            Toy.extract(language, path, text)
+        }
+        fn resolve(
+            &self,
+            conn: &rusqlite::Connection,
+            site: &SiteRow,
+        ) -> provemap_engine::store::Result<provemap_engine::model::Edge> {
+            Toy.resolve(conn, site)
+        }
+    }
+
+    let base = tmp("worker_threads");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for i in 0..20 {
+        put(&root, &format!("f{i}.toy"), format!("def x{i}\nuse x{i}\n"));
+    }
+    let names = Arc::new(Mutex::new(vec![]));
+    let writer = provemap_engine::store::Writer::open(&data)
+        .unwrap()
+        .unwrap();
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Threads(names.clone()));
+    ix.sweep().unwrap();
+    std::fs::write(root.join("f3.toy"), "def y\n").unwrap();
+    ix.update(&["f3.toy".to_string()]).unwrap();
+    let names = names.lock().unwrap();
+    assert_eq!(names.len(), 21);
+    assert!(
+        names.iter().all(|n| n
+            .as_deref()
+            .is_some_and(|n| n.starts_with("provemap-extract-"))),
+        "{names:?}"
+    );
+}

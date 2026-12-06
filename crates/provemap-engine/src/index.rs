@@ -1,7 +1,7 @@
 //! Full and incremental indexing (docs/architecture.md §3): read each changed file once, extract, replace its facts,
 //! re-resolve the invalidated sites and commit one version.
 
-use crate::confine::{ReadError, Refusal, Root, check_rel, fold_case};
+use crate::confine::{FileRead, ReadError, Refusal, Root, check_rel, fold_case};
 use crate::discover::{Admission, Hidden, Rules, ambient_source, discover, maybe_dir};
 use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
 use crate::store::{self, StoredFile, Writer};
@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
 
-/// A language's extractor and resolver.
-pub trait Extractor {
+/// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
+pub trait Extractor: Sync {
     /// The language of a path, or `None` for a file indexed as a path only.
     fn language(&self, path: &str) -> Option<&'static str>;
     /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
@@ -250,6 +250,9 @@ pub struct Indexer<E: Extractor> {
     /// The last sweep's `node_modules` directories and what [Extractor::packages] read from them, kept until a change
     /// under one is reported ([Indexer::packages_changed]) or the set of directories changes.
     packages: Option<(Vec<(String, Hidden)>, Packages)>,
+    /// The worker threads that parse and extract (architecture §10); `None` when they could not be started, and files
+    /// are then extracted on the calling thread.
+    workers: Option<rayon::ThreadPool>,
 }
 
 /// What [Extractor::packages] read, by `node_modules` directory.
@@ -259,12 +262,23 @@ type Changes = BTreeMap<String, Option<FileFacts>>;
 
 impl<E: Extractor> Indexer<E> {
     pub fn new(root: Root, writer: Writer, extractor: E) -> Self {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .saturating_sub(1)
+            .clamp(1, 8);
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .stack_size(16 << 20)
+            .thread_name(|i| format!("provemap-extract-{i}"))
+            .build()
+            .ok();
         Indexer {
             root,
             writer,
             extractor,
             invalidation: Invalidation::default(),
             packages: None,
+            workers,
         }
     }
 
@@ -314,6 +328,7 @@ impl<E: Extractor> Indexer<E> {
         let mut seen = BTreeSet::new();
         let mut rules = Rules::new(&self.root);
         let mut linked = Vec::new();
+        let mut reads = Vec::new();
         for entry in &entries {
             seen.insert(entry.rel.clone());
             match stored.get(&entry.rel) {
@@ -324,12 +339,21 @@ impl<E: Extractor> Indexer<E> {
                     &stored,
                     &mut changes,
                     &mut skipped,
+                    &mut reads,
                 )?),
             }
         }
         for rel in &linked {
-            self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
+            self.consider(
+                &mut rules,
+                rel,
+                &stored,
+                &mut changes,
+                &mut skipped,
+                &mut reads,
+            )?;
         }
+        self.extract_reads(reads, &mut changes);
         for rel in stored.keys().filter(|r| !seen.contains(*r)) {
             changes.entry(rel.clone()).or_insert(None);
         }
@@ -577,12 +601,28 @@ impl<E: Extractor> Indexer<E> {
         let mut changes = Changes::new();
         let mut rules = Rules::new(&self.root);
         let mut linked = Vec::new();
+        let mut reads = Vec::new();
         for rel in &rels {
-            linked.extend(self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?);
+            linked.extend(self.consider(
+                &mut rules,
+                rel,
+                &stored,
+                &mut changes,
+                &mut skipped,
+                &mut reads,
+            )?);
         }
         for rel in &linked {
-            self.consider(&mut rules, rel, &stored, &mut changes, &mut skipped)?;
+            self.consider(
+                &mut rules,
+                rel,
+                &stored,
+                &mut changes,
+                &mut skipped,
+                &mut reads,
+            )?;
         }
+        self.extract_reads(reads, &mut changes);
         // a TypeScript or JavaScript file skipped (too large, say) may declare an ambient module: a sweep scans it (§7)
         if skipped.iter().any(|(p, _)| ambient_source(p)) {
             self.packages_changed();
@@ -608,6 +648,7 @@ impl<E: Extractor> Indexer<E> {
         stored: &BTreeMap<String, StoredFile>,
         changes: &mut Changes,
         skipped: &mut Vec<(String, String)>,
+        reads: &mut Vec<(FileRead, String)>,
     ) -> store::Result<Vec<String>> {
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
@@ -652,8 +693,7 @@ impl<E: Extractor> Indexer<E> {
                 if stored.get(&f.rel).is_some_and(|s| s.hash == h) {
                     return Ok(linked);
                 }
-                let facts = self.facts(f, h);
-                changes.insert(facts.file.path.clone(), Some(facts));
+                reads.push((f, h));
                 return Ok(linked);
             }
             Look::Absent => remove_spellings(rel, changes),
@@ -672,12 +712,34 @@ impl<E: Extractor> Indexer<E> {
         Ok(vec![])
     }
 
-    fn facts(&self, f: crate::confine::FileRead, hash: String) -> FileFacts {
-        let language = self.extractor.language(&f.rel);
+    /// Extracts the files read, on the worker threads, and records their facts as changes (in read order, so a path
+    /// read twice keeps its last read).
+    fn extract_reads(&self, reads: Vec<(FileRead, String)>, changes: &mut Changes) {
+        use rayon::prelude::*;
+        let extractor = &self.extractor;
+        let all: Vec<FileFacts> = match &self.workers {
+            Some(pool) => pool.install(|| {
+                reads
+                    .into_par_iter()
+                    .map(|(f, h)| Self::facts(extractor, f, h))
+                    .collect()
+            }),
+            None => reads
+                .into_iter()
+                .map(|(f, h)| Self::facts(extractor, f, h))
+                .collect(),
+        };
+        for facts in all {
+            changes.insert(facts.file.path.clone(), Some(facts));
+        }
+    }
+
+    fn facts(extractor: &E, f: FileRead, hash: String) -> FileFacts {
+        let language = extractor.language(&f.rel);
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 let (symbols, sites) = language
-                    .map(|l| self.extractor.extract(l, &f.rel, &text))
+                    .map(|l| extractor.extract(l, &f.rel, &text))
                     .unwrap_or_default();
                 (encoding, "ok", symbols, sites)
             }

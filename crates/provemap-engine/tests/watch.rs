@@ -410,7 +410,7 @@ fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
 /// The toy extractor, writing `.git/HEAD` once while a sweep extracts: a checkout that ends during a rehash.
 struct CheckoutDuringRehash {
     head: std::path::PathBuf,
-    done: std::cell::Cell<bool>,
+    done: std::sync::atomic::AtomicBool,
 }
 
 impl provemap_engine::index::Extractor for CheckoutDuringRehash {
@@ -426,7 +426,7 @@ impl provemap_engine::index::Extractor for CheckoutDuringRehash {
         Vec<provemap_engine::model::Symbol>,
         Vec<provemap_engine::model::Site>,
     ) {
-        if !self.done.replace(true) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::Relaxed) {
             std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
         }
         provemap_engine::toy::Toy.extract(language, path, text)

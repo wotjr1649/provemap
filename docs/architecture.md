@@ -588,6 +588,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | File size | 4 MiB; larger files are listed as skipped |
 | Parsing | size cap above; parse on worker threads with 16 MiB stacks; tree walks are iterative. A 10 s wall-clock safety timeout marks a file `parse_timeout` and is reported; corpora used in tests must contain none |
 | Worker threads | min(logical cores − 1, 8), at least 1 |
+| Writer page cache | 32 MiB (SQLite `cache_size`) on the writer's connection, so a full build's pages mostly stay in memory until its commit; readers keep SQLite's default |
 | Answer-time re-hash | at most 64 files and 32 MiB per answer; the rest go to `unchecked` |
 | Token estimate | characters ÷ 4, rounded up, over the text mirror |
 | `explore` and `relations` budget | default 4,000, maximum 16,000 estimated tokens; `truncated` is set when cut |
