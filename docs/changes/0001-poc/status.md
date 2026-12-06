@@ -1008,7 +1008,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-06 — PR #14 review 15 (head `570db79`, posted on the pull request): review 14's findings 67–69 resolved; 2 open:
   tsc reads a specifier when `from` is missing (70, TS1005) and past merge-conflict markers (71, TS1185). A
   position-free string scan that covered both cut import recall from 0.9788 to 0.9219; it was withdrawn before commit.
--  2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
+- 2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
   session ("이번만 다른 도구 실행 허용한다": I allow running other tools this once), outside MXC. CodeGraph 1.6.5 (npm, with its
   `codegraph-win32-x64` package, `--ignore-scripts`) and graphify 0.9.123 (PyPI `graphifyy`, wheels only), both
   published at least 7 days before; installed and run outside the repository with a cleared environment (no credentials,
