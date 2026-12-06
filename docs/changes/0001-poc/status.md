@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
 | Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s) |
 | Last commit | see `git log` |
-| Next action | This pull request (the record of the session at `8235403`): independent review, then merge. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the record of the session at `8235403`): independent review, then the owner's merge approval (it records the owner's merge approval of PR #20 and a decision). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1744,29 +1744,43 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   **passed**, so P4s ends here. On each of the 10 TypeScript development corpora the faster of CodeGraph and graphify
   took at least 1.10 times provemap's median: the lowest ratio is 1.3430 (vscode-languageserver-node), then 1.3927
   (headlessui). All 90 runs exited 0, none was killed and none wrote into its copy, so every median is over three
-  runs. Medians and ratios are computed from the unrounded times; the table rounds them.
-  - Request (D-028 condition 1): plan.md revision 9, step P4s; the owner's decisions of 2026-12-06 (Log: P4s's second
-    pull request, and the next session reusing the installations); the session followed the owner's merge approval of
-    PR #20 in the session.
-  - Platform, tools and installations: as in the session at `4b65929` (Log): Windows 11 Pro build 26200.8873, Intel
-    Core Ultra 9 285H, 32 GB; CodeGraph 1.6.5 and graphify 0.9.123, the same installations, reused (owner decision,
-    Log). provemap: `8235403` from `git archive`, outside the repository, with the same throwaway `zz_index`, built
-    with `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
+  runs. Medians and ratios are computed from the unrounded times; the tables round them.
+  - Request (D-028 condition 1): plan.md revision 9, step P4s, "Speed comparison (P4s, D-027)", which names CodeGraph
+    1.6.5 and graphify 0.9.123; the owner's decisions of 2026-12-06 (Log: P4s's second pull request, and the session at
+    its head reusing the installations).
+  - Platform: unchanged from the session at `4b65929`: Windows 11 Pro 25H2, build 26200.8873, x64; Intel Core Ultra 9
+    285H, 16 cores, 16 logical processors, 32 GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
+  - Tools, installations and resolved packages: those of the session at `4b65929` (Log), reused unchanged (owner
+    decision): CodeGraph 1.6.5 and graphify 0.9.123. provemap: `8235403` from `git archive`, outside the repository,
+    with the throwaway `zz_index` byte-identical to the one recorded there, built with `cargo build --release --locked
+    -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these same installed
-    files, now precedes this session. Environment, commands and inputs (conditions 5 and 6): the same wrapper, driver,
-    switches and command lines as that session; inputs were copies of the 10 corpora as `fetch` left them, one new
-    copy per run, deleted after it; no held-out corpus was read.
+    files, now precedes this session. Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper
+    and driver are byte-identical to the source text recorded in that entry, so the environment, switches and every
+    command line are those recorded there; inputs were copies of the 10 corpora as `fetch` left them, one new copy per
+    run, deleted after it; no held-out corpus was read.
   - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
-    tsyringe, not part of the session; all three exited 0) and after the session: nothing new remained. Apart from
-    processes that started or exited outside the runs (browser processes; this agent's shells; processes of a Codex
-    session already running on the machine, which exited; none of them among the top CPU users sampled before each
-    round), the mDNS port passing between `svchost.exe` processes, and state files of Codex in its own directory,
-    there was no difference. No process of the runs remained. `git status` of the repository was the same before and
-    after. The run homes held only CodeGraph's `node-compile-cache` and were deleted; outputs and logs are kept outside
-    the repository. As the owner decided for this session (Log), the installations still lack a snapshot from before
-    they were made, so condition 7 is not met for them; the snapshots above cover this session only.
-  - Results (seconds, medians of three; peak working set of provemap's process tree over its three runs, MiB; the
-    highest of all runs: provemap 229.6, CodeGraph 1065.4, graphify 1179.8):
+    tsyringe, not part of the session; all three exited 0) and after the session: nothing new remained. The other
+    differences were processes that started or exited outside the runs (browser processes; this agent's shells and
+    hook processes; the run described next, which exited), the mDNS port passing from an `svchost.exe` to a browser
+    process, both already running, and state files of Codex in its own directory. No process of the runs remained.
+    `git status --short` of the repository was empty and `HEAD` was `8235403` before and after. The run homes held
+    only CodeGraph's `node-compile-cache` and were deleted; outputs and logs are kept outside the repository. As the
+    owner decided (Log), the installations still lack a snapshot from before they were made, so condition 7 is not met
+    for them; the snapshots above cover this session only.
+  - Other work on the machine: plan.md asks that the machine run nothing else that the agents start while a session
+    runs. A `codex exec` run for another project, started by another agent session on the machine (not by this task)
+    about five minutes before the session, was running during it: by its log, it made tool calls before round 1, then
+    waited, then made two short ones during round 3 (a GitHub fetch and `git status`), and it completed before the
+    session ended. It did not appear in the CPU samples taken before each round. Owner decision (AskUserQuestion, the
+    question setting out these facts and that plan.md voids a session only for a failure of the wrapper or the copies):
+    "겹침 기록 후 인정 (추천)" (record the overlap and accept (recommended): the session stands, the load being light and
+    the margin large; other option: record the session as void and run one more at the same commit on a cleared
+    machine).
+  - CPU samples (CPU-seconds in 5 s, highest processes) before round 1: System 0.42, AdguardSvc 0.41, claude 0.38;
+    before round 2: MsMpEng 3.17, claude 1.69, chrome 1.52, AdguardSvc 1.05, System 1.03; before round 3: System 0.39,
+    Taskmgr 0.33, chrome 0.31. Total seconds per round (1, 2, 3): provemap 14.19, 20.58, 13.16; CodeGraph 60.78, 56.76, 41.02; graphify 53.97, 62.39, 43.04.
+  - Medians (seconds) and ratios, with provemap's peak working set over its three runs (MiB):
 
   | Corpus | provemap | CodeGraph | graphify | Ratio | provemap peak |
   |---|---|---|---|---|---|
@@ -1781,5 +1795,33 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | mobx | 1.133 | 19.726 | 8.468 | 7.4751 | 91.1 |
   | h3 | 1.623 | 2.824 | 5.191 | 1.7400 | 124.1 |
 
-  - The machine was otherwise idle by the CPU samples taken before each round (Defender's scanner at most 3.2 CPU-s in
-    5 s, before round 2); no build, test or other agent work of this task ran during the session.
+  - Every run (seconds, rounds 1, 2 and 3; every exit 0):
+
+  | Corpus | provemap | CodeGraph | graphify |
+  |---|---|---|---|
+  | jotai | 1.041, 1.494, 0.832 | 2.017, 5.006, 2.114 | 3.523, 6.519, 3.588 |
+  | swr | 1.037, 1.171, 0.891 | 2.265, 3.956, 2.320 | 3.943, 5.902, 3.959 |
+  | react-window | 0.840, 1.570, 0.870 | 2.080, 4.221, 2.155 | 2.819, 4.974, 2.844 |
+  | headlessui | 3.860, 6.934, 3.836 | 5.375, 8.315, 4.041 | 5.472, 12.905, 6.652 |
+  | yaml | 0.709, 2.093, 0.714 | 1.610, 3.127, 1.610 | 2.550, 3.921, 2.612 |
+  | tsyringe | 0.192, 0.444, 0.199 | 1.346, 2.143, 1.355 | 1.267, 2.146, 1.292 |
+  | class-validator | 0.635, 0.784, 0.619 | 1.652, 2.632, 1.683 | 2.776, 3.544, 2.753 |
+  | vscode-languageserver-node | 2.554, 3.359, 2.627 | 3.528, 5.217, 3.189 | 6.094, 9.832, 5.683 |
+  | mobx | 1.133, 1.107, 1.148 | 36.016, 19.348, 19.726 | 17.036, 8.341, 8.468 |
+  | h3 | 2.194, 1.623, 1.424 | 4.887, 2.794, 2.824 | 8.490, 4.306, 5.191 |
+
+  - Peak working set of the process tree (MiB, highest of three runs) and storage (decimal MB, median of three; report
+    only), each for provemap, CodeGraph and graphify:
+
+  | Corpus | Peak MiB | Storage MB |
+  |---|---|---|
+  | jotai | 72.6, 323.8, 241.1 | 14.45, 7.99, 1.84 |
+  | swr | 61.7, 408.0, 225.7 | 11.61, 7.77, 2.15 |
+  | react-window | 60.2, 395.0, 328.8 | 12.70, 5.51, 1.61 |
+  | headlessui | 229.6, 573.7, 625.7 | 85.55, 31.64, 5.08 |
+  | yaml | 66.9, 290.5, 230.8 | 12.66, 6.06, 1.06 |
+  | tsyringe | 19.4, 246.6, 119.4 | 3.03, 2.25, 0.62 |
+  | class-validator | 51.5, 325.1, 143.2 | 10.06, 6.65, 1.40 |
+  | vscode-languageserver-node | 186.3, 457.0, 530.9 | 51.47, 24.17, 7.36 |
+  | mobx | 91.1, 1065.4, 1179.8 | 20.43, 33.70, 6.17 |
+  | h3 | 124.1, 393.4, 385.2 | 25.79, 13.50, 1.76 |
