@@ -54,8 +54,11 @@ impl Extractor for TypeScript {
 
     fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
         match language {
-            "typescript" => extract::extract(path, text, false),
-            "tsx" => extract::extract(path, text, true),
+            "typescript" | "tsx" => {
+                let (mut symbols, sites) = extract::extract(path, text, language == "tsx");
+                symbols.extend(reference_symbols(text));
+                (symbols, sites)
+            }
             "javascript" => (javascript_symbols(path, text), vec![]),
             "json" => (json_symbols(path, text), vec![]),
             "gitignore" => (vec![config_symbol(path, text)], vec![]),
@@ -146,6 +149,8 @@ pub(crate) mod kind {
     pub const NAMESPACE: &str = "namespace";
     /// `declare module "name" { … }`.
     pub const AMBIENT_MODULE: &str = "ambient_module";
+    /// A `/// <reference path|types="…">` directive: its value (signature: `path` or `types`).
+    pub const REFERENCE: &str = "reference";
     pub const VARIABLE: &str = "variable";
     pub const PARAMETER: &str = "parameter";
     pub const TYPE_PARAMETER: &str = "type_parameter";
@@ -311,10 +316,47 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
     out
 }
 
+/// The `/// <reference path|types="…">` directives of a file, on any line (tsc reads those before the first statement).
+fn reference_symbols(text: &str) -> Vec<Symbol> {
+    let mut out = vec![];
+    for line in text.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("///") else {
+            continue;
+        };
+        if !rest.trim_start().starts_with("<reference") {
+            continue;
+        }
+        for attr in ["path", "types"] {
+            let Some(at) = rest.find(&format!("{attr}=")) else {
+                continue;
+            };
+            let v = &rest[at + attr.len() + 1..];
+            let Some(q) = v.chars().next().filter(|q| *q == '"' || *q == '\'') else {
+                continue;
+            };
+            let Some(end) = v[1..].find(q) else { continue };
+            let value = v[1..1 + end].to_string();
+            out.push(Symbol {
+                kind: kind::REFERENCE.into(),
+                name: value.clone(),
+                qualified_name: value,
+                name_span: Span { start: 0, end: 0 },
+                item_span: Span { start: 0, end: 0 },
+                signature: Some(attr.into()),
+                visibility: None,
+                attributes: vec![],
+                parent: None,
+            });
+        }
+    }
+    out
+}
+
 /// The ambient modules a JavaScript file declares at its top level, which count only under `allowJs` (resolve.rs
 /// `allow_js`): one global symbol per name, or one named `""` when the file cannot be lexed (architecture §7).
 fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
-    if !text.contains("module") || !text.contains("declare") {
+    // a `\u` escape may spell either word in an identifier
+    if !text.contains("\\u") && (!text.contains("module") || !text.contains("declare")) {
         return vec![];
     }
     let jsx = path.ends_with(".jsx");

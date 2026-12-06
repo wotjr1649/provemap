@@ -158,10 +158,17 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
     };
     let root = tree.root_node();
     let file = path.rsplit('/').next().unwrap_or(path);
-    // a file with a top-level import or export is a module; otherwise its top level is the global scope
-    let module = named(root)
-        .iter()
-        .any(|c| matches!(c.kind(), "import_statement" | "export_statement"));
+    // a file with a top-level import or export is a module (tsc's `isAnExternalModuleIndicatorNode`, which leaves out
+    // `export as namespace` and an alias `import a = N.b`, tree-sitter's `import_alias`); otherwise its top level is
+    // the global scope
+    let module = named(root).iter().any(|c| match c.kind() {
+        "import_statement" => true,
+        "export_statement" => {
+            let token = |i| c.child(i).map(|n: Node| n.kind());
+            !(token(1) == Some("as") && token(2) == Some("namespace"))
+        }
+        _ => false,
+    });
     let mut ex = Ex {
         src: text,
         symbols: vec![Symbol {
@@ -212,6 +219,32 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
             && let Some(m) = narrowable.get(&s.name_span.start)
         {
             s.attributes.extend(m.iter().cloned());
+        }
+    }
+    // a script's `declare module` that tree-sitter does not read (an escaped keyword; tsc 7.0.2 binds it, reporting
+    // TS1260) is caught by the lexer of unread files: what it cannot clear is an ambient module of any name (`""`)
+    let maybe = |w: &str| text.contains(w) || text.contains("\\u");
+    if !module && maybe("declare") && maybe("module") {
+        use super::packages::{Source, ambient_names};
+        let source = if declaration_file(path) {
+            Source::Declaration
+        } else if tsx {
+            Source::Jsx
+        } else {
+            Source::Script
+        };
+        if ambient_names(text, source).is_none() {
+            ex.symbols.push(Symbol {
+                kind: kind::AMBIENT_MODULE.into(),
+                name: String::new(),
+                qualified_name: String::new(),
+                name_span: Span { start: 0, end: 0 },
+                item_span: span(root),
+                signature: None,
+                visibility: Some(vis::GLOBAL.into()),
+                attributes: vec![],
+                parent: None,
+            });
         }
     }
     (ex.symbols, ex.sites)

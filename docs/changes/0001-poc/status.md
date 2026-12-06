@@ -331,10 +331,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 
 - Local, Windows 11 x64 development machine, rustc 1.100.1 (`20ddd0171 2026-11-25`), release build, cargo run with
   `CC`/`CXX` unset: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 80 tests); `a1-rust` on the 12 Rust development corpora
+  `cargo test --workspace --locked` pass (`tests/typescript.rs`: 88 tests); `a1-rust` on the 12 Rust development corpora
   is unchanged (22,214 resolved, precision 1.0000).
 - A1 on the TypeScript development part (`a1-typescript` on the 10 development corpora against the P4b goldens; rerun by
-  the lead with the same result, after review 9): every gate holds, 0 wrong `resolved` edges.
+  the lead with the same result, after review 10): every gate holds, 0 wrong `resolved` edges.
 
   | group | resolved | precision | Wilson | oracle | recall | coverage | mean cand |
   |---|---|---|---|---|---|---|---|
@@ -954,3 +954,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   config may set `allowJs`) or in any `node_modules` inside the root or above it, or when such a scan is unknown
   (links out of the root, placeholders, bounds, text the lexer cannot read). The watcher follows `node_modules` in and
   above the root. A1 unchanged: recall 0.7907, coverage 0.8925, 0 wrong.
+- 2026-12-06 — PR #14 review 10 (head `4d348a2`, posted on the pull request): review 9's findings 40–45 resolved; the
+  §3 exception reads nothing beyond ancestor `node_modules` and stores no host path; 7 open, all gaps in the ambient
+  module scan: Unicode whitespace and escapes in the lexer (46), tsc's module-indicator rule (47), `checkJs` enabling
+  JavaScript (48), program files from outside the root (49), skipped directories and binary-skipped files (50), 8.3
+  names in link targets (51), and quadratic work in `walk_inputs` (52).
+- 2026-12-06 — Review 10's findings fixed in the next commit, each checked with tsc 7.0.2 and covered by a regression
+  test that failed first: the ambient-name lexer treats any backslash or byte other than printable ASCII, space, tab, CR
+  or LF outside strings, templates and comments as unknown, and indexed script files tree-sitter may misread go through
+  it too (46); module files follow tsc's `isAnExternalModuleIndicatorNode` (47); `checkJs` counts like `allowJs`
+  (48); program files from outside the root (`files`, `include`, `typeRoots`, `/// <reference>`) make bare in-root
+  answers `cfg_unknown` (49); skipped directories are unknown and binary-skipped files are scanned (50); link targets
+  with `~` count as outside the root (51); `walk_inputs` work is linear (52). A1 unchanged: recall 0.7907, 0 wrong.

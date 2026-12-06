@@ -3715,3 +3715,317 @@ fn javascript_declarations_count_only_under_allow_js() {
         ix.update(&["tsconfig.json".to_string()]).unwrap();
     }
 }
+
+/// The import of `x` in `main.ts` after a full build of review 10's setup (`paths` `x` → `./x.ts`, `gen/` ignored)
+/// with `extra` files written over it.
+fn x_after(name: &str, extra: &[(&str, &[u8])]) -> Vec<(String, String)> {
+    let base = tmp(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#,
+    );
+    put(&root, ".gitignore", "gen/\n");
+    put(
+        &root,
+        "x.ts",
+        "export function f(): boolean { return true; }\n",
+    );
+    put(
+        &root,
+        "main.ts",
+        "import { f } from 'x';\nexport const s = f();\n",
+    );
+    for (p, t) in extra {
+        put(&root, p, t);
+    }
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    target_of(&data, "main.ts", "import { ".len())
+}
+
+fn x_resolved() -> Vec<(String, String)> {
+    vec![("resolved".to_string(), "x.ts".to_string())]
+}
+
+fn x_unknown() -> Vec<(String, String)> {
+    vec![("unresolved".to_string(), String::new())]
+}
+
+/// Review 10, 46: tsc reads other whitespace and escaped keywords (`s: number` for each); the lexer leaves such a
+/// file unknown.
+#[test]
+fn whitespace_and_escapes_the_lexer_does_not_model_are_unknown() {
+    for (i, decl) in [
+        "declare module\u{A0}'x' { export function f(): number; }\n",
+        "declare module\u{C}'x' { export function f(): number; }\n",
+        "declare mod\\u0075le 'x' { export function f(): number; }\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = x_after(
+            &format!("ts_r10_46_{i}"),
+            &[("gen/types.d.ts", decl.as_bytes())],
+        );
+        assert_eq!(got, x_unknown(), "{decl:?}");
+    }
+    let other = "declare module 'y' { export function f(): number; }\n";
+    assert_eq!(
+        x_after("ts_r10_46_y", &[("gen/types.d.ts", other.as_bytes())]),
+        x_resolved()
+    );
+}
+
+/// Review 10, 47: `export as namespace` and an alias `import a = N.b` leave a file a script, whose `declare module`
+/// is ambient (tsc: `s: number`), indexed or scanned.
+#[test]
+fn export_as_namespace_and_alias_imports_leave_a_script() {
+    let decl = "declare module 'x' { export function f(): number; }\n";
+    let umd = format!("export as namespace Foo;\n{decl}");
+    let alias = format!("declare namespace N {{ const b: number; }}\nimport a = N.b;\n{decl}");
+    for (i, (path, text)) in [
+        ("types.d.ts", &umd),
+        ("gen/types.d.ts", &umd),
+        ("types.d.ts", &alias),
+        ("gen/types.d.ts", &alias),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = x_after(&format!("ts_r10_47_{i}"), &[(path, text.as_bytes())]);
+        assert_eq!(got, x_unknown(), "{path}: {text}");
+    }
+    // a real import makes a module, whose `declare module` augments
+    let module = format!("import a = require('./x');\n{decl}");
+    assert_eq!(
+        x_after("ts_r10_47_m", &[("gen/types.d.ts", module.as_bytes())]),
+        x_resolved()
+    );
+}
+
+/// Review 10, 48: `checkJs` implies `allowJs` (tsc: `s: number`, TS8017).
+#[test]
+fn check_js_implies_allow_js() {
+    let got = x_after(
+        "ts_r10_48",
+        &[
+            (
+                "tsconfig.json",
+                br#"{"compilerOptions": {"checkJs": true, "paths": {"x": ["./x.ts"]}}}"#,
+            ),
+            (
+                "amb.js",
+                b"declare module 'x' { export function f(): number; }\n",
+            ),
+        ],
+    );
+    assert_eq!(got, x_unknown());
+}
+
+/// Review 10, 49: files tsc takes into a program from outside the root, or by a reference into a package past its
+/// declaration files, may declare the module (tsc: `s: number` for each).
+#[test]
+fn program_files_no_scan_reads_are_unknown() {
+    let decl: &[u8] = b"declare module 'x' { export function f(): number; }\n";
+    let cases: [&[(&str, &[u8])]; 4] = [
+        &[(
+            "tsconfig.json",
+            br#"{"files": ["main.ts", "x.ts", "../shared/amb.d.ts"], "compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#,
+        )],
+        &[("ref.ts", b"/// <reference path=\"../shared/amb.d.ts\" />\n")],
+        &[
+            ("ref.ts", b"/// <reference path=\"./node_modules/lib/types.ts\" />\n"),
+            ("node_modules/lib/types.ts", decl),
+        ],
+        &[(
+            "tsconfig.json",
+            br#"{"compilerOptions": {"typeRoots": ["../typings"], "types": ["amb"], "paths": {"x": ["./x.ts"]}}}"#,
+        )],
+    ];
+    for (i, extra) in cases.into_iter().enumerate() {
+        assert_eq!(
+            x_after(&format!("ts_r10_49_{i}"), extra),
+            x_unknown(),
+            "case {i}"
+        );
+    }
+    // an in-root reference read by the walk
+    let got = x_after(
+        "ts_r10_49_in",
+        &[
+            ("ref.ts", b"/// <reference path=\"./types/amb.d.ts\" />\n"),
+            ("types/amb.d.ts", b"declare module 'y';\n"),
+        ],
+    );
+    assert_eq!(got, x_resolved());
+
+    // a reference added and removed by updates equals a full build
+    let base = tmp("ts_r10_49_update");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#,
+    );
+    put(
+        &root,
+        "x.ts",
+        "export function f(): boolean { return true; }\n",
+    );
+    put(
+        &root,
+        "main.ts",
+        "import { f } from 'x';\nexport const s = f();\n",
+    );
+    let site = "import { ".len();
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    put(
+        &root,
+        "ref.ts",
+        "/// <reference path=\"../shared/amb.d.ts\" />\n",
+    );
+    ix.update(&["ref.ts".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), x_unknown());
+    check(&base, &root, &data, "full1");
+    std::fs::remove_file(root.join("ref.ts")).unwrap();
+    ix.update(&["ref.ts".to_string()]).unwrap();
+    assert_eq!(target_of(&data, "main.ts", site), x_resolved());
+    check(&base, &root, &data, "full2");
+}
+
+/// Review 10, 50: a directory skipped for its name, and a file skipped as binary when read, may declare the module
+/// (tsc: `s: number` for each).
+#[test]
+fn skipped_directories_and_binary_files_may_declare_ambient_modules() {
+    let decl = "declare module 'x' { export function f(): number; }\n";
+    let binary = format!("{decl}// \0\n");
+    assert_eq!(
+        x_after("ts_r10_50_bin", &[("types.d.ts", binary.as_bytes())]),
+        x_unknown()
+    );
+    let other = "declare module 'y';\n// \0\n";
+    assert_eq!(
+        x_after("ts_r10_50_biny", &[("types.d.ts", other.as_bytes())]),
+        x_resolved()
+    );
+    if cfg!(windows) {
+        let base = tmp("ts_r10_50_dir");
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#,
+        );
+        put(
+            &root,
+            "x.ts",
+            "export function f(): boolean { return true; }\n",
+        );
+        put(
+            &root,
+            "main.ts",
+            "import { f } from 'x';\nexport const s = f();\n",
+        );
+        // a reserved stem: only a verbatim path can make it
+        let dir = format!(r"\\?\{}", root.join("aux.gen").display()).replace('/', "\\");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(format!(r"{dir}\types.d.ts"), decl).unwrap();
+        let mut ix = ts_indexer(&root, &data);
+        ix.sweep().unwrap();
+        assert_eq!(target_of(&data, "main.ts", "import { ".len()), x_unknown());
+    }
+}
+
+/// Review 10, 51: an 8.3 alias in a link's target may hide a `node_modules` (tsc follows the junction and takes the
+/// script `types.ts` there): such a target is unknown.
+#[cfg(windows)]
+#[test]
+fn link_targets_with_short_names_are_unknown() {
+    fn junction(link: &Path, target: &str) {
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let out = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link.to_string_lossy().replace('/', "\\"))
+            .arg(target.replace('/', "\\"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed: {out:?}");
+    }
+    let base = tmp("ts_r10_51");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./x.ts"]}}}"#,
+    );
+    put(
+        &root,
+        "x.ts",
+        "export function f(): boolean { return true; }\n",
+    );
+    put(
+        &root,
+        "main.ts",
+        "import { f } from 'x';\nexport const s = f();\n",
+    );
+    put(
+        &root,
+        "node_modules/lib/types.ts",
+        "declare module 'x' { export function f(): number; }\n",
+    );
+    junction(
+        &root.join("src/shared"),
+        &format!("{}/NODE_M~1/lib", root.display()),
+    );
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(target_of(&data, "main.ts", "import { ".len()), x_unknown());
+}
+
+/// Review 10, 52: thousands of recorded paths (one-line binary `.js` files, each skipped and recorded) keep a sweep
+/// linear: the second, unchanged sweep stays far below the quadratic cost measured (48 s for 6,000 in a debug build).
+#[test]
+fn many_recorded_paths_keep_a_sweep_linear() {
+    let base = tmp("ts_r10_52");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for i in 0..6000 {
+        put(&root, &format!("d{}/f{i}.js", i % 60), b"x\0\n");
+    }
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let t0 = std::time::Instant::now();
+    ix.sweep().unwrap();
+    let took = t0.elapsed();
+    eprintln!("second sweep over 6,000 recorded paths: {took:?}");
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
+
+/// An indexed file's `declare module` written with whitespace or an escaped keyword tree-sitter does not read (tsc
+/// 7.0.2 binds `x` for each; the escapes also report TS1260): the lexer's unknown makes the file's names unknown.
+#[test]
+fn indexed_declarations_tree_sitter_misreads_are_unknown() {
+    let body = " 'x' { export function f(): number; }\n";
+    for (i, (path, decl)) in [
+        ("types.d.ts", "declare module\u{A0}"),
+        ("types.ts", "declare\u{C}module"),
+        ("types.d.ts", "declare mod\\u0075le"),
+        ("types.ts", "d\\u0065clare module"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = format!("{decl}{body}");
+        let got = x_after(&format!("ts_r10_idx_{i}"), &[(path, text.as_bytes())]);
+        assert_eq!(got, x_unknown(), "{path}: {text:?}");
+    }
+    // a module file's `declare module` augments, whatever else it holds
+    let module = format!("export {{}};\nconst r = /'/;\ndeclare module\u{A0}{body}");
+    assert_eq!(
+        x_after("ts_r10_idx_m", &[("types.ts", module.as_bytes())]),
+        x_resolved()
+    );
+}

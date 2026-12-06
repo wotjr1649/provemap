@@ -347,6 +347,23 @@ impl<E: Extractor> Indexer<E> {
         // the ancestors' `node_modules` (architecture §3), looked for at every sweep: which exist is cheap to see
         let mut ancestors: BTreeMap<String, Root> = BTreeMap::new();
         let mut dirs = hidden;
+        // a TypeScript or JavaScript file skipped when read (binary, say) may declare an ambient module (§7)
+        let known: BTreeSet<&str> = dirs.iter().map(|(d, _)| d.as_str()).collect();
+        let late: Vec<(String, Hidden)> = skipped
+            .iter()
+            .filter(|(p, why)| {
+                ambient_source(p)
+                    && ![
+                        Refusal::ReparsePoint.as_str(),
+                        Refusal::Placeholder.as_str(),
+                    ]
+                    .contains(&why.as_str())
+                    && !known.contains(p.as_str())
+            })
+            .map(|(p, _)| (p.clone(), Hidden::Ignored(false)))
+            .collect();
+        dirs.extend(late);
+        dirs.sort();
         for (key, open) in self.root.ancestor_packages() {
             dirs.push((key.clone(), Hidden::Packages(open.is_some())));
             ancestors.extend(open.map(|r| (key, r)));
@@ -423,13 +440,18 @@ impl<E: Extractor> Indexer<E> {
                 .map(|(p, _)| p.clone()),
         );
         // a path under a directory the walk did not enter adds nothing: an update lists such paths, a sweep only the
-        // directory
-        let all: Vec<String> = paths.iter().cloned().collect();
+        // directory (each path folded once; its parent directories looked up)
+        let fold = |p: &str| {
+            if cfg!(windows) {
+                fold_case(p)
+            } else {
+                p.to_string()
+            }
+        };
+        let folded: BTreeSet<String> = paths.iter().map(|p| fold(p)).collect();
         paths.retain(|p| {
-            !all.iter().any(|a| {
-                p.get(..a.len()).is_some_and(|head| same(head, a))
-                    && p.as_bytes().get(a.len()) == Some(&b'/')
-            })
+            let f = fold(p);
+            !f.match_indices('/').any(|(i, _)| folded.contains(&f[..i]))
         });
         let mut inputs = serde_json::json!({ "skipped": paths });
         // an update keeps the packages of the last sweep (a change under `node_modules` makes it a sweep)

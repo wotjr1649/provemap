@@ -264,8 +264,9 @@ pub fn discover(root: &Root) -> io::Result<Discovery> {
                     }
                 }
                 Admission::Skipped(r) => {
-                    if !is_dir && ambient_source(&name) {
-                        hidden.push((rel.clone(), Hidden::Ignored(false)));
+                    // a directory skipped for its name is not entered: what it may declare is unknown
+                    if is_dir || ambient_source(&name) {
+                        hidden.push((rel.clone(), Hidden::Ignored(is_dir)));
                     }
                     skipped.push((rel, r))
                 }

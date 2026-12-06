@@ -460,7 +460,7 @@ const ROOT_FILE: &str = "_";
 const MAX_EXTENDS: usize = 64;
 
 /// `dir` joined with a relative value, or none when it leaves the root.
-fn join_inside(dir: &str, value: &str) -> Option<String> {
+pub(super) fn join_inside(dir: &str, value: &str) -> Option<String> {
     let mut segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
     for s in value.split(['/', '\\']) {
         match s {

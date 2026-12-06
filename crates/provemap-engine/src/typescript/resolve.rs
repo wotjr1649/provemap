@@ -178,6 +178,8 @@ pub(super) struct World {
     ambient: Option<Arc<HashSet<String>>>,
     /// [R::allow_js].
     allow_js: Option<bool>,
+    /// [R::foreign].
+    foreign: Option<bool>,
 }
 
 impl World {
@@ -223,6 +225,7 @@ impl World {
             augmented: None,
             ambient: None,
             allow_js: None,
+            foreign: None,
         })
     }
 }
@@ -502,6 +505,7 @@ impl R<'_> {
             let (ambient, js) = (self.ambient()?, self.allow_js()?);
             if ambient.contains(spec)
                 || ambient.contains("")
+                || self.foreign()?
                 || self.w.modules.package_ambient(spec, js)
             {
                 return Ok(Res::none(Reason::CfgUnknown));
@@ -1023,14 +1027,8 @@ impl R<'_> {
         Ok(a)
     }
 
-    /// Whether some config may set `allowJs`, under which tsc takes JavaScript files into the program (tsc 7.0.2 binds a
-    /// `declare module` in one, reporting an error, and ignores it otherwise): a `jsconfig*.json` (where it defaults to
-    /// true), a config whose text names it, or one that extends a config outside the root or in a package.
-    /// shortcut: a relative `extends` whose target the index lacks is not counted; count it when such configs appear.
-    fn allow_js(&mut self) -> store::Result<bool> {
-        if let Some(a) = self.w.allow_js {
-            return Ok(a);
-        }
+    /// The configs' paths and texts (`None` when not held), `.gitignore` files left out.
+    fn configs(&mut self) -> store::Result<Vec<(String, Option<String>)>> {
         let mut stmt = self
             .conn
             .prepare_cached("SELECT path, signature FROM symbols WHERE kind = ?1")?;
@@ -1039,18 +1037,32 @@ impl R<'_> {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<(String, Option<String>)>>>()?;
-        let a = configs.iter().any(|(path, text)| {
+        Ok(configs
+            .into_iter()
+            .filter(|(p, _)| !p.to_ascii_lowercase().ends_with(".gitignore"))
+            .collect())
+    }
+
+    /// Whether some config may set `allowJs`, under which tsc takes JavaScript files into the program (tsc 7.0.2 binds a
+    /// `declare module` in one, reporting an error, and ignores it otherwise): a `jsconfig*.json` (where it defaults to
+    /// true), a config whose text names `allowJs` or `checkJs` (which implies it), or one that extends a config outside
+    /// the root or in a package.
+    /// shortcut: a relative `extends` whose target the index lacks is not counted; count it when such configs appear.
+    fn allow_js(&mut self) -> store::Result<bool> {
+        if let Some(a) = self.w.allow_js {
+            return Ok(a);
+        }
+        let a = self.configs()?.iter().any(|(path, text)| {
             let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-            if name.ends_with(".gitignore") {
-                return false;
-            }
             let Some(text) = text else { return true };
             let outside = |v: &serde_json::Value| {
                 v.as_str()
                     .is_none_or(|e| !e.starts_with('.') || e.contains("node_modules"))
             };
+            let lower = text.to_ascii_lowercase();
             name.starts_with("jsconfig")
-                || text.to_ascii_lowercase().contains("allowjs")
+                || lower.contains("allowjs")
+                || lower.contains("checkjs")
                 || super::modules::parse_jsonc(text).is_none_or(|j| match &j["extends"] {
                     serde_json::Value::Null => false,
                     serde_json::Value::Array(a) => a.iter().any(outside),
@@ -1059,6 +1071,83 @@ impl R<'_> {
         });
         self.w.allow_js = Some(a);
         Ok(a)
+    }
+
+    /// Whether tsc may take into a program a file that neither the index nor a scan reads (architecture §7): a config's
+    /// `files`, `include` or `compilerOptions.typeRoots` entry, or a `/// <reference path>` target (or a `types` one
+    /// written as a path), that leaves the root; or a `files`, `include` or reference entry under a `node_modules`
+    /// that is not a declaration file (the scan there reads only those). Such a file may declare any ambient module.
+    /// shortcut: what a config outside the root (one extended from a package) lists is not looked at; read it if
+    /// packages that set `files` or `include` turn up.
+    fn foreign(&mut self) -> store::Result<bool> {
+        if let Some(f) = self.w.foreign {
+            return Ok(f);
+        }
+        let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        // `packages`: an entry under `node_modules` that is not a declaration file counts too
+        let leaves = |dir: &str, v: &str, packages: bool| {
+            let v = v.replace('\\', "/");
+            if v.starts_with('/') || v.contains(':') {
+                return true;
+            }
+            match super::modules::join_inside(dir, &v) {
+                None => true,
+                Some(p) => {
+                    packages
+                        && p.split('/').any(|c| c.eq_ignore_ascii_case("node_modules"))
+                        && !super::modules::declaration_file(&p)
+                }
+            }
+        };
+        let mut foreign = false;
+        for (path, text) in self.configs()? {
+            let name = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .to_ascii_lowercase();
+            let Some(j) = text.as_deref().and_then(super::modules::parse_jsonc) else {
+                continue;
+            };
+            if name == "package.json" {
+                continue; // its `files` are npm's
+            }
+            let entries = |v: &serde_json::Value| -> Vec<String> {
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.as_str().map(String::from))
+                    .collect()
+            };
+            let d = dir(&path);
+            foreign |= entries(&j["files"])
+                .iter()
+                .chain(&entries(&j["include"]))
+                .any(|v| leaves(&d, v, true))
+                || entries(&j["compilerOptions"]["typeRoots"])
+                    .iter()
+                    .any(|v| leaves(&d, v, false));
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT path, name, signature FROM symbols WHERE kind = ?1")?;
+        let refs = stmt
+            .query_map([kind::REFERENCE], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, String, Option<String>)>>>()?;
+        foreign |= refs.iter().any(|(path, target, attr)| {
+            let as_path = attr.as_deref() == Some("path")
+                || target.starts_with(['.', '/', '\\'])
+                || target.contains(':');
+            as_path && leaves(&dir(path), target, true)
+        });
+        self.w.foreign = Some(foreign);
+        Ok(foreign)
     }
 
     /// Whether a `declare module` may add to what a lookup in `path` found: the file is augmented, and the lookup found

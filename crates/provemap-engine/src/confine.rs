@@ -321,7 +321,10 @@ impl Root {
                 c => abs.push(c),
             }
         }
-        self.rel_of(&abs).ok()
+        // an 8.3 alias may hide what the target is (a `node_modules`): such a target counts as outside
+        self.rel_of(&abs)
+            .ok()
+            .filter(|t| !t.split('/').any(|c| c.contains('~')))
     }
 
     /// The `node_modules` directories in the root's ancestors (the read-only exception of architecture §3), nearest

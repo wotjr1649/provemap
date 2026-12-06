@@ -304,13 +304,21 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   them for the exact names their files declare at top level, with a lexer that skips comments, strings and templates,
   recording them in `meta` `walk_inputs`: every `node_modules` directory inside the root, and in each ancestor of the
   root (§3's read-only exception), where its script declaration files count (`.d.ts`, `.d.mts`, `.d.cts`,
-  `.d.*.ts` with no top-level `import` or `export`); and every other entry the walk ignores (a gitignored or
+  `.d.*.ts` that are no module by tsc's `isAnExternalModuleIndicatorNode`: a top-level `export` other than
+  `export as namespace`, or an import other than `import(…)`, `import.meta` and an alias `import a = N.b`, makes
+  one, in the extractor too); and every other entry the walk ignores (a gitignored or
   built-in ignored directory or TypeScript file, a nested repository), where tsc's default `include` (`**/*`) takes
   every TypeScript file (`.ts`, `.tsx`, `.mts`, `.cts`; tsc 7.0.2 binds `x` to a `declare module 'x'` in a
   gitignored `gen/types.d.ts` or `types.ts`, and in a package that a file of a gitignored directory imports from that
   directory's own `node_modules`), a `node_modules` inside it counting as above. Outside a declaration file a `/`
   that starts no comment, or a `<` in a `.tsx` file, leaves the file unknown (a regular expression or JSX text may
-  hold a quote). Entries whose name starts with `.` directly inside a `node_modules` (`.bin`, `.cache`) are skipped,
+  hold a quote); so does, in any file, a `\` outside a string, template or comment (an escaped keyword) or a byte
+  there that is neither printable ASCII nor a space, tab, CR or LF (tsc also reads NBSP, a form feed and other
+  whitespace, which the lexer does not model), and a comment between `export` or `import` and the tokens that tell
+  whether it makes a module. An indexed TypeScript file that tree-sitter reads as a script and whose text holds
+  `declare` and `module` (or a `\u`) is run through the same lexer too: tree-sitter misses an escaped keyword
+  (`declare mod\u0075le 'x'`, which tsc 7.0.2 binds while reporting TS1260), so what the lexer cannot clear is an
+  ambient module of any name. Entries whose name starts with `.` directly inside a `node_modules` (`.bin`, `.cache`) are skipped,
   since no specifier reaches them, except `.pnpm`, where pnpm's links point. A link or placeholder (tsc 7.0.2 follows
   a junction in its `include`) is read where it points when it names no TypeScript file and is not a directory, or
   when its target, read from its own reparse data, lies inside the same root and is read there by rules that read at
@@ -320,12 +328,18 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   specifier answered inside the root `cfg_unknown`, as does every bare specifier so answered when what one of them
   holds is unknown: any other link or placeholder, a file or name the scan cannot read or lex, or a bound of §10
   passed. A TypeScript file the walk skips is scanned as an ignored one (tsc 7.0.2 binds `x` to a `declare module
-  'x'` in a 5 MiB `types.d.ts`): one over 4 MiB within the scan's bounds, one whose name the walk refuses is
-  unknown; one indexed without its text (`unsupported_encoding` or another parse status) leaves every bare specifier
-  answered in the root `cfg_unknown`. JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
-  may set `allowJs` (a `jsconfig*.json`, a config whose text names `allowJs`, or one that extends a config outside
-  the root or in a package): tsc 7.0.2 then binds a `declare module` in one (reporting TS8017), and without `allowJs`
-  the file is not in the program. An indexed JavaScript file that contains both `declare` and `module` is lexed when
+  'x'` in a 5 MiB `types.d.ts`): one over 4 MiB, or one skipped when read (`binary`), within the scan's bounds; one
+  whose name the walk refuses, and a directory it skips for its name, are unknown; one indexed without its text
+  (`unsupported_encoding` or another parse status) leaves every bare specifier answered in the root `cfg_unknown`. A
+  link target with a `~` in any component (an 8.3 alias may hide a `node_modules`) counts as outside the root.
+  Files tsc takes into a program that no scan reads leave every bare specifier answered in the root `cfg_unknown`: a
+  config's `files`, `include` or `compilerOptions.typeRoots` entry, or a `/// <reference path>` target (or a
+  `types` one written as a path), that leaves the root, and a `files`, `include` or reference entry under a
+  `node_modules` that is not a declaration file (`package.json` `files` are npm's; what a config outside the root
+  lists is not looked at). JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) count only when some config
+  may set `allowJs` (a `jsconfig*.json`, a config whose text names `allowJs` or `checkJs`, which implies it in tsc
+  7's `GetAllowJS`, or one that extends a config outside the root or in a package): tsc 7.0.2 then binds a `declare module` in one (reporting TS8017), and without `allowJs`
+  the file is not in the program. An indexed JavaScript file that contains both `declare` and `module` (or a `\u`) is lexed when
   indexed, its names stored as global ambient-module symbols; an ignored or skipped one is scanned like an ignored
   TypeScript file, its names kept apart; one that cannot be lexed is unknown only under `allowJs`. §4 says which
   changes make the next sweep scan again; otherwise a sweep reuses the last scan while the set of unread entries is the same. A directory answer whose `package.json` sets `typesVersions`, or a `typings`,

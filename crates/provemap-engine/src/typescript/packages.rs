@@ -75,8 +75,10 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
                 return None;
             }
             let text = String::from_utf8_lossy(&f.bytes);
-            // a file without the words declares no ambient module, whatever else fails to lex in it
-            if !text.contains("module") || (js && !text.contains("declare")) {
+            // a file without the words (or a `\u` escape, which may spell them in an identifier) declares no ambient
+            // module, whatever else fails to lex in it
+            let escape = text.contains("\\u");
+            if !escape && (!text.contains("module") || (js && !text.contains("declare"))) {
                 return Some(vec![]);
             }
             ambient_names(&text, kind)
@@ -158,12 +160,15 @@ pub(super) fn linked(root: &Root, rel: &str, base: bool, maybe_dir: bool) -> boo
 }
 
 /// The exact names of the ambient modules a declaration file declares at its top level (`declare module "x"`; a pattern
-/// with `*` never wins over a resolved file), none for a module file (a top-level `import` or `export`; its
-/// `declare module` augments a module instead), `None` when the text does not lex: an unterminated comment, string or
-/// template, unbalanced braces, or a name with an escape. Strings, comments and templates are skipped; a declaration
-/// file holds no regular expression literal.
+/// with `*` never wins over a resolved file), none for a module file (tsc's `isAnExternalModuleIndicatorNode`: a
+/// top-level `export` other than `export as namespace`, or an `import` other than `import(…)`, `import.meta` and an
+/// alias `import a = N.b`; its `declare module` augments a module instead), `None` when the text does not lex: an
+/// unterminated comment, string or template, unbalanced braces, a name with an escape, a `\` outside a string,
+/// template or comment (an escaped keyword), or a byte outside a string, template or comment that is neither printable
+/// ASCII nor a space, tab, CR or LF (other whitespace tsc accepts, such as NBSP or a form feed, is not modelled).
+/// Strings, comments and templates are skipped; a declaration file holds no regular expression literal.
 pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
-    let b = text.as_bytes();
+    let b = text.strip_prefix('\u{FEFF}').unwrap_or(text).as_bytes();
     let (mut i, mut depth) = (0usize, 0usize);
     // the depths at which a template's hole opened
     let mut holes: Vec<usize> = vec![];
@@ -178,7 +183,13 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
                 continue;
             }
             b'/' if b.get(i + 1) == Some(&b'/') => {
-                while i < b.len() && b[i] != b'\n' {
+                // a CR ends the comment too; U+2028 and U+2029 (which also would) are not modelled
+                while i < b.len() && b[i] != b'\n' && b[i] != b'\r' {
+                    if b[i..].starts_with("\u{2028}".as_bytes())
+                        || b[i..].starts_with("\u{2029}".as_bytes())
+                    {
+                        return None;
+                    }
                     i += 1;
                 }
                 continue;
@@ -193,7 +204,7 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
                 loop {
                     match *b.get(i)? {
                         b'\\' => i += 2,
-                        b'\n' => return None,
+                        b'\n' | b'\r' => return None,
                         q if q == c => break,
                         _ => i += 1,
                     }
@@ -228,24 +239,20 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
                 }
                 b"}"
             }
-            c if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80 => {
+            c if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' => {
                 let start = i;
-                while i < b.len()
-                    && (b[i].is_ascii_alphanumeric()
-                        || b[i] == b'_'
-                        || b[i] == b'$'
-                        || b[i] >= 0x80)
-                {
-                    i += 1;
-                }
+                i = ident_end(b, i);
                 let word = &b[start..i];
-                if depth == 0 {
-                    let next = b[i..].iter().find(|c| !c.is_ascii_whitespace());
-                    // `import(…)` and `import.meta` do not make a module
-                    module |= word == b"export"
-                        || (word == b"import" && !matches!(next, Some(b'(' | b'.')));
+                if depth == 0 && word == b"export" {
+                    module |= export_indicates(b, i)?;
+                } else if depth == 0 && word == b"import" {
+                    module |= import_indicates(b, i)?;
                 }
                 word
+            }
+            // an escaped keyword, or whitespace and identifier characters tsc reads that this lexer does not
+            c if c == b'\\' || c >= 0x7F || (c < 0x20 && !matches!(c, b'\t' | b'\r' | b'\n')) => {
+                return None;
             }
             // outside a declaration file a `/` may start a regular expression and a `<` JSX text, either of which
             // may hold a quote: such a file is not lexed
@@ -262,6 +269,62 @@ pub(super) fn ambient_names(text: &str, kind: Source) -> Option<Vec<String>> {
         return None;
     }
     Some(if module { vec![] } else { names })
+}
+
+fn ident_end(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$') {
+        i += 1;
+    }
+    i
+}
+
+/// The next identifier after `i`, past ASCII whitespace, and the index after it; `None` when a comment comes first
+/// (the next token cannot be told cheaply).
+fn next_word(b: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    let s = i + b[i..]
+        .iter()
+        .take_while(|c| c.is_ascii_whitespace())
+        .count();
+    if b.get(s) == Some(&b'/') {
+        return None;
+    }
+    let e = ident_end(b, s);
+    Some((&b[s..e], e))
+}
+
+/// The byte after ASCII whitespace from `i`.
+fn next_byte(b: &[u8], i: usize) -> Option<u8> {
+    b[i..].iter().find(|x| !x.is_ascii_whitespace()).copied()
+}
+
+/// After `export`: whether the statement makes a module, which `export as namespace` (a UMD global) does not.
+fn export_indicates(b: &[u8], i: usize) -> Option<bool> {
+    let (w, e) = next_word(b, i)?;
+    Some(w != b"as" || next_word(b, e)?.0 != b"namespace")
+}
+
+/// After `import`: whether the statement makes a module: an import declaration or `import x = require(…)` does;
+/// `import(…)`, `import.meta` and an alias `import a = N.b` do not.
+fn import_indicates(b: &[u8], i: usize) -> Option<bool> {
+    if matches!(next_byte(b, i), Some(b'(' | b'.')) {
+        return Some(false);
+    }
+    let (w, mut e) = next_word(b, i)?;
+    if w == b"type" && next_byte(b, e) != Some(b'=') {
+        let (w, e2) = next_word(b, e)?;
+        if w.is_empty() {
+            return Some(true); // `import type { … }`
+        }
+        e = e2;
+    } else if w.is_empty() {
+        return Some(true); // `import { … }`, `import * as`, `import "x"`
+    }
+    if next_byte(b, e) != Some(b'=') {
+        return Some(true);
+    }
+    let eq = e + b[e..].iter().position(|c| *c == b'=')? + 1;
+    let (r, e) = next_word(b, eq)?;
+    Some(r == b"require" && next_byte(b, e) == Some(b'('))
 }
 
 /// Scans a template literal from `i` (after its backtick, or after the `}` that closes a hole): the index after
@@ -318,6 +381,42 @@ mod tests {
         ] {
             assert_eq!(names(t), None, "{t}");
         }
+        // tsc's external-module indicator: `export as namespace` and an alias import leave a script (review 10)
+        let x = Some(vec!["x".to_string()]);
+        for t in [
+            "export as namespace Foo;\ndeclare module 'x' {}\n",
+            "declare namespace N { const b: number; }\nimport a = N.b;\ndeclare module 'x' {}\n",
+            "import type t = N.b;\ndeclare module 'x' {}\n",
+            "declare const m: typeof import('y');\ndeclare module 'x' {}\n",
+        ] {
+            assert_eq!(names(t), x, "{t}");
+        }
+        for t in [
+            "import a = require('y');\ndeclare module 'x' {}\n",
+            "import type a = require('y');\ndeclare module 'x' {}\n",
+            "import type { T } from 'y';\ndeclare module 'x' {}\n",
+            "import * as y from 'y';\ndeclare module 'x' {}\n",
+            "import 'y';\ndeclare module 'x' {}\n",
+            "export = y;\ndeclare module 'x' {}\n",
+            "export import a = N.b;\ndeclare module 'x' {}\n",
+            "export declare const c: 1;\ndeclare module 'x' {}\n",
+        ] {
+            assert_eq!(names(t), Some(vec![]), "{t}");
+        }
+        // what a comment hides between the tokens, other whitespace, escapes and lone CRs (review 10)
+        for t in [
+            "import /* c */ a = N.b;\ndeclare module 'x' {}\n",
+            "export /* c */ as namespace F;\ndeclare module 'x' {}\n",
+            "declare module\u{A0}'x' {}\n",
+            "declare module\u{C}'x' {}\n",
+            "declare mod\\u0075le 'x' {}\n",
+            "// c\u{2028}declare module 'x' {}\n",
+            "declare module 'x\r' {}\n",
+        ] {
+            assert_eq!(names(t), None, "{t:?}");
+        }
+        assert_eq!(names("\u{FEFF}// \u{e9}\ndeclare module 'x' {}\n"), x);
+        assert_eq!(names("// a\rdeclare module 'x' {}\n"), x);
         // outside a declaration file, what may be a regular expression or JSX text is unknown
         let ts = "declare module 'x' {}\n";
         assert_eq!(
