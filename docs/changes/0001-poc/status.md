@@ -1998,27 +1998,44 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-07 — O-11, tiered debounce (`poc/o11-tiered-debounce`, D-031). `Timing` gains `quick` (50 ms) and `few` (8):
   pending work of at most 8 paths and no sweep, `node_modules` change or `HEAD` change is committed 50 ms after its last
   event; other work 300 ms after it; all at most 1,000 ms after the first event (architecture §4). The unit test
-  `debounce_waits_for_quiet_and_caps_the_delay` covers both waits, the switch at a ninth path and the full wait with a
-  sweep, packages or `HEAD` pending. Save-pattern test (new, ignored, run in release: `save_patterns`; 50 saves per
-  pattern on a 207-file toy tree, the watcher at the default timing, a second watcher on the same root timing the events
-  of each save): in-place save, save-to-commit p50 65.1 ms, p95 68.7 ms, largest gap between one save's events at most
-  0.27 ms; a 1.6 MB file written in 64 KiB writes, p50 2.37 s (indexing the 80,000-line file; the wait is 50 ms), gap at
-  most 1.77 ms; rename-save (`.pmtmp`), p50 63.5 ms, gap at most 0.35 ms; delete then rename, p50 65.1 ms, gap at most
-  3.32 ms; backup rename, p50 64.0 ms, gap at most 0.80 ms; five files, p50 64.2 ms, gap at most 0.34 ms. Every save was
-  committed as one graph version, no save had events 50 ms apart (the test fails if one does), no overflow, and the end
-  equals a full build. The largest gap, 3.32 ms, is a fifteenth of the quick wait, so 50 ms is kept; 8 is kept as the
-  owner's example, above the five-file change of the freshness comparison, so that bursts such as a checkout keep the
-  300 ms wait. The test times only what the file system and watcher add between a program's writes, not an editor's own
-  pauses. P2's latency spike (5,000 files, 200 saves each) at the default timing: in-place p50 70.3 ms, p95 78.0 ms, max
-  167.4 ms; rename p50 73.4 ms, p95 84.4 ms, max 96.4 ms (P2b: p50 324.2 ms). Both ran while other work used the machine
-  (not a session). Graph equality (plan.md), against `ffeebc4`, the commit this pull request starts from, each built in
-  release (the base from a `git archive`) with a throwaway `zz_eq` as in P4s: on all 22 development corpora the dump,
-  `meta` (without `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical (88
-  comparisons), and each dump's BLAKE3 is the one in P4s's first pull request's table. At the head:
+  `debounce_waits_for_quiet_and_caps_the_delay` covers both waits, 8 paths on the quick wait and a ninth on the full
+  one, the cap, and the full wait with a sweep, packages or `HEAD` pending. Save-pattern test (new, ignored, run in
+  release with `cargo test --release --locked -p provemap-engine --test watch -- --ignored save_patterns --nocapture` on
+  the code of this entry's commit; 50 saves per pattern on a 207-file toy tree, the watcher at the default timing, a
+  second watcher on the same root timing the events of each save; its output, in milliseconds, rounded):
+
+  | Pattern | Save-to-commit p50 / p95 / max (ms) | Largest gap in a save p50 / max (ms) | Start to last event, max (ms) | Events per save | Versions per save |
+  |---|---|---|---|---|---|
+  | in-place | 62.0 / 68.9 / 69.3 | 0.03 / 0.14 | 0.38 | 2 | 1 |
+  | 0.8 MB in 64 KiB writes (80,000 lines) | 3,637.6 / 7,572.2 / 8,542.9 | 0.62 / 3.87 | 12.05 | 2 | 1 |
+  | rename-save (`.pmtmp`) | 65.1 / 69.8 / 70.8 | 0.11 / 0.55 | 1.20 | 7–8 | 1 |
+  | delete, then rename | 64.6 / 70.2 / 71.8 | 0.12 / 0.32 | 1.69 | 7–8 | 1 |
+  | backup rename | 65.3 / 69.4 / 70.1 | 0.32 / 0.73 | 1.42 | 7–9 | 1 |
+  | five files | 65.1 / 71.4 / 74.3 | 0.17 / 0.33 | 1.71 | 10 | 1 |
+
+  Every save was committed as one graph version, no save had events 50 ms apart (the test fails if one does), no
+  overflow, and the end equals a full build. The 0.8 MB pattern's save-to-commit time is the indexing of its 80,000-line
+  file, not the wait, and varied between runs (an earlier run of the same pattern: p50 2.37 s). The largest gap,
+  3.87 ms, is about a thirteenth of the quick wait, so 50 ms is kept; 8 is kept as the owner's example, above the
+  five-file change of the freshness comparison, so that bursts such as a checkout keep the 300 ms wait. The test times
+  only what the file system and watcher add between a program's writes, not an editor's own pauses, and the second
+  watcher's timing, not the provemap watcher's. P2's latency spike (5,000 files, 200 saves each) at the default timing,
+  on the code of `9ec2180`, which differs from this entry's only in the tests' text: in-place p50 70.3 ms, p95 78.0 ms,
+  max 167.4 ms; rename p50 73.4 ms, p95 84.4 ms, max 96.4 ms (P2b: p50 324.2 ms). Both ran while other work used the
+  machine (not a session).
+
+  Graph equality (plan.md), against `ffeebc4`, the commit this pull request starts from, each built in release (the base
+  from a `git archive`) with a throwaway `zz_eq` as in P4s: on all 22 development corpora the dump, `meta` (without
+  `db_epoch`, `commit_time_ms` and `components`), `names` and schema are byte-identical (88 comparisons), and each
+  dump's BLAKE3 is the one in P4s's first pull request's table. At `9ec2180` (`watch.rs` as here):
   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
-  `cargo test --workspace --locked` pass (watch: 8, and 2 ignored); `cargo deny check licenses sources bans` passes;
-  `Cargo.lock` is unchanged. In release: `differential-rust rust-crawdad --seeds 50`, 566 operations, every dump equal
-  to a full build; `--mutation --seeds 100`, each of rules 1–6 turned off makes a seed fail; `a1-typescript` on the 10
-  development corpora: whole 183,842 resolved, precision 1.0000, recall 0.7907, coverage 0.8925, imports 8,624 with
-  recall 0.9788, every gate holds; `a1-rust` on the 12: whole 22,214 resolved, precision 1.0000, recall 0.8427, every
-  gate holds. Windows 11 Pro 10.0.26200.8873, toolchain 1.100.1.
+  `cargo test --workspace --locked` pass; `cargo deny check licenses sources bans` passes; `Cargo.lock` is unchanged. In
+  release: `differential-rust rust-crawdad --seeds 50`, 566 operations, every dump equal to a full build;
+  `--mutation --seeds 100`, each of rules 1–6 turned off makes a seed fail; `a1-typescript` on the 10 development
+  corpora: whole 183,842 resolved, precision 1.0000, recall 0.7907, coverage 0.8925, imports 8,624 with recall 0.9788,
+  every gate holds; `a1-rust` on the 12: whole 22,214 resolved, precision 1.0000, recall 0.8427, every gate holds. At
+  this entry's commit, the watch tests pass (8, and 2 ignored). Windows 11 Pro 10.0.26200.8873, toolchain 1.100.1.
+- 2026-12-07 — PR #24 review 1 (head `9ec2180`, posted on the pull request): 4 open, resolved in the next commit: the
+  unit test now checks 8 paths on the quick wait (1); a stale comment (2); the large pattern is 0.8 MB, not 1.6 MB, in
+  the test and here (3); the save-pattern output is now given in full in the table above, from a new run with the
+  corrected label (4).

@@ -26,13 +26,16 @@ fn debounce_waits_for_quiet_and_caps_the_delay() {
     assert_eq!(p.due(&t), Some(t0 + ms(50)));
     p.add(Signal::Path("b.toy".into()), t0 + ms(40));
     assert_eq!(p.due(&t), Some(t0 + ms(90)));
-    // more than `few` paths: the full wait
-    for i in 0..7 {
+    // `few` paths still take the quick wait; a ninth takes the full one
+    for i in 0..6 {
         p.add(Signal::Path(format!("c{i}.toy")), t0 + ms(80));
     }
+    assert_eq!(p.paths.len(), 8);
+    assert_eq!(p.due(&t), Some(t0 + ms(130)));
+    p.add(Signal::Path("c6.toy".into()), t0 + ms(80));
     assert_eq!(p.paths.len(), 9);
     assert_eq!(p.due(&t), Some(t0 + ms(380)));
-    // events every 200 ms never let it go quiet; the first event bounds the wait
+    // events that keep coming never let it go quiet; the first event bounds the wait
     p.add(Signal::Path("a.toy".into()), t0 + ms(900));
     assert_eq!(p.due(&t), Some(t0 + ms(1000)));
     assert_eq!(p.paths.len(), 9);
@@ -678,7 +681,7 @@ fn save_patterns() {
     };
     let patterns: [(&str, Save); 6] = [
         ("in-place", in_place),
-        ("in-place, 1.6 MB in 64 KiB writes", in_place_chunked),
+        ("in-place, 0.8 MB in 64 KiB writes", in_place_chunked),
         ("rename-save", rename_save),
         ("delete, then rename", delete_then_rename),
         ("backup rename", backup_save),
