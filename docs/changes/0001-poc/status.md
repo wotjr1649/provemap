@@ -1030,7 +1030,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   | Full index, sum of medians | 59 s | 95 s | 108 s |
   | Slowest corpus (headlessui) | 17 s | 7 s | 12 s |
   | Corpora where provemap is slower than CodeGraph | — | 6 of 10 | — |
-  | Peak memory | 21–190 MB | 249–1,195 MB | 121–1,174 MB |
+  | Peak memory (MiB) | 21–190 | 249–1,195 | 121–1,174 |
   | Storage, sum | 247.8 MB | 184.5 MB | 40.6 MB |
   | Edges stored | 353,302 | 115,250 | 48,507 |
   | One-file edit then revert equals full build | 10 of 10 | 10 of 10 | 5 of 10 |
@@ -1087,3 +1087,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   run). On D-027, typed: "1. 저장 용량은 타협 해도 된다. 2. corpus는 codegraph와 graphify 보다 provemap이 전부 빨라야
   한다." (storage size may be compromised; provemap must be faster than CodeGraph and graphify on every corpus); D-027
   now states that goal. 76 and 77 fixed in the text.
+- 2026-12-06 — PR #14 review 18 (head `6ebe483`, posted on the pull request): 76–78 resolved; 2 open: the peak
+  memory row is in MiB (79), and in a release build the 1,500/6,000 ratio gate passed the quadratic code of `4d348a2`
+  once (7.4; 10.2 and, in debug, 14.5 otherwise) (80). Fixed in the next commit: the row is labelled MiB, and within the
+  owner's ratio choice the test compares 1,000 with 8,000 paths, each the fastest of two sweeps, against 16 times
+  (lead's runs at this head: 4.0 in release, 7.4 in debug). D-027 was rewritten in place before reaching `main`.

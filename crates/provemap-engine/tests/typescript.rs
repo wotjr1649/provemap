@@ -3992,9 +3992,10 @@ fn link_targets_with_short_names_are_unknown() {
 }
 
 /// Review 10, 52: thousands of recorded paths (one-line binary `.js` files, each skipped and recorded) keep a sweep
-/// linear: the second, unchanged sweep over 6,000 takes less than 8 times as long as over 1,500 (linear is about 4
-/// times; the quadratic cost measured, 48 s for 6,000 in a debug build, about 16). A ratio of two sweeps in one run, so
-/// machine load weighs on both (owner decision 2026-12-06).
+/// linear: an unchanged sweep over 8,000 takes less than 16 times as long as over 1,000 (linear is about 8 times; the
+/// quadratic code review 10 measured, 48 s for 6,000 in a debug build, gave about 30 by its timings). A ratio of sweeps in
+/// one run, each the fastest of two, so machine load weighs on both and a passing spike does not count (owner decision
+/// 2026-12-06).
 #[test]
 fn many_recorded_paths_keep_a_sweep_linear() {
     let second_sweep = |n: usize, name: &str| {
@@ -4005,14 +4006,19 @@ fn many_recorded_paths_keep_a_sweep_linear() {
         }
         let mut ix = ts_indexer(&root, &data);
         ix.sweep().unwrap();
-        let t0 = std::time::Instant::now();
-        ix.sweep().unwrap();
-        t0.elapsed()
+        (0..2)
+            .map(|_| {
+                let t0 = std::time::Instant::now();
+                ix.sweep().unwrap();
+                t0.elapsed()
+            })
+            .min()
+            .unwrap()
     };
-    let small = second_sweep(1500, "ts_r10_52_small");
-    let large = second_sweep(6000, "ts_r10_52");
-    eprintln!("second sweep over 1,500 recorded paths: {small:?}; over 6,000: {large:?}");
-    assert!(large < small * 8, "{small:?} then {large:?}");
+    let small = second_sweep(1000, "ts_r10_52_small");
+    let large = second_sweep(8000, "ts_r10_52");
+    eprintln!("unchanged sweep over 1,000 recorded paths: {small:?}; over 8,000: {large:?}");
+    assert!(large < small * 16, "{small:?} then {large:?}");
 }
 
 /// An indexed file's `declare module` written with whitespace or an escaped keyword tree-sitter does not read (tsc
