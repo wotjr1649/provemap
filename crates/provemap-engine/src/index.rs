@@ -706,6 +706,8 @@ impl<E: Extractor> Indexer<E> {
     ) -> store::Result<Vec<String>> {
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
+        // a record describes the latest read only: the arms below that find the file unchanged or binary add it again
+        stats.remove(rel);
         let remove = |path: &str, changes: &mut Changes| {
             if stored.contains_key(path) {
                 changes.entry(path.to_string()).or_insert(None);
@@ -753,6 +755,7 @@ impl<E: Extractor> Indexer<E> {
                     stats.insert(f.rel, stat);
                     return Ok(linked);
                 }
+                stats.remove(&f.rel);
                 reads.bytes += f.bytes.len();
                 reads.files.push((f, h));
                 if reads.bytes >= self.batch_bytes {

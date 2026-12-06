@@ -18,6 +18,8 @@ fn hard_links_stay_equal_to_a_full_build() {
     put(&root, "b.toy", "use x\nuse y\n");
     std::fs::hard_link(root.join("a.toy"), root.join("h.toy")).unwrap();
     let mut ix = indexer(&root, &data);
+    // every read its own batch, so a removal can meet an earlier batch's facts
+    ix.batch_bytes = 1;
     ix.sweep().unwrap();
     // the same size through one name; the watcher names only that one
     std::fs::write(root.join("a.toy"), "def y\n").unwrap();
@@ -63,6 +65,8 @@ fn spellings_and_ignored_links_stay_equal_to_a_full_build() {
     put(&root, "b.toy", "use x\nuse y\nuse z\n");
     put(&root, "sub/c.toy", "def z\n");
     let mut ix = indexer(&root, &data);
+    // every read its own batch, so a removal can meet an earlier batch's facts
+    ix.batch_bytes = 1;
     ix.sweep().unwrap();
     check(&mut ix, &["a.toy"], "f1");
     // fresh_paths decides on the stored name too: A.toy is indexed, not ignored
@@ -475,6 +479,7 @@ fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
     put(&root, "a.toy", "def a\nuse c\n");
     put(&root, "b.toy", b"def b\0\n");
     put(&root, "c.toy", "def c\nuse a\n");
+    put(&root, "d.toy", b"def d\0\n");
     let set = |rel: &str, t: SystemTime| {
         std::fs::File::options()
             .write(true)
@@ -483,10 +488,13 @@ fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
             .set_modified(t)
             .unwrap()
     };
-    let b_mtime = std::fs::metadata(root.join("b.toy"))
-        .unwrap()
-        .modified()
-        .unwrap();
+    let mtime = |rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let (b_mtime, d_mtime) = (mtime("b.toy"), mtime("d.toy"));
     let mut ix = indexer(&root, &data);
     ix.sweep().unwrap();
     let first = dump(&data);
@@ -504,25 +512,82 @@ fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
     set("b.toy", b_mtime);
     put(&root, "c.toy", "def C\nuse a\n");
     set("c.toy", t);
+    put(&root, "d.toy", "def dd\n");
+    set("d.toy", d_mtime);
     let r = ix.sweep().unwrap();
     assert!(r.version.is_none());
-    assert!(
-        r.skipped
-            .contains(&("b.toy".to_string(), "binary".to_string()))
-    );
+    for binary in ["b.toy", "d.toy"] {
+        assert!(
+            r.skipped
+                .contains(&(binary.to_string(), "binary".to_string()))
+        );
+    }
     assert_eq!(dump(&data), first);
     // another mtime is read
     set("b.toy", b_mtime + Duration::from_secs(1));
     set("c.toy", t + Duration::from_secs(1));
-    ix.sweep().unwrap();
+    let r = ix.sweep().unwrap();
+    for changed in ["b.toy", "c.toy"] {
+        assert!(r.changed.contains(&changed.to_string()), "{changed}");
+    }
+    assert!(!r.changed.contains(&"a.toy".to_string()));
     let now = dump(&data);
     assert!(files_of(&now).contains(&"b.toy".to_string()));
-    assert_ne!(now, first);
+    assert!(!files_of(&now).contains(&"d.toy".to_string()));
     assert_ne!(now, full_dump(&root, &base.join("full1")));
-    // a new writer keeps no such record, so it reads a again
+    // a new writer keeps no such record, so it reads a and d again
     drop(ix);
     let writer = Writer::open(&data).unwrap().expect("lease");
     let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Toy);
     ix.sweep().unwrap();
+    assert!(files_of(&dump(&data)).contains(&"d.toy".to_string()));
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+#[test]
+fn a_read_record_never_outlives_a_later_read() {
+    use std::time::SystemTime;
+
+    let base = tmp("read_records");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let set = |rel: &str, t: SystemTime| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    let mtime = |rel: &str| {
+        std::fs::metadata(root.join(rel))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    put(&root, "a.toy", "def a\n");
+    put(&root, "b.toy", b"def b\0\n");
+    put(&root, "c.toy", b"def c\0\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let (b_mtime, c_mtime) = (mtime("b.toy"), mtime("c.toy"));
+    // an unchanged file recorded by a sweep, changed by an update, then its recorded content and mtime again
+    let t = SystemTime::now() - Duration::from_secs(3600);
+    set("a.toy", t);
+    assert!(ix.sweep().unwrap().version.is_none());
+    put(&root, "a.toy", "def b\n");
+    ix.update(&["a.toy".to_string()]).unwrap();
+    put(&root, "a.toy", "def a\n");
+    set("a.toy", t);
+    // a binary file an update finds deleted, then another file of its size at its mtime
+    std::fs::remove_file(root.join("b.toy")).unwrap();
+    ix.update(&["b.toy".to_string()]).unwrap();
+    put(&root, "b.toy", "def bb\n");
+    set("b.toy", b_mtime);
+    // a binary file an update finds as text, then other text of its size at the binary read's mtime
+    put(&root, "c.toy", "def cc\n");
+    ix.update(&["c.toy".to_string()]).unwrap();
+    put(&root, "c.toy", "def cd\n");
+    set("c.toy", c_mtime);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
