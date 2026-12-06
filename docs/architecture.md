@@ -470,6 +470,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     keeps its own reason; `receiver_unknown` for `x.constructor` and a member no declaration of that name has;
     `ambiguous_name` with count 0 (not counted) for a lookup cut by a bound: past 64 nested or 4,096 per site lookups
     (an answer kept for other sites counts the lookups it took), or a name with more than 64 declarations in a scope.
+  - **Proof boundary** (owner decision 2026-12-06, D-026): `resolved` holds under the assumptions below, which
+    `status` lists (§8). A review finding that holds only when one of them is broken is added here as a limit, not
+    handled in code; a finding inside the boundary that tsc 7.0.2 confirms is fixed.
+    1. Text that is not syntactically valid TypeScript or JavaScript, JSDoc included (a clause without `from`, TS1005;
+       a merge-conflict marker, TS1185), names no module the specifier search above does not find.
 - **T-SQL** (tree-sitter-mssql, `tree-check`): definitions of procedures, functions, triggers, tables, views and types;
   sites from `EXEC`, `FROM`/`JOIN`, DML targets and function invocations. CTE names, temporary tables and table
   variables are not catalog objects. Unqualified names resolve under `dbo` and are `candidate` (`ambiguous_schema`)
@@ -539,7 +544,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
 - **`status`**: version, `index_state`, git `HEAD`, file and edge counts by language and status, pending files,
-  skipped files by reason, parse errors, last sweep age, writer state, component versions.
+  skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
+  `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.
 
 ## 9. Hooks

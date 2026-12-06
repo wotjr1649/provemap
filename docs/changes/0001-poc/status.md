@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log) |
 | Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
 | Last commit | see `git log` |
-| Next action | Finish P4c and open its pull request (it touches `crates/provemap-eval/` and `docs/architecture.md`, so the owner approves the merge); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | Finish P4c: PR #14 review 16, CI, then the owner's merge approval (it touches `crates/provemap-eval/`, `docs/architecture.md` and `docs/decisions.md`). Then TypeScript indexing speed and storage (D-027, after a plan.md revision), then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1005,3 +1005,38 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `types` and `jsxImportSource` values and `types` references, whose base tsc does not fix, are also checked from the
   root (67, 68); after `import` or `require`, only tokens tsc 7.0.2 was shown to read no specifier after count as "no
   specifier", and any other token makes a text that may leave the root unknown (69). A1 unchanged: recall 0.7907, 0 wrong.
+- 2026-12-06 — PR #14 review 15 (head `570db79`, posted on the pull request): review 14's findings 67–69 resolved; 2 open:
+  tsc reads a specifier when `from` is missing (70, TS1005) and past merge-conflict markers (71, TS1185). A
+  position-free string scan that covered both cut import recall from 0.9788 to 0.9219; it was withdrawn before commit.
+- 2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
+  session ("이번만 다른 도구 실행 허용한다"), outside MXC. CodeGraph 1.6.5 (npm, with its `codegraph-win32-x64` package,
+  `--ignore-scripts`) and graphify 0.9.123 (PyPI `graphifyy`, wheels only), both published at least 7 days before;
+  installed and run outside the repository with a cleared environment (no credentials, home directories redirected,
+  telemetry, update checks, daemon and downloads off), on copies of the 10 TypeScript development corpora; held-out
+  corpora untouched; their processes stopped afterwards. CodeGraph ran `init` and `sync`, graphify
+  `extract --code-only` (its default community clustering included). provemap: `570db79` with the withdrawn review-15
+  change (its recall there is 0.7799 against 0.7907 at `570db79`), timed in process by a throwaway example; the other
+  two timed as processes, median of 3 runs. Windows 11 x64 development machine, Node 26.13.1, Python 3.14.8. One site
+  rule scored all three against the tsc 7.0.2 goldens: a tool edge is judged at the golden sites on its line (the
+  column too where the tool gives one), and is correct when a golden target's start line lies in the target node's
+  line span.
+
+  | Measure (10 corpora) | provemap `resolved` | CodeGraph | graphify |
+  |---|---|---|---|
+  | Precision | 1.000 | 0.945 | 0.930 |
+  | Recall | 0.780 | 0.235 | 0.058 |
+  | Full index, sum | 65–98 s | 95 s | 108 s |
+  | Slowest corpus (headlessui) | 30 s | 7 s | 12 s |
+  | Peak memory | 21–190 MB | 249–1,195 MB | 121–1,174 MB |
+  | Storage, sum | 253 MB | 184 MB | 41 MB |
+  | Edges stored | 353,303 | 115,250 | 48,507 |
+  | One-file edit then revert equals full build | not run | 10 of 10 | 5 of 10 |
+
+  provemap's numbers are on the corpora its rules were tuned on. provemap's TypeScript production code is about 6,100
+  lines, about 43% of it guards for edge cases; CodeGraph's resolution code is about 106,000 lines of TypeScript.
+- 2026-12-06 — Owner decisions (selected in the session from proposed options): TypeScript proof boundary with no new
+  guards for constructed cases (D-026), so findings 70 and 71 become assumption 1 of architecture §7 and the
+  review-15 change stays withdrawn; after P4c, indexing speed and storage before P4d (D-027). Then, on the third-party
+  tool rule: the owner said "모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다 … 다른 도구들이랑 비교 테스트 요청을 했을때
+  막히는것을 막고 싶다" and chose to allow comparison and evaluation tools standing, under fixed safety conditions, in a
+  separate pull request.
