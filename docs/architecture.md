@@ -570,8 +570,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`, `CONIN$`, `CONOUT$`); compare component-wise and
   case-insensitively after resolving 8.3 names. During the proof of concept every reparse point is refused (owner
   decision, 2026-12-04, recorded in `docs/changes/0001-poc/status.md`): files and directories of cloud-synced folders
-  such as OneDrive keep a cloud tag after download and are skipped as `reparse_point`. The A10 cloud-folder test
-  narrows this by tag (refuse name surrogates and unknown tags, allow cloud and deduplication tags) and verifies it.
+  such as OneDrive keep a cloud tag after download and are skipped as `reparse_point`, and placeholders not yet
+  downloaded as `placeholder`. Cloud-synced folders are not supported (owner decision, 2026-12-06, same record): a
+  repository inside one, such as a Desktop or Documents folder that OneDrive backs up, yields an almost empty graph,
+  its entries listed as skipped with those reasons.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
   U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
@@ -618,5 +620,5 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 Type-aware method resolution, synthesized callback or event edges, framework routes, cross-module receiver flow for
 TypeScript → T-SQL, Markdown rules for code-to-doc citations, decision-record links and fenced examples, embeddings,
-LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, Linux and macOS as supported
-platforms (they must still compile), and any network service.
+LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, cloud-synced folders (§10),
+Linux and macOS as supported platforms (they must still compile), and any network service.
