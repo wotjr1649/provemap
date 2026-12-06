@@ -788,3 +788,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   the next commit: (15) three recounted numbers had been counted with CRLF turned into LF in the one CRLF file; recounted
   on the file bytes by the lead (6,266, 1,365, 1,940, equal to the reviewer's); (16) the lead's edit had deleted the
   `## Log` heading; restored.
+- 2026-12-06 — Third-party tool rule. After a one-time run of CodeGraph and graphify for a comparison, the owner wrote:
+  "현재 결정에서 추가로 모든 외부 도구 실행 금지 규칙이 현재 너무 과한것 같다. 완화 하는것은 어떤가? 예를 들어 다른 도구들이랑 비교
+  테스트 요청을 했을때 막히는것을 막고 싶다." (the ban on running any other tool is too strict; relax it so that a request
+  to compare with other tools is not blocked), and chose, from proposed options, standing permission for comparison
+  and evaluation tools under fixed conditions (D-028). AGENTS.md, docs/development.md, decisions.md, intent.md and
+  plan.md (P11) change accordingly in one pull request; the intent.md and plan.md lines are revision 8 of the
+  approved records.

@@ -54,8 +54,33 @@ the change's `status.md`):
 | `dumpbin` | MSVC developer environment | binary dependency check |
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
-Tools not in this table are not run (AGENTS.md). Tools installed with `cargo install` or npm follow the same 7-day
+Tools not in this table are not run (AGENTS.md), except comparison and evaluation tools under the next section. Tools installed with `cargo install` or npm follow the same 7-day
 version rule as dependencies.
+
+## Comparison and evaluation tools
+
+A code-analysis tool (a code graph, indexer or language server) named in the owner's request for a comparison or
+evaluation, or in an approved plan, may be installed and run by any agent without further approval (D-028) when all of
+these hold. A tool that cannot meet one is not run; ask the owner.
+
+1. **Version and source:** the newest release published at least 7 days earlier, from the tool's own registry or
+   release page (npm, PyPI, crates.io, GitHub releases). Record the version, source and publication date.
+2. **Static review first:** read in its source or documentation how it installs and what it does at run time
+   (telemetry, update checks, downloads, LLM or other network calls, files written outside its output, background
+   processes, commands that change host, editor or agent configuration), and record the switches that turn these off.
+3. **Install:** without lifecycle scripts (npm `--ignore-scripts`; pip or uv wheels only, `--only-binary :all:`), into
+   its own directory under `%LOCALAPPDATA%\provemap-eval\`, never globally and never inside the repository.
+4. **Environment:** cleared: no tokens, keys or credentials; `PATH` limited to the tool's runtime and the system
+   directories; `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` pointing at a throwaway
+   directory; `DO_NOT_TRACK=1` and the tool's own switches for telemetry, update checks, downloads and daemons off.
+5. **Commands:** only ones that index and query. Never ones that install hooks, write host, editor or agent
+   configuration, upgrade the tool, or send code to an LLM or another service.
+6. **Inputs:** copies of development corpora or of this repository under `%LOCALAPPDATA%\provemap-eval\`. Never
+   held-out corpora or original checkouts; never install a corpus's dependencies or run its scripts. A tool that
+   executes the code it reads (build scripts, procedural macros, package installs) is not one of these; it needs MXC.
+7. **Afterwards:** stop every process the tool started and check that none remains; keep its outputs as evidence;
+   record the tool, version, source, conditions and results, bound to the commit, inputs, versions and platform, in
+   the change's `status.md` or the pull-request description.
 
 ## CI
 

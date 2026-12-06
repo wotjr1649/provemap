@@ -53,7 +53,8 @@ Owner decisions: D-001 to D-010. Design decisions to be approved with this inten
 - Rust resolution is measured on code without build scripts or proc macros; method calls stay `candidate`.
 - TypeScript → T-SQL resolves only `mssql` and `tedious` calls whose receiver is proven inside the file.
 - No releases or registry publishing in this change.
-- The CodeGraph comparison and oracle runs on untrusted Rust code wait for MXC (D-008, plan step P11).
+- Oracle runs on untrusted Rust code wait for MXC (D-008, plan step P11). The CodeGraph comparison runs under D-028
+  and needs no MXC.
 
 ## Done when
 
