@@ -1847,11 +1847,14 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
       lowers the 300 ms to at most its value (`sync/watcher.js`, `mcp/engine.js`). It can install git hooks
       (`sync/git-hooks.js`), which D-028 condition 6 rules out. Its extractors include Rust and TypeScript and no SQL or
       Markdown (`extraction/languages`).
-    - graphify 0.9.123: `graphify watch` (watchdog, from its `watch` extra, which P4s did not install) re-extracts
-      changed code with no LLM once 3 s pass without events, checked every 0.5 s (`watch.py`;
-      `python -m graphify.watch --debounce` sets the wait); a document change only sets a flag for an LLM update. Its
-      git hooks (`hook install`) are ruled out by condition 6. It lists `.rs`, `.ts` and `.sql` as code (`.sql` needs
-      `tree-sitter-sql`, not installed) and `.md` as a document, which `extract --code-only` skips.
+    - graphify 0.9.123: `graphify watch` (watchdog, from its `watch` extra, which P4s did not install) rebuilds its code
+      graph, all code files, with no LLM once 3 s pass without events, checked every 0.5 s (`watch.py`;
+      `python -m graphify.watch --debounce` sets the wait, the `graphify watch` command does not); a document change
+      also sets a flag asking for an LLM update, and for a graph not built with `--code-only` its rebuild (`update`, the
+      watcher) scans Markdown headings without an LLM (`watch.py`), while `extract` without `--code-only` sends
+      documents to an LLM, which condition 6 rules out. Its git hooks (`hook install`) are ruled out by condition 6. It
+      lists `.rs`, `.ts` and `.sql` as code (`.sql` needs `tree-sitter-sql`, its `sql` extra, not installed) and `.md`
+      as a document.
     - provemap: the engine's watcher (architecture §4: `notify`, commit after 300 ms without events and at most 1,000 ms
       after the first, a sweep every 10 s) handles additions, modifications, deletions and renames (P2); A3 bounds
       save-to-answer latency; its MCP server comes at P8.
@@ -1876,3 +1879,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
       to find design risks early; the verdict with P9's latency harness once the MCP server exists).
   - plan.md revision 10 (step P4r; the speed comparison for every supported language; the freshness comparison; P5, P7
     and P9 name their comparisons) and D-029 record these decisions.
+- 2026-12-07 — PR #22 review 1 (head `814d093`, posted on the pull request): 11 open, all resolved in the next commit:
+  the language rule narrower than the owner's choice, leaving graphify's local Markdown scan out (1, blocking); the
+  smallest-wait loss as a reason to review the design (2); tool versions at P5, P7 and P9 installed then (3); the
+  Verdict rule for one compared tool (4); exactly 10 and 20 cycles (5); failed changes, watcher exits, void sessions and
+  the wrapper's limit (6); warm-up, t0 as in A3, polls, exact names and the temporary file's extension (7); the
+  preliminary's read of provemap's store stated as a bias (8); the harness as a `provemap-eval` command and the inputs
+  under condition 6 (9); graphify's watcher rebuilding its whole code graph (10); the preliminary TypeScript figures
+  before P4d (11).

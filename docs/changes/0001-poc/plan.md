@@ -32,7 +32,7 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
 | P3 | `eval/corpora.toml` and fetcher; Rust extractor and binder; SCIP-to-golden converter; Rust goldens. Edit-fan-out and commit time for a definition named `new` recorded in status. | A1 on the development part and A2 for Rust; A5. |
 | P4 | TypeScript/TSX extractor, `oxc_resolver` over the index, binder; LSP-to-golden converter; TypeScript goldens. | A1 on the development part and A2 for TypeScript. |
 | P4s | *(D-027, after P4c, before P4d)* TypeScript full-index speed: changes to indexing and storage that leave the graph unchanged. Storage size may grow (D-027). Within the existing design (architecture §10: parsing on worker threads) and dependencies; a new direct dependency is an owner question. | The speed comparison below passes at the head that ends the step; the graph equality below holds at every pull request of the step. |
-| P4r | *(D-029, after P4s, before O-9's measurements and P4d)* Rust full-index speed: the speed comparison below on the Rust development corpora at the head of `main` when the step starts. If it fails, changes to indexing and storage that leave the graph unchanged, as in P4s (within the existing design and dependencies; a new direct dependency is an owner question), and a session at the step's final head. Then the preliminary freshness comparison below (report only). | The speed comparison passes on the Rust corpora at the head that ends the step, and, if the step changed code, on the TypeScript corpora at that head too; P4s's graph equality, against the commit P4r started from, holds at every pull request of the step that changes code; the preliminary freshness comparison is recorded. |
+| P4r | *(D-029, after P4s, before O-9's measurements and P4d)* Rust full-index speed: the speed comparison below on the Rust development corpora at the head of `main` when the step starts. If it fails, changes to indexing and storage that leave the graph unchanged, as in P4s (within the existing design and dependencies; a new direct dependency is an owner question), and a session at the step's final head. Then the preliminary freshness comparison below (report only; its harness is a `provemap-eval` command). | The speed comparison passes on the Rust corpora at the head that ends the step, and, if the step changed code, on the TypeScript corpora at that head too; P4s's graph equality, against the commit P4r started from, holds at every pull request of the step that changes code; the preliminary freshness comparison is recorded. |
 | P5 | T-SQL extractor and binder, `tree-check` dynamic SQL; the .NET catalog runner; T-SQL goldens. | A1 on the development part and A6; A2 for T-SQL; the speed comparison on the T-SQL development corpora (D-029). |
 | P6 | TypeScript → T-SQL edges; labelled set committed and reviewed before the extractor code. | A7. |
 | P7 | Markdown extractor, slugger, document rules 1–3, `drift`; labelled sets, drift sets and the GitHub-rendered heading golden committed and reviewed before the extractor code. | A8; A2 for Markdown; the speed comparison on the Markdown development corpora (D-029). |
@@ -47,19 +47,26 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   at least 10% faster than the faster of the tools compared for that language: the faster tool's median divided by
   provemap's median, both unrounded, is at least 1.10 (owner, 2026-12-06 and 2026-12-07, status Log; D-027, D-029).
   TypeScript, 10 corpora, at P4s; Rust, 12 corpora, at P4r; T-SQL at P5 and Markdown at P7, on the corpora those steps
-  add. A tool is compared for a language when, installed under D-028 with the optional packages it names for that
-  language, the mode run here extracts definitions from that language's files: CodeGraph and graphify for TypeScript and
-  Rust. When one tool qualifies, the ratio uses it alone; when none does, the step's record says so with the evidence
-  (the tool's language list and what it does with such files) and the language has no speed gate. Held-out corpora are
-  never used.
-- **Tools.** CodeGraph 1.6.5 (npm `@colbymchenry/codegraph` with its `codegraph-win32-x64` package, dependency tree
-  resolved with `--before 2026-11-29`), timed as one `init -y` process, which builds the full index; graphify 0.9.123
-  (PyPI `graphifyy`, wheels resolved with `--exclude-newer 2026-11-29`), timed as one `extract --code-only` process.
-  Both run under the conditions of `docs/development.md`, "Comparison and evaluation tools" (D-028). Each is installed
-  once for the step, its resolved packages recorded (condition 8), and that installation is reused by every session,
-  P4r's Rust sessions included. provemap: one full sweep of the engine's indexer, with the extractor of the corpus's
-  language, into a fresh data directory, then the store closed, by a throwaway program that is not committed, built in
-  release with `--locked` from a `git archive` of the measured commit outside the repository.
+  add. A tool is compared for a language when one of its local modes (no LLM, no network), with the optional packages it
+  names for that language, extracts that language's named entities: definitions for TypeScript and Rust, objects for
+  T-SQL, headings for Markdown. For TypeScript and Rust these are CodeGraph and graphify. P5 and P7 examine every local
+  mode of each tool, graphify's rebuild outside `--code-only` among them (its `update` and its watcher scan Markdown
+  headings without an LLM), and time, for each compared tool, the local command that builds its full index of that
+  language; the step's record gives the evidence. When one tool is compared, the ratio uses it alone; when none is, the
+  record says so with the evidence (the tool's language list and what it does with such files) and the language has no
+  speed gate. Held-out corpora are never used.
+- **Tools.** For TypeScript and Rust (P4s, P4r and P4r's preliminary freshness comparison): CodeGraph 1.6.5 (npm
+  `@colbymchenry/codegraph` with its `codegraph-win32-x64` package, dependency tree resolved with
+  `--before 2026-11-29`), timed as one `init -y` process, which builds the full index; graphify 0.9.123 (PyPI
+  `graphifyy`, wheels resolved with `--exclude-newer 2026-11-29`), timed as one `extract --code-only` process. That
+  installation is made once, its resolved packages recorded (condition 8), and reused by every such session. At P5, P7
+  and P9 the tools are installed for that step under condition 2 (the newest release at least 7 days old, with the
+  optional packages the language needs, such as graphify's `sql` extra), as the owner chose ("그때 설치본으로", with the
+  installations of that time); each session's record gives the versions it used. Every tool runs under the conditions of
+  `docs/development.md`, "Comparison and evaluation tools" (D-028). provemap: one full sweep of the engine's indexer,
+  with the extractor of the corpus's language, into a fresh data directory, then the store closed, by a throwaway
+  program that is not committed, built in release with `--locked` from a `git archive` of the measured commit outside
+  the repository.
 - **Wrapper.** One wrapper runs every process: the cleared environment of D-028 condition 5, with the home and temporary
   directories fresh for every run; stdin closed; wall time from process start to the exit of the whole process tree; the
   tree's peak working set, sampled with a pause of 150 ms between samples; a limit of 1,200 s, after which the tree is
@@ -71,10 +78,10 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   whatever its verdict, and a measurement is never repeated to change its verdict.
 - **Verdict.** Per tool and corpus, the median of the three runs. A failed or killed run is kept and reported with its
   output. A failed or killed provemap run fails the session. A failed or killed run of another tool is left out of that
-  tool's median, which is then taken over its successful runs (the faster of two, or the one). A corpus where CodeGraph
-  or graphify has no successful run has no verdict, so the session does not pass; the owner decides what follows. A
-  failure caused by the wrapper or the copies voids the session, which is recorded as void; after a void session, one
-  more session may run at the same commit.
+  tool's median, which is then taken over its successful runs (the faster of two, or the one). A corpus where a compared
+  tool has no successful run has no verdict, so the session does not pass; the owner decides what follows. A failure
+  caused by the wrapper or the copies voids the session, which is recorded as void; after a void session, one more
+  session may run at the same commit.
 - **Graph equality.** At each pull request of P4s, on every TypeScript and Rust development corpus, after a full index
   closes the store: the canonical store dump (architecture §11) is byte-identical to the dump at the commit the step
   started from (`61394b0`); `meta` without `db_epoch`, `commit_time_ms` and `components` (whose schema number a storage
@@ -101,36 +108,59 @@ freshness comparison for D-029; see status.md for the approval records). Impleme
   (as in the speed comparison): per corpus and kind of change, the faster tool's median divided by provemap's median,
   both unrounded, is at least 1.10 (owner, 2026-12-07, status Log; D-029). The verdict uses each tool's default
   settings; a second run with its smallest wait (CodeGraph with `CODEGRAPH_WATCH_DEBOUNCE_MS=100`, the smallest value it
-  accepts; graphify's watcher with `--debounce 0`) is report only. A3's limits still apply to provemap. Held-out corpora
-  are never used.
+  accepts; graphify's watcher with `--debounce 0`) is report only, and a loss there is recorded as a reason to review
+  the design. A3's limits still apply to provemap. Held-out corpora are never used.
 - **When.** Preliminary, report only, in P4r: on the TypeScript and Rust corpora, with provemap's engine run directly,
   since its MCP server comes at P8. A preliminary result where provemap is not faster goes to the owner, who decides
   whether design work comes before P4d. The verdict at P9, through provemap's MCP server, on every language the steps
-  have added; a failing verdict means revising the design (for example architecture §4's debounce), not the gate.
+  have added; a failing verdict means revising the design (for example architecture §4's debounce), not the gate. The
+  preliminary TypeScript figures come before P4d's invalidation rules, which may change the watcher's work; the record
+  says so.
 - **Modes.** Each tool first indexes a fresh copy of the corpus, then keeps it current while the harness changes it.
-  CodeGraph 1.6.5: `init -y`, then `serve --mcp --path <copy>` over stdio, its watcher on (the default), its daemon off
+  CodeGraph: `init -y`, then `serve --mcp --path <copy>` over stdio, its watcher on (the default), its daemon off
   (`CODEGRAPH_NO_DAEMON=1`), telemetry and its update check off (`DO_NOT_TRACK=1`, `--no-telemetry`); the answer is its
-  `codegraph_search` tool's. graphify 0.9.123: `extract --code-only`, then `graphify watch <copy>` (the report-only run:
-  `python -m graphify.watch <copy> --debounce 0`), with the `watch` extra (watchdog) added to the same installation as a
-  wheel resolved against the same cutoff; the answer is the `graph.json` its query commands read, parsed each time its
-  modification time changes. provemap: preliminary, a throwaway program like the timing one runs the engine's full
-  index, then its watcher and writer on the copy, and the harness reads the store through the engine's read path; at P9,
-  its MCP server's `relations`, as A3 defines. Before the first run, the static review of D-028's condition 3 is
-  extended to these modes and recorded.
-- **Changes.** Each cycle makes these timed changes, each only after the previous change of any kind is reflected and
-  one second has passed: add (a new source file of the corpus's language defining one function, in the directory of the
-  first indexed file of that language in path order), modify (an in-place save renaming that function), rename-save (new
-  content renaming it again, written to a temporary file in the same directory and renamed over the file), delete (the
-  file removed), and five-file (an in-place save of five such files together, each renaming its function; the five are
-  added before and removed after, untimed). Every name is unique in the run. A run makes at least 10 cycles per corpus
-  (preliminary) or 20 (P9). t0 is when the harness's last write, rename or delete call of the change returns; t1 is the
-  first answer, polled every 10 ms or as soon as the previous answer returns, that holds every new name and none of the
-  removed ones. A change not reflected within 60 s is failed, kept and reported. A failed provemap change fails the run;
-  another tool's failed changes are left out of its median, and a corpus and kind where it reflected none has no
-  verdict, so the session does not pass and the owner decides what follows.
-- **Session.** As in the speed comparison: the wrapper's cleared environment, nothing else running, one tool at a time
-  on its own fresh copy and output directory, the tool order rotated from corpus to corpus; every session recorded
-  whatever its verdict, never repeated to change it.
+  `codegraph_search` tool's. graphify: `extract --code-only` (for Markdown, the local mode P7 chooses), then
+  `graphify watch <copy>` (the report-only run: `python -m graphify.watch <copy> --debounce 0`, with the installation's
+  Python by path), with the `watch` extra (watchdog) added to the installation as a wheel resolved against the same
+  cutoff; its watcher rebuilds its code graph after each batch of changes, and the answer is the `graph.json` its query
+  commands read, read and parsed each time its modification time changes, the parse counted as part of the answer.
+  provemap: its engine's full index, then its watcher and writer on the copy, in a process of its own (preliminary: a
+  throwaway program like the timing one; P9: its MCP server). The harness is a `provemap-eval` command (its pull request
+  needs the owner's merge approval) running in its own process; it reads CodeGraph's answer over MCP, graphify's file,
+  and provemap's store opened read-only through the engine's read path (preliminary) or its MCP server's `relations` as
+  A3 defines (P9). The preliminary read of provemap's store skips the MCP serialisation that CodeGraph's answer
+  includes, a bias in provemap's favour that the record states. Before the first run, the static review of D-028's
+  condition 3 is extended to these modes and recorded.
+- **Inputs.** A copy of the development corpus as `fetch` leaves it, under `%LOCALAPPDATA%\provemap-eval\`, which the
+  harness changes only by writing, renaming and deleting the files it generates (D-028 condition 6: scenario fixtures
+  provemap's own code generates). Condition 7's listing of ports applies while a watcher runs.
+- **Changes.** Names are fresh (`pmfresh_<run>_<n>`), absent from the corpus before the run (checked) and unique in it.
+  After its initial index, each tool gets one untimed warm-up change, a file added and then deleted, which must be
+  reflected before the first timed change; a tool that does not reflect it within 60 s fails its run on that corpus.
+  Each cycle then makes these timed changes, each after the previous change is reflected and one second has passed: add
+  (a new source file of the corpus's language defining one function, in the directory of the first indexed file of that
+  language in path order; for Markdown a heading, the details fixed at P7), modify (an in-place save renaming it),
+  rename-save (new content renaming it again, written to a temporary file with the extension `.pmtmp` in the same
+  directory and renamed over the file), delete (the file removed), and five-file (an in-place save of five such files
+  together, each renaming its function; the five are added before and removed after, untimed, each reflected before the
+  next change). A run makes exactly 10 cycles per corpus (preliminary) or 20 (P9). t0 is when the last file the change
+  writes is closed, or its last rename or delete returns (as in A3). Each poll asks for every name the change adds or
+  removes (ten for five-file), in one request where the tool allows it, else one after another; a name counts only on an
+  exact match of a definition's name. t1 is when the last response of the first poll arrives whose answers hold every
+  new name and none of the removed ones; polls start every 10 ms, or as soon as the previous poll ends.
+- **Failures.** A change not reflected within 60 s is failed, kept and reported. After a failed change, or when a tool
+  exits or reports that its watching stopped (its changes not yet reflected then count as failed, kept with the tool's
+  output), the rest of that cycle is not timed for that tool, and the tool is stopped and started again on a fresh copy,
+  with its warm-up change, for the next cycle. A failed provemap change is reported in the preliminary and fails the
+  session at P9. Another tool's failed changes are left out of its median; a corpus and kind where a compared tool
+  reflected none has no verdict, so the session does not pass and the owner decides what follows. A failure caused by
+  the harness, the wrapper or the copies voids the session, which is recorded as void; after a void session, one more
+  may run at the same commit.
+- **Session.** One session per measured commit: the wrapper's cleared environment and memory sampling, without its 1,200
+  s limit (each change is bounded by 60 s, each initial index by 1,200 s); nothing else running; one tool at a time on
+  its own fresh copy and output directory, the tool order rotated from corpus to corpus. A later session needs a commit
+  that changes indexing, storage or watcher code since the last one. Every session is recorded whatever its verdict, and
+  a measurement is never repeated to change its verdict.
 - **Record.** The status Log entry gives what the speed comparison's record gives, plus each change's t1 − t0 per tool
   and run, the settings of each run, and the query or file each answer came from.
 
