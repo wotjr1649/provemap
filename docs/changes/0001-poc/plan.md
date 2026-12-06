@@ -34,7 +34,7 @@ Status: **approved** (revision 6, 2026-12-03; revision 7, 2026-12-04, changes on
 | P8 | MCP server (rmcp): four tools, envelope, escaping, limits; Claude Code plugin (`plugin/` with `.claude-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json`; `scripts/stage-plugin.ps1` copies the release `provemap.exe` to the ignored `plugin/bin/`); `host-config codex`. | A9; A4 (b) with two `serve` processes; A10 escaping, limits and reader writes. |
 | P9 | Held-out goldens and evaluation; latency harness with its variants; the full 1,000-seed differential run (one corpus per language, at most 2,000 files each; expect an overnight run); held-out evaluation; storage stress on a synthetic 1M-edge graph (report only, for D-011); evaluation report. | A3; A2 full; A1 on the held-out part; report. |
 | P10 | Third-party notices (`cargo-about`, pinned), single-binary and `dumpbin` check, runtime no-socket test. | A11; A10 network. |
-| P11 | *(after the owner reports the Windows update, D-008)* MXC harness: rust-analyzer SCIP on corpora that have dependencies, build scripts or proc macros. CodeGraph v1.6.x on the A5 scenario and the latency corpus runs under D-028, without MXC, once those inputs exist. | Comparison report; MXC probe output. |
+| P11 | *(after the owner reports the Windows update, D-008)* MXC harness: rust-analyzer SCIP on corpora that have dependencies, build scripts or proc macros. Not waiting for that update (D-028, without MXC): CodeGraph v1.6.x on the A5 scenario and the latency corpus (the synthetic tree of P2 and P9), once those inputs exist. | Comparison report; MXC probe output. |
 
 ## Dependency pins
 

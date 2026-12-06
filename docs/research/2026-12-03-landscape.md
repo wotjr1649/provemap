@@ -54,6 +54,7 @@ version queries), Kuzu (archived), CozoDB (dormant), sled (stale).
   an open issue reports ordinary named pipes failing inside the container, so CodeGraph's daemon would need its
   no-daemon mode. Both from an earlier source read; re-check before P11.
 - Use: development and evaluation harness only (CodeGraph comparison; rust-analyzer on untrusted corpora).
+  2026-12-06: the CodeGraph comparison no longer needs MXC (D-028).
 
 ## 6. Oracles and resolution
 
