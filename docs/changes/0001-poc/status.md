@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6 is the step's second pull request (owner decision), and the step ends at its head with another session |
+| Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6 is the step's second pull request (owner decision), and the step ends when the speed comparison passes at its head (plan.md, P4s) |
 | Last commit | see `git log` |
-| Next action | This pull request (the session's record; PR #17's reviews and merge; the owner's decisions): independent review, then the owner's merge approval (it touches approval entries). Then O-6 as P4s's second pull request (graph equality as in plan.md), then the speed comparison session at its merged head (the installations reused). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the session's record; PR #17's reviews and merge; the owner's decisions): independent review, then the owner's merge approval (it touches approval entries). Then O-6 as P4s's second pull request (graph equality as in plan.md), then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1245,21 +1245,21 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     commands used. CodeGraph: no lifecycle scripts. Telemetry, on by default and sent to its own server, returns before
     sending when `DO_NOT_TRACK` or `CODEGRAPH_TELEMETRY=0` is set; the update check runs only in its MCP server and the
     binary download only in the npm shim, neither on the path used; its `upgrade` and `install` commands, not used, also
-    reach the network (a release check and download, a sign-up form); no LLM call was found. `init -y` writes only
-    `<copy>\.codegraph\` and Node's compile cache under `TEMP`; it uses worker threads, one watchdog `node` child that
-    exits with its parent, and short `git` commands. Its `install`, `uninstall` and `upgrade` commands and the command
-    without arguments write agent configuration; `init` installs git hooks only when `CODEGRAPH_NO_WATCH` is set or on
-    WSL2, neither the case here. It reads `codegraph.json` and tsconfig files as data and executes nothing from the
-    tree. graphify: a pure-Python wheel, nothing runs at install; no telemetry or update check; network fetches only in
-    `add`, and `--code-only` keeps `extract` from LLM calls; it writes only under `GRAPHIFY_OUT`. `extract` runs itself
-    again as `python -m graphify`, then a process pool (at most 61 workers) and short `git` commands. Its `install`,
-    `uninstall` and hook commands change host configuration and were not used, but every run first refreshes skill files
-    and plugins graphify installed earlier, under `HOME` and in `.opencode` of the working directory; with an empty home
-    and copies holding none, nothing was written (`GRAPHIFY_NO_AUTO_REFRESH=1` turns this off). It parses with its fixed
-    grammars and evaluates nothing from the tree. Both: `git` is not on the runs' `PATH`, so their `git` commands find
-    no git unless an executable named git is in the working directory; no copy has one or a `.git` directory at its
-    root. Native code (the bundled Node, `codegraph-kernel.node`, the WASM grammars, the dependency wheels) was not
-    reviewed.
+    reach the network (a release check and download, a sign-up form, and a global `npm install -g` of the tool); no LLM
+    call was found. `init -y` writes only `<copy>\.codegraph\` and Node's compile cache under `TEMP`; it uses worker
+    threads, one watchdog `node` child that exits with its parent, and short `git` commands. Its `install`, `uninstall`
+    and `upgrade` commands and the command without arguments write agent configuration; `init` installs git hooks only
+    when `CODEGRAPH_NO_WATCH` is set or on WSL2, neither the case here. It reads `codegraph.json` and tsconfig files as
+    data and executes nothing from the tree. graphify: a pure-Python wheel, nothing runs at install; no telemetry or
+    update check; network fetches only in `add`, and `--code-only` keeps `extract` from LLM calls; it writes only under
+    `GRAPHIFY_OUT`. `extract` runs itself again as `python -m graphify`, then a process pool (at most 61 workers) and
+    short `git` commands. Its `install`, `uninstall` and hook commands change host configuration and were not used, but
+    every run first refreshes skill files and plugins graphify installed earlier, under `HOME` and in `.opencode` of the
+    working directory; with an empty home and copies holding none, nothing was written (`GRAPHIFY_NO_AUTO_REFRESH=1`
+    turns this off). It parses with its fixed grammars and evaluates nothing from the tree. Both: `git` is not on the
+    runs' `PATH`, so their `git` commands find no git unless an executable named git is in the working directory; no
+    copy has one or a `.git` directory at its root. Native code (the bundled Node, `codegraph-kernel.node`, the WASM
+    grammars, the dependency wheels) was not reviewed.
   - Environment (condition 5): each process started by the wrapper below with only `PATH` (the Windows system
     directories and Node's installation directory), `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
     `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`
@@ -1612,4 +1612,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   meets all eight conditions; other: install both tools again under all eight and give P4s's verdict at a new session),
   and "P4s 두 번째 PR (추천)" (O-6 is fixed as P4s's second pull request, with the graph equality, and the speed comparison
   runs again at the head that ends the step; other: P4s ends at `4b65929` and O-6 is fixed in its own pull request after
-  it, with no new session).
+  it, with no new session). Then, asked whether the session at O-6's head may reuse the same installations, which lack
+  the snapshot before the install (condition 7) for good, while the static review now precedes it (condition 3): "다음 세션도
+  인정 (추천)" (yes: they are reused, and that session's entry records the condition 7 gap again, with snapshots before and
+  after it; other: install both again under all eight conditions before it, departing from plan.md's "installed once for
+  the step").
