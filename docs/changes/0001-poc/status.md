@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
-| Current step | P4s — branch `poc/p04s-speed-plan`: plan.md revision 9 (step P4s and the speed comparison for D-027) and this file brought up to date after PR #14 |
+| Current step | P4s — branch `poc/p04s-speed`: extraction on the worker threads of architecture §10, cached write statements and a 32 MiB writer page cache |
 | Last commit | see `git log` |
-| Next action | plan.md revision 9: independent review, then the owner's merge approval (it changes an approved record). Then P4s: parallel extraction on worker threads (architecture §10) and cached SQL statements first, each pull request with the graph equality of plan.md; the speed comparison at the end of the step. Then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request: independent review, then the owner's merge approval (it touches `docs/architecture.md` and approval entries). Then the speed comparison session of plan.md at the merged head (D-028 conditions; the installations of 2026-12-06 reused). Then O-5 in its own pull request, then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -19,6 +19,7 @@ Working handoff. Update it whenever work stops.
 | O-2 | Repository security settings, after P0's first CI run: branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting. **Authorized** by the owner on 2026-12-03: the agent applies exactly these settings once the `ci` check has run on the P0 pull request, then records them in the Log. | agent (authorized); done 2026-12-04 (the fork-approval level after PR #3 merged; Log) | D-010 merges |
 | O-4 | Reparse points: every reparse point is refused during the PoC (owner decision, 2026-12-04, Log). With the A10 cloud-folder test, on a machine with a OneDrive folder, narrow the refusal by tag (refuse name surrogates and unknown tags; allow cloud and deduplication tags, placeholders still skipped by attributes) and verify reads of hydrated cloud files. | agent; needs a machine with a cloud folder | A10 |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
+| O-5 | Architecture §10's 10 s wall-clock parse timeout (`parse_timeout`) is not implemented: no extractor bounds a parse (found 2026-12-06 while moving extraction to worker threads). Owner decision 2026-12-06 (Log): recorded here and implemented in its own pull request after P4s's first one, apart from the speed work's graph equality. | agent | §10 conformance |
 
 ## Proof
 
@@ -1131,3 +1132,68 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   number a storage change raises, and the record lacked the `meta`, `names` and schema checks (10), and a void session
   used up the commit's one session (11). Fixed in the next commit: such a corpus has no verdict and the owner decides;
   `components` is left out and the checks are recorded; one more session may follow a void one at the same commit.
+- 2026-12-06 — PR #16 review 3 (head `f3b02fd`, posted on the pull request): findings 9–11 resolved, 0 open. `ci`
+  passed on that head (run 47622256010). PR #16 merged at `c3ad9a4` after the owner wrote "PR #16 (head f3b02fd) 병합을
+  승인한다" (approve merging PR #16, head f3b02fd); the quote is on the pull request. plan.md revision 9 is approved.
+- 2026-12-06 — Writer page cache measured for P4s on the prototype (a copy of `61394b0` outside the repository with
+  extraction on 8 threads and cached insert statements; the cache size set from outside for the measurement only),
+  through the comparison's wrapper, Windows 11 x64, 16 logical cores, other work idle. headlessui, five rounds with the
+  sizes interleaved, median seconds and peak tree working set: SQLite's default 5.22 s, 197 MiB; 32 MiB 4.64 s,
+  229 MiB; 64 MiB 4.54 s, 265 MiB; 256 MiB 5.09 s, 287 MiB (`61394b0`: 9.57 and 11.21 s, 190 MiB). Two runs each on
+  vscode-languageserver-node and h3 gave the same order, with peaks of 152–207 MiB and 97–124 MiB; on yaml,
+  react-window and class-validator a 64 MiB cache cost 8–12 MiB and saved 0–0.2 s. SQLite allocates its page cache as
+  pages are used, up to `cache_size`, and returns it on `shrink_memory`; a transaction larger than the cache spills
+  dirty pages to the WAL before its commit (sqlite.org, pragma and WAL documentation).
+- 2026-12-06 — Owner decisions (AskUserQuestion, recommended options): "32 MiB 고정 (추천)" (a fixed 32 MiB writer page
+  cache, kept while the writer runs; others offered: 32 MiB returned after each commit with `shrink_memory`, or
+  SQLite's default), "한 PR에 모두 (추천)" (extraction on worker threads, cached statements and the cache in one pull
+  request; other: two pull requests), and "기록 후 별도 PR (추천)" (the missing parse timeout of architecture §10 is
+  recorded as O-5 and implemented in its own pull request; other: in this one).
+- 2026-12-06 — P4s, first pull request (`poc/p04s-speed`): files are read as before, then extracted on the worker
+  threads of architecture §10 (min(logical cores − 1, 8), 16 MiB stacks; on the calling thread if they cannot start),
+  their facts recorded in read order; `Extractor` requires `Sync`; the write transaction's 18 per-file and per-row statements go
+  through rusqlite's statement cache (capacity 32); the writer's connection sets `cache_size` to 32 MiB
+  (architecture §10 table). A new test checks that every extraction of a sweep and an update runs on a worker thread.
+  Graph equality (plan.md, "Speed comparison"), at head `df48c20` against `61394b0`, each built in release from
+  a `git archive` with a throwaway example (`zz_eq`: one full sweep into a fresh data directory, then the canonical
+  dump, `meta` without `db_epoch`, `commit_time_ms` and `components`, the `names` rows sorted, and
+  `sqlite_schema`, each with its BLAKE3): on every development corpus all four are byte-identical. `meta` is
+  `graph_version` 1 and `walk_inputs` `{"skipped":[]}` on each; `names` and the schema match too.
+
+  | Corpus | Dump bytes | Dump BLAKE3 (`61394b0` = head) |
+  |---|---|---|
+  | typescript-jotai | 7,612,577 | `874f884e5b028d0e58fc0baac9b90445758e7c6840cda28484f430876b5f9b9b` |
+  | typescript-swr | 6,251,295 | `5f25594e6700accaf724321bd374f814229e19241ce99fd13a71649add4f2710` |
+  | typescript-react-window | 6,515,640 | `e219ce9f17e546ca42b229023a34f9000c85ffa9e903038b13f540e10cae9ffe` |
+  | typescript-headlessui | 40,057,971 | `fc76efdfef6eaf3cb167ef7f037f0ed1c8c1c1d16166e5f7186c24477bde7087` |
+  | typescript-yaml | 6,657,666 | `4d89f6228e93a5091bcda2c37061feba76915351cd201106175e103267ffba0a` |
+  | typescript-tsyringe | 1,400,027 | `0d6bfdd5d9cfe7009d96602f9fa78bbc1a4e1f14ba2cd8536457f97679478b7d` |
+  | typescript-class-validator | 4,678,777 | `7941c9779887c95797fab2cb736d907dc31b2f1e1cd9e6d0c62b5584f0be3fe2` |
+  | typescript-vscode-languageserver-node | 24,523,334 | `86865949d00afc4603d5420c575a93cb7e8ad615e487d623a490e09f9dc7999a` |
+  | typescript-mobx | 9,543,269 | `f7183b2b938ea76ccadf67305f18566f0d31ce7c5e41ac6eac44d2799960b67d` |
+  | typescript-h3 | 13,778,810 | `51fd1f976b7c647b6e2bf8a29cdd595ba28ee767daf01656641874d8bd258837` |
+  | rust-b-trees | 472,196 | `729a2240d547f29e883428eebcc094afffcfa2309ccb8cd0f1a67f5a05461844` |
+  | rust-crawdad | 569,726 | `68aea240b4acb3b4f0e7c3f01c7da4cc2241491c9b926596e3ff0e59714413b8` |
+  | rust-elfcat | 856,025 | `e4da604696218979dba3530d2a62e743e87e2c645ed7b4ba088884c05dc04550` |
+  | rust-generational-lru | 362,719 | `655a6d17452b91d0a756a99fb4ab79d809cdcac9caa561675aa0aa2c22cbf2e6` |
+  | rust-itree | 1,019,228 | `afdc1ca6e6622d146dd504565a38d27d456b450e3aab0c8105fa7e64d35d6d49` |
+  | rust-num-bigint-simple | 374,467 | `c5ab05c6cbbb72c07a3ed0ba7bde2fabab2b58c8a8cce8bbf97dd9160b06f03b` |
+  | rust-oxidedb | 5,912,001 | `61ed5cebf4a4a69afedf627703f0678c08cf19f0b105b649b0f7314f74160d3c` |
+  | rust-reregex | 367,979 | `3284d01efd50f03a60b40f11d623021bf6524d51257c48c57c5c7b89ace28a3d` |
+  | rust-rua | 509,097 | `8e905136e813251e66ba6acea6857184513807079a6b2736426a150e4aafd039` |
+  | rust-rust-algorithms | 1,445,399 | `d9bff90aa48e317d738f674b92acbb9c3f8ae7b0a8d18ccfa82f8dfcc158d99f` |
+  | rust-rust-ct-codecs | 387,938 | `5afd9dc33f08d62968872bb06e1eea1b652873c8630e27f360f94eb1ede2410d` |
+  | rust-signals2 | 622,704 | `2446b39bd89bc3367f67f70ea80e73520921fcb01971ee126d887e45a8ae9f8c` |
+
+  At the head: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `cargo test --workspace --locked` pass (engine: 17 unit, confine 6, differential 2, index 7, rust 57, smoke 3,
+  store 16, typescript 105, watch 8 and 1 ignored; eval 29), `cargo deny check licenses sources` and the bans check
+  pass, `Cargo.lock` is unchanged. In release: `differential-rust rust-crawdad --seeds 50` — 566 operations, every
+  dump equal to a full build; `--mutation --seeds 100` — each of rules 1–6 turned off makes a seed fail.
+  `a1-typescript` on the 10 development corpora: whole 183,842 resolved, precision 1.0000, recall 0.7907, coverage
+  0.8925; imports 8,624, recall 0.9788; 0 resolved edges at uncovered sites; every gate holds. `a1-rust` on the 12:
+  whole 22,214 resolved, precision 1.0000, recall 0.8427; every gate holds. Speed at the head, through the wrapper,
+  one run per corpus (not a comparison session; the machine's speed varied by up to 1.6 times between runs of the same
+  build that hour): jotai 2.574s, swr 1.717s, react-window 1.473s, headlessui 6.327s, 6.101s, 6.08s, yaml 1.258s,
+  tsyringe 0.545s, class-validator 1.017s, vscode-languageserver-node 4.238s, mobx 2.59s, h3 2.711s;
+  peak memory up to 230 MiB (headlessui).

@@ -243,7 +243,7 @@ impl Writer {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // a full build's pages mostly stay in memory until its commit; readers keep SQLite's default (architecture §10)
         conn.pragma_update(None, "cache_size", -32 * 1024)?;
-        // the write transaction's per-row statements (18), prepared once
+        // the write transaction's per-file and per-row statements (18), prepared once
         conn.set_prepared_statement_cache_capacity(32);
         let exists: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
