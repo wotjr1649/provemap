@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log) |
 | Current step | P4c — branch `poc/p04c-ts`: the TypeScript/TSX extractor, `oxc_resolver` over the index and the binder, with A1 on the TypeScript development part |
 | Last commit | see `git log` |
-| Next action | Finish P4c: PR #14 review 16, CI, then the owner's merge approval (it touches `crates/provemap-eval/`, `docs/architecture.md` and `docs/decisions.md`). Then TypeScript indexing speed and storage (D-027, after a plan.md revision), then P4d (TypeScript A2 and invalidation rules). |
+| Next action | Finish P4c: PR #14 review 18, CI, then the owner's merge approval (it touches `crates/provemap-eval/`, `docs/architecture.md` and `docs/decisions.md`). Then TypeScript indexing speed (D-027: faster than CodeGraph and graphify on every corpus; after a plan.md revision), then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
