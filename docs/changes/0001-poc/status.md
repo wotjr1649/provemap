@@ -796,4 +796,4 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   plan.md (P11) change accordingly in PR #15; the intent.md and plan.md lines are revision 8 of the
   approved records. The owner's merge approval of PR #15 is the approval of revision 8 and of D-028's text; an
   independent review checks it first. That one-time run and its results are recorded in PR #14's Log entry of the
-  same date.
+  same date (on PR #14's branch until it merges).
