@@ -20,6 +20,7 @@ Working handoff. Update it whenever work stops.
 | O-4 | Reparse points: every reparse point is refused during the PoC (owner decision, 2026-12-04, Log). With the A10 cloud-folder test, on a machine with a OneDrive folder, narrow the refusal by tag (refuse name surrogates and unknown tags; allow cloud and deduplication tags, placeholders still skipped by attributes) and verify reads of hydrated cloud files. | agent; needs a machine with a cloud folder | A10 |
 | O-3 | Optional: tag protection rulesets on the three grammar repositories, so their release tags cannot move. | owner | supply-chain hardening |
 | O-5 | Architecture §10's 10 s wall-clock parse timeout (`parse_timeout`) is not implemented: no extractor bounds a parse (found 2026-12-06 while moving extraction to worker threads). Owner decision 2026-12-06 (Log): recorded here and implemented in its own pull request after P4s's first one, apart from the speed work's graph equality. | agent | §10 conformance |
+| O-6 | Since PR #17 a sweep or update reads every changed file before extracting any, so it holds all their bytes at once: each file is capped at 4 MiB, the total is not (Codex's automated review of PR #17, index.rs:696; recorded 2026-12-06). Fix: extract in batches bounded by their total bytes, the facts still recorded in read order, with P4s's graph equality. | agent; the owner decides whether it is a P4s pull request | bounded memory on large repositories |
 
 ## Proof
 
@@ -1203,7 +1204,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   checks per touched file are not cached; "one run per corpus" where headlessui had three; added lines wider than 120
   characters. Fixed in `3880aee`. Review 2 (head `3880aee`, posted on the pull request): 1–3 resolved, 0 open. `ci`
   passed on that head (run 47628978220). PR #17 merged at `4b65929` after the owner wrote "PR #17 (head 3880aee) 병합을
-  승인한다" (approve merging PR #17, head 3880aee); the quote is on the pull request.
+  승인한다" (approve merging PR #17, head 3880aee); the quote is on the pull request. Codex's automated review of `e36a682`
+  left one inline comment that was not answered on the pull request (index.rs:696, "Bound pending file bytes before
+  starting extraction"): a sweep now holds every changed file's bytes until extraction starts, without a bound on the
+  total. It is recorded as O-6.
 - 2026-12-06 — P4s speed comparison session (plan.md revision 9, "Speed comparison (P4s, D-027)") at `4b65929`:
   **passed**. On each of the 10 TypeScript development corpora the faster of CodeGraph and graphify took at least 1.10
   times provemap's median: the lowest ratio is 1.5506 (vscode-languageserver-node), then 1.6768 (headlessui). All 90
@@ -1236,9 +1240,25 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     powershell 0.26.4 (2026-05-04), python 0.25.0 (2025-09-11), ruby 0.23.1 (2024-11-11), rust 0.24.2 (2026-03-27),
     scala 0.26.14 (2026-11-26), swift 0.7.4 (2026-10-04), typescript 0.23.2 (2024-11-11), verilog 1.0.3 (2024-11-10),
     zig 1.1.2 (2024-12-22).
-  - Static review (condition 3): as recorded for the comparison of 2026-12-06 above; the switches below turn off
-    telemetry, update checks, the daemon and downloads, and graphify sends code to an LLM only when it finds an API key
-    in its environment, which holds none.
+  - Static review (condition 3): the review before the earlier comparison is recorded only as its switches (above); this
+    one was done after the session, by reading the installed files without running them, for the install and the
+    commands used. CodeGraph: no lifecycle scripts. Telemetry, on by default and sent to its own server, returns before
+    sending when `DO_NOT_TRACK` or `CODEGRAPH_TELEMETRY=0` is set; the update check runs only in its MCP server and the
+    binary download only in the npm shim, neither on the path used; no LLM call was found. `init -y` writes only
+    `<copy>\.codegraph\` and Node's compile cache under `TEMP`; it uses worker threads, one watchdog `node` child that
+    exits with its parent, and short `git` commands. Its `install`, `uninstall` and `upgrade` commands and the command
+    without arguments write agent configuration; `init` installs git hooks only when `CODEGRAPH_NO_WATCH` is set or on
+    WSL2, neither the case here. It reads `codegraph.json` and tsconfig files as data and executes nothing from the
+    tree. graphify: a pure-Python wheel, nothing runs at install; no telemetry or update check; network fetches only in
+    `add`, and `--code-only` keeps `extract` from LLM calls; it writes only under `GRAPHIFY_OUT`. `extract` runs itself
+    again as `python -m graphify`, then a process pool (at most 61 workers) and short `git` commands. Its `install`,
+    `uninstall` and hook commands change host configuration and were not used, but every run first refreshes skill files
+    and plugins graphify installed earlier, under `HOME` and in `.opencode` of the working directory; with an empty home
+    and copies holding none, nothing was written (`GRAPHIFY_NO_AUTO_REFRESH=1` turns this off). It parses with its fixed
+    grammars and evaluates nothing from the tree. Both: `git` is not on the runs' `PATH`, so their `git` commands find
+    no git unless an executable named git is in the working directory; no copy has one or a `.git` directory at its
+    root. Native code (the bundled Node, `codegraph-kernel.node`, the WASM grammars, the dependency wheels) was not
+    reviewed.
   - Environment (condition 5): each process started by the wrapper below with only `PATH` (the Windows system
     directories and Node's installation directory), `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
     `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`
@@ -1255,15 +1275,19 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     graphify `<venv>\Scripts\graphify.exe extract <copy> --code-only` with `GRAPHIFY_OUT` set to `<out>`.
   - Before and after (condition 7): snapshots of processes, listening ports, scheduled tasks, services, `Run` keys,
     Startup folders, the user's environment and `PATH`, `git status` and the user's agent, editor, git and shell
-    configuration, taken before the tools' first run below (on tsyringe) and after the session: nothing new remained;
-    the only differences were state files of Codex, which was already running on the machine, in its own directory. No
-    process of the runs remained. The runs' home directories held only CodeGraph's `node-compile-cache` and were
-    deleted; outputs and logs are kept outside the repository.
+    configuration, taken before the tools' first run below (on tsyringe) and after the session: nothing new remained.
+    Apart from processes that started or exited outside the runs (browser processes that closed, one `svchost.exe`
+    started during round 2, the after-snapshot's own shells) and the mDNS port passing from the browser to an
+    `svchost.exe` already running, the only differences were state files of Codex, which was already running on the
+    machine, in its own directory. No process of the runs remained. The home directories of the runs and of the tool
+    checks held only CodeGraph's `node-compile-cache` and were deleted; outputs and logs are kept outside the
+    repository. No snapshot was taken before the installations of 2026-12-06, which were made for the earlier comparison
+    before D-028; condition 7 is met around the session only.
   - Session: the driver `drive.mjs` below under `jobrun --timeout 7200`, 09:33–09:44 UTC; nothing else the agents
     started ran meanwhile. Three rounds, each over the corpora in the order of the table, each corpus running the tools
     in the round's order: provemap, CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap,
     CodeGraph. CPU seconds over 5 s just before each round: Microsoft Defender 5.09, 2.62 and 0.39, no other process
-    above 2.0; round 1 was slower for all three tools.
+    above 2.0; round 1 was slower in total for each tool.
   - Before the session, as checks of the wrapper and not measurements: the wrapper on `PING.EXE` (3.06 s), on `cmd.exe`
     that starts `PING.EXE` and exits (main process 0.04 s, tree 3.29 s), and with a 2 s limit (killed at 2.20 s); then
     one run of each tool on tsyringe through the driver (provemap 0.790 s, CodeGraph 5.486 s, graphify 7.481 s, while
