@@ -6,7 +6,7 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log) |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
 | Current step | P4s — branch `poc/p04s-speed-plan`: plan.md revision 9 (step P4s and the speed comparison for D-027) and this file brought up to date after PR #14 |
 | Last commit | see `git log` |
 | Next action | plan.md revision 9: independent review, then the owner's merge approval (it changes an approved record). Then P4s: parallel extraction on worker threads (architecture §10) and cached SQL statements first, each pull request with the graph equality of plan.md; the speed comparison at the end of the step. Then P4d (TypeScript A2 and invalidation rules). |
@@ -1112,3 +1112,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Other options offered: prototype first, then the plan; the plan alone without a prototype; five rounds with a ratio
   above 1.00; three runs reusing the earlier medians of CodeGraph and graphify. plan.md revision 9 states the step and
   the comparison; it names CodeGraph 1.6.5 and graphify 0.9.123, since graphify publishes releases almost daily.
+- 2026-12-06 — PR #16 review 1 (head `9c4e4ac`, posted on the pull request): 8 open: a failed competitor run scored as
+  1,200 s (1), "session" undefined, so a new session could re-run until green (2), what is timed for CodeGraph, fresh
+  home directories and the wrapper's source (3), the dependency cutoff (4), the dump-format exception (5), what the
+  dump leaves out (6), how equality is produced and recorded (7), and revision 9 missing from Approved records (8).
+  Fixed in the next commit as the review proposed, the plan stating the stricter rule where there was a choice: a
+  failed run of another tool is left out of its median (never scored 1,200 s), and a harness failure voids the
+  session. For (3): the earlier CodeGraph times were of `init -y` alone, which builds the full index; the plan says so.
+- 2026-12-06 — Prototype for P4s, outside the repository, on a copy of `61394b0` (not a comparison; same platform as
+  the timing entry, other work idle): file extraction on min(logical cores − 1, 8) = 8 rayon threads after the
+  sequential read, insert statements through `prepare_cached`, and `cache_size` 256 MiB. The canonical dump equalled
+  `61394b0`'s on all 10 TypeScript development corpora. headlessui: 4.60 and 4.71 s for the process, and 7.39 s in
+  a third run whose commit took 2.02 s instead of 0.5; vscode-languageserver-node 3.80 s, yaml 1.14 s,
+  react-window 1.28 s. Ordering the files largest first made parallel extraction slower (2.67 s against 0.59 s on
+  headlessui) and was dropped.

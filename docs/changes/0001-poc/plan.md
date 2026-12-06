@@ -42,29 +42,45 @@ D-027; see status.md for the approval records). Implements [spec.md](spec.md).
 ## Speed comparison (P4s, D-027)
 
 - **Goal.** On each of the 10 TypeScript development corpora of `eval/corpora.toml`, provemap's full index is at least
-  10% faster than the faster of CodeGraph and graphify: the faster tool's median divided by provemap's median is at
-  least 1.10 (owner, 2026-12-06, status Log). Held-out corpora are never used.
-- **Tools.** CodeGraph 1.6.5 (npm `@colbymchenry/codegraph` with its `codegraph-win32-x64` package), `init` then
-  `sync`; graphify 0.9.123 (PyPI `graphifyy`), `extract --code-only`. Both are installed and run under the
-  conditions of `docs/development.md`, "Comparison and evaluation tools" (D-028); this plan names these versions so the
-  comparison keeps one baseline. provemap: one full sweep of the engine's indexer into a fresh data directory, then
-  the store closed, by a throwaway program that is not committed, built in release with `--locked` from a
-  `git archive` of the measured commit outside the repository; its source text goes into the record.
-- **Wrapper.** One wrapper runs every tool: the cleared environment of D-028 condition 5, stdin closed, wall time from
-  process start to the exit of the whole process tree, peak working set of the tree sampled at least every 150 ms,
-  and a limit of 1,200 s, after which the tree is killed.
-- **Runs.** On the development machine, in one session, three rounds; each round runs every tool once on every corpus,
-  each run on a fresh copy of its inputs and a fresh output directory, with the tool order rotated from round to
-  round. The median of the three runs per tool and corpus is compared. A failed or killed run is kept and counts as
-  1,200 s; a failed provemap run fails the comparison. A measurement is never repeated to change its verdict: every
-  run of a session is reported.
-- **Graph equality.** At each pull request of P4s, on every TypeScript and Rust development corpus, the canonical store
-  dump of a full index equals the dump at the commit the step started from (`61394b0`), unless the pull request
-  changes the dump format, which it then states and checks against the old dump by content; A1 (`a1-typescript` and
-  `a1-rust` in release) gives the same counts and metrics; and the incremental-equals-full tests pass.
-- **Record.** The status Log keeps each comparison: commit, tool versions, platform (Windows build, CPU, logical
-  cores, Node, Python), every run's time, the medians and ratios, peak memory (MiB) and storage (decimal MB), the
-  latter two as report only. No host paths.
+  10% faster than the faster of CodeGraph and graphify: the faster tool's median divided by provemap's median, both
+  unrounded, is at least 1.10 (owner, 2026-12-06, status Log). Held-out corpora are never used.
+- **Tools.** CodeGraph 1.6.5 (npm `@colbymchenry/codegraph` with its `codegraph-win32-x64` package, dependency tree
+  resolved with `--before 2026-11-29`), timed as one `init -y` process, which builds the full index; graphify 0.9.123
+  (PyPI `graphifyy`, wheels resolved with `--exclude-newer 2026-11-29`), timed as one `extract --code-only` process.
+  Both run under the conditions of `docs/development.md`, "Comparison and evaluation tools" (D-028). Each is installed
+  once for the step, its resolved packages recorded (condition 8), and that installation is reused by every session.
+  provemap: one full sweep of the engine's indexer into a fresh data directory, then the store closed, by a throwaway
+  program that is not committed, built in release with `--locked` from a `git archive` of the measured commit outside
+  the repository.
+- **Wrapper.** One wrapper runs every process: the cleared environment of D-028 condition 5, with the home and
+  temporary directories fresh for every run; stdin closed; wall time from process start to the exit of the whole
+  process tree; the tree's peak working set, sampled with a pause of 150 ms between samples; a limit of 1,200 s,
+  after which the tree is killed.
+- **Session.** One session per measured commit: three rounds, each running every tool once on every corpus, each run on
+  a fresh copy of its inputs and a fresh output directory, the tool order rotated from round to round. While a session
+  runs, the machine runs nothing else that the agents start (no builds, tests, timings or other agents' work). A later
+  session needs a commit that changes indexing or storage code since the last one. Every session is recorded, whatever
+  its verdict, and a measurement is never repeated to change its verdict.
+- **Verdict.** Per tool and corpus, the median of the three runs. A failed or killed run is kept and reported with its
+  output. A failed or killed provemap run fails the session. A failed or killed run of another tool is left out of
+  that tool's median, which is then taken over its successful runs (the faster of two, or the one); a tool with no
+  successful run on a corpus is compared through the other tool alone. A failure caused by the wrapper or the copies
+  voids the session, which is recorded as void.
+- **Graph equality.** At each pull request of P4s, on every TypeScript and Rust development corpus, after a full index
+  closes the store: the canonical store dump (architecture §11) is byte-identical to the dump at the commit the step
+  started from (`61394b0`); `meta` without `db_epoch` and `commit_time_ms`, and the `names` rows (path and text,
+  sorted), equal those at `61394b0`; and every table, index and trigger of `61394b0`'s schema still exists. A pull
+  request that cannot keep these stops for an owner decision. The dumps and rows come from throwaway programs like the
+  timing one, the `61394b0` ones once from a `61394b0` build. The same pull request passes
+  `cargo test --workspace --locked` (the TypeScript tests whose names end in `_a_full_build` among them),
+  `differential-rust rust-crawdad --seeds 50` and `--mutation --seeds 100` in release, and `a1-typescript` and
+  `a1-rust` in release with the same counts and metrics. P4s changes none of architecture §5's contracts (WAL mode,
+  one write transaction per version, the read protocol) without an architecture.md change in the same pull request.
+- **Record.** Each P4s pull request's status Log entry gives, per corpus, the BLAKE3 digest of the dump at `61394b0` and
+  at its head, the A1 lines and the test results. Each session's entry gives the commit, tool versions and resolved
+  packages, platform (Windows build, CPU, logical cores, Node, Python), the source text of the wrapper and of the
+  throwaway programs, every command line, every run's time and exit, the medians and ratios, and peak memory (MiB)
+  and storage (decimal MB) as report only. No host paths.
 
 ## Dependency pins
 
