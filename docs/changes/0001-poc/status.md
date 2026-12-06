@@ -1008,35 +1008,37 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-06 — PR #14 review 15 (head `570db79`, posted on the pull request): review 14's findings 67–69 resolved; 2 open:
   tsc reads a specifier when `from` is missing (70, TS1005) and past merge-conflict markers (71, TS1185). A
   position-free string scan that covered both cut import recall from 0.9788 to 0.9219; it was withdrawn before commit.
-- 2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
-  session ("이번만 다른 도구 실행 허용한다": I allow running other tools this once), outside MXC. CodeGraph 1.6.5 (npm, with its `codegraph-win32-x64` package,
-  `--ignore-scripts`) and graphify 0.9.123 (PyPI `graphifyy`, wheels only), both published at least 7 days before;
-  installed and run outside the repository with a cleared environment (no credentials, home directories redirected,
-  telemetry, update checks, daemon and downloads off), on copies of the 10 TypeScript development corpora; held-out
-  corpora untouched; their processes stopped afterwards. CodeGraph ran `init` and `sync`, graphify
-  `extract --code-only` (its default community clustering included). provemap: `570db79` with the withdrawn review-15
-  change (its recall there is 0.7799 against 0.7907 at `570db79`), timed in process by a throwaway example; the other
-  two timed as processes, median of 3 runs (the lower of 2 for graphify on swr, whose third run did not finish and was
-  stopped). Peak memory is per corpus the highest sampled working set of its runs (provemap's process polled every
-  10 ms, the others' process trees every 150 ms or more), and each range runs from the lowest corpus to the highest.
-  Windows 11 x64 development machine, Node 26.13.1, Python 3.14.8. One site
-  rule scored all three against the tsc 7.0.2 goldens: a tool edge is judged at the golden sites on its line (the
-  column too where the tool gives one), and is correct when a golden target's start line lies in the target node's
-  line span.
+-  2026-12-06 — Comparison with CodeGraph and graphify, asked for by the owner. The owner allowed one run of each in the
+  session ("이번만 다른 도구 실행 허용한다": I allow running other tools this once), outside MXC. CodeGraph 1.6.5 (npm, with its
+  `codegraph-win32-x64` package, `--ignore-scripts`) and graphify 0.9.123 (PyPI `graphifyy`, wheels only), both
+  published at least 7 days before; installed and run outside the repository with a cleared environment (no credentials,
+  home directories redirected, telemetry, update checks, daemon and downloads off), on copies of the 10 TypeScript
+  development corpora; held-out corpora untouched; their processes stopped afterwards. CodeGraph ran `init` and `sync`,
+  graphify `extract --code-only` (its default community clustering included). provemap: `60d34f7`, through a throwaway
+  example that fully indexes one corpus (finding 74; a first measurement on a working tree is superseded). All three
+  timed as processes by the same wrapper, which clears the environment and samples the process tree's working set every
+  150 ms or more, median of 3 runs (the lower of 2 for graphify on swr, whose third run did not finish and was stopped).
+  Peak memory is per corpus the highest sampled working set of its runs, and each range runs from the lowest corpus to
+  the highest. Windows 11 x64 development machine, Node 26.13.1, Python 3.14.8. One site rule scored all three against
+  the tsc 7.0.2 goldens: a tool edge is judged at the golden sites on its line (the column too where the tool gives
+  one), and is correct when a golden target's start line lies in the target node's line span.
 
   | Measure (10 corpora) | provemap `resolved` | CodeGraph | graphify |
   |---|---|---|---|
   | Precision | 1.000 | 0.945 | 0.930 |
-  | Recall | 0.780 | 0.235 | 0.058 |
-  | Full index, sum | 65–98 s | 95 s | 108 s |
-  | Slowest corpus (headlessui) | 30 s | 7 s | 12 s |
+  | Recall | 0.791 | 0.235 | 0.058 |
+  | Full index, sum of medians | 59 s | 95 s | 108 s |
+  | Slowest corpus (headlessui) | 17 s | 7 s | 12 s |
+  | Corpora where provemap is slower than CodeGraph | — | 6 of 10 | — |
   | Peak memory | 21–190 MB | 249–1,195 MB | 121–1,174 MB |
-  | Storage, sum | 253 MB | 184 MB | 41 MB |
-  | Edges stored | 353,303 | 115,250 | 48,507 |
-  | One-file edit then revert equals full build | not run | 10 of 10 | 5 of 10 |
+  | Storage, sum | 236 MB | 184 MB | 41 MB |
+  | Edges stored | 353,302 | 115,250 | 48,507 |
+  | One-file edit then revert equals full build | 10 of 10 | 10 of 10 | 5 of 10 |
 
-  provemap's numbers are on the corpora its rules were tuned on. provemap's TypeScript production code is about 6,100
-  lines, about 43% of it guards for edge cases; CodeGraph's resolution code is about 106,000 lines of TypeScript.
+  provemap's equality check compares its store dump byte for byte; each of its updates re-resolved every site (25–45% of
+  a full index). provemap's numbers are on the corpora its rules were tuned on. provemap's TypeScript production code is
+  about 6,100 lines, about 43% of it guards for edge cases; CodeGraph's resolution code is about 106,000 lines of
+  TypeScript.
 - 2026-12-06 — Owner decisions (selected in the session from proposed options): TypeScript proof boundary with no new
   guards for constructed cases (D-026), so findings 70 and 71 become assumption 1 of architecture §7 and the
   review-15 change stays withdrawn; after P4c, indexing speed and storage before P4d (D-027). Then, on the third-party
@@ -1061,3 +1063,5 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   graphify run count and how peak memory was taken, and the quotes carry translations. A1 unchanged: TypeScript whole
   183,842 resolved, precision 1.0000, recall 0.7907; imports 8,624, recall 0.9788; Rust 22,214. Finding 74: provemap's
   row is measured again at this commit in the next entry.
+- 2026-12-06 — Finding 74: provemap measured again at `60d34f7` by the comparison's wrapper and scorer; the
+  comparison entry and D-027 now cite those numbers.
