@@ -9,7 +9,7 @@ Working handoff. Update it whenever work stops.
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log) |
 | Current step | P4s — the speed comparison session at `4b65929` passed on all 10 corpora (Log). O-6, with H1 of the 2026-12-06 audit added by the owner, is the step's second pull request (owner decisions, Log), and the step ends when the speed comparison passes at its merged head (plan.md, P4s) |
 | Last commit | see `git log` |
-| Next action | This pull request (P4s's second: O-6 and H1, with the graph equality of plan.md; the application of O-3 and O-7): independent review, then the owner's merge approval (it marks O-3 and O-7 done in their rows). Then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log). If that session passes, P4s ends at that head and O-9's measurements run there; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (P4s's second: O-6 and H1, with the graph equality of plan.md; the application of O-3 and O-7): independent review, then the owner's merge approval (it changes architecture §3 and §10 and marks O-3 and O-7 done in their rows). Then the speed comparison session at its merged head, reusing the installations and recording their condition 7 gap (owner decision, Log). If that session passes, P4s ends at that head and O-9's measurements run there; then O-5 with failure isolation; then O-8 (contract alignment); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -1692,27 +1692,41 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `dependabot_security_updates` is `disabled`.
 - 2026-12-06 — P4s, second pull request (`poc/p04s-o6-h1`). O-6: a sweep or update extracts what it has read once that
   holds `batch_bytes` (64 MiB) or more, so it holds at most that plus one file's bytes; facts are still recorded in
-  read order, a later batch overwriting an earlier one's facts for the same path as before (the facts themselves are
-  still held until the commit). H1: the indexer keeps in memory, per path, the size and modification time of a read
-  that found a file unchanged (its hash the index's) or binary; a sweep reads such a file again only when the walk
-  shows another size or mtime, when the index's hash for it changed, or in a sweep that hashes every file; an update
-  records what its reads find too, and a new writer starts with no record. Nothing new is written to the store, so
-  architecture §5's write rules are unchanged; the prefilter is the `(size, mtime)` one of §3. New tests:
+  read order, a later batch's facts for a path replacing an earlier one's as before, and every removal still yields to
+  facts read (the facts themselves are still held until the commit; architecture §10's new "Read batch" row). H1: the
+  indexer keeps in memory, per path, the size and modification time of the latest read when it found the file
+  unchanged (its hash the index's) or binary; any other outcome of a later read of that path (absent, ignored,
+  skipped, changed) drops the record. A sweep reads such a file again only when the walk shows another size or
+  mtime, when the index's hash for it differs from the record's, or in a sweep that hashes every file; a new writer
+  starts with no record. Nothing new is written to the store, so architecture §5's write rules are unchanged; §3
+  step 2 now names what the `(size, mtime)` prefilter compares with. New tests:
   `extraction_in_batches_equals_one_batch` (every file its own batch, through a sweep, an update and another sweep,
-  each equal to a full build) and `unchanged_and_binary_files_are_read_again_only_when_their_stat_changes` (a touched
-  file read by an update and one read by a sweep, then new content of the same size under the same mtimes, is not
-  read; a binary file is still reported as skipped; another mtime is read; a new writer reads the rest; the end
-  equals a full build). With the record lookup disabled, the second test fails. Graph equality (plan.md), with the
-  code of `5d21714` (later commits change only this file and merge `main`'s documentation), built in release from a
-  `git archive` with the throwaway `zz_eq` of the first pull request plus an optional batch size: on all 22
-  development corpora the dump, `meta`, `names` and schema are byte-identical to `61394b0`'s, with the default
-  batch size and with 1 MiB batches (176 comparisons). At `5d21714` in release: `differential-rust rust-crawdad
+  each equal to a full build); `unchanged_and_binary_files_are_read_again_only_when_their_stat_changes` (touched files
+  read by an update and by a sweep, then new content of the same size under the same mtimes, are not read; binary
+  files stay reported as skipped; files with another mtime are read and reported as changed; a new writer reads the
+  touched file and a binary file turned into text; the end equals a full build); `a_read_record_never_outlives_a_later_read`
+  (a binary file an update finds deleted, one an update finds turned into text, and an unchanged file an update finds
+  changed, each followed by content of the same size at the recorded mtime, equal a full build: it fails without the
+  record's removal, the defect review 1 found). `hard_links_stay_equal_to_a_full_build` and
+  `spellings_and_ignored_links_stay_equal_to_a_full_build` now extract every read as its own batch. Graph equality
+  (plan.md), with the code of `db749a5` (the later commit changes only this file), built in release from a `git
+  archive` with the throwaway `zz_eq` of the first pull request plus an optional batch size: on all 22 development
+  corpora the dump, `meta`, `names` and schema are byte-identical to `61394b0`'s, with the default batch size and
+  with 1 MiB batches (176 comparisons), so each corpus's dump BLAKE3, with both batch sizes, is the one in the first
+  pull request's table (`61394b0` = head). With the code of `db749a5`, in release: `differential-rust rust-crawdad
   --seeds 50` — 566 operations, every dump equal to a full build; `--mutation --seeds 100` — each of rules 1–6 turned
   off makes a seed fail; `a1-typescript` on the 10 development corpora: whole 183,842 resolved, precision 1.0000,
   recall 0.7907, coverage 0.8925, imports 8,624 with recall 0.9788, every gate holds; `a1-rust` on the 12: whole
   22,214 resolved, precision 1.0000, recall 0.8427, every gate holds — the counts and metrics of the first pull
   request. `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings` pass
-  (`consider` takes eight arguments, allowed as two TypeScript functions are); `cargo test --workspace --locked` passes
-  on this code (engine: 17 unit, confine 6, differential 2, index 9, rust 57, smoke 3, store 16, typescript 105, watch
-  8 and 1 ignored; eval 29); `cargo deny check licenses sources bans` passes; `Cargo.lock` is unchanged. Windows 11
+  (`consider` takes eight arguments, allowed as two TypeScript functions are); `cargo test --workspace --locked`
+  passes (engine: 17 unit, confine 6, differential 2, index 10, rust 57, smoke 3, store 16, typescript 105, watch 8
+  and 1 ignored; eval 29); `cargo deny check licenses sources bans` passes; `Cargo.lock` is unchanged. Windows 11
   Pro 10.0.26200.8873, toolchain 1.100.1.
+- 2026-12-06 — Review 1 of PR #20 (head `10adfd2`): 6 findings, all applied. Blocking: a binary record survived an
+  update that found the file gone, so a different file created there with the same size and mtime stayed skipped
+  (reproduced; now any read outcome other than unchanged or binary drops the record, with a regression test).
+  Should-fix: the record's hash check was untested (the new test covers records changed by updates; with the removal
+  above the check is a second guard); the stat test did not show later edits being read or a skipped file read
+  after a restart (now asserted); architecture §3 and §10 now name the record and the read batch; the Log gives the
+  dumps' digests. Nit: two equality tests run with every read its own batch.
