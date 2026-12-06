@@ -103,8 +103,9 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
    only write into the throwaway directory is copied out if kept as evidence.
 7. **Before and after:** before the install, snapshot running processes, listening ports, scheduled tasks, services,
    `Run` keys, the Startup folder, the user's environment and `PATH`, the repository's `git status` and the user's
-   agent, editor, git and shell configuration. Afterwards stop every process the run started, compare the snapshot
-   (nothing new may remain), keep the outputs as evidence and delete the throwaway directory.
+   agent, editor, git and shell configuration. While a watcher or daemon runs, list the listening ports and record
+   that each new one is on loopback. Afterwards stop every process the run started, compare the snapshot (nothing new
+   may remain), keep the outputs as evidence and delete the throwaway directory.
 8. **Record:** the request (1), tool, version, source, resolved dependencies, conditions and results, bound to the
    commit, inputs, versions and platform, in the change's `status.md` or the pull-request description, without host
    paths.
