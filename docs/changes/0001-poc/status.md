@@ -1752,11 +1752,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     285H, 16 cores, 16 logical processors, 32 GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
   - Tools, installations and resolved packages: those of the session at `4b65929` (Log), reused unchanged (owner
     decision): CodeGraph 1.6.5 and graphify 0.9.123. provemap: `8235403` from `git archive`, outside the repository,
-    with the throwaway `zz_index` byte-identical to the one recorded there, built with `cargo build --release --locked
+    with the throwaway `zz_index` identical, apart from line endings, to the source text recorded there, built with `cargo build --release --locked
     -p provemap-engine --example zz_index` (`CC` and `CXX` unset).
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these same installed
     files, now precedes this session. Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper
-    and driver are byte-identical to the source text recorded in that entry, so the environment, switches and every
+    and driver are identical, apart from line endings, to the source text recorded in that entry, so the environment, switches and every
     command line are those recorded there; inputs were copies of the 10 corpora as `fetch` left them, one new copy per
     run, deleted after it; no held-out corpus was read.
   - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
@@ -1779,7 +1779,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     machine).
   - CPU samples (CPU-seconds in 5 s, highest processes) before round 1: System 0.42, AdguardSvc 0.41, claude 0.38;
     before round 2: MsMpEng 3.17, claude 1.69, chrome 1.52, AdguardSvc 1.05, System 1.03; before round 3: System 0.39,
-    Taskmgr 0.33, chrome 0.31. Total seconds per round (1, 2, 3): provemap 14.19, 20.58, 13.16; CodeGraph 60.78, 56.76, 41.02; graphify 53.97, 62.39, 43.04.
+    Taskmgr 0.33, chrome 0.31. Total seconds per round (1, 2, 3): provemap 14.19, 20.58, 13.16; CodeGraph 60.78,
+    56.76, 41.02; graphify 53.97, 62.39, 43.04.
   - Medians (seconds) and ratios, with provemap's peak working set over its three runs (MiB):
 
   | Corpus | provemap | CodeGraph | graphify | Ratio | provemap peak |
