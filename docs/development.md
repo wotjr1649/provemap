@@ -202,6 +202,20 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
   `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
+- `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
+  --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
+  [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
+  fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
+  git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
+  generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
+  process. Every tool process starts from condition 5's environment with a fresh home outside its copy as its working
+  directory, and a `pwsh` sampler outside the measured tree records each tree's processes, peak working set and
+  listening ports about once a second, then stops the tree. `--provemap` is a throwaway program, not committed, built
+  in release as an example of `provemap-engine` from a `git archive` of the measured commit: `<exe> <tree> <data dir>
+  <rust|typescript>` indexes the tree, runs the engine's watcher until stdin closes, and appends every raw `notify`
+  event to `<data dir>/../events.jsonl`; the harness reads its store through `store::Reader`. It writes
+  `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and `summary.txt` (medians per corpus and
+  kind, and the faster competitor's median over provemap's, report only).
 - Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
