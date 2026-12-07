@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4s — done: the speed comparison session at `8235403`, the merged head of its second pull request (O-6 and H1), passed on all 10 corpora (Log), and the graph equality held at both of its pull requests (plan.md, P4s). Next: P4r (D-029; plan.md revision 10, merged at `6f9d86d`) |
+| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no code so far. Next in P4r: the preliminary freshness comparison (report only). |
 | Last commit | see `git log` |
-| Next action | This pull request (O-11, tiered debounce): review, then the owner's merge approval (it changes `docs/architecture.md`). Then P4r at `main`'s head: the Rust speed session, with the machine otherwise idle; then, for the preliminary freshness comparison, graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the record of P4r's Rust speed session): review, then merge. Then, for P4r's preliminary freshness comparison: graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -2042,3 +2042,240 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-07 — PR #24 review 2 (head `92de5c8`, posted on the pull request): round 1's findings resolved; 2 open,
   resolved in the next commit: the graph equality is bound to the commit it ran on, `9ec2180` (1); `src/watch.rs` named
   in place of `watch.rs` (2).
+- 2026-12-08 — P4r Rust speed comparison session (plan.md revision 10, "Speed comparison (P4s, D-027; every supported
+  language, D-029)") at `607ee58`, the head of `main` when the step started (it includes O-11, PR #24): **passed**. On
+  each of the 12 Rust development corpora the faster of CodeGraph and graphify took at least 1.10 times provemap's
+  median: the lowest ratio is 1.7885 (oxidedb), then 4.7028 (elfcat). All 108 runs exited 0, none was killed and none
+  wrote into its copy, so every median is over three runs. Medians and ratios are computed from the unrounded times; the
+  tables round them. P4r has changed no code so far, and this pull request changes none, so the Record's graph-equality
+  items (dump digests, the `meta`, `names` and schema checks, A1 and the tests) do not apply to it. Whether the
+  `provemap-eval` harness of P4r's preliminary freshness comparison, a code change within the step though not to
+  indexing or storage, owes P4r's TypeScript session and graph-equality checks is left to that pull request, as a
+  question for the owner.
+  - Request (D-028 condition 1): plan.md revision 10, step P4r, which names CodeGraph 1.6.5 and graphify 0.9.123; the
+    owner in the session, 2026-12-08: "다른 에이전트 멈췄다. 정식 세션 시작해" (the other agents are stopped; start the formal session),
+    after choosing, on 2026-12-07 (AskUserQuestion, the question saying that a session is recorded once and not repeated
+    to change its verdict): "지금 준비+예비 측정, 정식은 나중에 (추천)" (prepare now and run a preliminary measurement that is not a
+    session and gives no verdict, the formal session later (recommended); other options: prepare only and measure when
+    idle; revise plan.md to allow a session beside other work).
+  - Platform: unchanged from the P4s sessions: Windows 11 Pro 25H2, build 26200.8873, x64; Intel Core Ultra 9 285H, 16
+    cores, 16 logical processors, 32 GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
+  - Tools, installations and resolved packages: those of the session at `4b65929` (Log), reused unchanged as plan.md's
+    "Tools" says: CodeGraph 1.6.5 and graphify 0.9.123. provemap: `607ee58` from `git archive`, outside the repository,
+    with the throwaway `zz_index` below (the P4s one with the Rust extractor), built with
+    `cargo build --release --locked -p provemap-engine --example zz_index` (`CC` and `CXX` unset) for the preliminary
+    run below, and that executable (SHA-256 `70b753825547bec5a9e6b6a97c33583dea9f3d82e779647b8f5c970651276cbb`) copied
+    unchanged into the session's own `git archive` of `607ee58`.
+  - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these installed files
+    and of the two commands used, precedes this session; it was not repeated for Rust inputs before the session. After
+    it, a read-only look at the Rust-specific code of both tools found that CodeGraph's `cargo-workspace.js` reads
+    `Cargo.toml` files as data and `tauri-synthesizer.js` only checks that one exists, and graphify's
+    `cargo_introspect.py` (which `extract` uses to read a crate's package name) reads them as data; none starts a
+    process itself, and the one path of `cargo_introspect.py` that imports `graphify.detect`, whose `git` commands the
+    review at `4b65929` covers, runs only with `--cargo`, which was not used; these paths were not reviewed in full, and
+    this look came after the session, so condition 3 is not met for them.
+  - Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper and the snapshot and CPU scripts
+    are identical, apart from line endings, to the source text recorded in the entry of the session at `4b65929`; the
+    driver differs from it only in its first comment line and in taking each corpus's tree from a JSON map in the
+    environment variable `TREES` (corpus to directory), because rust-crawdad's fetched corpus directory holds two commit
+    directories; each tree is the commit `eval/corpora.toml` lists. The environment, switches and every command line are
+    those recorded there, with `zz_index.exe <copy> <out>` for provemap; inputs were copies of the 12 corpora, one new
+    copy per run, deleted after it; no held-out corpus was read. Both changed programs are below.
+  - Wrapper self-checks before the session (not measurements): `PING.EXE -n 4` 3.03 s; `cmd.exe` starting `PING.EXE` and
+    exiting, main process 0.03 s, tree 3.15 s; a 2 s limit, killed at 2.18 s.
+  - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
+    crawdad, not part of the session; all three exited 0) and after the session: nothing new remained. The other
+    differences were this agent's shells, which started or exited outside the runs, an `svchost.exe` that exited, and
+    two state files of Codex in its own directory (a log WAL and a model cache), which Codex, open on the machine, wrote
+    itself during the session; no agent started work in it. No process of the runs remained. `git status --short` of the
+    repository was empty after the session. The run homes and outputs are kept outside the repository. As the owner
+    decided for the P4s sessions (Log), the installations lack a snapshot from before they were made, so condition 7 is
+    not met for them; the snapshots above cover this session only.
+  - Other work on the machine: the owner stopped the other agents' work before the session; their processes stayed open,
+    idle. CPU samples (CPU-seconds in 5 s, highest processes) before round 1: System 0.53, AdguardSvc 0.44, claude 0.30;
+    before round 2: AdguardSvc 0.36, System 0.30, dwm 0.12; before round 3: AdguardSvc 0.77, System 0.69, claude 0.27.
+    Session on 2026-12-07 from 21:56 to 22:00 UTC under `jobrun --timeout 7200`; the tools ran in the round orders of
+    P4s (provemap, CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap, CodeGraph). Total
+    seconds per round (1, 2, 3): provemap 2.99, 3.04, 3.50; CodeGraph 17.51, 17.79, 17.60; graphify 14.92, 15.50, 13.85.
+  - Medians (seconds) and ratios (the faster other tool's median over provemap's), with provemap's peak working set over
+    its three runs (MiB):
+
+  | Corpus | provemap | CodeGraph | graphify | Ratio | provemap peak |
+  |---|---|---|---|---|---|
+  | b-trees | 0.096 | 1.067 | 0.807 | 8.4494 (graphify) | 11.6 |
+  | crawdad | 0.116 | 1.346 | 1.053 | 9.0983 (graphify) | 12.2 |
+  | elfcat | 0.234 | 1.548 | 1.099 | 4.7028 (graphify) | 10.7 |
+  | generational-lru | 0.079 | 1.277 | 0.849 | 10.7736 (graphify) | 10.7 |
+  | itree | 0.230 | 1.530 | 1.154 | 5.0139 (graphify) | 7.0 |
+  | num-bigint-simple | 0.094 | 1.295 | 0.827 | 8.8166 (graphify) | 11.5 |
+  | oxidedb | 1.499 | 2.732 | 2.680 | 1.7885 (graphify) | 52.9 |
+  | reregex | 0.082 | 1.248 | 0.848 | 10.3502 (graphify) | 11.4 |
+  | rua | 0.119 | 1.309 | 1.117 | 9.4215 (graphify) | 9.3 |
+  | rust-algorithms | 0.267 | 1.553 | 2.232 | 5.8093 (CodeGraph) | 9.9 |
+  | rust-ct-codecs | 0.098 | 1.328 | 0.911 | 9.3098 (graphify) | 11.9 |
+  | signals2 | 0.122 | 1.387 | 0.965 | 7.8862 (graphify) | 9.9 |
+
+  - Every run (seconds, rounds 1, 2 and 3; every exit 0):
+
+  | Corpus | provemap | CodeGraph | graphify |
+  |---|---|---|---|
+  | b-trees | 0.096, 0.113, 0.094 | 1.067, 1.048, 1.407 | 1.076, 0.807, 0.737 |
+  | crawdad | 0.116, 0.115, 0.117 | 1.315, 1.346, 1.360 | 1.053, 1.119, 1.029 |
+  | elfcat | 0.234, 0.226, 0.237 | 1.536, 1.584, 1.548 | 1.099, 1.280, 1.052 |
+  | generational-lru | 0.079, 0.076, 0.084 | 1.253, 1.277, 1.296 | 0.849, 0.832, 0.858 |
+  | itree | 0.230, 0.223, 0.258 | 1.493, 1.530, 1.635 | 1.154, 1.219, 1.100 |
+  | num-bigint-simple | 0.094, 0.097, 0.092 | 1.295, 1.343, 1.279 | 0.827, 0.912, 0.785 |
+  | oxidedb | 1.450, 1.499, 1.779 | 2.710, 2.732, 2.737 | 2.680, 2.810, 2.626 |
+  | reregex | 0.081, 0.084, 0.082 | 1.248, 1.326, 1.167 | 0.848, 1.116, 0.843 |
+  | rua | 0.122, 0.119, 0.112 | 1.309, 1.309, 1.305 | 1.117, 1.188, 1.020 |
+  | rust-algorithms | 0.267, 0.263, 0.437 | 1.565, 1.553, 1.424 | 2.232, 2.314, 2.070 |
+  | rust-ct-codecs | 0.098, 0.101, 0.093 | 1.333, 1.328, 1.199 | 0.911, 0.942, 0.790 |
+  | signals2 | 0.122, 0.124, 0.115 | 1.387, 1.410, 1.239 | 1.069, 0.965, 0.941 |
+
+  - Peak working set of the process tree (MiB, highest of three runs) and storage (decimal MB, median of three; report
+    only), each for provemap, CodeGraph and graphify:
+
+  | Corpus | Peak MiB | Storage MB |
+  |---|---|---|
+  | b-trees | 11.6, 176.9, 106.7 | 0.95, 0.63, 0.30 |
+  | crawdad | 12.2, 177.1, 106.6 | 1.13, 0.77, 0.31 |
+  | elfcat | 10.7, 221.8, 110.6 | 1.72, 1.13, 0.61 |
+  | generational-lru | 10.7, 175.0, 108.3 | 0.71, 0.56, 0.21 |
+  | itree | 7.0, 210.6, 107.2 | 2.15, 1.11, 0.60 |
+  | num-bigint-simple | 11.5, 175.3, 105.6 | 0.75, 0.58, 0.17 |
+  | oxidedb | 52.9, 311.0, 116.5 | 12.16, 7.72, 3.72 |
+  | reregex | 11.4, 176.0, 104.9 | 0.73, 0.53, 0.13 |
+  | rua | 9.3, 172.3, 106.8 | 1.07, 0.87, 0.31 |
+  | rust-algorithms | 9.9, 207.9, 107.9 | 2.98, 1.34, 0.65 |
+  | rust-ct-codecs | 11.9, 175.7, 106.1 | 0.80, 0.63, 0.20 |
+  | signals2 | 9.9, 172.6, 106.4 | 1.21, 0.71, 0.30 |
+
+  - Observed, not part of the verdict: CodeGraph started one child process in every run and graphify four; none outlived
+    its main process.
+  - Preliminary run, not a session (2026-12-07, 09:02–09:06 UTC, the same programs and build, three rounds, while other
+    agents' work, among it a cargo build of another project, ran on the machine; report only, chosen by the owner
+    above): all 108 runs exited 0; lowest ratio 1.51 (oxidedb), medians (seconds):
+
+  | Corpus | provemap | CodeGraph | graphify | Ratio |
+  |---|---|---|---|---|
+  | b-trees | 0.121 | 1.195 | 0.881 | 7.26 (graphify) |
+  | crawdad | 0.098 | 1.079 | 0.911 | 9.33 (graphify) |
+  | elfcat | 0.205 | 1.134 | 0.862 | 4.21 (graphify) |
+  | generational-lru | 0.077 | 1.015 | 0.697 | 9.08 (graphify) |
+  | itree | 0.193 | 1.263 | 0.989 | 5.12 (graphify) |
+  | num-bigint-simple | 0.081 | 1.075 | 0.678 | 8.39 (graphify) |
+  | oxidedb | 1.214 | 1.833 | 2.155 | 1.51 (CodeGraph) |
+  | reregex | 0.070 | 1.024 | 0.695 | 9.95 (graphify) |
+  | rua | 0.102 | 1.032 | 0.901 | 8.85 (graphify) |
+  | rust-algorithms | 0.210 | 1.155 | 1.767 | 5.49 (CodeGraph) |
+  | rust-ct-codecs | 0.081 | 1.014 | 0.705 | 8.72 (graphify) |
+  | signals2 | 0.101 | 1.049 | 0.889 | 8.81 (graphify) |
+
+  - The session's two changed programs, throwaway and not committed, as run:
+
+  <details><summary>zz_index.rs and drive.mjs</summary>
+
+  `zz_index.rs`, in `crates/provemap-engine/examples/` of the archive:
+
+  ```rust
+  use std::path::PathBuf;
+  use provemap_engine::confine::Root;
+  use provemap_engine::index::Indexer;
+  use provemap_engine::store::Writer;
+  use provemap_engine::rust::Rust;
+
+  // usage: zz_index <tree> <datadir>: one full sweep into a fresh data directory, then closes the store (WAL checkpointed)
+  fn main() {
+      let a: Vec<String> = std::env::args().collect();
+      let (tree, data) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]));
+      let writer = Writer::open(&data).unwrap().unwrap();
+      let mut ix = Indexer::new(Root::new(&tree).unwrap(), writer, Rust);
+      let r = ix.sweep().unwrap();
+      drop(ix);
+      println!("{r:?}");
+  }
+  ```
+
+  `drive.mjs`, the driver:
+
+  ```js
+  // P4r preliminary (not a session) Rust speed driver, adapted from the P4s driver: trees come from TREES (JSON id -> dir). Each round runs every tool once on every
+  // corpus through the wrapper, each run on a fresh copy of the corpus with fresh output and home directories; the tool
+  // order rotates from round to round. Usage: node drive.mjs <session-dir> <corpora-dir> <runs-subdir> <rounds> <ids...>
+  import fs from 'node:fs';
+  import path from 'node:path';
+  import { spawnSync } from 'node:child_process';
+
+  const [S, CORPORA, SUB, ROUNDS, ...IDS] = process.argv.slice(2);
+  const RES = path.dirname(S);
+  const CG = path.join(RES, 'codegraph-run/install/node_modules/@colbymchenry/codegraph-win32-x64');
+  const PATHV = 'C:\\Windows\\System32;C:\\Windows;C:\\Program Files\\nodejs';
+  const TOOLS = ['provemap', 'codegraph', 'graphify'];
+  const spec = {
+    provemap: (tree, out) => ({ exe: path.join(S, 'pm-src/target/release/examples/zz_index.exe'), args: [tree, out], env: { PATH: PATHV } }),
+    // the command line of the package's own bin/codegraph.cmd
+    codegraph: (tree) => ({
+      exe: path.join(CG, 'node.exe'),
+      args: ['--liftoff-only', '--disable-warning=ExperimentalWarning', '--max-semi-space-size=16',
+        path.join(CG, 'lib/dist/bin/codegraph.js'), 'init', '-y', tree],
+      env: { PATH: PATHV, CODEGRAPH_TELEMETRY: '0', CODEGRAPH_NO_UPDATE_CHECK: '1', CODEGRAPH_NO_DAEMON: '1', CODEGRAPH_NO_DOWNLOAD: '1' },
+    }),
+    graphify: (tree, out) => ({ exe: path.join(RES, 'graphify-run/venv/Scripts/graphify.exe'), args: ['extract', tree, '--code-only'], env: { PATH: PATHV, GRAPHIFY_OUT: out } }),
+  };
+  const du = (p) => {
+    if (!fs.existsSync(p)) return null;
+    const st = fs.statSync(p);
+    if (!st.isDirectory()) return st.size;
+    return fs.readdirSync(p).reduce((n, e) => n + (du(path.join(p, e)) ?? 0), 0);
+  };
+  const src = JSON.parse(process.env.TREES);
+  const log = path.join(S, SUB + '.jsonl');
+  const cpuTop = (n) => {
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(RES, 'cpu-top.ps1')], { encoding: 'utf8' });
+    fs.writeFileSync(path.join(S, SUB + '-cpu-' + n + '.txt'), r.stdout + r.stderr);
+  };
+  for (let round = 1; round <= Number(ROUNDS); round++) {
+    cpuTop('before-r' + round);
+    const order = TOOLS.slice(round - 1).concat(TOOLS.slice(0, round - 1));
+    for (const id of IDS) {
+      for (const tool of order) {
+        const base = path.join(S, SUB, 'r' + round, id, tool);
+        const tree = path.join(base, 'tree'), home = path.join(base, 'home'), out = path.join(base, 'out');
+        fs.mkdirSync(home, { recursive: true });
+        fs.cpSync(src[id], tree, { recursive: true });
+        const before = new Set(fs.readdirSync(tree));
+        const t = spec[tool](tree, out);
+        const specFile = path.join(base, 'spec.json'), resFile = path.join(base, 'result.json');
+        fs.writeFileSync(specFile, JSON.stringify({ exe: t.exe, args: t.args, cwd: tree, home, env: t.env }));
+        const at = new Date().toISOString();
+        const w = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(S, 'wrap.ps1'), specFile, resFile], { encoding: 'utf8' });
+        if (w.status !== 0 || !fs.existsSync(resFile)) {
+          fs.appendFileSync(log, JSON.stringify({ round, corpus: id, tool, at, wrapperFailure: { status: w.status, out: w.stdout + w.stderr } }) + '\n');
+          console.log('WRAPPER FAILURE', round, id, tool, w.status, w.stdout + w.stderr);
+          process.exit(2);
+        }
+        const r = JSON.parse(fs.readFileSync(resFile, 'utf8').replace(/^\uFEFF/, ''));
+        if (tool === 'codegraph' && fs.existsSync(path.join(tree, '.codegraph'))) fs.renameSync(path.join(tree, '.codegraph'), out);
+        const written = fs.readdirSync(tree).filter((n) => !before.has(n));
+        const rec = { round, corpus: id, tool, at, ...r, storageBytes: du(out), writtenIntoCopy: written };
+        fs.appendFileSync(log, JSON.stringify(rec) + '\n');
+        console.log(round, id, tool, r.exit, r.seconds, r.killed ? 'KILLED' : '', written.join(','));
+        fs.rmSync(tree, { recursive: true, force: true });
+      }
+    }
+  }
+  cpuTop('after');
+  console.log('SESSION_DONE');
+  ```
+
+  </details>
+- 2026-12-08 — PR #25 review 1 (head `f182cee`, posted on the pull request): every number checked against the raw data;
+  5 open, resolved in the next commit: "P4r changes no code" narrowed to "so far", with whether the harness pull request
+  owes P4r's TypeScript session and graph-equality checks left to it, as an owner question (1); the session's UTC date
+  (2); Codex's two state files described as written during the session (3); the Rust-specific code of both tools, looked
+  at after the session, and condition 3's gap for it (4); the owner's choice translated as a preliminary measurement
+  that is not a session (5).
+- 2026-12-08 — PR #25 review 2 (head `3bae57a`, posted on the pull request): round 1's findings resolved but the fourth
+  in part; 1 open, resolved in the next commit: the Rust-specific files described exactly (`tauri-synthesizer.js` only
+  checks that a `Cargo.toml` exists; `cargo_introspect.py`'s `--cargo` path, not used, imports `graphify.detect`, whose
+  `git` commands the review at `4b65929` covers).
