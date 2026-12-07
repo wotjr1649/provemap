@@ -157,7 +157,8 @@ test fails, the rule is widened, never the test.
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
   the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
   one is stale for at most 10 s.
-- Debounce: commit after 300 ms without new events, and at most 1,000 ms after the first pending event.
+- Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
+  is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
   changes. The periodic sweep bounds staleness when the watcher misses an event.
 - `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)

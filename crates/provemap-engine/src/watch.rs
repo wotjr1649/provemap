@@ -19,7 +19,11 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// The debounce and sweep timing of §4.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// Commit after this long without a new event.
+    /// Commit after this long without a new event while at most `few` paths are pending and nothing else is.
+    pub quick: Duration,
+    /// The most pending paths that `quick` applies to.
+    pub few: usize,
+    /// Commit after this long without a new event otherwise.
     pub quiet: Duration,
     /// Commit at most this long after the first pending event.
     pub max_delay: Duration,
@@ -30,6 +34,8 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Timing {
+            quick: Duration::from_millis(50),
+            few: 8,
             quiet: Duration::from_millis(300),
             max_delay: Duration::from_millis(1000),
             sweep_every: Duration::from_secs(10),
@@ -75,9 +81,12 @@ impl Pending {
         self.last = Some(now);
     }
 
-    /// When the pending work is committed: `quiet` after the last event, at most `max_delay` after the first.
+    /// When the pending work is committed: `quick` after the last event while it is at most `few` paths and no
+    /// sweep or `HEAD` change, else `quiet`; at most `max_delay` after the first event.
     pub fn due(&self, timing: &Timing) -> Option<Instant> {
-        Some((self.last? + timing.quiet).min(self.first? + timing.max_delay))
+        let few = self.paths.len() <= timing.few && !(self.head || self.sweep || self.packages);
+        let wait = if few { timing.quick } else { timing.quiet };
+        Some((self.last? + wait).min(self.first? + timing.max_delay))
     }
 
     pub fn is_empty(&self) -> bool {
