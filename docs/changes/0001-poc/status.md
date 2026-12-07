@@ -7,7 +7,7 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r changes no code. Next in P4r: the preliminary freshness comparison (report only). |
+| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no code so far. Next in P4r: the preliminary freshness comparison (report only). |
 | Last commit | see `git log` |
 | Next action | This pull request (the record of P4r's Rust speed session): review, then merge. Then, for P4r's preliminary freshness comparison: graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
 
@@ -2047,14 +2047,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   each of the 12 Rust development corpora the faster of CodeGraph and graphify took at least 1.10 times provemap's
   median: the lowest ratio is 1.7885 (oxidedb), then 4.7028 (elfcat). All 108 runs exited 0, none was killed and none
   wrote into its copy, so every median is over three runs. Medians and ratios are computed from the unrounded times; the
-  tables round them. P4r changes no code, so its speed criterion holds at the head that ends the step, and no TypeScript
-  session is owed.
+  tables round them. P4r has changed no code so far, and this pull request changes none, so the Record's graph-equality
+  items (dump digests, the `meta`, `names` and schema checks, A1 and the tests) do not apply to it. Whether the
+  `provemap-eval` harness of P4r's preliminary freshness comparison, a code change within the step though not to
+  indexing or storage, owes P4r's TypeScript session and graph-equality checks is left to that pull request, as a
+  question for the owner.
   - Request (D-028 condition 1): plan.md revision 10, step P4r, which names CodeGraph 1.6.5 and graphify 0.9.123; the
     owner in the session, 2026-12-08: "다른 에이전트 멈췄다. 정식 세션 시작해" (the other agents are stopped; start the formal session),
     after choosing, on 2026-12-07 (AskUserQuestion, the question saying that a session is recorded once and not repeated
-    to change its verdict): "지금 준비+예비 측정, 정식은 나중에 (추천)" (prepare and run an unrecorded preliminary measurement now, the
-    formal session later (recommended); other options: prepare only and measure when idle; revise plan.md to allow a
-    session beside other work).
+    to change its verdict): "지금 준비+예비 측정, 정식은 나중에 (추천)" (prepare now and run a preliminary measurement that is not a
+    session and gives no verdict, the formal session later (recommended); other options: prepare only and measure when
+    idle; revise plan.md to allow a session beside other work).
   - Platform: unchanged from the P4s sessions: Windows 11 Pro 25H2, build 26200.8873, x64; Intel Core Ultra 9 285H, 16
     cores, 16 logical processors, 32 GB; Node 26.13.1, Python 3.14.8, rustc 1.100.1.
   - Tools, installations and resolved packages: those of the session at `4b65929` (Log), reused unchanged as plan.md's
@@ -2064,8 +2067,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     run below, and that executable (SHA-256 `70b753825547bec5a9e6b6a97c33583dea9f3d82e779647b8f5c970651276cbb`) copied
     unchanged into the session's own `git archive` of `607ee58`.
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these installed files
-    and of the two commands used, precedes this session; it was not repeated for Rust inputs: both tools parse `.rs`
-    files with their own fixed grammars, and that review found that neither executes anything from the tree.
+    and of the two commands used, precedes this session; it was not repeated for Rust inputs before the session. After
+    it, a read-only look at the Rust-specific code of both tools found that CodeGraph's `cargo-workspace.js` and
+    `tauri-synthesizer.js`, and graphify's `cargo_introspect.py` (which `extract` uses to read a crate's package name),
+    read `Cargo.toml` files as text and import no module that starts processes; these paths were not reviewed in full,
+    and this look came after the session, so condition 3 is not met for them.
   - Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper and the snapshot and CPU scripts
     are identical, apart from line endings, to the source text recorded in the entry of the session at `4b65929`; the
     driver differs from it only in its first comment line and in taking each corpus's tree from a JSON map in the
@@ -2078,17 +2084,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Before and after (condition 7): the same snapshots, taken before the tools' first run (a smoke run of each tool on
     crawdad, not part of the session; all three exited 0) and after the session: nothing new remained. The other
     differences were this agent's shells, which started or exited outside the runs, an `svchost.exe` that exited, and
-    two state files of Codex in its own directory (a log WAL and a model cache), Codex being open but idle on the
-    machine. No process of the runs remained. `git status --short` of the repository was empty after the session. The
-    run homes and outputs are kept outside the repository. As the owner decided for the P4s sessions (Log), the
-    installations lack a snapshot from before they were made, so condition 7 is not met for them; the snapshots above
-    cover this session only.
+    two state files of Codex in its own directory (a log WAL and a model cache), which Codex, open on the machine, wrote
+    itself during the session; no agent started work in it. No process of the runs remained. `git status --short` of the
+    repository was empty after the session. The run homes and outputs are kept outside the repository. As the owner
+    decided for the P4s sessions (Log), the installations lack a snapshot from before they were made, so condition 7 is
+    not met for them; the snapshots above cover this session only.
   - Other work on the machine: the owner stopped the other agents' work before the session; their processes stayed open,
     idle. CPU samples (CPU-seconds in 5 s, highest processes) before round 1: System 0.53, AdguardSvc 0.44, claude 0.30;
     before round 2: AdguardSvc 0.36, System 0.30, dwm 0.12; before round 3: AdguardSvc 0.77, System 0.69, claude 0.27.
-    Session from 21:56 to 22:00 UTC under `jobrun --timeout 7200`; the tools ran in the round orders of P4s (provemap,
-    CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap, CodeGraph). Total seconds per
-    round (1, 2, 3): provemap 2.99, 3.04, 3.50; CodeGraph 17.51, 17.79, 17.60; graphify 14.92, 15.50, 13.85.
+    Session on 2026-12-07 from 21:56 to 22:00 UTC under `jobrun --timeout 7200`; the tools ran in the round orders of
+    P4s (provemap, CodeGraph, graphify; then CodeGraph, graphify, provemap; then graphify, provemap, CodeGraph). Total
+    seconds per round (1, 2, 3): provemap 2.99, 3.04, 3.50; CodeGraph 17.51, 17.79, 17.60; graphify 14.92, 15.50, 13.85.
   - Medians (seconds) and ratios (the faster other tool's median over provemap's), with provemap's peak working set over
     its three runs (MiB):
 
@@ -2261,3 +2267,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   ```
 
   </details>
+- 2026-12-08 — PR #25 review 1 (head `f182cee`, posted on the pull request): every number checked against the raw data;
+  5 open, resolved in the next commit: "P4r changes no code" narrowed to "so far", with whether the harness pull request
+  owes P4r's TypeScript session and graph-equality checks left to it, as an owner question (1); the session's UTC date
+  (2); Codex's two state files described as written during the session (3); the Rust-specific code of both tools, looked
+  at after the session, and condition 3's gap for it (4); the owner's choice translated as a preliminary measurement
+  that is not a session (5).
