@@ -2068,10 +2068,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     unchanged into the session's own `git archive` of `607ee58`.
   - Static review (condition 3): the review recorded in the entry of the session at `4b65929`, of these installed files
     and of the two commands used, precedes this session; it was not repeated for Rust inputs before the session. After
-    it, a read-only look at the Rust-specific code of both tools found that CodeGraph's `cargo-workspace.js` and
-    `tauri-synthesizer.js`, and graphify's `cargo_introspect.py` (which `extract` uses to read a crate's package name),
-    read `Cargo.toml` files as text and import no module that starts processes; these paths were not reviewed in full,
-    and this look came after the session, so condition 3 is not met for them.
+    it, a read-only look at the Rust-specific code of both tools found that CodeGraph's `cargo-workspace.js` reads
+    `Cargo.toml` files as data and `tauri-synthesizer.js` only checks that one exists, and graphify's
+    `cargo_introspect.py` (which `extract` uses to read a crate's package name) reads them as data; none starts a
+    process itself, and the one path of `cargo_introspect.py` that imports `graphify.detect`, whose `git` commands the
+    review at `4b65929` covers, runs only with `--cargo`, which was not used; these paths were not reviewed in full, and
+    this look came after the session, so condition 3 is not met for them.
   - Wrapper, driver, environment and command lines (conditions 5 and 6): the wrapper and the snapshot and CPU scripts
     are identical, apart from line endings, to the source text recorded in the entry of the session at `4b65929`; the
     driver differs from it only in its first comment line and in taking each corpus's tree from a JSON map in the
@@ -2273,3 +2275,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   (2); Codex's two state files described as written during the session (3); the Rust-specific code of both tools, looked
   at after the session, and condition 3's gap for it (4); the owner's choice translated as a preliminary measurement
   that is not a session (5).
+- 2026-12-08 — PR #25 review 2 (head `3bae57a`, posted on the pull request): round 1's findings resolved but the fourth
+  in part; 1 open, resolved in the next commit: the Rust-specific files described exactly (`tauri-synthesizer.js` only
+  checks that a `Cargo.toml` exists; `cargo_introspect.py`'s `--cargo` path, not used, imports `graphify.detect`, whose
+  `git` commands the review at `4b65929` covers).
