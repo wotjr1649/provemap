@@ -208,14 +208,33 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
   fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
   git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
   generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
-  process. Every tool process starts from condition 5's environment with a fresh home outside its copy as its working
-  directory, and a `pwsh` sampler outside the measured tree records each tree's processes, peak working set and
-  listening ports about once a second, then stops the tree. `--provemap` is a throwaway program, not committed, built
-  in release as an example of `provemap-engine` from a `git archive` of the measured commit: `<exe> <tree> <data dir>
-  <rust|typescript>` indexes the tree, runs the engine's watcher until stdin closes, and appends every raw `notify`
-  event to `<data dir>/../events.jsonl`; the harness reads its store through `store::Reader`. It writes
-  `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and `summary.txt` (medians per corpus and
-  kind, and the faster competitor's median over provemap's, report only).
+  process. Every tool process starts from condition 5's environment, with the speed sessions' `PATH`
+  (`C:\Windows\System32;C:\Windows;C:\Program Files\nodejs`; the tools are started by full path) and a fresh home
+  outside its copy as its working directory, and a `pwsh` sampler outside the measured tree records each tree's
+  processes, peak working set and listening ports about once a second, then stops the tree. `--provemap` is a
+  throwaway program, not committed, built in release as an example of `provemap-engine` from a `git archive` of the
+  measured commit: `<exe> <tree> <data dir> <rust|typescript>` indexes the tree, runs the engine's watcher until stdin
+  closes, and appends every raw `notify` event to `<data dir>/../events.jsonl`; the harness reads its store through
+  `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
+  `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
+  Its readings of the plan:
+  - Changes go to the directory of the first file of the language in path order, among the files provemap indexes,
+    whose directories every compared tool indexes: a file under a directory starting with `.` or named in CodeGraph's
+    or graphify's ignore lists is passed over. Each run's line in `runs.jsonl` gives the directory, the file that chose
+    it and, if the first file was passed over, that file and why.
+  - The five files of five-file are added together, untimed, and all of them must be reflected before the timed save.
+  - The one-second pause also comes before an excluded change.
+  - A set-up that is not reflected within 60 s is recorded as that kind failing, and the tool is restarted.
+  - Output from graphify that says "Rebuild failed" (or that a rebuild exceeded its limit, or a Python thread died)
+    counts as its watching stopped: the change fails and graphify is restarted.
+  - provemap's initial-index time runs from its process start to its "indexed" line, since one process indexes and
+    then watches.
+  - The harness's own file operations (writing, renaming and deleting the files it generates, copying the corpus) are
+    retried every 10 ms for up to 2 s while they fail with a sharing or lock violation (Windows errors 32 and 33, a tool
+    holding the file open without sharing it), and t0 is taken when the operation finally succeeds; each change's
+    `fs_retries` counts the retries. An operation still failing then is recorded as a `harness-failed` change, which
+    voids a session, and the tool is restarted as after a failed change; during a tool's start it ends that tool's run
+    on that corpus.
 - Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is

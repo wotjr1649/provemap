@@ -302,22 +302,48 @@ const SKIPPED_DIRS: &[&str] = &[
     "dist-protected",
 ];
 
+/// Where the changes go.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The directory ("" for the root).
+    pub dir: String,
+    /// The file that chose it.
+    pub file: String,
+    /// The first file of the language in path order, when it was passed over, and why.
+    pub skipped: Option<(String, String)>,
+}
+
+/// Why a file's directory is not one every compared tool indexes, if it is not.
+fn ignored_dir(rel: &str) -> Option<String> {
+    let dirs: Vec<&str> = rel.split('/').collect();
+    dirs[..dirs.len() - 1].iter().find_map(|d| {
+        if d.starts_with('.') {
+            Some(format!(
+                "its directory {d:?} starts with \".\", which graphify's watcher drops"
+            ))
+        } else if SKIPPED_DIRS.iter().any(|s| s.eq_ignore_ascii_case(d)) {
+            Some(format!(
+                "its directory {d:?} is one CodeGraph or graphify does not index"
+            ))
+        } else {
+            None
+        }
+    })
+}
+
 /// The directory the changes go to: that of the first file of the language in path order, among the files provemap
-/// indexes, whose directories every compared tool indexes ("" for the root).
-pub fn change_dir(indexed: &[String], lang: Lang) -> Option<String> {
-    let mut files: Vec<&String> = indexed
-        .iter()
-        .filter(|rel| lang.owns(rel))
-        .filter(|rel| {
-            let dirs: Vec<&str> = rel.split('/').collect();
-            dirs[..dirs.len() - 1].iter().all(|d| {
-                !d.starts_with('.') && !SKIPPED_DIRS.iter().any(|s| s.eq_ignore_ascii_case(d))
-            })
-        })
-        .collect();
+/// indexes, whose directories every compared tool indexes (the first such file in path order may be passed over).
+pub fn change_dir(indexed: &[String], lang: Lang) -> Option<Choice> {
+    let mut files: Vec<&String> = indexed.iter().filter(|rel| lang.owns(rel)).collect();
     files.sort();
-    let first = files.first()?;
-    Some(first.rfind('/').map_or("", |i| &first[..i]).to_owned())
+    let chosen = files.iter().find(|rel| ignored_dir(rel).is_none())?;
+    let first = files[0];
+    Some(Choice {
+        dir: chosen.rfind('/').map_or("", |i| &chosen[..i]).to_owned(),
+        file: chosen.to_string(),
+        skipped: (first != *chosen)
+            .then(|| (first.clone(), ignored_dir(first).unwrap_or_default())),
+    })
 }
 
 /// A name the harness asks for, with the file that defines it.
@@ -479,19 +505,13 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
-/// The cleared environment of D-028 condition 5: PATH of the system directories and the runtime's, Windows' own
-/// variables, the home and temporary directories at `home`, DO_NOT_TRACK=1, then the tool's own switches.
-pub fn environment(
-    home: &Path,
-    runtime: Option<&Path>,
-    own: &[(&str, String)],
-) -> Vec<(String, String)> {
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let mut path = format!(r"{system}\System32;{system}");
-    if let Some(r) = runtime {
-        path = format!("{path};{}", r.display());
-    }
-    let mut env = vec![("PATH".to_owned(), path)];
+/// Every tool's PATH, as in the recorded speed sessions; the tools themselves are started by full path.
+const TOOL_PATH: &str = r"C:\Windows\System32;C:\Windows;C:\Program Files\nodejs";
+
+/// The cleared environment of D-028 condition 5: [`TOOL_PATH`], Windows' own variables, the home and temporary
+/// directories at `home`, DO_NOT_TRACK=1, then the tool's own switches.
+pub fn environment(home: &Path, own: &[(&str, String)]) -> Vec<(String, String)> {
+    let mut env = vec![("PATH".to_owned(), TOOL_PATH.to_owned())];
     for k in [
         "SystemRoot",
         "windir",
@@ -1060,17 +1080,41 @@ fn wait(inst: &mut Instance, present: &[Want], absent: &[Want], t0: Instant) -> 
     }
 }
 
+/// How long the harness retries a file operation that another process's open handle refuses.
+const SHARING_WAIT: Duration = Duration::from_secs(2);
+
+/// A file operation of the harness, retried every 10 ms for up to [`SHARING_WAIT`] while it fails with a sharing or
+/// lock violation (Windows errors 32 and 33: a tool has the file open without sharing it); `retries` counts the
+/// retries. A failure names the operation and the path.
+fn io<T>(
+    retries: &mut u64,
+    what: &str,
+    path: &Path,
+    mut op: impl FnMut() -> std::io::Result<T>,
+) -> Result<T> {
+    let deadline = Instant::now() + SHARING_WAIT;
+    loop {
+        match op() {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) && Instant::now() < deadline => {
+                *retries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            r => return r.with_context(|| format!("harness: {what} {}", path.display())),
+        }
+    }
+}
+
 /// Copies a tree of regular files.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
+fn copy_tree(from: &Path, to: &Path, retries: &mut u64) -> Result<()> {
+    io(retries, "create directory", to, || fs::create_dir_all(to))?;
+    for entry in fs::read_dir(from).with_context(|| format!("harness: list {}", from.display()))? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        let dest = to.join(entry.file_name());
+        let (src, dest) = (entry.path(), to.join(entry.file_name()));
         if kind.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
+            copy_tree(&src, &dest, retries)?;
         } else if kind.is_file() {
-            fs::copy(entry.path(), &dest)?;
+            io(retries, "copy to", &dest, || fs::copy(&src, &dest))?;
         }
     }
     Ok(())
@@ -1109,8 +1153,13 @@ struct Run<'a> {
     runs: fs::File,
     /// (corpus, kind) -> tool -> t1 - t0 of ok changes, in ms
     oks: BTreeMap<(String, Kind), BTreeMap<Tool, Vec<f64>>>,
-    /// (corpus, kind, tool) -> ok, failed, excluded
-    tally: BTreeMap<(String, Kind, Tool), [usize; 3]>,
+    /// (corpus, kind, tool) -> ok, failed, excluded, harness-failed
+    tally: BTreeMap<(String, Kind, Tool), [usize; 4]>,
+    /// Sharing-violation retries of the harness's file operations since the current change or start began.
+    fs_retries: u64,
+    total_fs_retries: u64,
+    /// Each input's change directory, as runs.jsonl records it.
+    choices: BTreeMap<String, Value>,
 }
 
 impl<'a> Run<'a> {
@@ -1165,6 +1214,9 @@ impl<'a> Run<'a> {
             script,
             oks: BTreeMap::new(),
             tally: BTreeMap::new(),
+            fs_retries: 0,
+            total_fs_retries: 0,
+            choices: BTreeMap::new(),
         })
     }
 
@@ -1181,13 +1233,23 @@ impl<'a> Run<'a> {
                 .into_iter()
                 .map(|e| e.rel)
                 .collect();
-            dirs.push(change_dir(&indexed, input.lang).with_context(|| {
+            let choice = change_dir(&indexed, input.lang).with_context(|| {
                 format!(
                     "{}: no {} file every tool indexes",
                     input.id,
                     input.lang.name()
                 )
-            })?);
+            })?;
+            self.choices.insert(
+                input.id.clone(),
+                json!({
+                    "dir": choice.dir,
+                    "file": choice.file,
+                    "rule": "the directory of the first file of the language in path order, among the files provemap indexes, whose directories every compared tool indexes",
+                    "first_file_skipped": choice.skipped.as_ref().map(|(f, why)| json!({"file": f, "because": why})),
+                }),
+            );
+            dirs.push(choice.dir);
         }
         println!(
             "run {} ({:?} settings{}), names pmfresh_{}_<n>: {}",
@@ -1235,7 +1297,10 @@ impl<'a> Run<'a> {
     /// Adds a new file defining a fresh name; returns once the file is closed.
     fn add_file(&mut self, inst: &Instance) -> Result<Want> {
         let w = self.fresh(inst);
-        fs::write(inst.tree.join(&w.file), inst.lang.source(&w.name))?;
+        let (path, text) = (inst.tree.join(&w.file), inst.lang.source(&w.name));
+        io(&mut self.fs_retries, "write", &path, || {
+            fs::write(&path, &text)
+        })?;
         Ok(w)
     }
 
@@ -1354,8 +1419,6 @@ impl<'a> Run<'a> {
             base.join("gout"),
             base.join("pm"),
         );
-        copy_tree(&input.tree, &tree)?;
-        fs::create_dir_all(&home)?;
         let tree_arg = OsString::from(&tree);
         let mut record = serde_json::Map::new();
         for (k, v) in [
@@ -1365,8 +1428,30 @@ impl<'a> Run<'a> {
             ("setting", json!(format!("{:?}", self.args.setting))),
             ("attempt", json!(attempt)),
             ("dir", json!(base.strip_prefix(&self.out).unwrap_or(&base))),
+            (
+                "change_dir",
+                self.choices.get(&input.id).cloned().unwrap_or(Value::Null),
+            ),
         ] {
             record.insert(k.into(), v);
+        }
+        self.fs_retries = 0;
+        let copied = copy_tree(&input.tree, &tree, &mut self.fs_retries).and_then(|()| {
+            io(&mut self.fs_retries, "create directory", &home, || {
+                fs::create_dir_all(&home)
+            })
+        });
+        if let Err(e) = copied {
+            record.insert("fs_retries".into(), json!(self.fs_retries));
+            self.total_fs_retries += self.fs_retries;
+            record.insert("end".into(), json!(format!("failed to start: {e:#}")));
+            self.write_run(&Value::Object(record))?;
+            println!(
+                "  {} on {} (attempt {attempt}): failed to start: {e:#}",
+                tool.name(),
+                input.id
+            );
+            return Ok(None);
         }
         let stopped = Arc::new(Mutex::new(None));
         let fail = |run: &mut Self,
@@ -1386,8 +1471,9 @@ impl<'a> Run<'a> {
             Tool::Provemap => {
                 let exe = self.args.provemap.clone().context("--provemap")?;
                 let data = pm.join("data");
-                fs::create_dir_all(&pm)?;
-                let env = environment(&home, None, &[]);
+                fs::create_dir_all(&pm)
+                    .with_context(|| format!("harness: create directory {}", pm.display()))?;
+                let env = environment(&home, &[]);
                 let args = [tree_arg, data.clone().into(), input.lang.name().into()];
                 let mut sampler = Sampler::new(&self.script)?;
                 let begun = Instant::now();
@@ -1460,7 +1546,7 @@ impl<'a> Run<'a> {
                     ("CODEGRAPH_NO_DAEMON", "1".to_owned()),
                     ("CODEGRAPH_NO_DOWNLOAD", "1".to_owned()),
                 ];
-                let env = environment(&home, Some(&pkg), &own);
+                let env = environment(&home, &own);
                 let (ok, init) = self.run_to_end(
                     &node,
                     &cli(&["init".into(), "-y".into(), tree_arg.clone()]),
@@ -1475,7 +1561,7 @@ impl<'a> Run<'a> {
                 if self.args.setting == Setting::MinWait {
                     own.push(("CODEGRAPH_WATCH_DEBOUNCE_MS", "100".to_owned()));
                 }
-                let env = environment(&home, Some(&pkg), &own);
+                let env = environment(&home, &own);
                 let args = cli(&[
                     "serve".into(),
                     "--mcp".into(),
@@ -1535,13 +1621,14 @@ impl<'a> Run<'a> {
             Tool::Graphify => {
                 let venv = self.args.graphify_venv.clone().context("--graphify-venv")?;
                 let scripts = venv.join("Scripts");
-                fs::create_dir_all(&gout)?;
+                fs::create_dir_all(&gout)
+                    .with_context(|| format!("harness: create directory {}", gout.display()))?;
                 // absolute, so graphify writes outside the copy (static review, graphify (b))
                 let own = [
                     ("GRAPHIFY_OUT", gout.display().to_string()),
                     ("GRAPHIFY_NO_AUTO_REFRESH", "1".to_owned()),
                 ];
-                let env = environment(&home, Some(&scripts), &own);
+                let env = environment(&home, &own);
                 let graphify = scripts.join("graphify.exe");
                 let (ok, init) = self.run_to_end(
                     &graphify,
@@ -1621,17 +1708,29 @@ impl<'a> Run<'a> {
             );
             return Ok(None);
         }
-        let w = self.add_file(&inst)?;
-        let o = wait(&mut inst, std::slice::from_ref(&w), &[], Instant::now());
-        let mut why = o.reason.map(|r| format!("warm-up add: {r}"));
-        if why.is_none() {
-            fs::remove_file(inst.tree.join(&w.file))?;
-            if !inst.excluded.contains(&Kind::Delete) {
-                why = wait(&mut inst, &[], std::slice::from_ref(&w), Instant::now())
-                    .reason
-                    .map(|r| format!("warm-up delete: {r}"));
+        let mut why;
+        match self.add_file(&inst) {
+            Err(e) => why = Some(format!("{e:#}")),
+            Ok(w) => {
+                let o = wait(&mut inst, std::slice::from_ref(&w), &[], Instant::now());
+                why = o.reason.map(|r| format!("warm-up add: {r}"));
+                if why.is_none() {
+                    let path = inst.tree.join(&w.file);
+                    if let Err(e) = io(&mut self.fs_retries, "delete", &path, || {
+                        fs::remove_file(&path)
+                    }) {
+                        why = Some(format!("{e:#}"));
+                    } else if !inst.excluded.contains(&Kind::Delete) {
+                        why = wait(&mut inst, &[], std::slice::from_ref(&w), Instant::now())
+                            .reason
+                            .map(|r| format!("warm-up delete: {r}"));
+                    }
+                }
             }
         }
+        inst.record
+            .insert("fs_retries".into(), json!(self.fs_retries));
+        self.total_fs_retries += self.fs_retries;
         if let Some(why) = why {
             println!(
                 "  {} on {} (attempt {attempt}): failed: {why}",
@@ -1672,7 +1771,9 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// One change of a cycle, with its untimed set-up; true when the tool must be restarted.
+    /// One change of a cycle, with its untimed set-up, recorded; true when the tool must be restarted. A harness file
+    /// operation that fails after its retries is recorded as a harness failure of the change (it voids a session), and
+    /// the tool is restarted as after a failed change.
     fn change(
         &mut self,
         inst: &mut Instance,
@@ -1681,13 +1782,39 @@ impl<'a> Run<'a> {
         cycle: usize,
         kind: Kind,
     ) -> Result<bool> {
+        let begin_unix = unix_ms();
+        self.fs_retries = 0;
+        let mut rec = json!({
+            "corpus": inst.corpus, "language": inst.lang.name(), "tool": inst.tool.name(),
+            "setting": format!("{:?}", self.args.setting), "attempt": inst.attempt, "cycle": cycle, "kind": kind.name(),
+        });
+        let restart = match self.change_body(inst, slot, synced, kind, &mut rec) {
+            Ok(restart) => restart,
+            Err(e) => {
+                rec["status"] = json!("harness-failed");
+                rec["reason"] = json!(format!("{e:#}"));
+                true
+            }
+        };
+        rec["fs_retries"] = json!(self.fs_retries);
+        self.record(inst, rec, kind, begin_unix)?;
+        Ok(restart)
+    }
+
+    fn change_body(
+        &mut self,
+        inst: &mut Instance,
+        slot: &mut Option<Want>,
+        synced: &mut bool,
+        kind: Kind,
+        rec: &mut Value,
+    ) -> Result<bool> {
         let excluded_kinds = inst.excluded.clone();
         let reflects = |k: Kind| !excluded_kinds.contains(&k);
         let mut excluded = !reflects(kind);
-        let mut note: Option<String> = None;
-        let begin_unix = unix_ms();
         let mut five = vec![];
         let mut setup = None;
+        let needs_add = "its starting state needs an add, which this tool does not reflect";
         // the starting state, untimed and reflected, using only kinds the tool reflects
         match kind {
             Kind::Modify | Kind::RenameSave | Kind::Delete
@@ -1695,12 +1822,10 @@ impl<'a> Run<'a> {
             {
                 if !excluded && !reflects(Kind::Add) {
                     excluded = true;
-                    note = Some(
-                        "its starting state needs an add, which this tool does not reflect".into(),
-                    );
+                    rec["note"] = json!(needs_add);
                 }
-                let w = self.add_file(inst)?;
                 *synced = false;
+                let w = self.add_file(inst)?;
                 if !excluded {
                     let o = wait(inst, std::slice::from_ref(&w), &[], Instant::now());
                     setup = o.reason.map(|r| format!("set-up add: {r}"));
@@ -1711,9 +1836,7 @@ impl<'a> Run<'a> {
             Kind::FiveFile => {
                 if !excluded && !reflects(Kind::Add) {
                     excluded = true;
-                    note = Some(
-                        "its starting state needs an add, which this tool does not reflect".into(),
-                    );
+                    rec["note"] = json!(needs_add);
                 }
                 for _ in 0..FIVE {
                     five.push(self.add_file(inst)?);
@@ -1726,21 +1849,17 @@ impl<'a> Run<'a> {
             }
             _ => {}
         }
-        let mut rec = json!({
-            "corpus": inst.corpus, "language": inst.lang.name(), "tool": inst.tool.name(),
-            "setting": format!("{:?}", self.args.setting), "attempt": inst.attempt, "cycle": cycle, "kind": kind.name(),
-        });
         if let Some(why) = setup {
             rec["status"] = json!("failed");
             rec["reason"] = json!(why);
             for w in &five {
                 let _ = fs::remove_file(inst.tree.join(&w.file));
             }
-            self.record(inst, rec, kind, begin_unix)?;
             return Ok(true);
         }
         std::thread::sleep(GAP);
         let tree = inst.tree.clone();
+        // t0 is taken when the last operation finally succeeds, after any sharing-violation retries
         let (present, absent, t0) = match kind {
             Kind::Add => {
                 let w = self.add_file(inst)?;
@@ -1755,21 +1874,30 @@ impl<'a> Run<'a> {
                     name: format!("pmfresh_{}_{}", self.id, self.n),
                     file: old.file.clone(),
                 };
-                let text = inst.lang.source(&new.name);
+                let (text, path) = (inst.lang.source(&new.name), tree.join(&new.file));
+                // the file now holds the new name whatever follows, so a restart starts from a fresh copy
+                *slot = Some(new.clone());
                 if kind == Kind::Modify {
-                    fs::write(tree.join(&new.file), text)?;
+                    io(&mut self.fs_retries, "write", &path, || {
+                        fs::write(&path, &text)
+                    })?;
                 } else {
                     let tmp = tree.join(format!("{}.pmtmp", new.file));
-                    fs::write(&tmp, text)?;
-                    fs::rename(&tmp, tree.join(&new.file))?;
+                    io(&mut self.fs_retries, "write", &tmp, || {
+                        fs::write(&tmp, &text)
+                    })?;
+                    io(&mut self.fs_retries, "rename over", &path, || {
+                        fs::rename(&tmp, &path)
+                    })?;
                 }
-                let t0 = Instant::now();
-                *slot = Some(new.clone());
-                (vec![new], vec![old], t0)
+                (vec![new], vec![old], Instant::now())
             }
             Kind::Delete => {
                 let old = slot.take().context("a file to delete")?;
-                fs::remove_file(tree.join(&old.file))?;
+                let path = tree.join(&old.file);
+                io(&mut self.fs_retries, "delete", &path, || {
+                    fs::remove_file(&path)
+                })?;
                 (vec![], vec![old], Instant::now())
             }
             Kind::FiveFile => {
@@ -1782,7 +1910,10 @@ impl<'a> Run<'a> {
                     });
                 }
                 for w in &new {
-                    fs::write(tree.join(&w.file), inst.lang.source(&w.name))?;
+                    let (path, text) = (tree.join(&w.file), inst.lang.source(&w.name));
+                    io(&mut self.fs_retries, "write", &path, || {
+                        fs::write(&path, &text)
+                    })?;
                 }
                 (new, five.clone(), Instant::now())
             }
@@ -1825,12 +1956,12 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        if let Some(n) = note {
-            rec["note"] = json!(n);
-        }
         if kind == Kind::FiveFile {
             for w in &present {
-                fs::remove_file(tree.join(&w.file))?;
+                let path = tree.join(&w.file);
+                io(&mut self.fs_retries, "delete", &path, || {
+                    fs::remove_file(&path)
+                })?;
             }
             if !restart
                 && !excluded
@@ -1841,7 +1972,6 @@ impl<'a> Run<'a> {
                 restart = true;
             }
         }
-        self.record(inst, rec, kind, begin_unix)?;
         Ok(restart)
     }
 
@@ -1871,12 +2001,15 @@ impl<'a> Run<'a> {
         let i = match status.as_str() {
             "ok" => 0,
             "failed" => 1,
-            _ => 2,
+            "excluded" => 2,
+            _ => 3,
         };
+        let fs_retries = rec["fs_retries"].as_u64().unwrap_or(0);
+        self.total_fs_retries += fs_retries;
         self.tally
             .entry((inst.corpus.clone(), kind, inst.tool))
             .or_default()[i] += 1;
-        if let Some(v) = rec["ms"].as_f64() {
+        if let Some(v) = rec["ms"].as_f64().filter(|_| status == "ok") {
             self.oks
                 .entry((inst.corpus.clone(), kind))
                 .or_default()
@@ -1885,14 +2018,22 @@ impl<'a> Run<'a> {
                 .push(v);
         }
         println!(
-            "  {} {} cycle {} {}: {status}{}",
+            "  {} {} cycle {} {}: {status}{}{}{}",
             inst.corpus,
             inst.tool.name(),
             rec["cycle"],
             kind.name(),
             rec["ms"]
                 .as_f64()
-                .map_or(String::new(), |v| format!(" {v:.1} ms"))
+                .map_or(String::new(), |v| format!(" {v:.1} ms")),
+            if fs_retries > 0 {
+                format!(" ({fs_retries} sharing-violation retries)")
+            } else {
+                String::new()
+            },
+            rec["reason"]
+                .as_str()
+                .map_or(String::new(), |r| format!(": {r}"))
         );
         writeln!(self.changes, "{rec}")?;
         Ok(())
@@ -1902,10 +2043,11 @@ impl<'a> Run<'a> {
     fn summary(&self, inputs: &[Input]) -> String {
         let tools = [Tool::Provemap, Tool::Codegraph, Tool::Graphify];
         let mut s = format!(
-            "freshness run {} ({:?} settings{}): median t1 - t0 in ms over ok changes (ok/failed/excluded); ratio = the faster competitor's median / provemap's (report only)\n\n| Corpus | Kind | provemap | CodeGraph | graphify | Ratio |\n|---|---|---|---|---|---|\n",
+            "freshness run {} ({:?} settings{}): median t1 - t0 in ms over ok changes (ok/failed/excluded/harness-failed); ratio = the faster competitor's median / provemap's (report only); {} sharing-violation retries of the harness's file operations (changes in changes.jsonl, tool starts in runs.jsonl)\n\n| Corpus | Kind | provemap | CodeGraph | graphify | Ratio |\n|---|---|---|---|---|---|\n",
             self.id,
             self.args.setting,
             if self.probe { ", probe" } else { "" },
+            self.total_fs_retries,
         );
         for input in inputs {
             for kind in KINDS {
@@ -1919,16 +2061,16 @@ impl<'a> Run<'a> {
                     )
                 };
                 let cell = |t: Tool| {
-                    let [ok, failed, excluded] = self
+                    let [ok, failed, excluded, harness] = self
                         .tally
                         .get(&(input.id.clone(), kind, t))
                         .copied()
                         .unwrap_or_default();
-                    if ok + failed + excluded == 0 {
+                    if ok + failed + excluded + harness == 0 {
                         return "-".to_owned();
                     }
                     let m = med(t).map_or("-".to_owned(), |m| format!("{m:.1}"));
-                    format!("{m} ({ok}/{failed}/{excluded})")
+                    format!("{m} ({ok}/{failed}/{excluded}/{harness})")
                 };
                 let r = ratio(
                     med(Tool::Provemap),
@@ -2057,7 +2199,13 @@ mod tests {
         ]
         .map(String::from)
         .into();
-        assert_eq!(change_dir(&rust, Lang::Rust).as_deref(), Some("examples"));
+        let dir = |files: &[String], lang| change_dir(files, lang).map(|c| c.dir);
+        let choice = change_dir(&rust, Lang::Rust).unwrap();
+        assert_eq!(choice.dir, "examples");
+        assert_eq!(choice.file, "examples/a.rs");
+        let (first, why) = choice.skipped.unwrap();
+        assert_eq!(first, ".cargo/x.rs");
+        assert!(why.contains(".cargo"), "{why}");
         let ts: Vec<String> = [
             "dist/a.ts",
             "src/b.tsx",
@@ -2067,13 +2215,22 @@ mod tests {
         ]
         .map(String::from)
         .into();
-        assert_eq!(change_dir(&ts, Lang::TypeScript).as_deref(), Some("src"));
+        assert_eq!(dir(&ts, Lang::TypeScript).as_deref(), Some("src"));
+        assert!(
+            change_dir(&ts, Lang::TypeScript)
+                .unwrap()
+                .skipped
+                .unwrap()
+                .1
+                .contains("\"Vendor\"")
+        );
         let root: Vec<String> = ["b/c.ts", "a.ts"].map(String::from).into();
-        assert_eq!(change_dir(&root, Lang::TypeScript).as_deref(), Some(""));
+        assert_eq!(dir(&root, Lang::TypeScript).as_deref(), Some(""));
+        assert_eq!(change_dir(&root, Lang::TypeScript).unwrap().skipped, None);
         assert_eq!(change_dir(&rust, Lang::TypeScript), None);
         for lang in [Lang::Rust, Lang::TypeScript] {
             let files: Vec<String> = synthetic(lang).iter().map(|(r, _)| r.to_string()).collect();
-            assert_eq!(change_dir(&files, lang).as_deref(), Some("src"));
+            assert_eq!(dir(&files, lang).as_deref(), Some("src"));
         }
         assert_eq!(
             parse_exclusion("graphify:rust:rename-save").unwrap(),
@@ -2111,11 +2268,7 @@ mod tests {
 
     #[test]
     fn environment_holds_only_condition_5() {
-        let env = environment(
-            Path::new(r"C:\run\home"),
-            Some(Path::new(r"C:\node")),
-            &[("TOOL_SWITCH", "1".into())],
-        );
+        let env = environment(Path::new(r"C:\run\home"), &[("TOOL_SWITCH", "1".into())]);
         let allowed = [
             "PATH",
             "SystemRoot",
@@ -2139,7 +2292,7 @@ mod tests {
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!(get("TEMP"), Some(r"C:\run\home"));
         assert_eq!(get("DO_NOT_TRACK"), Some("1"));
-        assert!(get("PATH").unwrap().ends_with(r";C:\node"));
+        assert_eq!(get("PATH"), Some(TOOL_PATH));
     }
 
     #[test]
@@ -2157,5 +2310,41 @@ mod tests {
         assert_eq!(v["children"], 1);
         assert_eq!(v["ports_not_on_loopback"], json!(["tcp 0.0.0.0:80 pid 11"]));
         assert_eq!(v["remaining_after_stop"], json!([]));
+    }
+
+    /// A file another handle holds without sharing: the delete is retried until the handle closes, and fails, naming
+    /// the operation and path, when it stays open past the retry limit.
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violations_are_retried() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("provemap-eval-fresh-io-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.ts");
+        fs::write(&path, "x").unwrap();
+        let hold = |p: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(p)
+                .unwrap()
+        };
+        let held = hold(&path);
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let mut retries = 0;
+        io(&mut retries, "delete", &path, || fs::remove_file(&path)).unwrap();
+        releaser.join().unwrap();
+        assert!(retries > 0);
+        assert!(!path.exists());
+        fs::write(&path, "x").unwrap();
+        let held = hold(&path);
+        let e = io(&mut retries, "delete", &path, || fs::remove_file(&path)).unwrap_err();
+        assert!(format!("{e:#}").starts_with("harness: delete "), "{e:#}");
+        drop(held);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
