@@ -2345,10 +2345,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-08 — A one-change-per-kind min-wait probe at `a907734` (report only), to try the harness's new deletion of
   each attempt's tool home with the real tools: all 30 changes ok, all six homes deleted (no log files in them), no run
   ended early; the snapshots differ in which processes held UDP 5353, in the agent's own shell, git and tasklist
-  processes, and in `node.exe` processes of the system Node installation started during the run (09:36 and 09:39 local)
-  outside every tool tree the samplers observed (CodeGraph runs its own package's `node.exe`); they had ended when the
-  agent looked after review 3, and are taken to be the agent's or the owner's other sessions' tooling. The homes of the
-  earlier probe runs were deleted by the agent the same way (0 log files in them).
+  processes, and in `node.exe` processes of the system Node installation: some present before the run (started 09:36
+  local) had ended by the after-snapshot, and others started during the run (09:39 to 09:40) still ran then; none of
+  either group was in a tool tree the samplers observed (CodeGraph runs its own package's `node.exe`), all had ended
+  when the agent looked after review 3, and they are taken to be the agent's or the owner's other sessions' tooling. The
+  homes of the earlier probe runs were deleted by the agent the same way (0 log files in them).
 - 2026-12-08 — PR #26 review 2 (head `d93433b`, posted on the pull request): review 1's findings resolved, the fourth in
   part; 3 open, resolved in the next commits: tool homes kept as evidence relaxed D-028 conditions 6 and 7, so the
   harness now copies out their log files and deletes them (1); the condition 7 record completed (2); start retries
@@ -2362,3 +2363,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   code" (8).
 - 2026-12-08 — PR #26 review 3 (head `2ca582e`, posted on the pull request): review 2's findings resolved; 1 open,
   resolved in the next commit: the r4 snapshot record names the process differences too (1), and a line re-wrapped.
+- 2026-12-08 — PR #26 review 4 (head `aa680ff`, posted on the pull request): review 3's finding resolved in part; 1
+  open, resolved in the next commit: the two groups of system-Node processes in the r4 snapshots told apart by when they
+  started and ended (1).
