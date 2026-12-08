@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no code so far. Next in P4r: the preliminary freshness comparison (report only). |
+| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no `provemap-engine` code so far. The freshness harness and its probe runs are done (Log). Next in P4r: the preliminary freshness session (report only). |
 | Last commit | see `git log` |
-| Next action | This pull request (the record of P4r's Rust speed session): review, then merge. Then, for P4r's preliminary freshness comparison: graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the freshness harness): review, then the owner's merge approval. Then P4r's preliminary freshness session, overnight on the development corpora with the machine otherwise idle (report only). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -2279,3 +2279,96 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   in part; 1 open, resolved in the next commit: the Rust-specific files described exactly (`tauri-synthesizer.js` only
   checks that a `Cargo.toml` exists; `cargo_introspect.py`'s `--cargo` path, not used, imports `graphify.detect`, whose
   `git` commands the review at `4b65929` covers).
+- 2026-12-08 — graphify's `watch` extra installed for P4r's freshness comparison under D-028:
+  `graphifyy[watch]==0.9.123` into its existing virtual environment with uv 0.13.6, `--exclude-newer
+  2026-11-29T00:00:00Z`, wheels only, in a cleared environment. It added only `watchdog` 7.1.1 (published 2026-11-21;
+  the wheel's SHA-256 matched PyPI's), reviewed before it ran: no network calls, and `subprocess` only in `watchmedo`
+  and `tricks`, which graphify does not use. The installed files equal the reviewed wheel; the snapshots before and
+  after differ only in the agent's own shell processes, and `git status` was unchanged. Gap: the temporary uv cache held
+  two files under `sdists-v10` that were deleted with it uninspected.
+- 2026-12-08 — Extended static review of both tools' watch paths (condition 3), before any probe run: neither has
+  telemetry, network or LLM calls or a listening port, and both run `git` in the copy. graphify's watcher needs
+  `GRAPHIFY_NO_AUTO_REFRESH=1` and an absolute `GRAPHIFY_OUT`, scans nothing at start, gives no signal when watching
+  stops, and can briefly lack `graph.json` when `os.replace` falls back to a copy. CodeGraph's home must lie outside the
+  copy; it waits 300 ms after one or two files and 2,000 ms after five (100 ms for both with
+  `CODEGRAPH_WATCH_DEBOUNCE_MS=100`), and its `codegraph_search` is fuzzy, so only exact, case-sensitive names count.
+  graphify waits about 4 s by default and about 1 s with `--debounce 0`. Whether graphify reflects a rename-save was
+  left to the probe runs.
+- 2026-12-08 — Provenance check of the native code both tools run (owner decision below): the
+  `@colbymchenry/codegraph-win32-x64` 1.6.5 tarball matched the registry's integrity value, and its unpacked contents
+  equal the installed package (70 `.node`, `.exe` and `.wasm` files). All 2,298 `RECORD` entries of graphify's virtual
+  environment (62 native files) match their files; a first mismatch on `watchdog/watchmedo.py` was an error of the check
+  script, and re-hashing the file gave the recorded value.
+- 2026-12-08 — Owner decisions, in chat, among options the agent offered: (1) prepare and measure the preliminary
+  freshness comparison now, the formal one later; (2) only changes to `provemap-engine` count as the code change that
+  owes P4r's TypeScript speed session and graph-equality checks, so this harness pull request owes neither; (3) the
+  preliminary freshness session runs overnight in one go, with the machine otherwise idle; (4) probe runs record the OS
+  event sequence of each change; (5) graphify's `graph.json` is opened with full sharing and re-read when missing or
+  unparsable, and the re-reads are counted; (6) the tools' native code is covered by the provenance check above plus
+  observation of their child processes and ports while they run.
+- 2026-12-08 — The freshness harness: `provemap-eval freshness session|probe` (commits `e574564`, `84c6154` and, after
+  reviews 1 and 2, `c458169` and `a907734`; its `docs/development.md` entry lists its rules and readings). provemap's
+  side is the throwaway `zz_fresh` example (the engine's watcher plus a raw `notify` event log), built from a `git
+  archive` of `dc5ee13` and not committed. Checks at `a907734`: fmt, clippy with `-D warnings` and `cargo test
+  --workspace --locked` pass.
+- 2026-12-08 — Probe runs (report only, not a session): synthetic TypeScript and Rust trees generated by the harness,
+  three changes of each kind per tool and language; CodeGraph 1.6.5, graphify 0.9.123 with watchdog 7.1.1, provemap
+  `zz_fresh` from `dc5ee13`; release builds; Windows 11 Pro 10.0.26200, with other work possibly running. Earlier runs,
+  superseded: default settings at `e574564`, all 90 changes ok; the first min-wait run at `e574564` stopped with a
+  sharing violation (OS error 32) when the harness's warm-up delete on the Rust tree hit a file graphify still held open
+  (outputs kept), which `84c6154` handles by retrying the harness's own file operations on errors 32 and 33 for up to 2
+  s; a min-wait re-run on a build made just before `84c6154` is bound to no commit and settles nothing. The runs that
+  settle the exclusions are at `c458169`:
+
+  | Setting | Changes ok | provemap median (ms) | CodeGraph median (ms) | graphify median (ms) | Lowest ratio |
+  |---|---|---|---|---|---|
+  | default | 90 of 90 | 61.2–72.6 | 313.6–333.1; five-file 2,032.9–2,040.9 | 4,047.3–4,553.9 | 4.5065 (Rust add) |
+  | min-wait | 90 of 90 | 62.1–73.1 | 114.5–140.9 | 1,044.2–1,553.6 | 1.7384 (Rust modify) |
+
+  Both runs: no `graph.json` re-reads, no ports opened, nothing left running after a stop, no run ended early, no
+  five-file removal unreflected; one sharing-violation retry in all (min-wait, graphify's Rust five-file change). The OS
+  events of every rename-save are `Remove` of the target, then the rename pair, and graphify reflected every
+  rename-save, so the session excludes no kind for either tool.
+- 2026-12-08 — Condition 7 for the probe runs (snapshots taken by the agent before and after each run; none of the
+  differences is attributable to the tools, which ran with their own home and data directories). First default and
+  min-wait runs: the agent's own shell processes; UDP 5353 moved from one process to the DNS Client service
+  (`Dnscache`); a TCP listener on port 2869 owned by System (pid 4, the Windows HTTP stack) gone; an editor's settings
+  timestamp; and the BITS service's start type (automatic to manual), which the System log (event 7040, 08:45:39 local)
+  shows was changed by `SYSTEM`, not by the agent's user. The pre-`84c6154` min-wait re-run has no after-snapshot.
+  Min-wait run at `c458169`: the agent's own shell processes and the Windows Time service's exit (UDP 123). Default run
+  at `c458169`: the agent's own shell processes; processes of the owner's other sessions that ended meanwhile, among
+  them a Codex process with its loopback TCP listener; the DNS Client service's UDP ports; and new timestamps on five
+  Codex state, log and cache files and two such files gone, from that Codex session, whose activity the files' times
+  (00:07 to 00:26 UTC) span. The agent's shell, and so each tool, ran with an administrator token; the condition-5
+  environment does not reduce it. The probe runs' tool homes, kept until review 2, are deleted after their log files are
+  copied out, as the harness now does after each attempt.
+- 2026-12-08 — A one-change-per-kind min-wait probe at `a907734` (report only), to try the harness's new deletion of
+  each attempt's tool home with the real tools: all 30 changes ok, all six homes deleted (no log files in them), no run
+  ended early; the snapshots differ in which processes held UDP 5353, in the agent's own shell, git and tasklist
+  processes, and in `node.exe` processes of the system Node installation: some present before the run (started 09:36
+  local) had ended by the after-snapshot, and others started during the run (09:39 to 09:40) still ran then; none of
+  either group was in a tool tree the samplers observed (CodeGraph runs its own package's `node.exe`), all had ended
+  when the agent looked after review 3, and they are taken to be the agent's or the owner's other sessions' tooling. The
+  homes of the earlier probe runs were deleted by the agent the same way (0 log files in them).
+- 2026-12-08 — PR #26 review 2 (head `d93433b`, posted on the pull request): review 1's findings resolved, the fourth in
+  part; 3 open, resolved in the next commits: tool homes kept as evidence relaxed D-028 conditions 6 and 7, so the
+  harness now copies out their log files and deletes them (1); the condition 7 record completed (2); start retries
+  recorded on every early end through one function (3).
+- 2026-12-08 — PR #26 review 1 (head `251370b`, posted on the pull request): checks pass, the numbers match the raw
+  data; 8 open, resolved in the next commits: a ratio printed against one tool when another compared tool has no ok
+  change, now `no verdict` (1); a harness failure at a tool's start, now `harness-failed`, and summary.txt prints a VOID
+  line and lists runs that ended early (2); five-file removals not reflected, now counted in summary.txt (3);
+  start-failure retries recorded (4); `--out` must lie under `%LOCALAPPDATA%\provemap-eval\`, and a git that cannot
+  start stops the run (5); the min-wait probe re-run at a commit (6); the condition 7 record (7); "no `provemap-engine`
+  code" (8).
+- 2026-12-08 — PR #26 review 3 (head `2ca582e`, posted on the pull request): review 2's findings resolved; 1 open,
+  resolved in the next commit: the r4 snapshot record names the process differences too (1), and a line re-wrapped.
+- 2026-12-08 — PR #26 review 4 (head `aa680ff`, posted on the pull request): review 3's finding resolved in part; 1
+  open, resolved in the next commit: the two groups of system-Node processes in the r4 snapshots told apart by when they
+  started and ended (1).
+- 2026-12-08 — PR #26 CI: the `linux` job failed at every head from `d93433b` to `0c9611f` (runs 47954148500,
+  47956264159, 47957016707, 47957054512, 47957231489) on one test, `run_directories_lie_under_the_eval_directory`, which
+  `c458169` added and which asserts on Windows paths that Linux does not parse as such; the `ci` job passed at each. The
+  test now runs on Windows only, where the harness runs, and both jobs pass at `755c285` (run 47959330319).
+- 2026-12-08 — PR #26 reviews 5 and 6 (heads `0c9611f` and `755c285`, posted on the pull request): review 5, 0 open;
+  review 6, 1 open, resolved in the next commit: the `linux` failures recorded at every head since `c458169` (1).

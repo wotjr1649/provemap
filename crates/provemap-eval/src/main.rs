@@ -6,6 +6,7 @@ mod corpora;
 mod differential;
 mod editcost;
 mod fetch;
+mod freshness;
 mod golden;
 mod index;
 mod kinds;
@@ -156,6 +157,41 @@ enum Command {
         verbose: bool,
         #[command(flatten)]
         paths: Paths,
+    },
+    /// The freshness comparison (docs/changes/0001-poc/plan.md, "Freshness comparison (D-029)"; P4r's preliminary,
+    /// report only): how long after a file save each tool's answer reflects it.
+    Freshness {
+        #[command(subcommand)]
+        mode: FreshnessMode,
+    },
+}
+
+#[derive(Subcommand)]
+enum FreshnessMode {
+    /// Each tool once on fresh copies of fetched development corpora (held-out corpora are refused), the tool order
+    /// rotated from corpus to corpus.
+    Session {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Cycles of the five kinds of change per corpus.
+        #[arg(long, default_value_t = 10)]
+        cycles: usize,
+        /// Changes a tool is excluded from, as tool:language:kind (repeated or comma-separated), each settled by the
+        /// static review and a probe.
+        #[arg(long, value_delimiter = ',')]
+        exclude: Vec<String>,
+        #[command(flatten)]
+        run: freshness::Args,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Each tool on a small TypeScript tree and a small Rust tree generated here, each kind made --reps times with no
+    /// exclusions, to settle which kinds each tool reflects.
+    Probe {
+        #[arg(long, default_value_t = 3)]
+        reps: usize,
+        #[command(flatten)]
+        run: freshness::Args,
     },
 }
 
@@ -536,6 +572,51 @@ fn main() -> Result<()> {
                 );
             }
         }
+        Command::Freshness { mode } => match mode {
+            FreshnessMode::Session {
+                ids,
+                cycles,
+                exclude,
+                run,
+                paths,
+            } => {
+                let list = corpora::load(&paths.corpora)?;
+                let dest = paths.dest()?;
+                let exclude = exclude
+                    .iter()
+                    .map(|e| freshness::parse_exclusion(e))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut inputs = vec![];
+                for id in &ids {
+                    let c = list
+                        .iter()
+                        .find(|c| &c.id == id)
+                        .with_context(|| format!("{id} is not listed"))?;
+                    if c.held_out {
+                        bail!(
+                            "{id} is held out: the freshness comparison uses development corpora only"
+                        );
+                    }
+                    let lang = freshness::Lang::of(&c.language)?;
+                    // re-hashes a fetched tree, or fetches it
+                    let tree = dest.join(id).join(&c.commit);
+                    let fetched = fetch::fetch(&c.repository, &c.commit, &tree)?;
+                    if fetched.digest != c.tree_digest {
+                        bail!(
+                            "{id}: tree digest {} differs from the listed one",
+                            fetched.digest
+                        );
+                    }
+                    inputs.push(freshness::Input {
+                        id: id.clone(),
+                        lang,
+                        tree,
+                    });
+                }
+                freshness::session(&run, &inputs, cycles, &exclude)?;
+            }
+            FreshnessMode::Probe { reps, run } => freshness::probe(&run, reps)?,
+        },
     }
     Ok(())
 }

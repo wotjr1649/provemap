@@ -202,6 +202,53 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
   `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
+- `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
+  --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
+  [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
+  fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
+  git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
+  generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
+  process. Every tool process starts from condition 5's environment, with the speed sessions' `PATH`
+  (`C:\Windows\System32;C:\Windows;C:\Program Files\nodejs`; the tools are started by full path) and a fresh home
+  outside its copy as its working directory, and a `pwsh` sampler outside the measured tree records each tree's
+  processes, peak working set and listening ports about once a second, then stops the tree. `--provemap` is a
+  throwaway program, not committed, built in release as an example of `provemap-engine` from a `git archive` of the
+  measured commit: `<exe> <tree> <data dir> <rust|typescript>` indexes the tree, runs the engine's watcher until stdin
+  closes, and appends every raw `notify` event to `<data dir>/../events.jsonl`; the harness reads its store through
+  `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
+  `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
+  Its readings of the plan:
+  - Changes go to the directory of the first file of the language in path order, among the files provemap indexes,
+    whose directories every compared tool indexes: a file under a directory starting with `.` or named in CodeGraph's
+    or graphify's ignore lists is passed over. Each run's line in `runs.jsonl` gives the directory, the file that chose
+    it and, if the first file was passed over, that file and why.
+  - The five files of five-file are added together, untimed, and all of them must be reflected before the timed save.
+  - The one-second pause also comes before an excluded change.
+  - A set-up that is not reflected within 60 s is recorded as that kind failing, and the tool is restarted.
+  - Output from graphify that says "Rebuild failed" (or that a rebuild exceeded its limit, or a Python thread died)
+    counts as its watching stopped: the change fails and graphify is restarted.
+  - provemap's initial-index time runs from its process start to its "indexed" line, since one process indexes and
+    then watches.
+  - The harness's own file operations (writing, renaming and deleting the files it generates, copying the corpus) are
+    retried every 10 ms for up to 2 s while they fail with a sharing or lock violation (Windows errors 32 and 33, a tool
+    holding the file open without sharing it), and t0 is taken when the operation finally succeeds; each change's
+    `fs_retries` counts the retries. An operation still failing then is recorded as a `harness-failed` change, which
+    voids a session, and the tool is restarted as after a failed change. During a tool's start (the copy, or the
+    warm-up's write or delete) it ends that tool's run on that corpus with the end `harness-failed`, and it voids a
+    session too. When any harness failure occurred, `summary.txt` says `VOID: harness failure` and lists them; it
+    also lists every run that ended before its last cycle, with why.
+  - A five-file change whose timed save was reflected stays ok when the removal of its five files is not reflected
+    within 60 s; the removal is recorded in the change's `cleanup` field, the tool is restarted, and `summary.txt`
+    counts such removals per corpus and tool.
+  - A corpus and kind has no verdict (`no verdict` in `summary.txt`, never a ratio over the other tools) when
+    provemap or a compared tool (selected, and not excluded for that language and kind) has no ok change there.
+  - `--out` must lie under `%LOCALAPPDATA%\provemap-eval\` (condition 6) and outside any git work tree; the command
+    stops when git cannot be started for that check.
+  - Once a tool attempt has stopped and its samplers report none of its processes left, the harness copies the `*.log`
+    files of its home (up to 16 MiB each) into the attempt's `home-logs` directory and deletes the home (its `HOME`,
+    `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
+    the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
+  The operator takes condition 7's snapshots before and after every probe and session run.
 - Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
