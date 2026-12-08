@@ -2366,3 +2366,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-08 — PR #26 review 4 (head `aa680ff`, posted on the pull request): review 3's finding resolved in part; 1
   open, resolved in the next commit: the two groups of system-Node processes in the r4 snapshots told apart by when they
   started and ended (1).
+- 2026-12-08 — PR #26 CI at `0c9611f`: the `linux` job failed (`run_directories_lie_under_the_eval_directory` asserts on
+  Windows paths, which Linux does not parse as such); the test now runs on Windows only, where the harness runs. The
+  `ci` job passed.

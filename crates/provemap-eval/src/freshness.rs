@@ -2529,6 +2529,8 @@ mod tests {
         assert_eq!(verdict(Some(1.0), &[]), "no compared tool");
     }
 
+    // Windows paths: the harness runs only on Windows.
+    #[cfg(windows)]
     #[test]
     fn run_directories_lie_under_the_eval_directory() {
         let base = Path::new(r"C:\Data\Local\provemap-eval");
