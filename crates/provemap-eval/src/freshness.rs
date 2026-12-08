@@ -743,6 +743,62 @@ fn items(v: &Value) -> Vec<&Value> {
     }
 }
 
+/// Moves the retries counted since a tool's start began into its run record (added to any already there) and the
+/// run's total, once: the counter is emptied.
+pub fn account(retries: &mut u64, total: &mut u64, record: &mut serde_json::Map<String, Value>) {
+    let before = record
+        .get("fs_retries")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    record.insert("fs_retries".into(), json!(before + *retries));
+    *total += *retries;
+    *retries = 0;
+}
+
+/// Whether every process tree a run record observed is confirmed gone: each sampler that watched one reported after
+/// stopping it that none of its processes remained.
+pub fn tree_gone(record: &serde_json::Map<String, Value>) -> bool {
+    [
+        record.get("observed"),
+        record.get("init").and_then(|i| i.get("observed")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|o| !o.is_null())
+    .all(|o| {
+        o["remaining_after_stop"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    })
+}
+
+/// The `*.log` files under `dir`, with their paths relative to it.
+fn log_files(dir: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => log_files(&entry.path(), &rel, out),
+            Ok(t)
+                if t.is_file()
+                    && Path::new(&rel)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("log")) =>
+            {
+                out.push((entry.path(), rel));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The largest log file copied out of a tool's home.
+const LOG_LIMIT: u64 = 16 << 20;
+
 pub fn loopback(address: &str) -> bool {
     address == "::1" || address.starts_with("127.")
 }
@@ -1181,6 +1237,8 @@ struct Run<'a> {
     harness_failures: Vec<String>,
     /// Every tool run that ended before its last cycle, with why.
     early: Vec<String>,
+    /// Every tool home that could not be deleted, with why.
+    homes_kept: Vec<String>,
     /// (corpus, tool) -> five-file removals not reflected within 60 s
     cleanups: BTreeMap<(String, Tool), usize>,
     /// Each input's change directory, as runs.jsonl records it.
@@ -1252,6 +1310,7 @@ impl<'a> Run<'a> {
             total_fs_retries: 0,
             harness_failures: vec![],
             early: vec![],
+            homes_kept: vec![],
             cleanups: BTreeMap::new(),
             choices: BTreeMap::new(),
         })
@@ -1479,37 +1538,10 @@ impl<'a> Run<'a> {
             })
         });
         if let Err(e) = copied {
-            record.insert("fs_retries".into(), json!(self.fs_retries));
-            self.total_fs_retries += self.fs_retries;
             let end = format!("harness-failed: {e:#}");
-            self.note_early(&input.id, tool, attempt, &end, true);
-            record.insert("end".into(), json!(end));
-            self.write_run(&Value::Object(record))?;
-            println!(
-                "  {} on {} (attempt {attempt}): {end}",
-                tool.name(),
-                input.id
-            );
-            return Ok(None);
+            return self.end_early(input, tool, attempt, &base, record, &end, true);
         }
         let stopped = Arc::new(Mutex::new(None));
-        let fail = |run: &mut Self,
-                    mut record: serde_json::Map<String, Value>,
-                    why: String|
-         -> Result<Option<Instance>> {
-            record.insert("fs_retries".into(), json!(run.fs_retries));
-            run.total_fs_retries += run.fs_retries;
-            let end = format!("failed to start: {why}");
-            run.note_early(&input.id, tool, attempt, &end, false);
-            record.insert("end".into(), json!(end));
-            run.write_run(&Value::Object(record))?;
-            println!(
-                "  {} on {} (attempt {attempt}): failed to start: {why}",
-                tool.name(),
-                input.id
-            );
-            Ok(None)
-        };
         let (child, stdin, answer, started, sampler) = match tool {
             Tool::Provemap => {
                 let exe = self.args.provemap.clone().context("--provemap")?;
@@ -1556,7 +1588,15 @@ impl<'a> Run<'a> {
                     record.insert("observed".into(), sampler.stop());
                     let _ = child.kill();
                     let _ = child.wait();
-                    return fail(self, record, "no index or no watcher".into());
+                    return self.end_early(
+                        input,
+                        tool,
+                        attempt,
+                        &base,
+                        record,
+                        "failed to start: no index or no watcher",
+                        false,
+                    );
                 };
                 let stdin = child.stdin.take();
                 (child, stdin, Answerer::Provemap(reader), watching, sampler)
@@ -1599,7 +1639,15 @@ impl<'a> Run<'a> {
                 )?;
                 record.insert("init".into(), init);
                 if !ok {
-                    return fail(self, record, "init -y failed".into());
+                    return self.end_early(
+                        input,
+                        tool,
+                        attempt,
+                        &base,
+                        record,
+                        "failed to start: init -y failed",
+                        false,
+                    );
                 }
                 if self.args.setting == Setting::MinWait {
                     own.push(("CODEGRAPH_WATCH_DEBOUNCE_MS", "100".to_owned()));
@@ -1657,7 +1705,15 @@ impl<'a> Run<'a> {
                     record.insert("observed".into(), sampler.stop());
                     let _ = child.kill();
                     let _ = child.wait();
-                    return fail(self, record, e.to_string());
+                    return self.end_early(
+                        input,
+                        tool,
+                        attempt,
+                        &base,
+                        record,
+                        &format!("failed to start: {e}"),
+                        false,
+                    );
                 }
                 (child, None, Answerer::Codegraph(mcp), started, sampler)
             }
@@ -1682,7 +1738,15 @@ impl<'a> Run<'a> {
                 )?;
                 record.insert("init".into(), init);
                 if !ok {
-                    return fail(self, record, "extract --code-only failed".into());
+                    return self.end_early(
+                        input,
+                        tool,
+                        attempt,
+                        &base,
+                        record,
+                        "failed to start: extract --code-only failed",
+                        false,
+                    );
                 }
                 let (exe, args): (PathBuf, Vec<OsString>) = match self.args.setting {
                     Setting::Default => (graphify, vec!["watch".into(), tree_arg]),
@@ -1746,9 +1810,8 @@ impl<'a> Run<'a> {
         // the warm-up: a file added, then deleted, each reflected (only kinds the tool reflects are waited for)
         if inst.excluded.contains(&Kind::Add) {
             let end = "failed to start: the warm-up needs an add, which this tool does not reflect";
-            self.note_early(&input.id, tool, attempt, end, false);
-            self.stop(inst, end);
-            return Ok(None);
+            let (base, record) = self.halt(inst);
+            return self.end_early(input, tool, attempt, &base, record, end, false);
         }
         let mut why;
         // set when a file operation of the harness failed, as opposed to the tool not reflecting the warm-up
@@ -1772,24 +1835,20 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        inst.record
-            .insert("fs_retries".into(), json!(self.fs_retries));
-        self.total_fs_retries += self.fs_retries;
         if let Some(why) = why {
             let end = if harness {
                 format!("harness-failed: {why}")
             } else {
                 format!("failed to start: {why}")
             };
-            println!(
-                "  {} on {} (attempt {attempt}): {end}",
-                tool.name(),
-                input.id
-            );
-            self.note_early(&input.id, tool, attempt, &end, harness);
-            self.stop(inst, &end);
-            return Ok(None);
+            let (base, record) = self.halt(inst);
+            return self.end_early(input, tool, attempt, &base, record, &end, harness);
         }
+        account(
+            &mut self.fs_retries,
+            &mut self.total_fs_retries,
+            &mut inst.record,
+        );
         println!(
             "  {} on {} (attempt {attempt}): ready",
             tool.name(),
@@ -1798,13 +1857,32 @@ impl<'a> Run<'a> {
         Ok(Some(inst))
     }
 
-    /// Notes a tool run that ends before its last cycle, and a harness failure.
-    fn note_early(&mut self, corpus: &str, tool: Tool, attempt: usize, end: &str, harness: bool) {
-        let line = format!("{corpus} {} attempt {attempt}: {end}", tool.name());
+    /// Ends a tool's start before its first change: the one place that records an early end, with the start's
+    /// retries, and (through [`Self::finish`]) deletes the home.
+    #[allow(clippy::too_many_arguments, reason = "the parts of one record")]
+    fn end_early(
+        &mut self,
+        input: &Input,
+        tool: Tool,
+        attempt: usize,
+        base: &Path,
+        mut record: serde_json::Map<String, Value>,
+        end: &str,
+        harness: bool,
+    ) -> Result<Option<Instance>> {
+        account(
+            &mut self.fs_retries,
+            &mut self.total_fs_retries,
+            &mut record,
+        );
+        let line = format!("{} {} attempt {attempt}: {end}", input.id, tool.name());
+        println!("  {line}");
         if harness {
             self.harness_failures.push(line.clone());
         }
         self.early.push(line);
+        self.finish(base, record, end);
+        Ok(None)
     }
 
     fn write_run(&mut self, v: &Value) -> Result<()> {
@@ -1812,8 +1890,8 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Stops a tool's tree and records its run.
-    fn stop(&mut self, mut inst: Instance, end: &str) {
+    /// Stops a tool's tree; its attempt directory and run record, with what was observed and how it exited.
+    fn halt(&mut self, mut inst: Instance) -> (PathBuf, serde_json::Map<String, Value>) {
         let exit = inst.exited();
         let observed = inst.sampler.take().map(Sampler::stop);
         let _ = inst.child.kill();
@@ -1824,8 +1902,75 @@ impl<'a> Run<'a> {
             "exit".into(),
             json!(exit.unwrap_or_else(|| "running until stopped by the harness".into())),
         );
-        inst.record.insert("end".into(), json!(end));
-        if let Err(e) = self.write_run(&Value::Object(inst.record)) {
+        (inst.dir, inst.record)
+    }
+
+    /// Stops a tool's tree, deletes its home and records its run.
+    fn stop(&mut self, inst: Instance, end: &str) {
+        let (base, record) = self.halt(inst);
+        self.finish(&base, record, end);
+    }
+
+    /// Deletes the attempt's home once its process trees are confirmed gone, after copying its log files out (D-028
+    /// conditions 6 and 7), and writes the run record.
+    fn finish(&mut self, base: &Path, mut record: serde_json::Map<String, Value>, end: &str) {
+        let home = base.join("home");
+        if home.exists() {
+            let mut retries = 0;
+            let (mut copied, mut not_copied) = (vec![], vec![]);
+            let mut logs = vec![];
+            log_files(&home, "", &mut logs);
+            for (path, rel) in logs {
+                let size = fs::metadata(&path).map_or(0, |m| m.len());
+                let dest = base.join("home-logs").join(&rel);
+                let result = if size > LOG_LIMIT {
+                    Err(anyhow::anyhow!(
+                        "{size} bytes, over the limit of {LOG_LIMIT}"
+                    ))
+                } else {
+                    dest.parent()
+                        .map_or(Ok(()), |d| {
+                            io(&mut retries, "create directory", d, || {
+                                fs::create_dir_all(d)
+                            })
+                        })
+                        .and_then(|()| {
+                            io(&mut retries, "copy to", &dest, || fs::copy(&path, &dest))
+                        })
+                        .map(|_| ())
+                };
+                match result {
+                    Ok(()) => copied.push(json!(rel)),
+                    Err(e) => not_copied.push(json!({"file": rel, "why": format!("{e:#}")})),
+                }
+            }
+            let deleted = if !tree_gone(&record) {
+                Err("not deleted: a process of the tool may still run".to_owned())
+            } else {
+                io(&mut retries, "delete the home", &home, || {
+                    fs::remove_dir_all(&home)
+                })
+                .map_err(|e| format!("{e:#}"))
+            };
+            if let Err(why) = &deleted {
+                self.homes_kept.push(format!(
+                    "{}: {why}",
+                    base.strip_prefix(&self.out).unwrap_or(base).display()
+                ));
+            }
+            self.total_fs_retries += retries;
+            record.insert(
+                "home".into(),
+                json!({
+                    "logs_copied_to_home-logs": copied,
+                    "logs_not_copied": not_copied,
+                    "deleted": deleted.err().map_or(json!(true), |why| json!(why)),
+                    "fs_retries": retries,
+                }),
+            );
+        }
+        record.insert("end".into(), json!(end));
+        if let Err(e) = self.write_run(&Value::Object(record)) {
             eprintln!("could not record a run: {e}");
         }
     }
@@ -2190,6 +2335,10 @@ impl<'a> Run<'a> {
         for e in &self.early {
             s += &format!("- {e}\n");
         }
+        s += &format!("\nTool homes not deleted: {}\n", self.homes_kept.len());
+        for h in &self.homes_kept {
+            s += &format!("- {h}\n");
+        }
         s += "\nFive-file removals not reflected within 60 s (each followed by a restart):";
         if self.cleanups.is_empty() {
             s += " none\n";
@@ -2472,6 +2621,54 @@ mod tests {
         let e = io(&mut retries, "delete", &path, || fs::remove_file(&path)).unwrap_err();
         assert!(format!("{e:#}").starts_with("harness: delete "), "{e:#}");
         drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every early end records the start's retries once: a second call adds nothing.
+    #[test]
+    fn start_retries_are_counted_once() {
+        let (mut retries, mut total) = (3, 10);
+        let mut record = serde_json::Map::new();
+        account(&mut retries, &mut total, &mut record);
+        account(&mut retries, &mut total, &mut record);
+        assert_eq!((retries, total, &record["fs_retries"]), (0, 13, &json!(3)));
+    }
+
+    #[test]
+    fn homes_are_deleted_only_when_every_observed_tree_is_gone() {
+        let rec = |v: Value| v.as_object().unwrap().clone();
+        assert!(tree_gone(&rec(json!({}))));
+        assert!(tree_gone(&rec(
+            json!({"observed": {"remaining_after_stop": []},
+            "init": {"observed": {"remaining_after_stop": []}}})
+        )));
+        assert!(!tree_gone(&rec(
+            json!({"observed": {"remaining_after_stop": [12]}})
+        )));
+        assert!(!tree_gone(&rec(
+            json!({"observed": {"remaining_after_stop": null}})
+        )));
+        assert!(!tree_gone(&rec(
+            json!({"observed": {}, "init": {"observed": {"remaining_after_stop": [4]}}})
+        )));
+        // a run whose sampler never started observed no tree
+        assert!(tree_gone(&rec(json!({"observed": null}))));
+    }
+
+    #[test]
+    fn log_files_are_found_at_any_depth() {
+        let dir =
+            std::env::temp_dir().join(format!("provemap-eval-fresh-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("a").join("b")).unwrap();
+        for f in ["x.log", "a/b/codegraph.LOG", "a/cache.bin"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut found = vec![];
+        log_files(&dir, "", &mut found);
+        let mut rels: Vec<String> = found.into_iter().map(|(_, r)| r).collect();
+        rels.sort();
+        assert_eq!(rels, ["a/b/codegraph.LOG", "x.log"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

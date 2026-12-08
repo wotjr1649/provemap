@@ -244,8 +244,11 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
     provemap or a compared tool (selected, and not excluded for that language and kind) has no ok change there.
   - `--out` must lie under `%LOCALAPPDATA%\provemap-eval\` (condition 6) and outside any git work tree; the command
     stops when git cannot be started for that check.
-  The operator takes condition 7's snapshots before and after every probe and session run. The per-attempt tool homes
-  stay in the run directory as evidence and are not deleted.
+  - Once a tool attempt has stopped and its samplers report none of its processes left, the harness copies the `*.log`
+    files of its home (up to 16 MiB each) into the attempt's `home-logs` directory and deletes the home (its `HOME`,
+    `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
+    the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
+  The operator takes condition 7's snapshots before and after every probe and session run.
 - Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
