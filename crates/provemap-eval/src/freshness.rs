@@ -487,10 +487,29 @@ pub fn median(values: &[f64]) -> Option<f64> {
     }
 }
 
-/// The faster competitor's median over provemap's (plan: "Goal"); none without a provemap median or a competitor's.
-pub fn ratio(provemap: Option<f64>, competitors: &[Option<f64>]) -> Option<f64> {
-    let best = competitors.iter().flatten().copied().reduce(f64::min)?;
-    Some(best / provemap?)
+/// The ratio cell (plan: "Goal"): the faster competitor's median over provemap's. `competitors` holds the medians of
+/// the compared tools (selected and not excluded for the language and kind), `None` for one with no ok change, which
+/// leaves the corpus and kind without a verdict; so does a provemap without one.
+pub fn verdict(provemap: Option<f64>, competitors: &[Option<f64>]) -> String {
+    if competitors.is_empty() {
+        return "no compared tool".into();
+    }
+    let medians: Option<Vec<f64>> = competitors.iter().copied().collect();
+    match (provemap, medians) {
+        (Some(p), Some(m)) => format!("{:.4}", m.into_iter().fold(f64::INFINITY, f64::min) / p),
+        _ => "no verdict".into(),
+    }
+}
+
+/// Whether `path` lies under `base`, comparing components without letter case (Windows names).
+pub fn under(path: &Path, base: &Path) -> bool {
+    let fold = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    let (p, b) = (fold(path), fold(base));
+    p.len() > b.len() && p[..b.len()] == b[..]
 }
 
 // ---- processes ----
@@ -1158,6 +1177,12 @@ struct Run<'a> {
     /// Sharing-violation retries of the harness's file operations since the current change or start began.
     fs_retries: u64,
     total_fs_retries: u64,
+    /// Every harness failure (a change or a tool start), which voids a session.
+    harness_failures: Vec<String>,
+    /// Every tool run that ended before its last cycle, with why.
+    early: Vec<String>,
+    /// (corpus, tool) -> five-file removals not reflected within 60 s
+    cleanups: BTreeMap<(String, Tool), usize>,
     /// Each input's change directory, as runs.jsonl records it.
     choices: BTreeMap<String, Value>,
 }
@@ -1175,6 +1200,14 @@ impl<'a> Run<'a> {
             }
         }
         let out = std::path::absolute(&args.out)?;
+        // D-028 condition 6: outputs go under %LOCALAPPDATA%\provemap-eval\
+        let base = std::path::absolute(
+            Path::new(&std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+                .join("provemap-eval"),
+        )?;
+        if !under(&out, &base) {
+            bail!("--out {} must lie under {}", out.display(), base.display());
+        }
         if out.exists() && fs::read_dir(&out)?.next().is_some() {
             bail!("{} is not empty: give a new run directory", out.display());
         }
@@ -1186,8 +1219,9 @@ impl<'a> Run<'a> {
             .args(["rev-parse", "--show-toplevel"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        if git.is_ok_and(|s| s.success()) {
+            .status()
+            .context("starting git to check that the run directory is outside any git work tree")?;
+        if git.success() {
             bail!(
                 "{} is inside a git work tree: choose a run directory outside the repository and any other",
                 out.display()
@@ -1216,6 +1250,9 @@ impl<'a> Run<'a> {
             tally: BTreeMap::new(),
             fs_retries: 0,
             total_fs_retries: 0,
+            harness_failures: vec![],
+            early: vec![],
+            cleanups: BTreeMap::new(),
             choices: BTreeMap::new(),
         })
     }
@@ -1444,10 +1481,12 @@ impl<'a> Run<'a> {
         if let Err(e) = copied {
             record.insert("fs_retries".into(), json!(self.fs_retries));
             self.total_fs_retries += self.fs_retries;
-            record.insert("end".into(), json!(format!("failed to start: {e:#}")));
+            let end = format!("harness-failed: {e:#}");
+            self.note_early(&input.id, tool, attempt, &end, true);
+            record.insert("end".into(), json!(end));
             self.write_run(&Value::Object(record))?;
             println!(
-                "  {} on {} (attempt {attempt}): failed to start: {e:#}",
+                "  {} on {} (attempt {attempt}): {end}",
                 tool.name(),
                 input.id
             );
@@ -1458,7 +1497,11 @@ impl<'a> Run<'a> {
                     mut record: serde_json::Map<String, Value>,
                     why: String|
          -> Result<Option<Instance>> {
-            record.insert("end".into(), json!(format!("failed to start: {why}")));
+            record.insert("fs_retries".into(), json!(run.fs_retries));
+            run.total_fs_retries += run.fs_retries;
+            let end = format!("failed to start: {why}");
+            run.note_early(&input.id, tool, attempt, &end, false);
+            record.insert("end".into(), json!(end));
             run.write_run(&Value::Object(record))?;
             println!(
                 "  {} on {} (attempt {attempt}): failed to start: {why}",
@@ -1702,15 +1745,16 @@ impl<'a> Run<'a> {
         std::thread::sleep(Duration::from_secs(self.args.settle));
         // the warm-up: a file added, then deleted, each reflected (only kinds the tool reflects are waited for)
         if inst.excluded.contains(&Kind::Add) {
-            self.stop(
-                inst,
-                "failed to start: the warm-up needs an add, which this tool does not reflect",
-            );
+            let end = "failed to start: the warm-up needs an add, which this tool does not reflect";
+            self.note_early(&input.id, tool, attempt, end, false);
+            self.stop(inst, end);
             return Ok(None);
         }
         let mut why;
+        // set when a file operation of the harness failed, as opposed to the tool not reflecting the warm-up
+        let mut harness = false;
         match self.add_file(&inst) {
-            Err(e) => why = Some(format!("{e:#}")),
+            Err(e) => (why, harness) = (Some(format!("{e:#}")), true),
             Ok(w) => {
                 let o = wait(&mut inst, std::slice::from_ref(&w), &[], Instant::now());
                 why = o.reason.map(|r| format!("warm-up add: {r}"));
@@ -1719,7 +1763,7 @@ impl<'a> Run<'a> {
                     if let Err(e) = io(&mut self.fs_retries, "delete", &path, || {
                         fs::remove_file(&path)
                     }) {
-                        why = Some(format!("{e:#}"));
+                        (why, harness) = (Some(format!("{e:#}")), true);
                     } else if !inst.excluded.contains(&Kind::Delete) {
                         why = wait(&mut inst, &[], std::slice::from_ref(&w), Instant::now())
                             .reason
@@ -1732,12 +1776,18 @@ impl<'a> Run<'a> {
             .insert("fs_retries".into(), json!(self.fs_retries));
         self.total_fs_retries += self.fs_retries;
         if let Some(why) = why {
+            let end = if harness {
+                format!("harness-failed: {why}")
+            } else {
+                format!("failed to start: {why}")
+            };
             println!(
-                "  {} on {} (attempt {attempt}): failed: {why}",
+                "  {} on {} (attempt {attempt}): {end}",
                 tool.name(),
                 input.id
             );
-            self.stop(inst, &format!("failed to start: {why}"));
+            self.note_early(&input.id, tool, attempt, &end, harness);
+            self.stop(inst, &end);
             return Ok(None);
         }
         println!(
@@ -1746,6 +1796,15 @@ impl<'a> Run<'a> {
             input.id
         );
         Ok(Some(inst))
+    }
+
+    /// Notes a tool run that ends before its last cycle, and a harness failure.
+    fn note_early(&mut self, corpus: &str, tool: Tool, attempt: usize, end: &str, harness: bool) {
+        let line = format!("{corpus} {} attempt {attempt}: {end}", tool.name());
+        if harness {
+            self.harness_failures.push(line.clone());
+        }
+        self.early.push(line);
     }
 
     fn write_run(&mut self, v: &Value) -> Result<()> {
@@ -2006,6 +2065,24 @@ impl<'a> Run<'a> {
         };
         let fs_retries = rec["fs_retries"].as_u64().unwrap_or(0);
         self.total_fs_retries += fs_retries;
+        let at = format!(
+            "{} {} attempt {} cycle {} {}",
+            inst.corpus,
+            inst.tool.name(),
+            inst.attempt,
+            rec["cycle"],
+            kind.name()
+        );
+        if status == "harness-failed" {
+            self.harness_failures
+                .push(format!("{at}: {}", rec["reason"].as_str().unwrap_or("")));
+        }
+        if rec.get("cleanup").is_some() {
+            *self
+                .cleanups
+                .entry((inst.corpus.clone(), inst.tool))
+                .or_default() += 1;
+        }
         self.tally
             .entry((inst.corpus.clone(), kind, inst.tool))
             .or_default()[i] += 1;
@@ -2043,7 +2120,7 @@ impl<'a> Run<'a> {
     fn summary(&self, inputs: &[Input]) -> String {
         let tools = [Tool::Provemap, Tool::Codegraph, Tool::Graphify];
         let mut s = format!(
-            "freshness run {} ({:?} settings{}): median t1 - t0 in ms over ok changes (ok/failed/excluded/harness-failed); ratio = the faster competitor's median / provemap's (report only); {} sharing-violation retries of the harness's file operations (changes in changes.jsonl, tool starts in runs.jsonl)\n\n| Corpus | Kind | provemap | CodeGraph | graphify | Ratio |\n|---|---|---|---|---|---|\n",
+            "freshness run {} ({:?} settings{}): median t1 - t0 in ms over ok changes (ok/failed/excluded/harness-failed); ratio = the faster compared competitor's median / provemap's (report only; no verdict when a compared tool has no ok change); {} sharing-violation retries of the harness's file operations (changes in changes.jsonl, tool starts in runs.jsonl)\n\n| Corpus | Kind | provemap | CodeGraph | graphify | Ratio |\n|---|---|---|---|---|---|\n",
             self.id,
             self.args.setting,
             if self.probe { ", probe" } else { "" },
@@ -2072,10 +2149,20 @@ impl<'a> Run<'a> {
                     let m = med(t).map_or("-".to_owned(), |m| format!("{m:.1}"));
                     format!("{m} ({ok}/{failed}/{excluded}/{harness})")
                 };
-                let r = ratio(
-                    med(Tool::Provemap),
-                    &[med(Tool::Codegraph), med(Tool::Graphify)],
-                );
+                // a selected competitor not excluded here has no ok change: no verdict
+                let competitors: Vec<Option<f64>> = [Tool::Codegraph, Tool::Graphify]
+                    .into_iter()
+                    .filter(|t| {
+                        self.args.tools.contains(t)
+                            && !self.excluded(*t, input.lang).contains(&kind)
+                    })
+                    .map(med)
+                    .collect();
+                let r = if self.args.tools.contains(&Tool::Provemap) {
+                    verdict(med(Tool::Provemap), &competitors)
+                } else {
+                    "-".to_owned()
+                };
                 s += &format!(
                     "| {} | {} | {} | {} | {} | {} |\n",
                     input.id,
@@ -2083,8 +2170,33 @@ impl<'a> Run<'a> {
                     cell(tools[0]),
                     cell(tools[1]),
                     cell(tools[2]),
-                    r.map_or("-".to_owned(), |r| format!("{r:.4}"))
+                    r
                 );
+            }
+        }
+        if !self.harness_failures.is_empty() {
+            s += &format!(
+                "\nVOID: harness failure ({}): a failure caused by the harness voids a session\n",
+                self.harness_failures.len()
+            );
+            for f in &self.harness_failures {
+                s += &format!("- {f}\n");
+            }
+        }
+        s += &format!(
+            "\nRuns that ended before their last cycle: {}\n",
+            self.early.len()
+        );
+        for e in &self.early {
+            s += &format!("- {e}\n");
+        }
+        s += "\nFive-file removals not reflected within 60 s (each followed by a restart):";
+        if self.cleanups.is_empty() {
+            s += " none\n";
+        } else {
+            s += "\n";
+            for ((corpus, tool), n) in &self.cleanups {
+                s += &format!("- {corpus} {}: {n}\n", tool.name());
             }
         }
         s
@@ -2260,10 +2372,25 @@ mod tests {
         assert_eq!(median(&[]), None);
         assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
         assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
-        assert_eq!(ratio(Some(100.0), &[Some(330.0), Some(220.0)]), Some(2.2));
-        assert_eq!(ratio(Some(100.0), &[None, Some(110.0)]), Some(1.1));
-        assert_eq!(ratio(None, &[Some(1.0)]), None);
-        assert_eq!(ratio(Some(1.0), &[None, None]), None);
+        assert_eq!(verdict(Some(100.0), &[Some(330.0), Some(220.0)]), "2.2000");
+        assert_eq!(verdict(Some(100.0), &[Some(110.0)]), "1.1000");
+        // a compared tool without an ok change leaves no verdict, never a ratio over the others
+        assert_eq!(verdict(Some(100.0), &[None, Some(110.0)]), "no verdict");
+        assert_eq!(verdict(None, &[Some(1.0)]), "no verdict");
+        assert_eq!(verdict(Some(1.0), &[]), "no compared tool");
+    }
+
+    #[test]
+    fn run_directories_lie_under_the_eval_directory() {
+        let base = Path::new(r"C:\Data\Local\provemap-eval");
+        assert!(under(
+            Path::new(r"C:\Data\Local\provemap-eval\research\run"),
+            base
+        ));
+        assert!(under(Path::new(r"c:\data\LOCAL\Provemap-Eval\run"), base));
+        assert!(!under(base, base));
+        assert!(!under(Path::new(r"C:\Data\Local\provemap-evalx\run"), base));
+        assert!(!under(Path::new(r"D:\repo\run"), base));
     }
 
     #[test]

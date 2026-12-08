@@ -233,8 +233,19 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
     retried every 10 ms for up to 2 s while they fail with a sharing or lock violation (Windows errors 32 and 33, a tool
     holding the file open without sharing it), and t0 is taken when the operation finally succeeds; each change's
     `fs_retries` counts the retries. An operation still failing then is recorded as a `harness-failed` change, which
-    voids a session, and the tool is restarted as after a failed change; during a tool's start it ends that tool's run
-    on that corpus.
+    voids a session, and the tool is restarted as after a failed change. During a tool's start (the copy, or the
+    warm-up's write or delete) it ends that tool's run on that corpus with the end `harness-failed`, and it voids a
+    session too. When any harness failure occurred, `summary.txt` says `VOID: harness failure` and lists them; it
+    also lists every run that ended before its last cycle, with why.
+  - A five-file change whose timed save was reflected stays ok when the removal of its five files is not reflected
+    within 60 s; the removal is recorded in the change's `cleanup` field, the tool is restarted, and `summary.txt`
+    counts such removals per corpus and tool.
+  - A corpus and kind has no verdict (`no verdict` in `summary.txt`, never a ratio over the other tools) when
+    provemap or a compared tool (selected, and not excluded for that language and kind) has no ok change there.
+  - `--out` must lie under `%LOCALAPPDATA%\provemap-eval\` (condition 6) and outside any git work tree; the command
+    stops when git cannot be started for that check.
+  The operator takes condition 7's snapshots before and after every probe and session run. The per-attempt tool homes
+  stay in the run directory as evidence and are not deleted.
 - Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
