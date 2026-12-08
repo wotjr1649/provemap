@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no code so far. Next in P4r: the preliminary freshness comparison (report only). |
+| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no code so far. The freshness harness and its probe runs are done (Log). Next in P4r: the preliminary freshness session (report only). |
 | Last commit | see `git log` |
-| Next action | This pull request (the record of P4r's Rust speed session): review, then merge. Then, for P4r's preliminary freshness comparison: graphify's `watch` extra, the extended static review with its probe runs, and the `provemap-eval` harness (a pull request that needs the owner's merge approval), then the comparison. Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | This pull request (the freshness harness): review, then the owner's merge approval. Then P4r's preliminary freshness session, overnight on the development corpora with the machine otherwise idle (report only). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
 
 ## Open items
 
@@ -2279,3 +2279,47 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   in part; 1 open, resolved in the next commit: the Rust-specific files described exactly (`tauri-synthesizer.js` only
   checks that a `Cargo.toml` exists; `cargo_introspect.py`'s `--cargo` path, not used, imports `graphify.detect`, whose
   `git` commands the review at `4b65929` covers).
+- 2026-12-08 — graphify's `watch` extra installed for P4r's freshness comparison under D-028:
+  `graphifyy[watch]==0.9.123` into its existing virtual environment with uv 0.13.6, `--exclude-newer
+  2026-11-29T00:00:00Z`, wheels only, in a cleared environment. It added only `watchdog` 7.1.1 (published 2026-11-21;
+  the wheel's SHA-256 matched PyPI's), reviewed before it ran: no network calls, and `subprocess` only in `watchmedo`
+  and `tricks`, which graphify does not use. The installed files equal the reviewed wheel; the snapshots before and
+  after differ only in the agent's own shell processes, and `git status` was unchanged. Gap: the temporary uv cache held
+  two files under `sdists-v10` that were deleted with it uninspected.
+- 2026-12-08 — Extended static review of both tools' watch paths (condition 3), before any probe run: neither has
+  telemetry, network or LLM calls or a listening port, and both run `git` in the copy. graphify's watcher needs
+  `GRAPHIFY_NO_AUTO_REFRESH=1` and an absolute `GRAPHIFY_OUT`, scans nothing at start, gives no signal when watching
+  stops, and can briefly lack `graph.json` when `os.replace` falls back to a copy. CodeGraph's home must lie outside the
+  copy; it waits 300 ms after one or two files and 2,000 ms after five (100 ms for both with
+  `CODEGRAPH_WATCH_DEBOUNCE_MS=100`), and its `codegraph_search` is fuzzy, so only exact, case-sensitive names count.
+  graphify waits about 4 s by default and about 1 s with `--debounce 0`. Whether graphify reflects a rename-save was
+  left to the probe runs.
+- 2026-12-08 — Provenance check of the native code both tools run (owner decision below): the
+  `@colbymchenry/codegraph-win32-x64` 1.6.5 tarball matched the registry's integrity value, and its unpacked contents
+  equal the installed package (70 `.node`, `.exe` and `.wasm` files). All 2,298 `RECORD` entries of graphify's virtual
+  environment (62 native files) match their files; a first mismatch on `watchdog/watchmedo.py` was an error of the check
+  script, and re-hashing the file gave the recorded value.
+- 2026-12-08 — Owner decisions, in chat, among options the agent offered: (1) prepare and measure the preliminary
+  freshness comparison now, the formal one later; (2) only changes to `provemap-engine` count as the code change that
+  owes P4r's TypeScript speed session and graph-equality checks, so this harness pull request owes neither; (3) the
+  preliminary freshness session runs overnight in one go, with the machine otherwise idle; (4) probe runs record the OS
+  event sequence of each change; (5) graphify's `graph.json` is opened with full sharing and re-read when missing or
+  unparsable, and the re-reads are counted; (6) the tools' native code is covered by the provenance check above plus
+  observation of their child processes and ports while they run.
+- 2026-12-08 — The freshness harness: `provemap-eval freshness session|probe` (commits `e574564` and `84c6154`; its
+  `docs/development.md` entry lists its rules and interpretations). provemap's side is the throwaway `zz_fresh` example
+  (the engine's watcher plus a raw `notify` event log), built from a `git archive` of `dc5ee13` and not committed.
+  Checks at `84c6154`: fmt, clippy with `-D warnings` and `cargo test --workspace --locked` pass.
+- 2026-12-08 — Probe runs (report only, not a session): synthetic TypeScript and Rust trees generated by the harness,
+  three changes of each kind per tool and language; CodeGraph 1.6.5, graphify 0.9.123 with watchdog 7.1.1, provemap
+  `zz_fresh` from `dc5ee13`; release builds; Windows 11 Pro 10.0.26200, with other work possibly running. Default
+  settings (harness `e574564`): all 90 changes ok; medians provemap 61.0–72.1 ms, CodeGraph 312.5–330.2 ms
+  (2,043.2–2,060.5 ms for five files), graphify 4,041.9–4,548.3 ms; lowest ratio 4.3665 (TypeScript delete). The first
+  min-wait run (`e574564`) stopped with a sharing violation (OS error 32) when the harness's warm-up delete on the Rust
+  tree hit a file graphify still held open; its outputs are kept. `84c6154` makes the harness's own file operations
+  retry errors 32 and 33 for up to 2 s and records a later failure as a harness failure of that change. The min-wait
+  probe then re-ran with all three tools (a build just before `84c6154`, whose summary line did not yet count retries at
+  a tool's start): all 90 changes ok, one retry (that same warm-up delete), no `graph.json` re-reads, no ports, nothing
+  left running; medians provemap 61.8–73.4 ms, CodeGraph 114.8–141.4 ms, graphify 1,036.6–1,551.2 ms; lowest ratio
+  1.5869 (Rust delete). The OS events of a rename-save are `Remove` of the target, then the rename pair, and graphify
+  reflected every rename-save, so the session excludes no kind for either tool.
