@@ -2360,3 +2360,5 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   start-failure retries recorded (4); `--out` must lie under `%LOCALAPPDATA%\provemap-eval\`, and a git that cannot
   start stops the run (5); the min-wait probe re-run at a commit (6); the condition 7 record (7); "no `provemap-engine`
   code" (8).
+- 2026-12-08 — PR #26 review 3 (head `2ca582e`, posted on the pull request): review 2's findings resolved; 1 open,
+  resolved in the next commit: the r4 snapshot record names the process differences too (1), and a line re-wrapped.
