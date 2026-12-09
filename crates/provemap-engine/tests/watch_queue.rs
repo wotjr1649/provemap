@@ -10,7 +10,7 @@ use provemap_engine::model::Edge;
 use provemap_engine::store::{self, MinVersion, Reader, StoreError, Writer, completion};
 use provemap_engine::toy::Toy;
 use provemap_engine::watch::{EventSender, Timing, event_channel, run_ready};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -998,4 +998,77 @@ fn freshness_gates_only_the_requested_queued_path_with_matching_bytes() {
     assert_eq!(answer.reached, Some(true));
     assert!(fresh.pending.is_empty());
     assert_eq!(fresh.completion.queued_count, 1);
+}
+
+/// A meta value as one snapshot holds it.
+fn meta_value(conn: &Connection, key: &str) -> store::Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten())
+}
+
+#[test]
+fn revision15_persisted_stat_marker_gates_every_current_reader() {
+    let base = common::temp_fixture("persisted-stat-marker");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "item.toy", "def item\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_meta("watch_stat_pending", "true").unwrap();
+    tx.commit().unwrap();
+    drop(ix);
+    let root_handle = Root::new(&root).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+
+    // Before the watcher starts, each reader is checked on its own final snapshot.
+    let health = reader.read(completion).unwrap();
+    assert_eq!(health.value.index_state(), "building", "{health:?}");
+    let min = MinVersion {
+        db_epoch: health.db_epoch.clone(),
+        graph_version: health.graph_version,
+    };
+    let raw = reader.read_min(&min, Duration::ZERO, completion).unwrap();
+    assert_eq!(raw.reached, Some(false), "{raw:?}");
+    let (fresh, _) = read_fresh(
+        &mut reader,
+        &root_handle,
+        &[],
+        Some(&min),
+        Duration::ZERO,
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(fresh.reached, Some(false));
+    assert!(matches!(
+        reader.read_current(|_, _| Ok(())),
+        Err(StoreError::InputPending(_))
+    ));
+    assert!(matches!(
+        reader.read_current_min(&min, Duration::ZERO, |_, _| Ok(())),
+        Err(StoreError::InputPending(_))
+    ));
+
+    let mut ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        Toy,
+    );
+    let (_send, events) = event_channel();
+    let stop = AtomicBool::new(false);
+    run_ready(&mut ix, events, &Timing::default(), &stop, || {
+        stop.store(true, Ordering::Relaxed)
+    })
+    .unwrap();
+    let after = reader
+        .read(|conn| Ok((completion(conn)?, meta_value(conn, "watch_stat_pending")?)))
+        .unwrap();
+    assert_eq!(after.value.0.index_state(), "ready", "{after:?}");
+    assert_eq!(after.value.1, None, "{after:?}");
+    drop(reader);
+    drop(ix);
+    std::fs::remove_dir_all(base).unwrap();
 }
