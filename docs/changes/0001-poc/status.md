@@ -1,5 +1,22 @@
 # 0001-poc — Status
 
+## Latest owner direction — 2026-12-10
+
+The owner adopted the exact revision-15 proposal at
+`3b06cc3d34d9d444ba102e5b02307a097422cc19` (proposal SHA-256
+`6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`), with the words:
+`"- 개정 15 제안 3b06cc3d34d9d444ba102e5b02307a097422cc19을 승인하고, 계약 반영·독립 재검토 후 구현한다"를 채택하겠다.`
+("I adopt: approve revision-15 proposal 3b06cc3..., then apply the contract, independently re-review and implement.")
+The same message immediately limits the next action:
+`바로 구현 진행보다. claude에서 현재까지 개발 진행 상황을 판단하고 앞으로 진행 방향을 분석해서 다시 제안하는것으로 한다.`
+("Rather than proceeding directly to implementation, Claude should assess development progress, analyze the
+future direction and propose it again.") The owner requests a summary handoff to right-pane Claude, checked
+for defects and omissions before dispatch. Therefore this update records approval only: no normative record
+is applied and no production change starts in this turn. The proposal file remains byte-for-byte frozen,
+including its historical pre-approval status text. Exact-head independent design review has 0 open findings;
+the separate readiness verdict is READY for proposal approval only, not product delivery. A later execution
+still needs applied-record review, final-source proof and separate PR #32 merge approval.
+
 Working handoff. Update it whenever work stops.
 
 | Field | Value |
@@ -7,12 +24,13 @@ Working handoff. Update it whenever work stops.
 | Stage | Design in progress (P4; watcher path identity) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads; prior administrator/A1/A2/CI successes remain source-bound. The owner selected event-time file-ID feasibility/design. The independently reviewed ordinary-token NTFS probe now passes five native cases, with independent completed-proof audit 0; the earlier error-87 run remains retained. A replacement revision-15 proposal specifies native transport, committed path/ID provenance, expected native debt, stat-health publication and schema-4 isolation. It is not approved and awaits exact-input independent design review. Production source remains 9e7bb23 with its recorded holds; other development continues. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads; prior administrator/A1/A2/CI successes remain source-bound. Replacement revision-15 proposal 3b06cc3 has exact-input independent design review 0 and a separate design READY. On 2026-12-10 the owner approved that exact proposal but explicitly deferred implementation: hand off to Claude for a fresh assessment of development progress and a new direction proposal first. Approved-record application was deferred during that assessment, which was delivered on 2026-12-10; the owner then selected two tracks (Log). Production source remains 9e7bb23 with its recorded holds; other development continues. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Applied-record and baseline reviews passed before code. The later PR #30 merge has its own approval; no host change is approved. |
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
+| Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Independently review the exact replacement revision-15 proposal against all prior findings, unchanged proof assertions, ownership and read/publication cuts. Address findings before a separate design-readiness assessment and exact owner approval. Applied-record review must precede production implementation; source-bound administrator, fixed development and current-head CI gates follow final source review. The selected feasibility direction authorizes no backend/dependency/schema implementation or host change, and PR #32 merge still requires its separate exact-head approval. |
+| Next action | Owner selected two tracks on 2026-12-10 (Log). Track 1: reproduce 9e7's residual alias-rebinding defect natively on main `51e5c10` and on 9e7; only if main also fails, refresh PR #32 to that level and request its gates and exact-head merge approval. Track 2: apply the five revision-15 records together and obtain independent applied-record review before any revision-15 code. Parallel, report only: headlessui latency diagnosis, O-8/O-10 inventory refresh as a proposal, resume of unstarted preliminary units. |
 
 ## Open items
 
@@ -3261,3 +3279,18 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   0 open evidence findings. Normal-token owned fixtures assume no concurrent adversarial filesystem mutation.
   This proves the local native capability and A/B separation while pinned, not ID reuse safety, production
   backend behavior, all-workload WAL, timing, whole-process leaks or final-source acceptance gates.
+- 2026-12-10 — Claude's assessment of progress and direction was reported to the owner in Korean. Findings: the
+  P4d and P5–P11 product steps have not started (the `provemap` binary is a 3-line stub; no MCP server); PR #32's open
+  alias finding is a regression against main (its comment: "Previously, watcher paths passed through `disk_rel`");
+  O-9's observations at `8235403` already exist (typescript-headlessui save-to-committed-reader median 4,618 ms,
+  sample p95 12,743 ms, report only) with no follow-up; SetFileShortNameW has needed no privilege since Windows 10
+  1903 (Microsoft Learn), so a reduced threat model is rejected. The owner answered the selection UI with
+  "2트랙 분리 (추천)" (two tracks: first check with a reproduction on main whether 9e7's residual defects already
+  exist there; if so, bring PR #32 to that level and request its gates and merge approval, while revision 15 is
+  applied, reviewed and implemented in separate staged pull requests; otherwise fall back to revision 15 as a single
+  track) and, for parallel work, "headlessui 지연 진단, O-8/O-10 갱신, 사전 측정 재개" (report-only diagnosis of the
+  headlessui latency; refresh of the O-8/O-10 inventory as a proposal only; resume of the 121 unstarted concurrent
+  preliminary units, report only, the interrupted unit not retried). With the assessment delivered, the analysis-first
+  hold of the same day ends: Track 2 applies the five revision-15 records under the owner's revision-15 approval, with
+  independent applied-record review before any revision-15 code. This approves no PR merge, host change or gate
+  change. The owner also assigned roles on 2026-12-10: Claude implements; Codex (a separate pane) reviews and audits.
