@@ -6,10 +6,10 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
-| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no `provemap-engine` code so far. The freshness harness and its probe runs are done (Log). Next in P4r: the preliminary freshness session (report only). |
+| Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
+| Current step | P4r's Rust speed comparison passed at `607ee58`; the freshness harness merged in PR #26 (`65707e3`). Revision 11 is independently reviewed. Preliminary freshness: 10 of 132 units completed (500 timed changes), 1 interrupted before its first timed change, 121 unstarted; no measurement process remains. O-5 design investigation resumed alongside this batch and remains unapproved for implementation. |
 | Last commit | see `git log` |
-| Next action | This pull request (the freshness harness): review, then the owner's merge approval. Then P4r's preliminary freshness session, overnight on the development corpora with the machine otherwise idle (report only). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | Review the final record in PR #28; continue O-5 contract design without waiting for the preliminary report. Unstarted measurement units may continue in development-first batches; retrying the interrupted unit needs an owner decision and is not automatic. O-9's observations remain tied to `8235403` and precede any storage redesign; O-5 implementation, O-8/O-10 design and P4d retain their own approvals, checks and prerequisites. P9's formal conditions remain in force. Local Windows workspace-test proof remains failed (symlink fixture privilege, Log). |
 
 ## Open items
 
@@ -24,7 +24,7 @@ Working handoff. Update it whenever work stops.
 | O-7 | Repository settings chosen by the owner on 2026-12-06 (an AskUserQuestion selection, quoted with its option text in the Log), applied by the agent once this record is on `main`: Dependabot alerts on (`PUT /repos/wotjr1649/provemap/vulnerability-alerts`; before: off, `GET` answers 404); Dependabot security updates stay off (no automatic pull requests; `GET /repos/wotjr1649/provemap/automated-security-fixes` answers `{"enabled":false,"paused":false}` before and after); Actions permissions `{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}` (`PUT /repos/wotjr1649/provemap/actions/permissions`, every field sent; before: the same with `sha_pinning_required` false). Each of the three is read back and recorded in the Log. Not chosen: cargo-deny advisories in CI, Dependabot security-update pull requests. | agent (authorized 2026-12-06); done 2026-12-06 (Log) | supply-chain hardening |
 | O-8 | Contract alignment before P4d (owner decision 2026-12-06, Log), in one pull request after P4s ends, since it changes the canonical dump that P4s's graph equality compares: the engine id with the extractor and resolver versions (architecture §2; `data_dir.rs` has the schema version only); A1's development part in CI (spec.md names CI as A1's place, but CI runs only rust-crawdad's A2; the held-out part still runs once, at P9), which touches `.github/` and so needs the owner's merge approval; tree walks (architecture §10) and parse status (§5 `files`, §8 `status`, §11 canonical dump) aligned with the code (the walks recurse to a depth of 128; `parse_status` is `ok` or `unsupported_encoding`, never a parse error, and `error_ranges` is always empty); and A10's placeholder rule tested without a cloud folder: a unit test of `attribute_refusal` for the offline and both recall attributes (the recall attributes cannot be set with `SetFileAttributesW`), and a Windows test that sets `FILE_ATTRIBUTE_OFFLINE` on a file and on a directory and checks that discovery, updates, `fresh_paths`, the confined read and the TypeScript resolver's probes report or treat them as `placeholder`. | agent | P4d; §2, §10, A1 and A10 conformance |
 | O-9 | Measurements before any storage redesign (owner decision 2026-12-06, Log), at the head that ends P4s and never during a speed session: the WAL's peak during a full build (one write transaction, so no checkpoint can finish before it commits), peak memory, and save-to-commit latency, on the largest development corpora and a synthetic tree of 5,000 files, each bound to commit, inputs, tool versions and platform. A4's "WAL under 256 MiB" and the P2b latency figures were measured on a toy graph before PR #17. | agent | A4 evidence; storage decisions |
-| O-10 | User settings (owner decisions 2026-12-07, Log; D-030): a settings file, `settings.json` in `%USERPROFILE%\.provemap\` (the folder replaceable by `PROVEMAP_HOME`), holds every tuning value, every limit that changes graph content and every answer limit, with today's values as defaults; definitional constants (schema and format versions, symbol kind names, language facts such as Rust's prelude, Windows attribute bits, the SQL schema) stay in code. A graph-content limit is recorded in the store and the engine identity, and a change to one rebuilds the graph in full; gates and measurements use the defaults. Strict JSON through `serde_json`: an unknown key or an out-of-range value refuses to start, with an error naming the key and the allowed range; a JSON Schema generated with `schemars` serves editors (`$schema`). Only the user's file, read at startup; no file in a repository is read; the engine library takes the values and never reads the file, so tests run on the defaults. Designed after P4r, together with O-8, through changes to intent, spec, plan and architecture that the owner approves. | agent | — |
+| O-10 | User settings (owner decisions 2026-12-07, Log; D-030): a settings file, `settings.json` in `%USERPROFILE%\.provemap\` (the folder replaceable by `PROVEMAP_HOME`), holds every tuning value, every limit that changes graph content and every answer limit, with today's values as defaults; definitional constants (schema and format versions, symbol kind names, language facts such as Rust's prelude, Windows attribute bits, the SQL schema) stay in code. A graph-content limit is recorded in the store and the engine identity, and a change to one rebuilds the graph in full; gates and measurements use the defaults. Strict JSON through `serde_json`: an unknown key or an out-of-range value refuses to start, with an error naming the key and the allowed range; a JSON Schema generated with `schemars` serves editors (`$schema`). Only the user's file, read at startup; no file in a repository is read; the engine library takes the values and never reads the file, so tests run on the defaults. Designed after P4r's Rust speed comparison, together with O-8, without waiting for preliminary freshness completion (revision 11), through changes to intent, spec, plan and architecture that the owner approves. | agent | — |
 | O-11 | Tiered debounce (owner decision 2026-12-07, Log; D-031): while few files are pending (for example at most 8), commit 50 ms after the last event; otherwise 300 ms, and at most 1,000 ms after the first event, as now. The threshold and waits are fixed by a test of save patterns (in-place and rename saves) and recorded. The watcher change and its architecture §4 update in one pull request, which needs the owner's merge approval, before P4r starts, so that P4r's sessions and its preliminary freshness comparison run with it and P4r's criteria apply unchanged. It changes only the watcher, not the indexer or store a full index runs; its pull request runs P4s's graph-equality checks against the commit it starts from. Reason: with equal 300 ms waits for one file, provemap's lead over CodeGraph rests on the work after the wait (provemap's about 25–40 ms by the P2b and P3 figures; CodeGraph's unmeasured), so a ratio of 1.10 is uncertain. | agent; done in the tiered-debounce pull request (`poc/o11-tiered-debounce`, Log) | the freshness comparison |
 
 ## Proof
@@ -2372,3 +2372,101 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   test now runs on Windows only, where the harness runs, and both jobs pass at `755c285` (run 47959330319).
 - 2026-12-08 — PR #26 reviews 5 and 6 (heads `0c9611f` and `755c285`, posted on the pull request): review 5, 0 open;
   review 6, 1 open, resolved in the next commit: the `linux` failures recorded at every head since `c458169` (1).
+- 2026-12-09 — Owner-approved plan revision 11. In this session the owner selected:
+  "1. 예비 측정 병행 + 개발 즉시 재개으로 진행하겠다." (proceed with preliminary measurement alongside development
+  and resume development immediately). This approves the proposed operating policy: freeze the measured commit,
+  binaries and inputs; reuse the full preliminary corpus/scenario coverage in development-first batches; preserve
+  failures, interruptions and pending coverage; treat concurrent-load timings as report only; remove this report's
+  completion dependency on O-9, O-5, O-8/O-10 and P4d. It supersedes only the preliminary comparison's otherwise-idle,
+  overnight execution condition and sequencing. The already-recorded speed sessions, correctness gates, D-028 safety
+  conditions, O-9's evidence-before-storage-redesign requirement and P9's formal verdict are unchanged. The owner
+  accepts no completed implementation or PR merge through this selection. `intent.md` and `spec.md` are unchanged.
+  Independent review of the revision and the first frozen-commit batch are next; O-5 design proceeds alongside them.
+- 2026-12-09 — Revision 11 independent review 1 at `951003e`: 3 open findings, addressed for a new review:
+  retain the Rust speed comparison before O-9/P4d and align O-10/D-030's live prerequisite; define coverage and retry
+  accounting per corpus/setting/tool, record starts before launch, seed each batch's tool order from the frozen
+  global corpus order and distinguish preliminary retries from P9 void-session retries; retain P9's existing formal
+  rules without adding a new decision gate. Historic owner decisions remain in the Log unchanged.
+- 2026-12-09 — Revision 11 independent review 2 at `d3d8273`: the sequencing and P9 findings are resolved; 1 open
+  finding, addressed for a new review: run one corpus/setting/tool unit per harness invocation so its start is durably
+  recorded immediately before launch. Cross-tool ratios are derived afterwards from matching original rows rather
+  than the single-tool summaries; failures, partial evidence and missing tool results remain explicit.
+- 2026-12-09 — Revision 11 independent review 3 at `b0160b6`: 0 open findings. Measured artifacts were then frozen
+  from `git archive` of `65707e3`: the release `provemap-eval` binary and the previously reviewed throwaway `zz_fresh`
+  example, built with `--locked`. The example's SHA-256 is
+  `330c1222a49c56906aa9797563b260f21d2cf9008ac457584ddab0784c2619c3`;
+  the binaries' SHA-256 values are `680a11f30085e2dc577540f6455842b87aad1fadeeba3278c821310b6620ad67`
+  (`provemap-eval.exe`) and `8017fde2b1669b01f68c421d45051c1f2a36c176e702c79c876e7999c7e0d36e`
+  (`zz_fresh.exe`). The existing installations were checked again: all 1,654 files of CodeGraph's reviewed native
+  package match it, and all 2,298 hashed graphify environment RECORD entries match; no installation or upgrade ran.
+  The coverage manifest freezes 22 development corpora (Rust and TypeScript interleaved in their listed order),
+  2 settings, 3 tools and 10 cycles of 5 changes: 132 units, 6,600 planned timed changes. The first batch is
+  `rust-b-trees` and `typescript-jotai`, with each corpus's tool order rotated by its global index. No held-out inputs
+  are used. D-028 snapshots and host-load readings accompany the run; ordinary development and O-5 design continue.
+- 2026-12-09 — Windows checks on unchanged product code at `b0160b6`: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo deny check licenses sources`, and
+  `cargo deny --workspace --exclude provemap-eval check bans` pass (existing manifest/dependency warnings remain).
+  `cargo test --workspace --locked` exits 1: 17 library tests and 2 confinement tests pass, but 4 Windows confinement
+  tests fail at `tests/confine.rs:79`, creating a symlink with OS error 1314. The shell's token is not administrator;
+  the remaining suites did not run. No retry, test change, skip, privilege elevation or host setting change was made.
+  This is a failed local check, not a passing workspace result; review and design can continue, but acceptance proof
+  remains incomplete.
+- 2026-12-09 — O-5 design resumed alongside measurement. [The design investigation](o5-design.md) maps extraction,
+  file I/O, writer and freshness paths, reuses the pinned parser's cancellation API, and identifies the contracts
+  to settle before implementation. In particular, pending old facts during an unavailable read need an explicit
+  equality contract; a hash-only freshness check cannot treat a failed parse as successfully reached. No O-5 product
+  implementation, architecture change or design approval is claimed.
+- 2026-12-09 — Independent review at `e72b898`: policy remains clean; 2 O-5 investigation findings, addressed for
+  re-review. The draft now distinguishes dormant queue persistence from reader-visible pending and covers read-time
+  I/O errors in `fresh_paths`, including new and mixed healthy/unreadable paths. It also includes TypeScript's
+  existing non-`ok` ambient-module behavior, resolver-cache invalidation and unchanged-importer failure/recovery tests.
+- 2026-12-09 — Independent review at `4e5924b`: 0 open findings, posted verbatim in PR #28. The pull request is a
+  draft; no merge is approved. CI run [48194623117](https://github.com/wotjr1649/provemap/actions/runs/48194623117),
+  `pull_request`, attempt 1, head `4e5924bfa0343a89b745538c53d89764c049613c`: `ci` (Windows) and `linux` passed.
+  This hosted result does not erase the failed local confinement fixtures, and is not proof for a later PR head.
+- 2026-12-09 — First concurrent preliminary batch, measured commit `65707e3`, using the frozen artifacts above:
+  **partial, report only**. Platform: Windows 11 Pro `10.0.26300`, Intel Core Ultra 9 285H, 16 logical processors,
+  31.50 GiB reported physical memory; Node 26.13.1, Python 3.14.8, rustc 1.100.1. Other development was permitted;
+  this session ran O-5 design/review and the recorded build/checks alongside the batch. The 10 completed units have
+  start/end CPU-load and available-memory samples; the interrupted unit has a start sample only; the 121 unstarted
+  units have none. These manifest samples are not used to correct timings. Earlier probe records
+  used Windows `10.0.26200`; these are not controlled before/after comparisons.
+  - Execution: `jobrun --timeout 1800 -- pwsh -NoProfile -File <run-batch.ps1>`. Each unit invokes
+    `<frozen-eval> freshness session <corpus> --setting <default|min-wait> --tools <tool> --cycles 10 --out <unit-dir>
+    --provemap <frozen-zz_fresh> --codegraph-pkg <reviewed-package> --graphify-venv <reviewed-venv>
+    --corpora <frozen-corpora.toml>`. Exact arguments, source text, hashes, pinned inputs, per-change rows, process/port
+    observations and before/after snapshots are retained under `%LOCALAPPDATA%\provemap-eval\research\concurrent-2026-12-09`.
+    The wrapper's SHA-256 is `4fc7049de32f75a53372b358a85c331e359f0587c21d1e6a1a764f1a253fdefb`;
+    the aggregation script's is `af47972ac6a77ec338cb098204ba912336bc717c870350fc43c6a66570b7fc29`.
+    Wrapper manifest validation and aggregation self-checks passed (failed rows excluded from medians; a missing
+    tool gives no comparison). No new repository code or dependency was introduced.
+  - Coverage: 10 completed units, each with 10 successful changes of each of the 5 kinds: **500 timed changes ok**.
+    All tools completed both settings on `rust-b-trees`; all completed default on `typescript-jotai`, and CodeGraph
+    completed its minimum-wait unit. The outer 1,800 s limit then ended the batch (jobrun printed timeout and returned
+    exit code 1). The `typescript-jotai` minimum-wait graphify unit is **interrupted**, with empty `changes.jsonl` and
+    `runs.jsonl`, before its first timed change; no tool home remained there. The minimum-wait provemap unit and
+    120 units on the other 20 corpora are **unstarted**. No retry ran; the manifest records 10 completed, 1 interrupted,
+    121 unstarted. This is not completion of the planned 6,600 timed changes.
+
+    | Corpus | Setting | Comparable kinds | Lowest observed competitor/provemap median ratio |
+    |---|---|---|---|
+    | rust-b-trees | default | 5 of 5 | 2.3102 |
+    | rust-b-trees | min-wait | 5 of 5 | 1.0167 (add: provemap 112.78 ms, CodeGraph 114.66 ms) |
+    | typescript-jotai | default | 5 of 5 | 0.8788 (modify: provemap 377.57 ms, CodeGraph 331.83 ms) |
+    | typescript-jotai | min-wait | 0 of 5 | no comparison; missing tool evidence |
+
+    Ratios use unrounded raw medians from matching corpus/setting/kind rows; the table rounds them. All completed
+    units have 50 ok rows and no failed/harness-failed change. On jotai, default add, modify and delete were slower
+    than CodeGraph; rename-save's ratio was 1.0176. Record these as design risks, without blaming load or stopping
+    development. Five-file's ratio was 5.8319. No formal verdict or full-corpus superiority is claimed; provemap still
+    uses the engine read path rather than MCP, with the bias already stated in the plan.
+  - D-028 condition 7: all completed runs record no remaining child process, no listening port, no sampler error
+    and deleted tool homes. After the outer timeout, a fresh process listing found no command naming the task's
+    directory; jobrun listed no command remaining under the repository; no tool home remained in the interrupted
+    unit. Snapshots show unchanged tasks, services, Run keys, Startup entries, user environment and PATH. Codex state
+    and cache timestamps changed, and one agent configuration hash changed (09:28 local). Asked about the latter, the
+    owner replied in this session: "hooks를 재승인 했다." (reapproved the hooks). Record that owner action as the
+    reported explanation, not byte-level attribution. This task changed no live hooks or host configuration.
+  - Handoff: raw evidence is retained; no background run remains. Continue unstarted units only, under revision 11;
+    the interrupted unit needs an explicit retry decision. Continue O-5 design independently, settling the contracts
+    in `o5-design.md`; its implementation and the measured risks are not declared resolved.

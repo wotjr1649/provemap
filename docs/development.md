@@ -218,6 +218,10 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
   `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
   `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
   Its readings of the plan:
+  - P4r's preliminary comparison may run alongside development under plan.md revision 11. Freeze its measured
+    executables and inputs outside work trees; record each batch and its overlapping load, failures, interruptions
+    and remaining coverage. Its timings and ratios are report only and do not block subsequent development. P9's
+    formal measurement rules and all D-028 safety conditions still apply at their respective stages.
   - Changes go to the directory of the first file of the language in path order, among the files provemap indexes,
     whose directories every compared tool indexes: a file under a directory starting with `.` or named in CodeGraph's
     or graphify's ignore lists is passed over. Each run's line in `runs.jsonl` gives the directory, the file that chose
