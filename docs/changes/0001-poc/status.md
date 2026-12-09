@@ -11,7 +11,7 @@ Working handoff. Update it whenever work stops.
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Actual record application requires independent post-approval review before code. No PR #30 merge or host change approved. |
 | Last commit | see `git log` |
-| Next action | Continue source regressions/corrections for queue deadlines, coverage recovery, FIFO progress, consumer copies and exact snapshot metadata checks. Hold S1 implementation pending the owner's admission-design direction and any exact contract revision approval/review. Re-review corrected source before a frozen v3 administrator snapshot, full suite/corpus gates and PR CI. PR #30 merge remains a separate current-head decision. No host changes or formal timing. |
+| Next action | Finish bounded queue corrections/review and independently audit the proposed admission revision 14. The owner selected preparation of the minimal SQLite sidecar-housekeeping direction; exact proposal approval and applied-record review still precede S1 implementation. Re-review final source before a frozen v3 administrator snapshot, full suite/corpus gates and PR CI. PR #30 merge remains a separate current-head decision. No host changes or formal timing. |
 
 ## Open items
 
@@ -2999,3 +2999,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `2f846eabf6bf4324e9c74de19347205f0704908c3d199f168b468c0a52a54f7d`; native helper bytes are unchanged.
   Independent static review has 0 open findings. No full v3 helper body or native administrator run has executed.
   No old successful artifact was replaced, no blocked cleanup retried, and no host setting or privilege changed.
+- 2026-12-09 — Owner selected "SQLite 표준 동작에 맞춘 최소 개정안 준비 (추천)" (prepare the minimal amendment
+  aligned with SQLite's standard behavior), explicitly choosing design/review preparation that preserves existing
+  DB/WAL contents and label, forbids pre-admission init/reset and permits SQLite SHM bookkeeping/needed sidecars.
+  The question explicitly reserves exact-commit approval and applied-record independent review before implementation.
+  Proposed [revision 14](watch-store-admission-revision14.md) supplies the intended intent/spec/plan/architecture/
+  contract amendments, coherent read-only admission and old/new preservation assertions. Revision 13 remains unchanged.
+  Partial correction `46461e5e8a118b1706f5436a197b339fd31fd4a0` resolves reviewed watcher source W1-W4 and snapshot
+  S3. Follow-up review still finds the S2 RTRIM-key conflict and an E3 after-loss continuous-input timing proof gap;
+  both are in a final bounded correction. S1's two ordinary failure tests remain tracked and RED, not ignored or removed.
