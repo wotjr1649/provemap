@@ -1,9 +1,50 @@
 # Windows watcher path identity — proposed revision 15
 
-Status: **proposed; not approved; implementation on hold**. This proposal follows the two failed correction
-attempts at `04729a8191476928188078c13d2fd0d21e2d6e15` and
-`9e7bb23d6f4a9fb1640bcce31b2b234ddb6045e3`. It does not authorize merging PR #32. Existing revisions 13 and 14
-remain binding until the owner approves this exact proposal and the applied owning records pass independent review.
+Status: **HOLD — three open independent design findings; this draft is not offered for approval or implementation**.
+The review names exact candidate `d2126c0b9ce15d872238f07a380be66c799ac196`. It follows the two failed production
+corrections `04729a8191476928188078c13d2fd0d21e2d6e15` and
+`9e7bb23d6f4a9fb1640bcce31b2b234ddb6045e3`. Existing revisions 13 and 14 remain binding. The candidate clauses
+below are retained as the reviewed negative design evidence; selecting a next design direction does not approve
+them, a backend implementation, a dependency change or PR #32's merge.
+
+## Independent review and the next decision
+
+1. **P1, event-time identity:** a reported same-stat modification through SHORT.TOY can belong to long file A,
+   while the spelling resolves to B by consumption time. A survives with its long name and stale facts. Even a
+   new literal file named SHORT.TOY can reuse the old alias. Resolving the current target and stat-walking do not
+   cover that reported content. Current path names, stored canonical names and coincident old-role events alone
+   cannot prove general stability. This is not an excluded unreported-change case.
+2. **P2, outstanding stat work:** specify the exact publication/snapshot gate through pre-COMMIT BUSY, unrelated
+   successful work, partial package/discovery ScanIoError, no-version COMMIT and post-COMMIT maintenance failure.
+   An empty WATCH registration cannot carry an unknown-membership obligation. The existing discovery marker
+   forces hashing and cannot silently become a stat-only marker.
+3. **P2, role/namespace order:** preserve genuine missing .git/HEAD signals, ignore proven irrelevant churn, and
+   distinguish entry existence from safe access. A refused leaf can exist; an old-name branch cannot override
+   HEAD or confinement rules.
+
+The review is static; no new native counterexample, formal gate or performance result is claimed for these three
+design findings. None is resolved by this documentation update. Source implementation remains on hold.
+
+The owner now chooses a direction for a replacement design:
+
+- **Recommended feasibility work:** retain event-time identity from Windows extended notifications through
+  admission, then specify identity lifetime/reuse, root/path safety and unsupported-source fallback together
+  with the stat-work publication gate and namespace order. The existing pinned Notify parses extended records
+  but does not retain FileId/ParentFileId. First inspect reuse options and write bounded local proof criteria;
+  no backend/dependency/schema change is approved by choosing this design work.
+- **Name-only alternative:** explicitly route content whose event-time identity cannot be justified to existing
+  recovery, including ordinary 8.3-shaped names that currently resolve to their own spelling. Old-only work can
+  still use stat/package reconciliation. This is smaller in code but can make common saves perform full hashes;
+  the actual cost and unchanged formal gates must decide feasibility. It needs a replacement exact amendment.
+- **Defer this queue delivery:** retain the source/design holds and continue independent development. Do not
+  merge the known-defective queue branch or reclassify old proofs as final-source success.
+
+Windows [extended notifications](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_extended_information)
+include FileId and ParentFileId. Their presence is a design input, not an established safe identity protocol:
+support, lifetime/reuse, access, links and fallback require proof. A replacement proposal needs independent review
+and exact owner approval before approved records change or source work resumes.
+
+## Held candidate retained below
 
 ## Problem and scope
 
@@ -127,9 +168,9 @@ No existing assertion, formal latency threshold, A1/A2 criterion, seed budget, c
 strict 256 MiB limit or required Windows CI venue is changed. Reuse only proofs with unchanged inputs. Run the
 frozen final-source administrator suite/confinement and fixed development/full gates required by revision 14.
 
-## Alternatives for the owner
+## Alternatives considered in the held candidate
 
-1. **Recommended:** approve this role-aware stat boundary. It keeps forced content hashing and ordinary removal
+1. **Held candidate:** a role-aware stat boundary keeps forced content hashing and ordinary removal
    distinct, with additional metadata/package traversal and the existing sweep debounce cost for ambiguous old
    names. Implement only after the applied-record review.
 2. **Broader contract change:** allow unidentified ordinary 8.3-shaped removals to trigger full recovery, explicitly
