@@ -2551,7 +2551,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   approved proposal `3d197c16a6a50ce8aece670f56b86608c9b59253`: **0 open findings**, implementation may begin.
   The reviewer confirmed no author conversation/prior review transcript in its context and no normative contract
   change. A prior same-context review was explicitly excluded from this gate. No merge or host-setting approval.
-  Pre-fix Windows regressions on this unchanged product source, `jobrun -- cargo test -p provemap-engine --locked
+  Pre-fix Windows regressions on this unchanged product source, `jobrun --timeout 240 -- cargo test -p provemap-engine --locked
   --test failure`, exited 101 with all four intended failures: mixed healthy/unreadable writer work aborts with
   OS 32; a new unreadable freshness request aborts with OS 32; a locked ignore file permits publication; an empty
   first sweep lacks completion metadata. Raw output is retained in ignored `.scratch/o5-before.log`. No original
