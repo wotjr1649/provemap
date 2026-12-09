@@ -2587,7 +2587,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-09 — A server restart interrupted the first O-5 worker. Its task-owned crates changes were preserved;
   no jobrun command or task-path process remained on recovery. The empty `.scratch/o5-compile.log` is retained as
   interrupted preparation, not a passed check. A replacement sole worker resumed those edits. The first resumed
-  `jobrun --timeout 240 -- cargo check --workspace --locked --all-targets` failed on a Rayon closure capturing the
+  jobrun-wrapped `cargo check --workspace --locked --all-targets` failed on a Rayon closure capturing the
   non-Sync indexer; narrowing the capture to the extractor fixed the cause and the next check passed. The four
   original fault regressions then passed unchanged in `.scratch/o5-resume-fault-1.log`. These are intermediate
   mutable-source results, not final-head verification; the full fault matrix, existing gates and review remain open.
