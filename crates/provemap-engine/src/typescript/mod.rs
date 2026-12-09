@@ -15,8 +15,8 @@ mod resolve;
 
 use crate::confine::Root;
 use crate::discover::Hidden;
-use crate::index::{Extractor, Reach, SiteRow, SymbolChange};
-use crate::model::{Edge, Site, Span, Symbol};
+use crate::index::{Extraction, Extractor, Reach, SiteRow, SymbolChange};
+use crate::model::{Edge, Span, Symbol};
 use crate::store;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -52,10 +52,10 @@ impl Extractor for TypeScript {
         }
     }
 
-    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
-        match language {
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        Ok(match language {
             "typescript" | "tsx" => {
-                let (mut symbols, sites) = extract::extract(path, text, language == "tsx");
+                let (mut symbols, sites) = extract::extract(path, text, language == "tsx")?;
                 symbols.extend(reference_symbols(path, text, false));
                 (symbols, sites)
             }
@@ -67,7 +67,11 @@ impl Extractor for TypeScript {
             "json" => (json_symbols(path, text), vec![]),
             "gitignore" => (vec![config_symbol(path, text)], vec![]),
             _ => (vec![], vec![]),
-        }
+        })
+    }
+
+    fn reset_resolution_cache(&self) {
+        *self.world.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
@@ -109,18 +113,34 @@ impl Extractor for TypeScript {
     /// The names of the ambient modules declared under an entry the walk did not read ([packages::scan]); `null` when
     /// they are unknown (a link or placeholder [packages::linked] does not clear, an unreadable file, a bound passed).
     /// A `node_modules` is always recorded; another entry only when it declares a name or is unknown.
-    fn packages(&self, root: &Root, rel: &str, hidden: Hidden) -> Option<serde_json::Value> {
+    fn packages(
+        &self,
+        root: &Root,
+        rel: &str,
+        hidden: Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        use packages::ScanError;
+        let linked = |dir| {
+            packages::linked(root, rel, false, dir)
+                .then(BTreeSet::new)
+                .ok_or(ScanError::Unknown)
+        };
         let names = match hidden {
             Hidden::Packages(true) => packages::scan(root, rel, rel.is_empty()),
-            Hidden::Packages(false) => packages::linked(root, rel, false, true).then(BTreeSet::new),
+            Hidden::Packages(false) => linked(true),
             Hidden::Repository | Hidden::Ignored(_) => packages::scan(root, rel, false),
-            Hidden::Link(dir) => packages::linked(root, rel, false, dir).then(BTreeSet::new),
+            Hidden::Link(dir) => linked(dir),
         };
-        match names {
-            None => Some(serde_json::Value::Null),
-            Some(n) if n.is_empty() && !matches!(hidden, Hidden::Packages(_)) => None,
-            Some(n) => Some(serde_json::json!(n)),
-        }
+        Ok(match names {
+            Err(ScanError::Io(error)) => return Err(error),
+            Err(ScanError::Unknown) => Some(serde_json::Value::Null),
+            Ok(n) if n.is_empty() && !matches!(hidden, Hidden::Packages(_)) => None,
+            Ok(n) => Some(serde_json::json!(n)),
+        })
+    }
+
+    fn ancestor_packages(&self) -> bool {
+        true
     }
 
     fn path_dependents(

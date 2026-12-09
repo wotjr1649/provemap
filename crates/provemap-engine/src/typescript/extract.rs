@@ -5,9 +5,10 @@
 //! is recorded, and code nested deeper than [MAX_DEPTH] has no symbols or sites.
 
 use super::{Qual, kind, role, vis};
+use crate::index::{Extraction, PARSE_LIMIT, parse};
 use crate::model::{EdgeKind, Site, Span, Symbol};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 pub(super) const VALUE: u8 = 1;
 pub(super) const TYPE: u8 = 2;
@@ -143,19 +144,13 @@ struct Ex<'t> {
     narrowable: HashMap<u32, BTreeSet<String>>,
 }
 
-pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Site>) {
-    let mut parser = Parser::new();
+pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
     let lang = if tsx {
         tree_sitter_typescript::LANGUAGE_TSX
     } else {
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT
     };
-    if parser.set_language(&lang.into()).is_err() {
-        return (vec![], vec![]);
-    }
-    let Some(tree) = parser.parse(text, None) else {
-        return (vec![], vec![]);
-    };
+    let tree = parse(lang.into(), text, PARSE_LIMIT)?;
     let root = tree.root_node();
     let file = path.rsplit('/').next().unwrap_or(path);
     // a file with a top-level import or export is a module (tsc's `isAnExternalModuleIndicatorNode`, which leaves out
@@ -268,7 +263,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> (Vec<Symbol>, Vec<Si
             _ => ex.symbols.push(ambient(String::new())),
         }
     }
-    (ex.symbols, ex.sites)
+    Ok((ex.symbols, ex.sites))
 }
 
 fn declaration_file(path: &str) -> bool {

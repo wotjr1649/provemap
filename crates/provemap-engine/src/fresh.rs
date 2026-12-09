@@ -1,42 +1,77 @@
-//! Read your writes with `fresh_paths` (docs/architecture.md §5): the reader hashes the paths a caller just
-//! changed and waits until the index holds those contents.
+//! Read your writes with fresh_paths (docs/architecture.md §5 and §13).
 
-use crate::confine::{Root, fold_case};
+use crate::confine::Root;
 use crate::discover::Rules;
-use crate::index::{Look, hash, look};
-use crate::store::{self, Answer, MAX_WAIT, MinVersion, POLL, Reader, StoreError};
+use crate::index::{Decoded, Look, decode, hash, look, path_identity};
+use crate::store::{self, Answer, Completion, MAX_WAIT, MinVersion, POLL, Reader, StoreError};
 use rusqlite::{Connection, OptionalExtension};
 use std::time::{Duration, Instant};
 
-/// At most this many `fresh_paths` per call (architecture §10).
+/// At most this many fresh_paths per call (architecture §10).
 pub const MAX_FRESH_PATHS: usize = 16;
 
-/// What `fresh_paths` found.
+/// What fresh_paths found in the answer's graph snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Freshness {
-    /// Paths whose content still differs from the index when the answer was read.
+    /// The requested paths whose contents could not be confirmed.
     pub pending: Vec<String>,
     /// Ignored, refused or skipped paths, with the reason; never waited for.
     pub skipped: Vec<(String, String)>,
+    /// Global graph health, independent of whether this request reached its requested contents.
+    pub completion: Completion,
+    /// Admission was unavailable to this call or in the persisted snapshot.
+    pub discovery_pending: bool,
 }
 
-/// Expected index state per path: `Some(hash)` for a file, `None` for a path that must not be indexed.
-type Expected = Vec<(String, Option<String>)>;
+enum Expected {
+    Hash(String),
+    Absent,
+    Unavailable,
+}
 
-fn pending_of(conn: &Connection, expected: &Expected) -> store::Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT hash FROM files WHERE path = ?1")?;
+fn pending_of(
+    conn: &Connection,
+    expected: &[(String, Expected)],
+    completion: &Completion,
+) -> store::Result<Vec<String>> {
+    let mut exact = conn.prepare_cached("SELECT path, hash FROM files WHERE path = ?1")?;
+    let mut variants = conn.prepare_cached(
+        "SELECT path, hash FROM files WHERE length(path) = length(?1) ORDER BY path",
+    )?;
+    let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
     let mut pending = Vec::new();
     for (rel, want) in expected {
-        let have: Option<String> = stmt.query_row([rel], |r| r.get(0)).optional()?;
-        if have != *want {
-            pending.push(rel.clone());
+        let id = path_identity(rel);
+        let mut have = exact.query_row([rel], row).optional()?;
+        if cfg!(windows) && have.is_none() {
+            for candidate in variants.query_map([rel], row)? {
+                let (path, hash) = candidate?;
+                if path_identity(&path) == id {
+                    have = Some((path, hash));
+                    break;
+                }
+            }
+        }
+        let active = completion
+            .queued
+            .iter()
+            .chain(completion.failed_inputs.keys())
+            .chain(&completion.retryable_parses)
+            .find(|p| path_identity(p) == id);
+        let matches = match want {
+            Expected::Hash(want) => have.as_ref().is_some_and(|(_, hash)| hash == want),
+            Expected::Absent => have.is_none(),
+            Expected::Unavailable => false,
+        };
+        if !matches || active.is_some() {
+            let canonical = have.map(|(path, _)| path).or_else(|| active.cloned());
+            pending.push(canonical.unwrap_or_else(|| rel.clone()));
         }
     }
     Ok(pending)
 }
 
-/// Like [`Reader::read_min`], but also waits (up to `wait`, at most 2 s) until every readable path in `paths` has
-/// its current content in the index. `reached` is true only when `min` (if any) is reached and nothing is pending.
+/// Like [Reader::read_min], but also checks the caller's single filesystem observation of each path.
 pub fn read_fresh<T>(
     reader: &mut Reader,
     root: &Root,
@@ -45,75 +80,72 @@ pub fn read_fresh<T>(
     wait: Duration,
     query: impl FnOnce(&Connection) -> store::Result<T>,
 ) -> store::Result<(Answer<T>, Freshness)> {
+    let deadline = Instant::now() + wait.min(MAX_WAIT);
     if paths.len() > MAX_FRESH_PATHS {
         return Err(StoreError::Invalid(format!(
             "at most {MAX_FRESH_PATHS} fresh_paths"
         )));
     }
     let mut rules = Rules::new(root);
-    let mut expected = Expected::new();
+    let mut expected = Vec::new();
     let mut skipped = Vec::new();
+    let mut discovery_observed = rules.exclude_unavailable();
+    let mut unavailable = false;
     for p in paths {
         let rel = match root.to_rel(p) {
-            Ok(rel) => rel,
+            Ok(rel) => root.disk_rel(&rel).unwrap_or(rel),
             Err(r) => {
                 skipped.push((p.clone(), r.as_str().to_string()));
                 continue;
             }
         };
-        match look(root, &mut rules, &rel)? {
+        match look(root, &mut rules, &rel) {
             Look::Present(f) => {
-                let h = hash(&f.bytes);
-                expected.push((f.rel, Some(h)));
-            }
-            Look::Absent => expected.push((rel, None)),
-            Look::Ignored => skipped.push((rel, "ignored".to_string())),
-            Look::Skipped(reason) => skipped.push((rel, reason.to_string())),
-            Look::Binary { .. } => skipped.push((rel, "binary".to_string())),
-        }
-    }
-    if cfg!(windows) {
-        // an absent path must not be indexed under any spelling the file system takes for it
-        let absent: Vec<String> = expected
-            .iter()
-            .filter(|(_, h)| h.is_none())
-            .map(|(r, _)| r.clone())
-            .collect();
-        let others = reader.read(|c| {
-            let mut stmt =
-                c.prepare("SELECT path FROM files WHERE length(path) = length(?1) AND path <> ?1")?;
-            let mut v = Vec::new();
-            for rel in &absent {
-                let folded = fold_case(rel);
-                for p in stmt.query_map([rel], |r| r.get::<_, String>(0))? {
-                    let p = p?;
-                    if fold_case(&p) == folded {
-                        v.push((p, None));
-                    }
+                if matches!(decode(&f.bytes), Decoded::Unsupported) {
+                    skipped.push((f.rel, "unsupported_encoding".into()));
+                } else {
+                    expected.push((f.rel, Expected::Hash(hash(&f.bytes))));
                 }
             }
-            Ok(v)
-        })?;
-        expected.extend(others.value);
+            Look::Absent => expected.push((rel, Expected::Absent)),
+            Look::Ignored => skipped.push((rel, "ignored".into())),
+            Look::Skipped(reason) => skipped.push((rel, reason.into())),
+            Look::Binary { .. } => skipped.push((rel, "binary".into())),
+            Look::Unavailable => {
+                unavailable = true;
+                expected.push((rel, Expected::Unavailable));
+            }
+            Look::DiscoveryUnavailable => {
+                discovery_observed = true;
+                expected.push((rel, Expected::Unavailable));
+            }
+        }
     }
     let min_reached = |epoch: &str, version: u64| {
         min.is_none_or(|m| epoch == m.db_epoch && version >= m.graph_version)
     };
-    let deadline = Instant::now() + wait.min(MAX_WAIT);
-    loop {
-        let state = reader.read(|c| pending_of(c, &expected))?;
-        let other_epoch = min.is_some_and(|m| m.db_epoch != state.db_epoch);
-        if (state.value.is_empty() && min_reached(&state.db_epoch, state.graph_version))
-            || other_epoch
-            || Instant::now() >= deadline
+    let state = |conn: &Connection| -> store::Result<(Vec<String>, Completion)> {
+        let completion = store::completion(conn)?;
+        let pending = pending_of(conn, &expected, &completion)?;
+        Ok((pending, completion))
+    };
+    while !unavailable && !discovery_observed && Instant::now() < deadline {
+        let observed = reader.read(state)?;
+        let (pending, completion) = &observed.value;
+        if (pending.is_empty() && min_reached(&observed.db_epoch, observed.graph_version))
+            || completion.discovery_pending
+            || min.is_some_and(|m| m.db_epoch != observed.db_epoch)
         {
             break;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
     }
-    let answer = reader.read(|c| Ok((pending_of(c, &expected)?, query(c)?)))?;
-    let reached = answer.value.0.is_empty() && min_reached(&answer.db_epoch, answer.graph_version);
-    let (pending, value) = answer.value;
+    let answer = reader.read(|conn| Ok((state(conn)?, query(conn)?)))?;
+    let ((pending, completion), value) = answer.value;
+    let discovery_pending = discovery_observed || completion.discovery_pending;
+    let reached = !discovery_pending
+        && pending.is_empty()
+        && min_reached(&answer.db_epoch, answer.graph_version);
     Ok((
         Answer {
             db_epoch: answer.db_epoch,
@@ -121,6 +153,11 @@ pub fn read_fresh<T>(
             reached: Some(reached),
             value,
         },
-        Freshness { pending, skipped },
+        Freshness {
+            pending,
+            skipped,
+            completion,
+            discovery_pending,
+        },
     ))
 }

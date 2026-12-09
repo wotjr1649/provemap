@@ -1,7 +1,7 @@
 //! The toy language of plan step P2: `.toy` files where a line `def NAME` defines NAME and a line `use NAME`
 //! references it. It drives indexing and the differential harness before the real extractors exist.
 
-use crate::index::{Extractor, SiteRow};
+use crate::index::{Extraction, Extractor, SiteRow};
 use crate::model::{Edge, EdgeKind, Reason, Site, Span, Status, Symbol, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
@@ -20,7 +20,7 @@ impl Extractor for Toy {
         path.ends_with(".toy").then_some("toy")
     }
 
-    fn extract(&self, _language: &str, _path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
+    fn extract(&self, _language: &str, _path: &str, text: &str) -> Extraction {
         let (mut symbols, mut sites) = (Vec::new(), Vec::new());
         let mut offset = 0usize;
         for line in text.split_inclusive('\n') {
@@ -64,7 +64,7 @@ impl Extractor for Toy {
             }
             offset += line.len();
         }
-        (symbols, sites)
+        Ok((symbols, sites))
     }
 
     /// By name across the root: one definition is `resolved`, 2–10 are `candidate`, more is `unresolved` with

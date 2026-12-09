@@ -3,10 +3,10 @@
 
 mod common;
 
-use common::{dump, full_dump, indexer, put, tmp, ts_full_dump, ts_indexer};
+use common::{dump, full_dump, indexer, put, raw_dump, tmp, ts_full_dump, ts_indexer};
 use provemap_engine::confine::Root;
 use provemap_engine::discover::Rules;
-use provemap_engine::store::{Reader, StoreError};
+use provemap_engine::store::{self, Reader, StoreError};
 use provemap_engine::watch::{Pending, Signal, Timing, classify, run, watch};
 use std::path::Path;
 use std::sync::Arc;
@@ -121,13 +121,25 @@ fn spawn(
 fn wait_for(data: &Path, want: &str, limit: Duration) -> Duration {
     let t0 = Instant::now();
     loop {
-        if Reader::open(data).is_ok_and(|_| true) && dump(data) == want {
-            return t0.elapsed();
+        if let Ok(mut reader) = Reader::open(data) {
+            let current = reader
+                .read(|conn| {
+                    if store::completion(conn)?.index_state() == "ready" {
+                        Ok(Some(store::dump(conn)?))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .unwrap()
+                .value;
+            if current.as_deref() == Some(want) {
+                return t0.elapsed();
+            }
         }
         assert!(
             t0.elapsed() < limit,
             "not equal to a full build after {limit:?}:\n{}",
-            dump(data)
+            raw_dump(data)
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -439,10 +451,7 @@ impl provemap_engine::index::Extractor for CheckoutDuringRehash {
         language: &str,
         path: &str,
         text: &str,
-    ) -> (
-        Vec<provemap_engine::model::Symbol>,
-        Vec<provemap_engine::model::Site>,
-    ) {
+    ) -> provemap_engine::index::Extraction {
         if !self.done.swap(true, std::sync::atomic::Ordering::Relaxed) {
             std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
         }
@@ -473,12 +482,23 @@ fn a_head_that_changes_during_a_rehash_still_owes_one() {
         done: false.into(),
     };
     let mut ix = provemap_engine::index::Indexer::new(Root::new(&root).unwrap(), writer, extractor);
-    ix.rehash().unwrap();
+    let report = ix.rehash().unwrap();
+    assert_eq!(
+        report.rehash_owed,
+        Some(provemap_engine::store::RehashOwed::Target(Some(
+            "ref: refs/heads/b".into()
+        )))
+    );
     assert_eq!(
         ix.writer().head().unwrap().as_deref(),
         Some("ref: refs/heads/a")
     );
-    assert_eq!(ix.head().as_deref(), Some("ref: refs/heads/b"));
+    assert_eq!(ix.head().unwrap().as_deref(), Some("ref: refs/heads/b"));
+    assert!(ix.sweep().unwrap().rehash_owed.is_none());
+    assert_eq!(
+        ix.writer().head().unwrap().as_deref(),
+        Some("ref: refs/heads/b")
+    );
 }
 
 /// Save-to-commit latency with the toy extractor on a 5,000-file synthetic tree (plan step P2's spike; above 500 ms

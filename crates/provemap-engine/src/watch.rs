@@ -1,7 +1,7 @@
 //! Change detection (docs/architecture.md §4): `notify` events as hints, provemap's own debounce, and stat sweeps at
 //! startup, every 10 s, on watcher overflow and when git `HEAD` changes.
 
-use crate::confine::{Root, fold_case};
+use crate::confine::{ReadError, Root, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
@@ -54,6 +54,8 @@ pub enum Signal {
     Sweep,
     /// Something under a `node_modules` directory changed: a sweep that reads the packages again.
     Packages,
+    /// A rule or directory probe was unavailable.
+    DiscoveryUnavailable,
 }
 
 /// The work collected since the last commit.
@@ -76,6 +78,7 @@ impl Pending {
             Signal::Head => self.head = true,
             Signal::Sweep => self.sweep = true,
             Signal::Packages => (self.sweep, self.packages) = (true, true),
+            Signal::DiscoveryUnavailable => self.sweep = true,
         }
         self.first.get_or_insert(now);
         self.last = Some(now);
@@ -128,7 +131,11 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     {
         return Some(Signal::Path(rel));
     }
-    let is_dir = root.is_dir(&rel).unwrap_or(false);
+    let is_dir = match root.is_dir(&rel) {
+        Ok(is_dir) => is_dir,
+        Err(ReadError::Refused(_)) => false,
+        Err(ReadError::Io(_)) => return Some(Signal::DiscoveryUnavailable),
+    };
     if is_dir && modified {
         return None;
     }
@@ -143,6 +150,7 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             (is_dir || ambient_source(&rel)).then_some(Signal::Packages)
         }
         Admission::Ignored => None,
+        Admission::Unavailable => Some(Signal::DiscoveryUnavailable),
         _ => Some(Signal::Path(rel)),
     }
 }
@@ -186,7 +194,7 @@ pub fn watch<E: Extractor>(
         .map_err(std::io::Error::other)?;
     // the ancestors (non-recursively) show a `node_modules` appearing or going; each ancestor `node_modules` is
     // watched recursively while it exists (architecture §3, §4)
-    let root = Root::new(ix.root().path())?;
+    let root = ix.root().clone();
     let mut parents = true;
     for a in root.path().ancestors().skip(1) {
         parents &= watcher.watch(a, RecursiveMode::NonRecursive).is_ok();
@@ -196,7 +204,7 @@ pub fn watch<E: Extractor>(
         let want: Vec<_> = root
             .ancestor_packages()
             .into_iter()
-            .filter_map(|(_, r)| Some(r?.path().to_path_buf()))
+            .filter_map(|(_, r)| Some(r.ok()??.path().to_path_buf()))
             .collect();
         for p in watched.iter().filter(|p| !want.contains(p)) {
             let _ = watcher.unwatch(p);
@@ -235,19 +243,18 @@ fn run_with<E: Extractor>(
     stop: &AtomicBool,
     resync: &mut dyn FnMut() -> bool,
 ) -> store::Result<()> {
-    let root = Root::new(ix.root().path())?;
+    let root = ix.root().clone();
     let mut rules = Rules::new(&root);
-    let mut last_sweep = Instant::now();
+    let mut next_sweep = Instant::now();
     let mut pending = Pending::default();
-    let mut startup = true;
+    let mut deferred = BTreeSet::new();
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        let mut sweep = startup;
-        startup = false;
-        if !sweep {
+        if now < next_sweep && pending.due(timing).is_none_or(|due| now < due) {
             let next = pending
                 .due(timing)
-                .unwrap_or(last_sweep + timing.sweep_every)
+                .unwrap_or(next_sweep)
+                .min(next_sweep)
                 .min(now + STOP_POLL);
             match events.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Ok(event)) if !event.need_rescan() => {
@@ -260,6 +267,12 @@ fn run_with<E: Extractor>(
                     );
                     for p in &event.paths {
                         if let Some(signal) = classify(&root, &mut rules, p, modified) {
+                            if signal == Signal::DiscoveryUnavailable {
+                                match ix.discovery_pending() {
+                                    Err(error) if error.is_busy() => {}
+                                    result => result?,
+                                }
+                            }
                             pending.add(signal, Instant::now());
                         }
                     }
@@ -273,43 +286,34 @@ fn run_with<E: Extractor>(
             }
         }
         let now = Instant::now();
-        let mut paths = Vec::new();
-        let mut due = sweep;
-        if pending.due(timing).is_some_and(|d| d <= now) {
-            due = true;
-            // a HEAD signal only arms the timer: HEAD is compared before every commit below
-            let work = std::mem::take(&mut pending);
-            sweep |= work.sweep;
-            if work.packages {
-                ix.packages_changed();
-            }
-            paths = work.paths.into_iter().collect();
-        } else if pending.is_empty() && now >= last_sweep + timing.sweep_every {
-            (due, sweep) = (true, true);
-        }
-        if !due {
+        let periodic = now >= next_sweep;
+        if !periodic && pending.due(timing).is_none_or(|due| now < due) {
             continue;
         }
-        // a HEAD that differs from the one of the last sweep that hashed every file (changed while stopped, or its event
-        // lost in an overflow, or a rehash that failed) owes a rehash: a stat sweep cannot see what a checkout left
-        // with old stats
-        let rehash = ix.writer().head()? != ix.head();
-        let result = if sweep || rehash {
-            last_sweep = now;
-            if !resync() {
-                ix.packages_changed();
-            }
-            if rehash { ix.rehash() } else { ix.sweep() }
-        } else {
-            ix.update(&paths)
-        };
+        let mut work = std::mem::take(&mut pending);
+        if periodic {
+            work.paths.append(&mut deferred);
+        }
+        let sweep = periodic || work.sweep;
+        let watch_missing = (sweep || work.head) && !resync();
+        if work.packages || watch_missing {
+            ix.packages_changed();
+        }
+        let paths = work.paths.into_iter().collect::<Vec<_>>();
+        let result = ix.run_attempt(&paths, sweep, periodic || work.head, false);
         rules = Rules::new(&root);
+        if periodic {
+            next_sweep = Instant::now() + timing.sweep_every;
+        }
         match result {
             Ok(_) => {}
-            // shortcut: a file another process holds without sharing fails the whole update or sweep; the next
-            // periodic sweep retries it (and an owed rehash). Report such files as skipped if that delays other
-            // changes in practice.
-            Err(StoreError::Io(_)) => last_sweep = Instant::now(),
+            Err(e) if e.is_busy() => {
+                deferred.extend(paths);
+                let now = Instant::now();
+                if now >= next_sweep {
+                    next_sweep = now + timing.sweep_every;
+                }
+            }
             Err(e) => return Err(e),
         }
     }

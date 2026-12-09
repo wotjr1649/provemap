@@ -891,6 +891,12 @@ impl Answerer {
         match self {
             Answerer::Provemap(reader) => {
                 let read = reader.read(|conn| {
+                    let mut completion = provemap_engine::store::completion(conn)?;
+                    let queued = std::mem::take(&mut completion.queued);
+                    completion.require_ready()?;
+                    if !queued.is_empty() {
+                        return Ok(None);
+                    }
                     let mut stmt = conn.prepare("SELECT 1 FROM symbols WHERE name = ?1 LIMIT 1")?;
                     let mut found = BTreeSet::new();
                     for w in wants {
@@ -898,13 +904,13 @@ impl Answerer {
                             found.insert(w.name.clone());
                         }
                     }
-                    Ok(found)
+                    Ok(Some(found))
                 });
                 let at = Instant::now();
                 match read {
                     Ok(a) => Answer {
                         at,
-                        found: Some(a.value),
+                        found: a.value,
                         source: format!("store symbols.name, graph_version {}", a.graph_version),
                         stopped: None,
                     },
@@ -912,7 +918,7 @@ impl Answerer {
                         at,
                         found: None,
                         source: format!("store read failed: {e}"),
-                        stopped: None,
+                        stopped: Some(e.to_string()),
                     },
                 }
             }

@@ -3,9 +3,10 @@
 //! package the program loads, or a TypeScript file in an ignored directory or behind a link, may declare one.
 
 use super::modules::{bare, declaration_file, join_inside, outside_root_specifier};
-use crate::confine::Root;
+use crate::confine::{ReadError, Root};
 use crate::discover::{maybe_dir, package_cache, refusal_of};
 use std::collections::BTreeSet;
+use std::io;
 use std::time::{Duration, Instant};
 
 /// Bounds of one scan (architecture §10); past any of them its names are unknown.
@@ -46,6 +47,30 @@ fn in_packages(rel: &str) -> bool {
         .any(|c| c.eq_ignore_ascii_case("node_modules"))
 }
 
+pub(super) enum ScanError {
+    Unknown,
+    Io(io::Error),
+}
+
+impl From<io::Error> for ScanError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::NotFound {
+            Self::Unknown
+        } else {
+            Self::Io(error)
+        }
+    }
+}
+
+impl From<ReadError> for ScanError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::Io(error) => error.into(),
+            ReadError::Refused(_) => Self::Unknown,
+        }
+    }
+}
+
 /// The exact names of the ambient modules the files under `dir` declare (a superset of what tsc loads), or `None` when
 /// they cannot all be read: a link or placeholder inside that [`linked`] does not clear, a name, file or text that
 /// cannot be read, or a bound passed. Inside a `node_modules` every TypeScript file counts (resolution or a
@@ -54,23 +79,23 @@ fn in_packages(rel: &str) -> bool {
 /// repository) every TypeScript file counts, as tsc's default `include` takes it, and every JavaScript file, whose
 /// names (and unknown, [`JS`] alone) are kept apart with the [`JS`] prefix. `.git` is skipped. `dir` may name a
 /// single file; `base`: the root is itself a `node_modules` (an ancestor's, scanned with `dir` empty).
-pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String>> {
+pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String>, ScanError> {
     let start = Instant::now();
     let (mut entries, mut files, mut bytes) = (0usize, 0usize, 0u64);
     let mut names = BTreeSet::new();
-    let mut read = |rel: &str, name: &str, len: u64| -> Option<()> {
+    let mut read = |rel: &str, name: &str, len: u64| -> Result<(), ScanError> {
         let package = base || in_packages(rel);
         // a package's `package.json`, or a config a root config may extend, may point resolution out of the root
         if package && name.to_ascii_lowercase().ends_with(".json") {
             files += 1;
             bytes += len;
             if files > MAX_FILES || bytes > MAX_BYTES {
-                return None;
+                return Err(ScanError::Unknown);
             }
-            let f = root.read_up_to(rel, MAX_FILE_BYTES).ok()?;
+            let f = root.read_up_to(rel, MAX_FILE_BYTES)?;
             // tsc decodes UTF-16, whose keys no byte search sees
             if f.bytes.starts_with(&[0xFF, 0xFE]) || f.bytes.starts_with(&[0xFE, 0xFF]) {
-                return None;
+                return Err(ScanError::Unknown);
             }
             let text = String::from_utf8_lossy(&f.bytes);
             let manifest = name.eq_ignore_ascii_case("package.json");
@@ -84,30 +109,38 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             ];
             // an escape may spell a key
             if !manifest && !text.contains('\\') && !config.iter().any(|k| text.contains(k)) {
-                return Some(());
+                return Ok(());
             }
             match super::modules::parse_jsonc(&text) {
-                Some(j) if config_leaves(rel, &j) => return None,
-                Some(_) => return Some(()),
+                Some(j) if config_leaves(rel, &j) => return Err(ScanError::Unknown),
+                Some(_) => return Ok(()),
                 // tsc may read in part what this parser does not
-                None => return None,
+                None => return Err(ScanError::Unknown),
             }
         }
         let Some((kind, js)) = source(name) else {
-            return Some(());
+            return Ok(());
         };
         // in a package, every TypeScript file may be loaded (by an import or a reference); a JavaScript one is not
         // (`maxNodeModuleJsDepth` is 0 for tsc)
         if package && js {
-            return Some(());
+            return Ok(());
         }
         files += 1;
         bytes += len;
         if files > MAX_FILES || bytes > MAX_BYTES {
-            return None;
+            return Err(ScanError::Unknown);
         }
+        let file = match root
+            .read_up_to(rel, MAX_FILE_BYTES)
+            .map_err(ScanError::from)
+        {
+            Ok(file) => Some(file),
+            Err(ScanError::Unknown) => None,
+            Err(error) => return Err(error),
+        };
         let lexed = (|| {
-            let f = root.read_up_to(rel, MAX_FILE_BYTES).ok()?;
+            let f = file?;
             if f.bytes.starts_with(&[0xFF, 0xFE]) || f.bytes.starts_with(&[0xFE, 0xFF]) {
                 return None;
             }
@@ -125,7 +158,7 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
         })();
         // a bound checked per file too, so that one file cannot hold the scan past it
         if start.elapsed() > MAX_TIME {
-            return None;
+            return Err(ScanError::Unknown);
         }
         match lexed {
             Some(n) if js => names.extend(n.into_iter().map(|n| format!("{JS}{n}"))),
@@ -133,14 +166,14 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             None if js => {
                 names.insert(JS.to_string());
             }
-            None => return None,
+            None => return Err(ScanError::Unknown),
         }
-        Some(())
+        Ok(())
     };
-    if !dir.is_empty() && !root.is_dir(dir).ok()? {
-        let len = std::fs::symlink_metadata(root.path().join(dir)).ok()?.len();
-        read(dir, dir.rsplit('/').next()?, len)?;
-        return Some(names);
+    if !dir.is_empty() && !root.is_dir(dir)? {
+        let len = std::fs::symlink_metadata(root.path().join(dir))?.len();
+        read(dir, dir.rsplit('/').next().unwrap_or(dir), len)?;
+        return Ok(names);
     }
     let mut stack = vec![dir.to_string()];
     while let Some(d) = stack.pop() {
@@ -148,13 +181,16 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             Some("") | None => base,
             Some(n) => n.eq_ignore_ascii_case("node_modules"),
         };
-        for e in std::fs::read_dir(root.path().join(&d)).ok()? {
-            let e = e.ok()?;
+        for e in std::fs::read_dir(root.path().join(&d))? {
+            let e = e?;
             entries += 1;
             if entries > MAX_ENTRIES || start.elapsed() > MAX_TIME {
-                return None;
+                return Err(ScanError::Unknown);
             }
-            let name = e.file_name().into_string().ok()?;
+            let name = e
+                .file_name()
+                .into_string()
+                .map_err(|_| ScanError::Unknown)?;
             if (top && package_cache(&name)) || name.eq_ignore_ascii_case(".git") {
                 continue;
             }
@@ -164,10 +200,10 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
                 format!("{d}/{name}")
             };
             // the entry's own metadata from the listing: a link or placeholder is not followed
-            let meta = e.metadata().ok()?;
+            let meta = e.metadata()?;
             if refusal_of(&meta).is_some() {
                 if !linked(root, &rel, base, maybe_dir(&meta)) {
-                    return None;
+                    return Err(ScanError::Unknown);
                 }
             } else if meta.is_dir() {
                 stack.push(rel);
@@ -176,7 +212,7 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Option<BTreeSet<String
             }
         }
     }
-    Some(names)
+    Ok(names)
 }
 
 /// Whether a link or placeholder hides nothing the walk and the scans do not read: it names no TypeScript file and

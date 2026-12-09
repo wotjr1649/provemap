@@ -6,7 +6,7 @@
 mod common;
 
 use common::{dump, put, rust_full_dump, rust_indexer, tmp};
-use provemap_engine::store::Reader;
+use provemap_engine::store::{Reader, completion};
 use std::path::{Path, PathBuf};
 
 /// The edges at the site starting at `start` in `path`: status and each target's path and name span.
@@ -20,6 +20,7 @@ fn edges_at(data: &Path, path: &str, start: usize) -> Vec<(String, String, u32, 
     Reader::open(data)
         .unwrap()
         .read(|conn| {
+            completion(conn)?.require_ready()?;
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map(rusqlite::params![path, start as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -146,6 +147,7 @@ impl Graph {
         let rows: Vec<EdgeRow> = Reader::open(&self.data)
             .unwrap()
             .read(|conn| {
+                completion(conn)?.require_ready()?;
                 let mut stmt = conn.prepare(sql)?;
                 let rows = stmt.query_map(rusqlite::params![path, start as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -207,6 +209,7 @@ impl Graph {
         Reader::open(&self.data)
             .unwrap()
             .read(|conn| {
+                completion(conn)?.require_ready()?;
                 Ok(conn.query_row(
                     "SELECT kind FROM edges WHERE site_path = ?1 AND site_start = ?2",
                     rusqlite::params![path, start as i64],

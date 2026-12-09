@@ -43,8 +43,19 @@ fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer
     Indexer::new(Root::new(root).unwrap(), writer, extractor)
 }
 
-pub fn dump(data: &Path) -> String {
+pub fn raw_dump(data: &Path) -> String {
     Reader::open(data).unwrap().read(store::dump).unwrap().value
+}
+
+pub fn dump(data: &Path) -> String {
+    Reader::open(data)
+        .unwrap()
+        .read(|conn| {
+            store::completion(conn)?.require_ready()?;
+            store::dump(conn)
+        })
+        .unwrap()
+        .value
 }
 
 /// The dump of a fresh full build of `root` in its own data directory.

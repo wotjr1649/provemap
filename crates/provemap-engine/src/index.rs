@@ -2,14 +2,141 @@
 //! re-resolve the invalidated sites and commit one version.
 
 use crate::confine::{FileRead, ReadError, Refusal, Root, check_rel, fold_case};
-use crate::discover::{Admission, Hidden, Rules, ambient_source, discover, maybe_dir};
-use crate::model::{Edge, FileFacts, FileRecord, Site, SiteKey, Span, Symbol, SymbolKey};
-use crate::store::{self, StoredFile, Writer};
+use crate::discover::{Admission, Hidden, Rules, ambient_source, discover_with_rules, maybe_dir};
+use crate::model::{
+    Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol, SymbolKey,
+};
+use crate::store::{
+    self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
+};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
+
+#[derive(Debug)]
+pub enum ExtractionError {
+    Timeout,
+    Failed,
+    Grammar(tree_sitter::LanguageError),
+}
+
+pub type Extraction = Result<(Vec<Symbol>, Vec<Site>), ExtractionError>;
+
+pub(crate) fn parse(
+    language: tree_sitter::Language,
+    text: &str,
+    limit: std::time::Duration,
+) -> Result<tree_sitter::Tree, ExtractionError> {
+    use std::{ops::ControlFlow, time::Instant};
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&language)
+        .map_err(ExtractionError::Grammar)?;
+    let deadline = Instant::now() + limit;
+    let mut timed_out = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let tree = parser.parse_with_options(
+        &mut |offset, _| &text.as_bytes()[offset.min(text.len())..],
+        None,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut progress)),
+    );
+    tree.ok_or(if timed_out {
+        ExtractionError::Timeout
+    } else {
+        ExtractionError::Failed
+    })
+}
+
+pub(crate) const PARSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(test)]
+mod tests {
+    use super::{ExtractionError, PARSE_LIMIT, parse};
+    use std::time::Duration;
+
+    #[test]
+    fn parser_deadline_cancels_through_the_tree_sitter_callback() {
+        let examples: [(tree_sitter::Language, &str); 3] = [
+            (tree_sitter_rust::LANGUAGE.into(), "fn f() {}\n"),
+            (
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                "function f() {}\n",
+            ),
+            (
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                "const x = <div/>;\n",
+            ),
+        ];
+        for (language, text) in examples {
+            assert!(parse(language.clone(), "", PARSE_LIMIT).is_ok());
+            assert!(matches!(
+                parse(language, &text.repeat(16_384), Duration::ZERO),
+                Err(ExtractionError::Timeout)
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "parse callback cost: run once in release as an O-5 diagnostic"]
+    fn parse_callback_cost() {
+        use std::time::Instant;
+        let examples: [(&str, tree_sitter::Language, &str); 3] = [
+            (
+                "rust",
+                tree_sitter_rust::LANGUAGE.into(),
+                "fn f(x: u32) -> u32 { x + 1 }\n",
+            ),
+            (
+                "typescript",
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+                "function f(x: number) { return x + 1; }\n",
+            ),
+            (
+                "tsx",
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                "const f = (x: number) => <div>{x + 1}</div>;\n",
+            ),
+        ];
+        for (name, language, source) in examples {
+            let input = source.repeat(2_048);
+            let mut samples = [Vec::new(), Vec::new()];
+            for round in 0..21 {
+                for callback in [round % 2, 1 - round % 2] {
+                    let started = Instant::now();
+                    let tree = if callback == 1 {
+                        parse(language.clone(), &input, PARSE_LIMIT).unwrap()
+                    } else {
+                        let mut parser = tree_sitter::Parser::new();
+                        parser.set_language(&language).unwrap();
+                        parser.parse(&input, None).unwrap()
+                    };
+                    let elapsed = started.elapsed().as_nanos();
+                    assert_eq!(tree.root_node().end_byte(), input.len());
+                    samples[callback].push(elapsed);
+                }
+            }
+            for sample in &mut samples {
+                sample.sort_unstable();
+            }
+            println!(
+                "{name}: {} bytes, {} pairs, median ns {} without callback, {} with callback",
+                input.len(),
+                samples[0].len(),
+                samples[0][10],
+                samples[1][10]
+            );
+        }
+    }
+}
 
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
@@ -17,7 +144,9 @@ pub trait Extractor: Sync {
     fn language(&self, path: &str) -> Option<&'static str>;
     /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
     /// (architecture §3 step 4).
-    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>);
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction;
+    /// Discard resolution caches after the transaction whose facts populated them rolls back.
+    fn reset_resolution_cache(&self) {}
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
@@ -44,8 +173,17 @@ pub trait Extractor: Sync {
     /// entry, a nested repository, a link or placeholder), as JSON recorded in `meta` `walk_inputs`. `root` is the
     /// root, or for an ancestor's `node_modules` (architecture §3) that directory opened as a root, with `rel` empty.
     /// `None` when the language needs nothing from it.
-    fn packages(&self, _root: &Root, _rel: &str, _hidden: Hidden) -> Option<serde_json::Value> {
-        None
+    fn packages(
+        &self,
+        _root: &Root,
+        _rel: &str,
+        _hidden: Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+    /// Whether this extractor uses the existing ancestor package scans.
+    fn ancestor_packages(&self) -> bool {
+        false
     }
     /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
     /// declaration of a file changed.
@@ -134,6 +272,10 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
     /// Sites re-resolved.
     pub resolved: usize,
+    pub discovery_pending: bool,
+    pub failed_inputs: FailedInputs,
+    pub rehash_owed: Option<RehashOwed>,
+    pub checkpoint_deferred: bool,
 }
 
 /// A path's content as discovery and the confined read decide it.
@@ -149,6 +291,10 @@ pub enum Look {
     Skipped(&'static str),
     /// Skipped as `binary`, with the size and modification time of the read; never indexed.
     Binary { size: u64, mtime_ns: i64 },
+    /// The file could not be read under known admission rules.
+    Unavailable,
+    /// An admission rule could not be checked.
+    DiscoveryUnavailable,
 }
 
 /// Text after decoding (architecture §3: UTF-8 with an optional BOM, UTF-16 with a BOM, nothing else).
@@ -213,36 +359,38 @@ pub fn hash(bytes: &[u8]) -> String {
 }
 
 /// Discovery's decision for one path, then one confined read.
-pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Result<Look, std::io::Error> {
+pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Look {
     // decide on the name the directories store, as the walk does (ignore patterns are case-sensitive)
     let disk = root.disk_rel(rel);
     let rel = disk.as_deref().unwrap_or(rel);
     match rules.admit(rel) {
         Admission::Admitted => {}
-        Admission::Ignored => return Ok(Look::Ignored),
-        Admission::Skipped(r) => return Ok(Look::Skipped(r.as_str())),
+        Admission::Ignored => return Look::Ignored,
+        Admission::Skipped(r) => return Look::Skipped(r.as_str()),
+        Admission::Unavailable => return Look::DiscoveryUnavailable,
     }
     match root.read(rel) {
         Ok(f) => {
             if f.rel != rel {
                 match rules.admit(&f.rel) {
                     Admission::Admitted => {}
-                    Admission::Ignored => return Ok(Look::Ignored),
-                    Admission::Skipped(r) => return Ok(Look::Skipped(r.as_str())),
+                    Admission::Ignored => return Look::Ignored,
+                    Admission::Skipped(r) => return Look::Skipped(r.as_str()),
+                    Admission::Unavailable => return Look::DiscoveryUnavailable,
                 }
             }
             if is_binary(&f.bytes) {
-                Ok(Look::Binary {
+                Look::Binary {
                     size: f.size,
                     mtime_ns: f.mtime_ns,
-                })
+                }
             } else {
-                Ok(Look::Present(f))
+                Look::Present(f)
             }
         }
-        Err(ReadError::Refused(Refusal::Missing | Refusal::NotAFile)) => Ok(Look::Absent),
-        Err(ReadError::Refused(r)) => Ok(Look::Skipped(r.as_str())),
-        Err(ReadError::Io(e)) => Err(e),
+        Err(ReadError::Refused(Refusal::Missing | Refusal::NotAFile)) => Look::Absent,
+        Err(ReadError::Refused(r)) => Look::Skipped(r.as_str()),
+        Err(ReadError::Io(_)) => Look::Unavailable,
     }
 }
 
@@ -254,7 +402,7 @@ pub struct Indexer<E: Extractor> {
     pub invalidation: Invalidation,
     /// The last sweep's `node_modules` directories and what [Extractor::packages] read from them, kept until a change
     /// under one is reported ([Indexer::packages_changed]) or the set of directories changes.
-    packages: Option<(Vec<(String, Hidden)>, Packages)>,
+    packages: Option<PackageScans>,
     /// The worker threads that parse and extract (architecture §10); `None` when they could not be started, and files
     /// are then extracted on the calling thread.
     workers: Option<rayon::ThreadPool>,
@@ -265,6 +413,8 @@ pub struct Indexer<E: Extractor> {
     /// walk shows another size or modification time (H1), as it does for indexed files. Kept in memory only, so a new
     /// writer reads them once more.
     read_stats: HashMap<String, ReadStat>,
+    discovery_observed: bool,
+    checkpoint_owed: Option<u64>,
 }
 
 /// What a read found of a file it did not index again: its content unchanged (`hash`: the index's) or binary (`None`).
@@ -284,8 +434,44 @@ struct Reads {
 
 /// What [Extractor::packages] read, by `node_modules` directory.
 type Packages = BTreeMap<String, serde_json::Value>;
+type PackageScans = (Vec<(String, Hidden)>, Packages);
 
 type Changes = BTreeMap<String, Option<FileFacts>>;
+
+#[derive(Default)]
+struct Attempt {
+    changes: Changes,
+    skipped: Vec<(String, String)>,
+    reads: Reads,
+    stats: HashMap<String, ReadStat>,
+    paths: BTreeSet<String>,
+    failed: FailedInputs,
+    spellings: BTreeMap<String, Vec<String>>,
+}
+
+impl Attempt {
+    fn new(stored: &BTreeMap<String, StoredFile>) -> Self {
+        let mut attempt = Self::default();
+        if cfg!(windows) {
+            for path in stored.keys() {
+                attempt
+                    .spellings
+                    .entry(path_identity(path))
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
+        attempt
+    }
+}
+
+pub(crate) fn path_identity(path: &str) -> String {
+    if cfg!(windows) {
+        fold_case(path)
+    } else {
+        path.to_string()
+    }
+}
 
 impl<E: Extractor> Indexer<E> {
     pub fn new(root: Root, writer: Writer, extractor: E) -> Self {
@@ -308,6 +494,8 @@ impl<E: Extractor> Indexer<E> {
             workers,
             batch_bytes: 64 << 20,
             read_stats: HashMap::new(),
+            discovery_observed: false,
+            checkpoint_owed: None,
         }
     }
 
@@ -328,85 +516,275 @@ impl<E: Extractor> Indexer<E> {
     /// A full stat sweep: files whose size or modification time differ from the index, or from the read that last found
     /// a file unchanged or binary, are read and hashed; files no longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
-        self.sweep_with(false)
+        self.run_attempt(&[], true, true, false)
     }
 
     /// A sweep that hashes every file, as after a git `HEAD` change (architecture §3 step 2).
     pub fn rehash(&mut self) -> store::Result<Report> {
-        self.sweep_with(true)
+        self.run_attempt(&[], true, true, true)
     }
 
     /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
     // shortcut: a worktree's `.git` file (`gitdir:`) is not followed, so its HEAD is None; follow it under the
     // git-metadata rules of §3 when worktrees are indexed.
-    pub fn head(&self) -> Option<String> {
-        let f = self.root.read(".git/HEAD").ok()?;
-        Some(String::from_utf8_lossy(&f.bytes).trim().to_string())
+    pub fn head(&self) -> std::io::Result<Option<String>> {
+        match self.root.read(".git/HEAD") {
+            Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
+            Err(ReadError::Refused(_)) => Ok(None),
+            Err(ReadError::Io(e)) => Err(e),
+        }
     }
 
-    fn sweep_with(&mut self, hash_every: bool) -> store::Result<Report> {
+    pub(crate) fn discovery_pending(&mut self) -> store::Result<()> {
+        self.discovery_observed = true;
+        self.writer.discovery_pending()?;
+        self.discovery_observed = false;
+        Ok(())
+    }
+
+    pub(crate) fn run_attempt(
+        &mut self,
+        paths: &[String],
+        sweep: bool,
+        retry_head: bool,
+        force_hash: bool,
+    ) -> store::Result<Report> {
+        let result = self.attempt(paths, sweep, retry_head, force_hash);
+        let mut report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                self.read_stats.clear();
+                self.packages = None;
+                self.extractor.reset_resolution_cache();
+                self.writer.confirm_cleanup()?;
+                if !matches!(error, StoreError::DiscoveryUnavailable) {
+                    return Err(error);
+                }
+                self.discovery_pending()?;
+                let progress = self.writer.progress()?;
+                return Ok(Report {
+                    discovery_pending: true,
+                    failed_inputs: progress.failed_inputs,
+                    rehash_owed: progress.rehash_owed,
+                    ..Report::default()
+                });
+            }
+        };
+        if let Some(version) = report.version.or(self.checkpoint_owed) {
+            report.checkpoint_deferred = self.writer.checkpoint(version)?;
+            self.checkpoint_owed = report.checkpoint_deferred.then_some(version);
+        }
+        Ok(report)
+    }
+
+    fn attempt(
+        &mut self,
+        paths: &[String],
+        sweep: bool,
+        retry_head: bool,
+        force_hash: bool,
+    ) -> store::Result<Report> {
+        if self.discovery_observed {
+            self.discovery_pending()?;
+        }
+        let old = self.writer.progress()?;
+        let mut new = old.clone();
         let stored = self.writer.files()?;
-        // the HEAD this sweep hashes against is read first: a HEAD that changes while it runs still owes a rehash
-        let head = (hash_every || stored.is_empty()).then(|| self.head());
-        let (entries, walk_skipped, hidden) = discover(&self.root)?;
-        let mut skipped: Vec<(String, String)> = walk_skipped
-            .into_iter()
-            .map(|(p, r)| (p, r.as_str().to_string()))
+        let mut queued = self.writer.queued()?;
+        let known: BTreeMap<String, &str> = queued
+            .iter()
+            .chain(stored.keys())
+            .map(|p| (path_identity(p), p.as_str()))
             .collect();
-        let mut changes = Changes::new();
-        let mut seen = BTreeSet::new();
-        let mut rules = Rules::new(&self.root);
-        let mut linked = Vec::new();
-        let mut reads = Reads::default();
-        // what earlier reads found of files they did not index again, kept for the files this walk still finds
+        let mut skipped = Vec::new();
+        let mut rels = BTreeSet::new();
+        for p in paths {
+            match self.root.to_rel(p) {
+                Ok(rel) => {
+                    let name = self
+                        .root
+                        .disk_rel(&rel)
+                        .or_else(|| known.get(&path_identity(&rel)).map(|&p| p.to_string()))
+                        .unwrap_or(rel);
+                    rels.insert(name);
+                }
+                Err(reason) => skipped.push((p.clone(), reason.as_str().to_string())),
+            }
+        }
+        let rels: Vec<String> = rels.into_iter().collect();
+        self.writer.register(&rels, false)?;
+        queued.extend(rels.iter().cloned());
+        let recorded = self.writer.head()?;
+        let mut rehash = None;
+        match self.head() {
+            Err(_) => new.rehash_owed = Some(RehashOwed::Unavailable),
+            Ok(head) => {
+                let target = RehashOwed::Target(head.clone());
+                let debt = head != recorded || old.rehash_owed.is_some();
+                let relevant = rels.iter().any(|path| {
+                    let id = path_identity(path);
+                    id == path_identity(".git/HEAD")
+                        || old
+                            .failed_inputs
+                            .keys()
+                            .any(|failed| path_identity(failed) == id)
+                });
+                if force_hash
+                    || (debt
+                        && (retry_head || relevant || old.rehash_owed.as_ref() != Some(&target)))
+                {
+                    new.rehash_owed = Some(target);
+                    rehash = Some(head);
+                }
+            }
+        }
+        let rules_sweep = self.needs_sweep(&rels, &stored)?;
+        let sweep = sweep || rehash.is_some() || old.discovery_pending || rules_sweep;
+        let (attempt, inputs, packages, full) = if sweep {
+            let retry_scans = (retry_head || rehash.is_some())
+                && old
+                    .failed_inputs
+                    .values()
+                    .any(|f| *f == InputFailure::ScanIoError);
+            let (attempt, inputs, packages) =
+                self.sweep_with(rehash.is_some(), &old, &stored, &queued, retry_scans)?;
+            (attempt, inputs, Some(packages), true)
+        } else {
+            let (attempt, inputs) = self.update_with(&rels, &stored, &old)?;
+            if attempt
+                .skipped
+                .iter()
+                .any(|(p, why)| why != "unsupported_encoding" && ambient_source(p))
+            {
+                self.packages_changed();
+                let (attempt, inputs, packages) =
+                    self.sweep_with(false, &old, &stored, &queued, true)?;
+                (attempt, inputs, Some(packages), true)
+            } else {
+                (attempt, inputs, None, false)
+            }
+        };
+        let Attempt {
+            changes,
+            skipped: attempted_skips,
+            stats,
+            paths: attempted,
+            failed,
+            ..
+        } = attempt;
+        skipped.extend(attempted_skips);
+        new.failed_inputs = failed;
+        new.full_sweep_seen |= full;
+        if full {
+            new.discovery_pending = false;
+        }
+        let head = match rehash {
+            Some(start) if new.failed_inputs.is_empty() => {
+                new.rehash_owed = match self.head() {
+                    Ok(now) if now == start => None,
+                    Ok(now) => Some(RehashOwed::Target(now)),
+                    Err(_) => Some(RehashOwed::Unavailable),
+                };
+                Some(start)
+            }
+            _ => None,
+        };
+        let failed_paths: BTreeSet<_> = new
+            .failed_inputs
+            .iter()
+            .filter(|(_, failure)| **failure != InputFailure::ScanIoError)
+            .map(|(path, _)| path_identity(path))
+            .collect();
+        let attempted: BTreeSet<_> = attempted.into_iter().map(|p| path_identity(&p)).collect();
+        let clear = self
+            .writer
+            .queued()?
+            .into_iter()
+            .filter(|path| {
+                let id = path_identity(path);
+                (full || attempted.contains(&id)) && !failed_paths.contains(&id)
+            })
+            .collect();
+        let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
+        self.read_stats = stats;
+        if let Some(packages) = packages {
+            self.packages = Some(packages);
+        }
+        Ok(report)
+    }
+
+    fn sweep_with(
+        &mut self,
+        hash_every: bool,
+        old: &Progress,
+        stored: &BTreeMap<String, StoredFile>,
+        queued: &[String],
+        retry_scans: bool,
+    ) -> store::Result<(Attempt, String, PackageScans)> {
+        let root = self.root.clone();
+        let mut rules = Rules::new(&root);
+        let (entries, walk_skipped, hidden) =
+            discover_with_rules(&root, &mut rules).map_err(|_| StoreError::DiscoveryUnavailable)?;
+        let mut attempt = Attempt {
+            skipped: walk_skipped
+                .into_iter()
+                .map(|(p, r)| (p, r.as_str().to_string()))
+                .collect(),
+            ..Attempt::new(stored)
+        };
+        let active: BTreeSet<_> = queued
+            .iter()
+            .chain(old.failed_inputs.keys())
+            .filter(|p| check_rel(p).is_ok())
+            .map(|p| path_identity(p))
+            .collect();
         let last = std::mem::take(&mut self.read_stats);
-        let mut stats = HashMap::new();
+        let mut seen = BTreeSet::new();
+        let mut scheduled = Vec::new();
         for entry in &entries {
-            seen.insert(entry.rel.clone());
+            seen.insert(entry.rel.as_str());
             let indexed = stored.get(&entry.rel);
             let same = |size: u64, mtime_ns: i64| size == entry.size && mtime_ns == entry.mtime_ns;
-            if !hash_every {
-                if indexed.is_some_and(|s| same(s.size, s.mtime_ns)) {
+            if !hash_every && !active.contains(&path_identity(&entry.rel)) {
+                if indexed.is_some_and(|s| {
+                    InputFailure::from_parse_status(&s.parse_status).is_none()
+                        && same(s.size, s.mtime_ns)
+                }) {
                     continue;
                 }
                 if let Some(r) = last.get(&entry.rel).filter(|r| {
                     same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
                 }) {
                     if r.hash.is_none() {
-                        skipped.push((entry.rel.clone(), "binary".to_string()));
+                        attempt
+                            .skipped
+                            .push((entry.rel.clone(), "binary".to_string()));
                     }
-                    stats.insert(entry.rel.clone(), r.clone());
+                    attempt.stats.insert(entry.rel.clone(), r.clone());
                     continue;
                 }
             }
-            linked.extend(self.consider(
-                &mut rules,
-                &entry.rel,
-                &stored,
-                &mut changes,
-                &mut skipped,
-                &mut reads,
-                &mut stats,
-            )?);
+            scheduled.push(entry.rel.clone());
         }
+        for rel in stored.keys().filter(|r| !seen.contains(r.as_str())) {
+            scheduled.push(rel.clone());
+            attempt.changes.insert(rel.clone(), None);
+        }
+        self.writer.register(&scheduled, false)?;
+        let mut linked = Vec::new();
+        for entry in &scheduled {
+            if seen.contains(entry.as_str()) {
+                linked.extend(self.consider(&mut rules, entry, stored, &mut attempt)?);
+            }
+        }
+        self.writer.register(&linked, false)?;
         for rel in &linked {
-            self.consider(
-                &mut rules,
-                rel,
-                &stored,
-                &mut changes,
-                &mut skipped,
-                &mut reads,
-                &mut stats,
-            )?;
+            self.consider(&mut rules, rel, stored, &mut attempt)?;
         }
-        self.extract_reads(reads, &mut changes);
-        self.read_stats = stats;
-        for rel in stored.keys().filter(|r| !seen.contains(*r)) {
-            changes.entry(rel.clone()).or_insert(None);
-        }
-        // nested repositories hide what tsc may still find, as skipped directories do
-        let probed: Vec<(String, String)> = skipped
+        self.extract_reads(stored, &mut attempt)?;
+        // Nested repositories hide what tsc may still find, as skipped directories do.
+        let probed: Vec<_> = attempt
+            .skipped
             .iter()
             .cloned()
             .chain(
@@ -416,12 +794,10 @@ impl<E: Extractor> Indexer<E> {
                     .map(|(r, _)| (r.clone(), REPOSITORY.to_string())),
             )
             .collect();
-        // the ancestors' `node_modules` (architecture §3), looked for at every sweep: which exist is cheap to see
-        let mut ancestors: BTreeMap<String, Root> = BTreeMap::new();
         let mut dirs = hidden;
-        // a TypeScript or JavaScript file skipped when read (binary, say) may declare an ambient module (§7)
         let known: BTreeSet<&str> = dirs.iter().map(|(d, _)| d.as_str()).collect();
-        let late: Vec<(String, Hidden)> = skipped
+        let late: Vec<_> = attempt
+            .skipped
             .iter()
             .filter(|(p, why)| {
                 ambient_source(p)
@@ -436,30 +812,64 @@ impl<E: Extractor> Indexer<E> {
             .collect();
         dirs.extend(late);
         dirs.sort();
-        for (key, open) in self.root.ancestor_packages() {
-            dirs.push((key.clone(), Hidden::Packages(open.is_some())));
-            ancestors.extend(open.map(|r| (key, r)));
+        let mut ancestors = BTreeMap::new();
+        if self.extractor.ancestor_packages() {
+            for (key, result) in self.root.ancestor_packages() {
+                let open = match result {
+                    Ok(open) => open,
+                    Err(_) => {
+                        attempt
+                            .failed
+                            .insert(key.clone(), InputFailure::ScanIoError);
+                        None
+                    }
+                };
+                dirs.push((key.clone(), Hidden::Packages(open.is_some())));
+                ancestors.extend(open.map(|r| (key, r)));
+            }
         }
         let packages = match self.packages.take() {
-            Some((d, p)) if d == dirs => p,
-            _ => dirs
-                .iter()
-                .filter_map(|(d, h)| {
-                    let v = match ancestors.get(d) {
+            Some((d, p))
+                if d == dirs
+                    && !retry_scans
+                    && !attempt
+                        .failed
+                        .values()
+                        .any(|f| *f == InputFailure::ScanIoError) =>
+            {
+                attempt.failed.extend(
+                    old.failed_inputs
+                        .iter()
+                        .filter(|(_, f)| **f == InputFailure::ScanIoError)
+                        .map(|(key, &f)| (key.clone(), f)),
+                );
+                p
+            }
+            _ => {
+                let mut packages = Packages::new();
+                for (d, h) in &dirs {
+                    let outcome = match ancestors.get(d) {
                         Some(r) => self.extractor.packages(r, "", *h),
-                        None => self.extractor.packages(&self.root, d, *h),
-                    }?;
-                    Some((d.clone(), v))
-                })
-                .collect(),
+                        None if check_rel(d).is_ok() => self.extractor.packages(&self.root, d, *h),
+                        None => Ok(Some(serde_json::Value::Null)),
+                    };
+                    match outcome {
+                        Ok(Some(value)) => {
+                            packages.insert(d.clone(), value);
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            packages.insert(d.clone(), serde_json::Value::Null);
+                            attempt.failed.insert(d.clone(), InputFailure::ScanIoError);
+                        }
+                    }
+                }
+                packages
+            }
         };
-        let inputs = self.walk_inputs(None, &probed, Some(&packages))?;
-        self.packages = Some((dirs, packages));
-        // a version records the HEAD of the last sweep that hashed every file (a rehash, or the first full build), so a
-        // HEAD that differs from it still owes a rehash
-        self.apply(changes, skipped, head, inputs)
+        let inputs = self.walk_inputs(None, &probed, Some(&packages), rules.exclude_text())?;
+        Ok((attempt, inputs, (dirs, packages)))
     }
-
     /// The walk's own inputs to resolution (architecture §3) as the JSON text of `meta` `walk_inputs`: the skipped
     /// paths resolution may probe (`skipped`: [Extractor::walk_input]s, and the linked, placeholder and nested
     /// repository entries that may be directories), what [Extractor::packages] read from each `node_modules`
@@ -472,6 +882,7 @@ impl<E: Extractor> Indexer<E> {
         scope: Option<&[String]>,
         skipped: &[(String, String)],
         packages: Option<&Packages>,
+        exclude_text: Option<Option<&str>>,
     ) -> store::Result<String> {
         let old: serde_json::Value = self
             .writer
@@ -536,15 +947,7 @@ impl<E: Extractor> Indexer<E> {
         }
         let exclude = match scope {
             Some(_) => old.get("exclude").cloned(),
-            // as the walk reads it (discover::Rules): only when `.git/info` exists
-            None if !self.root.exists(".git/info").unwrap_or(false) => None,
-            None => match self.root.read(".git/info/exclude") {
-                Ok(f) if f.bytes.len() <= 64 << 10 => {
-                    Some(String::from_utf8_lossy(&f.bytes).into_owned().into())
-                }
-                Err(ReadError::Refused(Refusal::Missing)) => None,
-                _ => Some(serde_json::Value::Null),
-            },
+            None => exclude_text.map(|text| serde_json::json!(text)),
         };
         if let Some(e) = exclude {
             inputs["exclude"] = e;
@@ -555,276 +958,294 @@ impl<E: Extractor> Indexer<E> {
     /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
     /// below it, or an ignore file turns into a sweep.
     pub fn update(&mut self, paths: &[String]) -> store::Result<Report> {
-        let stored = self.writer.files()?;
-        let mut rels = Vec::new();
-        let mut skipped = Vec::new();
-        for p in paths {
-            match self.root.to_rel(p) {
-                Ok(rel) => rels.push(rel),
-                Err(r) => skipped.push((p.clone(), r.as_str().to_string())),
-            }
-        }
-        // indexed paths as the file system compares them, for "has indexed files below it"
-        let keys: BTreeSet<String> = stored
-            .keys()
-            .map(|k| {
-                if cfg!(windows) {
-                    fold_case(k)
-                } else {
-                    k.clone()
-                }
-            })
-            .collect();
-        // a change under `node_modules`, under another entry the walk did not read, to an ignored TypeScript file or
-        // directory, or to a link (or under an 8.3 alias that no longer resolves) is read by a sweep
-        // what the last sweep recorded; a link counts itself, not what lies behind it (read where it points, or unknown)
-        let unread: Vec<(String, bool)> = self
-            .packages
-            .iter()
-            .flat_map(|(d, p)| {
-                d.iter()
-                    .filter(|(k, _)| p.contains_key(k))
-                    .map(|(k, h)| (fold_case(k), !matches!(h, Hidden::Link(_))))
-            })
-            .collect();
+        self.run_attempt(paths, false, false, false)
+    }
+
+    fn needs_sweep(
+        &mut self,
+        paths: &[String],
+        stored: &BTreeMap<String, StoredFile>,
+    ) -> store::Result<bool> {
+        let mut packages = false;
+        let mut sweep = false;
         let mut admit = Rules::new(&self.root);
-        let packages = rels.iter().any(|rel| {
-            let long = if rel.contains('~') {
-                self.root.disk_rel(rel)
-            } else {
-                Some(rel.clone())
+        if admit.exclude_unavailable() {
+            return Err(StoreError::DiscoveryUnavailable);
+        }
+        let keys: BTreeSet<_> = stored.keys().map(|p| path_identity(p)).collect();
+        for path in paths {
+            let folded = fold_case(path);
+            let pkg_path = folded.split('/').any(|p| p == "NODE_MODULES");
+            let unread = self.packages.iter().any(|(dirs, readings)| {
+                dirs.iter().any(|(dir, kind)| {
+                    readings.contains_key(dir)
+                        && folded.strip_prefix(&fold_case(dir)).is_some_and(|rest| {
+                            rest.is_empty()
+                                || (!matches!(kind, Hidden::Link(_)) && rest.starts_with('/'))
+                        })
+                })
+            });
+            let is_dir = match self.root.is_dir(path) {
+                Ok(is_dir) => is_dir,
+                Err(ReadError::Refused(_)) => false,
+                Err(ReadError::Io(_)) => return Err(StoreError::DiscoveryUnavailable),
             };
-            long.is_none_or(|l| {
-                let folded = fold_case(&l);
-                folded.split('/').any(|p| p == "NODE_MODULES")
-                    || unread.iter().any(|(k, below)| {
-                        folded
-                            .strip_prefix(k.as_str())
-                            .is_some_and(|r| r.is_empty() || (*below && r.starts_with('/')))
-                    })
-                    // a link that matters, once its parents are known not to be links
-                    || (l.rsplit_once('/').is_none_or(|(p, _)| self.root.is_dir(p).unwrap_or(false))
-                        && self.root.entry_refusal(&l).is_some()
-                        && std::fs::symlink_metadata(self.root.path().join(&l)).is_ok_and(|m| {
-                            let link = Hidden::Link(maybe_dir(&m));
-                            self.extractor.packages(&self.root, &l, link).is_some()
-                        }))
-                    || (admit.admit(&l) == Admission::Ignored
-                        && (ambient_source(&l) || self.root.is_dir(&l).unwrap_or(false)))
-            })
-        });
+            let admission = if is_dir {
+                admit.admit_dir(path)
+            } else {
+                admit.admit(path)
+            };
+            if admission == Admission::Unavailable {
+                return Err(StoreError::DiscoveryUnavailable);
+            }
+            let skipped_ambient =
+                admission == Admission::Ignored && (is_dir || ambient_source(path));
+            let link = path
+                .rsplit_once('/')
+                .is_none_or(|(p, _)| self.root.is_dir(p).is_ok_and(|dir| dir))
+                && self.root.entry_refusal(path).is_some()
+                && std::fs::symlink_metadata(self.root.path().join(path)).is_ok_and(|m| {
+                    !matches!(
+                        self.extractor
+                            .packages(&self.root, path, Hidden::Link(maybe_dir(&m))),
+                        Ok(None)
+                    )
+                });
+            packages |= pkg_path || unread || skipped_ambient || link || path.contains('~');
+            let below = format!("{}/", path_identity(path));
+            sweep |= is_dir
+                || folded.split('/').any(|p| p == ".GIT")
+                || folded.rsplit('/').next() == Some(".GITIGNORE")
+                || keys
+                    .range(below.clone()..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&below));
+        }
         if packages {
             self.packages_changed();
         }
-        let sweep = packages
-            || rels.iter().any(|rel| {
-                // an 8.3 alias is resolved first; one that no longer resolves may have named an ignore file
-                let Some(long) = (if rel.contains('~') {
-                    self.root.disk_rel(rel)
-                } else {
-                    Some(rel.clone())
-                }) else {
-                    return true;
-                };
-                let folded = fold_case(&long);
-                let below = if cfg!(windows) {
-                    format!("{folded}/")
-                } else {
-                    format!("{long}/")
-                };
-                // ignore files and repository boundaries (the root's .git, nested repositories and worktrees)
-                folded.split('/').any(|p| p == ".GIT")
-                    || folded.rsplit('/').next() == Some(".GITIGNORE")
-                    || self.root.is_dir(rel).unwrap_or(false)
-                    || keys
-                        .range(below.clone()..)
-                        .next()
-                        .is_some_and(|k| k.starts_with(&below))
-            });
-        if sweep {
-            let mut report = self.sweep()?;
-            report.skipped.extend(skipped);
-            return Ok(report);
-        }
-        let mut changes = Changes::new();
-        let mut rules = Rules::new(&self.root);
-        let mut linked = Vec::new();
-        let mut reads = Reads::default();
-        let mut stats = std::mem::take(&mut self.read_stats);
-        for rel in &rels {
-            linked.extend(self.consider(
-                &mut rules,
-                rel,
-                &stored,
-                &mut changes,
-                &mut skipped,
-                &mut reads,
-                &mut stats,
-            )?);
-        }
-        for rel in &linked {
-            self.consider(
-                &mut rules,
-                rel,
-                &stored,
-                &mut changes,
-                &mut skipped,
-                &mut reads,
-                &mut stats,
-            )?;
-        }
-        self.extract_reads(reads, &mut changes);
-        self.read_stats = stats;
-        // a TypeScript or JavaScript file skipped (too large, say) may declare an ambient module: a sweep scans it (§7)
-        if skipped.iter().any(|(p, _)| ambient_source(p)) {
-            self.packages_changed();
-            let mut report = self.sweep()?;
-            skipped.retain(|s| !report.skipped.contains(s));
-            report.skipped.extend(skipped);
-            return Ok(report);
-        }
-        let scope: Vec<String> = rels
-            .iter()
-            .filter_map(|r| self.root.disk_rel(r))
-            .chain(rels.iter().cloned())
-            .chain(linked)
-            .collect();
-        let inputs = self.walk_inputs(Some(&scope), &skipped, None)?;
-        self.apply(changes, skipped, None, inputs)
+        Ok(packages || sweep)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn update_with(
+        &mut self,
+        rels: &[String],
+        stored: &BTreeMap<String, StoredFile>,
+        old: &Progress,
+    ) -> store::Result<(Attempt, String)> {
+        let root = self.root.clone();
+        let mut rules = Rules::new(&root);
+        let mut linked = Vec::new();
+        let mut attempt = Attempt {
+            stats: std::mem::take(&mut self.read_stats),
+            failed: old.failed_inputs.clone(),
+            ..Attempt::new(stored)
+        };
+        for rel in rels {
+            linked.extend(self.consider(&mut rules, rel, stored, &mut attempt)?);
+        }
+        self.writer.register(&linked, false)?;
+        for rel in &linked {
+            self.consider(&mut rules, rel, stored, &mut attempt)?;
+        }
+        self.extract_reads(stored, &mut attempt)?;
+        let scope: Vec<String> = attempt.paths.iter().cloned().collect();
+        let inputs = self.walk_inputs(Some(&scope), &attempt.skipped, None, None)?;
+        Ok((attempt, inputs))
+    }
+
     fn consider(
         &self,
         rules: &mut Rules<'_>,
         rel: &str,
         stored: &BTreeMap<String, StoredFile>,
-        changes: &mut Changes,
-        skipped: &mut Vec<(String, String)>,
-        reads: &mut Reads,
-        stats: &mut HashMap<String, ReadStat>,
+        attempt: &mut Attempt,
     ) -> store::Result<Vec<String>> {
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
-        // a record describes the latest read only: the arms below that find the file unchanged or binary add it again
-        stats.remove(rel);
-        let remove = |path: &str, changes: &mut Changes| {
+        if !attempt.paths.insert(rel.to_string()) {
+            return Ok(vec![]);
+        }
+        let identity = path_identity(rel);
+        attempt.failed.retain(|path, failure| {
+            *failure == InputFailure::ScanIoError || path_identity(path) != identity
+        });
+        // A record describes the latest read only.
+        attempt.stats.remove(rel);
+        let remove_spellings = |path: &str, changes: &mut Changes| {
+            let id = path_identity(path);
             if stored.contains_key(path) {
                 changes.entry(path.to_string()).or_insert(None);
             }
-        };
-        // on Windows a path names every indexed path that differs from it only in case
-        let remove_spellings = |path: &str, changes: &mut Changes| {
-            remove(path, changes);
-            if cfg!(windows) {
-                let folded = fold_case(path);
-                for other in stored.keys().filter(|k| fold_case(k) == folded) {
-                    remove(other, changes);
+            if let Some(spellings) = attempt.spellings.get(&id) {
+                for other in spellings {
+                    changes.entry(other.clone()).or_insert(None);
                 }
             }
         };
-        match look(&self.root, rules, rel)? {
+        match look(&self.root, rules, rel) {
+            Look::DiscoveryUnavailable => return Err(StoreError::DiscoveryUnavailable),
+            Look::Unavailable => {
+                attempt
+                    .failed
+                    .insert(rel.to_string(), InputFailure::IoError);
+            }
             Look::Present(f) => {
-                if f.rel != rel {
-                    remove(rel, changes);
+                if f.rel != rel && stored.contains_key(rel) {
+                    attempt.changes.entry(rel.to_string()).or_insert(None);
                 }
-                if cfg!(windows) {
-                    // the file system ignores case: an indexed path differing only in case is the same file
-                    let folded = crate::confine::fold_case(&f.rel);
-                    for other in stored
-                        .keys()
-                        .filter(|k| **k != f.rel && crate::confine::fold_case(k) == folded)
-                    {
-                        remove(other, changes);
+                if let Some(spellings) = attempt.spellings.get(&identity) {
+                    for other in spellings.iter().filter(|p| **p != f.rel) {
+                        attempt.changes.entry(other.clone()).or_insert(None);
                     }
                 }
-                // a hard link's other names changed too, while their directory entries (and the watcher) saw nothing;
-                // the caller considers them
                 let linked = if f.links > 1 {
                     self.root.other_names(&f.rel)
                 } else {
                     vec![]
                 };
                 let h = hash(&f.bytes);
-                if stored.get(&f.rel).is_some_and(|s| s.hash == h) {
+                if let Some(s) = stored.get(&f.rel).filter(|s| {
+                    s.hash == h && InputFailure::from_parse_status(&s.parse_status).is_none()
+                }) {
                     let stat = ReadStat {
                         size: f.size,
                         mtime_ns: f.mtime_ns,
                         hash: Some(h),
                     };
-                    stats.insert(f.rel, stat);
+                    if s.parse_status == "unsupported_encoding" {
+                        attempt
+                            .skipped
+                            .push((f.rel.clone(), "unsupported_encoding".into()));
+                    }
+                    attempt.stats.insert(f.rel, stat);
                     return Ok(linked);
                 }
-                stats.remove(&f.rel);
-                reads.bytes += f.bytes.len();
-                reads.files.push((f, h));
-                if reads.bytes >= self.batch_bytes {
-                    self.extract_reads(std::mem::take(reads), changes);
+                attempt.stats.remove(&f.rel);
+                attempt.reads.bytes += f.bytes.len();
+                attempt.reads.files.push((f, h));
+                if attempt.reads.bytes >= self.batch_bytes {
+                    self.extract_reads(stored, attempt)?;
                 }
                 return Ok(linked);
             }
-            Look::Absent => remove_spellings(rel, changes),
+            Look::Absent => remove_spellings(rel, &mut attempt.changes),
             Look::Ignored => {
-                remove_spellings(rel, changes);
-                // a hard link's admitted names changed too
+                remove_spellings(rel, &mut attempt.changes);
                 return Ok(self.root.other_names(rel));
             }
             Look::Binary { size, mtime_ns } => {
-                let stat = ReadStat {
-                    size,
-                    mtime_ns,
-                    hash: None,
-                };
-                stats.insert(rel.to_string(), stat);
-                skipped.push((rel.to_string(), "binary".to_string()));
-                remove_spellings(rel, changes);
+                attempt.stats.insert(
+                    rel.to_string(),
+                    ReadStat {
+                        size,
+                        mtime_ns,
+                        hash: None,
+                    },
+                );
+                attempt
+                    .skipped
+                    .push((rel.to_string(), "binary".to_string()));
+                remove_spellings(rel, &mut attempt.changes);
                 return Ok(self.root.other_names(rel));
             }
             Look::Skipped(reason) => {
-                skipped.push((rel.to_string(), reason.to_string()));
-                remove_spellings(rel, changes);
-                // a hard link's other names now hold the same binary or too-large content
+                attempt.skipped.push((rel.to_string(), reason.to_string()));
+                remove_spellings(rel, &mut attempt.changes);
                 return Ok(self.root.other_names(rel));
             }
         }
         Ok(vec![])
     }
 
-    /// Extracts the files read, on the worker threads, and records their facts as changes (in read order, so a path
-    /// read twice keeps its last read, whichever batch holds it).
-    fn extract_reads(&self, reads: Reads, changes: &mut Changes) {
+    /// Extract only whole file results, even when a worker unwinds after producing partial facts.
+    fn extract_reads(
+        &self,
+        stored: &BTreeMap<String, StoredFile>,
+        attempt: &mut Attempt,
+    ) -> store::Result<()> {
         use rayon::prelude::*;
+        let reads = std::mem::take(&mut attempt.reads);
         let extractor = &self.extractor;
-        let all: Vec<FileFacts> = match &self.workers {
-            Some(pool) => pool.install(|| {
-                reads
-                    .files
-                    .into_par_iter()
-                    .map(|(f, h)| Self::facts(extractor, f, h))
-                    .collect()
-            }),
-            None => reads
-                .files
-                .into_iter()
-                .map(|(f, h)| Self::facts(extractor, f, h))
-                .collect(),
+        let facts = |(f, h)| Self::facts(extractor, f, h);
+        let all: Vec<_> = match &self.workers {
+            Some(pool) => pool.install(|| reads.files.into_par_iter().map(facts).collect()),
+            None => reads.files.into_iter().map(facts).collect(),
         };
         for facts in all {
-            changes.insert(facts.file.path.clone(), Some(facts));
+            let facts = facts?;
+            let file = &facts.file;
+            if file.parse_status == "unsupported_encoding" {
+                attempt
+                    .skipped
+                    .push((file.path.clone(), file.parse_status.clone()));
+            }
+            if let Some(failure) = InputFailure::from_parse_status(&file.parse_status) {
+                attempt.failed.insert(file.path.clone(), failure);
+                if stored
+                    .get(&file.path)
+                    .is_some_and(|s| s.hash == file.hash && s.parse_status == file.parse_status)
+                {
+                    continue;
+                }
+            }
+            attempt.changes.insert(file.path.clone(), Some(facts));
         }
+        Ok(())
     }
 
-    fn facts(extractor: &E, f: FileRead, hash: String) -> FileFacts {
+    fn facts(extractor: &E, f: FileRead, hash: String) -> store::Result<FileFacts> {
         let language = extractor.language(&f.rel);
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
-                let (symbols, sites) = language
-                    .map(|l| extractor.extract(l, &f.rel, &text))
-                    .unwrap_or_default();
-                (encoding, "ok", symbols, sites)
+                let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    language.map_or_else(
+                        || Ok((vec![], vec![])),
+                        |l| extractor.extract(l, &f.rel, &text),
+                    )
+                }));
+                let failure = match extracted {
+                    Ok(Ok((symbols, sites))) => {
+                        return Ok(Self::file_facts(
+                            f, hash, language, encoding, "ok", symbols, sites,
+                        ));
+                    }
+                    Ok(Err(ExtractionError::Timeout)) => InputFailure::ParseTimeout,
+                    Ok(Err(ExtractionError::Failed)) => InputFailure::ParseError,
+                    Ok(Err(ExtractionError::Grammar(e))) => {
+                        return Err(StoreError::Invalid(format!(
+                            "parser grammar setup failed: {e}"
+                        )));
+                    }
+                    Err(payload) => {
+                        drop(payload);
+                        InputFailure::ParsePanic
+                    }
+                };
+                (encoding, failure.parse_status(), vec![], vec![])
             }
             Decoded::Unsupported => ("unknown", "unsupported_encoding", vec![], vec![]),
         };
+        Ok(Self::file_facts(
+            f,
+            hash,
+            language,
+            encoding,
+            parse_status,
+            symbols,
+            sites,
+        ))
+    }
+
+    fn file_facts(
+        f: FileRead,
+        hash: String,
+        language: Option<&str>,
+        encoding: &str,
+        parse_status: &str,
+        symbols: Vec<Symbol>,
+        sites: Vec<Site>,
+    ) -> FileFacts {
         FileFacts {
             file: FileRecord {
                 path: f.rel,
@@ -841,13 +1262,16 @@ impl<E: Extractor> Indexer<E> {
             anchors: vec![],
         }
     }
-
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         changes: Changes,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
+        old: &Progress,
+        new: Progress,
+        clear: &BTreeSet<String>,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
@@ -857,19 +1281,34 @@ impl<E: Extractor> Indexer<E> {
             Some(h) => self.writer.head()? != *h,
             None => false,
         };
-        if changes.is_empty() && !new_head && !new_inputs {
-            return Ok(Report {
-                version: None,
-                changed: vec![],
-                skipped,
-                resolved: 0,
-            });
+        let proof_changed =
+            old.failed_inputs != new.failed_inputs || old.rehash_owed != new.rehash_owed;
+        let versioned = !changes.is_empty()
+            || new_head
+            || new_inputs
+            || proof_changed
+            || old.full_sweep_seen != new.full_sweep_seen;
+        let mut report = Report {
+            skipped,
+            discovery_pending: new.discovery_pending,
+            failed_inputs: new.failed_inputs.clone(),
+            rehash_owed: new.rehash_owed.clone(),
+            ..Report::default()
+        };
+        if !versioned && old == &new && clear.is_empty() {
+            return Ok(report);
         }
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
-        if let Some(h) = &head {
-            tx.set_head(h.as_deref())?;
+        tx.set_progress(old, &new)?;
+        tx.clear_work(clear)?;
+        if !versioned {
+            tx.finish()?;
+            return Ok(report);
+        }
+        if new_head {
+            tx.set_head(head.as_ref().and_then(|h| h.as_deref()))?;
         }
         if new_inputs {
             tx.set_meta("walk_inputs", &inputs)?;
@@ -911,7 +1350,9 @@ impl<E: Extractor> Indexer<E> {
         let conn = tx.conn();
         let mut reach = Reach::default();
         let some = !changed.is_empty() || !files.is_empty();
-        if rules.inputs && (new_inputs || paths.iter().any(|p| self.extractor.resolution_input(p)))
+        if proof_changed
+            || rules.inputs
+                && (new_inputs || paths.iter().any(|p| self.extractor.resolution_input(p)))
         {
             reach.every = true;
         }
@@ -956,20 +1397,38 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
+        let proof_pending = !new.failed_inputs.is_empty() || new.rehash_owed.is_some();
         let mut edges = Vec::with_capacity(sites.len());
         for site in sites.values() {
-            edges.push(self.extractor.resolve(tx.conn(), site)?);
+            let edge = if proof_pending {
+                let kind = site
+                    .key
+                    .kind
+                    .split('.')
+                    .next()
+                    .and_then(EdgeKind::parse)
+                    .unwrap_or(EdgeKind::References);
+                Edge {
+                    site: site.key.clone(),
+                    kind,
+                    status: Status::Unresolved,
+                    reason: Some(Reason::InputPending),
+                    decider: "input_pending".into(),
+                    count: None,
+                    targets: vec![],
+                }
+            } else {
+                self.extractor.resolve(tx.conn(), site)?
+            };
+            edges.push(edge);
         }
         for edge in &edges {
             tx.set_edge(edge)?;
         }
-        let version = tx.commit()?;
-        Ok(Report {
-            version: Some(version),
-            changed: paths,
-            skipped,
-            resolved: edges.len(),
-        })
+        report.version = Some(tx.publish()?);
+        report.changed = paths;
+        report.resolved = edges.len();
+        Ok(report)
     }
 }
 

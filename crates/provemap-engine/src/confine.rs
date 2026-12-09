@@ -281,17 +281,35 @@ impl Root {
     }
 
     /// Whether a relative path names an existing entry, decided without opening it.
-    pub fn exists(&self, rel: &str) -> Result<bool, Refusal> {
+    fn attributes(&self, rel: &str) -> Result<Option<(u32, u32)>, ReadError> {
         let parts = check_rel(rel)?;
         match self.check_dirs(&parts) {
             Ok(()) => {}
-            Err(ReadError::Refused(Refusal::Missing) | ReadError::Io(_)) => return Ok(false),
-            Err(ReadError::Refused(r)) => return Err(r),
+            Err(ReadError::Refused(Refusal::Missing)) => return Ok(None),
+            Err(e) => return Err(e),
         }
-        Ok(platform::attributes(&self.join(&parts))
-            .ok()
-            .flatten()
-            .is_some())
+        Ok(platform::attributes(&self.join(&parts))?)
+    }
+
+    pub fn exists(&self, rel: &str) -> Result<bool, ReadError> {
+        Ok(self.attributes(rel)?.is_some())
+    }
+
+    /// A nested `.git` directory or worktree marker, without following the marker's contents.
+    pub(crate) fn repository_marker(&self, rel: &str) -> Result<bool, ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        let Some((attributes, tag)) = self.attributes(rel)? else {
+            return Ok(false);
+        };
+        if attributes & DIRECTORY != 0 || attribute_refusal(attributes, tag).is_some() {
+            return Ok(true);
+        }
+        // Clashes with an exclusive writer even when the directory entry is visible.
+        match self.read_up_to(rel, 0) {
+            Ok(_) | Err(ReadError::Refused(Refusal::TooLarge)) => Ok(true),
+            Err(ReadError::Refused(Refusal::Missing)) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Where a link inside the root points, as a root-relative path, when that lies inside the root: read from the
@@ -331,7 +349,7 @@ impl Root {
     /// first, named `../node_modules`, `../../node_modules` and so on: each opened as a root of its own, whose reads
     /// are confined to it, or `None` when it is a link or placeholder (nothing may enter it) or cannot be opened. Only
     /// the directory entry of each `node_modules` is looked at here.
-    pub fn ancestor_packages(&self) -> Vec<(String, Option<Root>)> {
+    pub fn ancestor_packages(&self) -> Vec<(String, io::Result<Option<Root>>)> {
         const DIRECTORY: u32 = 0x10;
         let mut out = vec![];
         let mut up = String::new();
@@ -344,9 +362,10 @@ impl Root {
                     if a & DIRECTORY == 0 {
                         continue; // a file: tsc looks for a directory
                     }
-                    Root::new(&packages).ok()
+                    Root::new(&packages).map(Some)
                 }
-                _ => None,
+                Ok(Some(_)) => Ok(None),
+                Err(e) => Err(e),
             };
             out.push((format!("{up}node_modules"), open));
         }
@@ -354,14 +373,10 @@ impl Root {
     }
 
     /// Whether a relative path names a directory (not a link to one), decided without opening it.
-    pub fn is_dir(&self, rel: &str) -> Result<bool, Refusal> {
+    pub fn is_dir(&self, rel: &str) -> Result<bool, ReadError> {
         const DIRECTORY: u32 = 0x10;
-        let parts = check_rel(rel)?;
-        if self.check_dirs(&parts).is_err() {
-            return Ok(false);
-        }
         Ok(
-            matches!(platform::attributes(&self.join(&parts)), Ok(Some((a, t))) if a & DIRECTORY != 0
+            matches!(self.attributes(rel)?, Some((a, t)) if a & DIRECTORY != 0
             && attribute_refusal(a, t).is_none()),
         )
     }
@@ -633,6 +648,9 @@ mod platform {
         };
         if let Some(r) = attribute_refusal(attributes, tag) {
             return Err(r.into());
+        }
+        if attributes & 0x10 != 0 {
+            return Err(Refusal::NotAFile.into());
         }
         let file = match OpenOptions::new()
             .read(true)

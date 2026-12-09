@@ -8,7 +8,7 @@ use anyhow::Result;
 use provemap_engine::confine::Root;
 use provemap_engine::index::Indexer;
 use provemap_engine::rust::Rust;
-use provemap_engine::store::Reader;
+use provemap_engine::store::{Reader, completion};
 
 use crate::differential::{Files, items, put, writer};
 
@@ -24,8 +24,12 @@ pub fn run(tree: &Files, name: &str, reps: usize, scratch: &Path) -> Result<()> 
     let t = Instant::now();
     ix.sweep()?;
     let full = t.elapsed();
-    let sites: i64 = Reader::open(&data)?
-        .read(|c| Ok(c.query_row("SELECT count(*) FROM sites", [], |r| r.get(0))?))?
+    let mut reader = Reader::open(&data)?;
+    let sites: i64 = reader
+        .read(|c| {
+            completion(c)?.require_ready()?;
+            Ok(c.query_row("SELECT count(*) FROM sites", [], |r| r.get(0))?)
+        })?
         .value;
     println!(
         "full build: {sites} sites, {:.1} ms",
@@ -35,8 +39,9 @@ pub fn run(tree: &Files, name: &str, reps: usize, scratch: &Path) -> Result<()> 
         let text = String::from_utf8_lossy(bytes).into_owned();
         for it in items(&text).into_iter().filter(|it| it.name == name) {
             let line = text[..it.name_at].matches('\n').count() + 1;
-            let own: i64 = Reader::open(&data)?
+            let own: i64 = reader
                 .read(|c| {
+                    completion(c)?.require_ready()?;
                     Ok(
                         c.query_row("SELECT count(*) FROM sites WHERE path = ?1", [path], |r| {
                             r.get(0)
@@ -78,9 +83,11 @@ pub fn run(tree: &Files, name: &str, reps: usize, scratch: &Path) -> Result<()> 
                     let t = Instant::now();
                     let r = ix.update(std::slice::from_ref(path))?;
                     ms.push(t.elapsed().as_secs_f64() * 1e3);
+                    reader.read(|c| completion(c)?.require_ready())?;
                     resolved.push(r.resolved);
                     put(&root, path, bytes)?;
                     ix.update(std::slice::from_ref(path))?;
+                    reader.read(|c| completion(c)?.require_ready())?;
                 }
                 ms.sort_by(f64::total_cmp);
                 println!(
@@ -93,7 +100,7 @@ pub fn run(tree: &Files, name: &str, reps: usize, scratch: &Path) -> Result<()> 
             }
         }
     }
-    drop(ix);
+    drop((reader, ix));
     let _ = std::fs::remove_dir_all(scratch);
     Ok(())
 }
