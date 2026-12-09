@@ -69,6 +69,131 @@ fn wait(mut check: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn accepted_short_name_events_hash_same_stat_files() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    fn short_name(path: &Path) -> std::ffi::OsString {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0u16; 1024];
+        // SAFETY: wide is NUL-terminated and buf holds buf.len() writable u16s.
+        let len = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+                wide.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        } as usize;
+        assert!(len > 0 && len < buf.len(), "{path:?}");
+        let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+        let name = short.file_name().unwrap();
+        assert!(
+            name.to_str().unwrap().contains('~') && name != path.file_name().unwrap(),
+            "8.3 aliases must be present on the TEMP volume: {path:?} -> {short:?}"
+        );
+        name.to_os_string()
+    }
+
+    // TEMP may support short names even if the checkout volume does not.
+    let base = std::env::temp_dir().join(format!("provemap-83-watch-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    let (root, data) = (base.join("root"), base.join("data"));
+    let changed = [
+        ("longfilename_alias.toy", "def oldfile\n", "def newfile\n"),
+        (
+            "longdirectory_alias/item.toy",
+            "def olddir\n",
+            "def newdir\n",
+        ),
+        ("literal~name.toy", "def oldlit\n", "def newlit\n"),
+    ];
+    for (path, old, _) in changed {
+        put(&root, path, old);
+    }
+    put(&root, "sentinel.toy", "def old\n");
+    let root_handle = Root::new(&root).unwrap();
+    let root_path = root_handle.path();
+    let file_alias = root_path.join(short_name(&root.join(changed[0].0)));
+    let dir_alias = root_path.join(short_name(&root.join("longdirectory_alias")));
+    assert_eq!(std::fs::read_to_string(&file_alias).unwrap(), changed[0].1);
+    assert_eq!(
+        std::fs::read_to_string(dir_alias.join("item.toy")).unwrap(),
+        changed[1].1
+    );
+    let mut ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        Toy,
+    );
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                sweep_every: Duration::from_secs(30),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    for (path, old, new) in changed {
+        assert!(
+            baseline
+                .value
+                .contains(old.trim_start_matches("def ").trim())
+        );
+        let target = root.join(path);
+        let before = std::fs::metadata(&target).unwrap();
+        rewrite_keeping_stats(&target, new);
+        let after = std::fs::metadata(&target).unwrap();
+        assert_eq!(before.len(), after.len(), "{path}");
+        assert_eq!(
+            before.modified().unwrap(),
+            after.modified().unwrap(),
+            "{path}"
+        );
+        println!(
+            "{path}: {} bytes, {:?}",
+            after.len(),
+            after.modified().unwrap()
+        );
+    }
+    println!("fixture {base:?}: {file_alias:?}, {dir_alias:?}");
+    put(&root, "sentinel.toy", "def published\n");
+    // One accepted batch gives the sentinel and all aliases the same publication cut.
+    send.send(Ok(notify::Event::new(notify::EventKind::Any)
+        .add_path(file_alias)
+        .add_path(dir_alias.join("item.toy"))
+        .add_path(dir_alias)
+        .add_path(root_path.join(changed[2].0))
+        .add_path(root_path.join("sentinel.toy"))))
+        .unwrap();
+    wait(|| {
+        reader
+            .read(store::dump)
+            .unwrap()
+            .value
+            .contains("\"published\"")
+    });
+    let snapshot = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    let expected = full_dump(&root, &base.join("full"));
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert_eq!(snapshot.graph_version, baseline.graph_version + 1);
+    assert_eq!(snapshot.value, expected);
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 fn gated(reader: &mut Reader, root: &Root) {
     let snapshot = reader.read(completion).unwrap();
     assert!(snapshot.value.discovery_pending);

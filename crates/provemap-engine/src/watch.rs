@@ -4,7 +4,7 @@
 pub(crate) mod budget;
 mod ingress;
 
-use crate::confine::{ReadError, Root, fold_case};
+use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{AttemptOptions, Extractor, Indexer};
 use crate::store::{self, StoreError};
@@ -145,7 +145,7 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             _ => Some(Signal::Packages),
         };
     }
-    // an 8.3 alias may name anything; the update resolves it
+    // The watcher resolves possible Windows aliases before retaining their paths.
     if rel.contains('~')
         || parts.iter().any(|p| p == ".GIT")
         || parts.last().is_some_and(|p| p == ".GITIGNORE")
@@ -468,13 +468,37 @@ fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
             .map(|p| p.as_os_str().as_encoded_bytes().len())
             .sum::<usize>();
     let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
-    // Reserve the largest folded identity used while registering any of the retained paths.
-    payload.add(named, bytes)
-        && payload.add(1, 6 * ingress::BYTES)
-        && batch
-            .paths
-            .iter()
-            .all(|p| payload.reserve_probe(p.as_os_str().as_encoded_bytes(), root_bytes))
+    if !payload.add(named, bytes) {
+        return false;
+    }
+    let expansion = |path: &Path| {
+        let relative = path.strip_prefix(root.path()).unwrap_or(path);
+        let bytes = relative.as_os_str().as_encoded_bytes();
+        if cfg!(windows) && bytes.contains(&b'~') {
+            // disk_rel gets each component from WIN32_FIND_DATAW.cFileName (260 UTF-16 units).
+            let components = bytes.split(|b| *b == b'/' || *b == b'\\').count();
+            components * (4 * 260 + 1)
+        } else {
+            0
+        }
+    };
+    let mut longest = ingress::BYTES.max(pending.paths.iter().map(String::len).max().unwrap_or(0));
+    for path in &batch.paths {
+        let expanded = expansion(path);
+        if expanded != 0 && !payload.add(1, expanded) {
+            return false;
+        }
+        longest = longest.max(expanded);
+    }
+    // Reserve the largest folded identity used while registering any retained path.
+    payload.add(1, 6 * longest)
+        && batch.paths.iter().all(|path| {
+            payload.reserve_probe_with_bound(
+                path.as_os_str().as_encoded_bytes(),
+                root_bytes,
+                expansion(path),
+            )
+        })
 }
 
 fn absorb_batch(
@@ -495,6 +519,14 @@ fn absorb_batch(
         };
         if let Some(mut signal) = signal {
             if let Signal::Path(path) = &mut signal {
+                if cfg!(windows) && path.contains('~') {
+                    let Some(disk) = root.disk_rel(path).filter(|rel| check_rel(rel).is_ok())
+                    else {
+                        *pending = Pending::default();
+                        return None;
+                    };
+                    *path = disk;
+                }
                 *path = std::mem::take(path).into_boxed_str().into_string();
             }
             admission_pending |= signal == Signal::DiscoveryUnavailable;
@@ -952,6 +984,46 @@ mod tests {
         let batch = events.receive(Duration::ZERO).unwrap();
         assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules), None);
         assert!(pending.is_empty());
+
+        #[cfg(windows)]
+        {
+            let alias_batch = |destination| {
+                send.send(Ok(Event::new(EventKind::Any)
+                    .add_path(root.path().join("ordinary.toy"))
+                    .add_path(root.path().join(destination))))
+                    .unwrap();
+                events.receive(Duration::ZERO).unwrap()
+            };
+            // An ordinary batch fits the remaining budget; potential expansion of each short component does not.
+            let component = format!("{}/", "z".repeat(127));
+            let mut seed = component.repeat(8);
+            let path_bytes = seed.len();
+            seed.replace_range(path_bytes - 1.., "z");
+            let fill = crate::store::queue::MAX_BYTES - 9 * ingress::BYTES;
+            for n in 0..fill / path_bytes {
+                let mut path = seed.clone();
+                path.replace_range(..4, &format!("{n:04}"));
+                pending.add(Signal::Path(path), Instant::now());
+            }
+            let ordinary = alias_batch("PARENT1/CHILD1/FILE1.TOY");
+            assert!(batch_fits(&pending, &ordinary, &root));
+            drop(ordinary);
+            let oversized = alias_batch("PARENT~1/CHILD~1/FILE~1.TOY");
+            assert!(!batch_fits(&pending, &oversized, &root));
+            assert_eq!(
+                absorb_batch(&mut pending, oversized, &root, &mut rules),
+                None
+            );
+            assert!(pending.is_empty());
+
+            let unresolved = alias_batch("MISSING~1.TOY");
+            assert!(batch_fits(&pending, &unresolved, &root));
+            assert_eq!(
+                absorb_batch(&mut pending, unresolved, &root, &mut rules),
+                None
+            );
+            assert!(pending.is_empty());
+        }
         std::fs::remove_dir(directory).unwrap();
     }
 

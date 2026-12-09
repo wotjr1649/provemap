@@ -19,9 +19,18 @@ impl Payload {
     /// One normalization/classification probe at a time. Each owned component and path buffer is
     /// covered before allocation; the retained normalized path is separately charged.
     pub(crate) fn reserve_probe(self, path: &[u8], root_bytes: usize) -> bool {
+        self.reserve_probe_with_bound(path, root_bytes, path.len())
+    }
+
+    pub(crate) fn reserve_probe_with_bound(
+        self,
+        path: &[u8],
+        root_bytes: usize,
+        path_bytes: usize,
+    ) -> bool {
         let components = path.iter().filter(|b| **b == b'/' || **b == b'\\').count() + 1;
         // Includes confined probes' absolute and verbatim names, native path buffers and folds.
-        let bytes = 24 * (path.len() + root_bytes + 64);
+        let bytes = 24 * (path.len().max(path_bytes) + root_bytes + 64);
         self.with_probe(16 + 2 * components, bytes)
     }
 
