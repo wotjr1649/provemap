@@ -929,6 +929,29 @@ mod tests {
         assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
     }
 
+    #[test]
+    fn revision15_old_formats_do_not_attempt_sqlite_open() {
+        for label in [
+            &b"provemap-store-format-v1\nschema=2"[..],
+            &b"provemap-store-format-v1\nschema=3"[..],
+        ] {
+            let text = String::from_utf8_lossy(label).into_owned();
+            let dir = TestStore::new();
+            std::fs::write(dir.0.join("store-format"), label).unwrap();
+            std::fs::write(dir.0.join("graph.db"), b"").unwrap();
+            SQLITE_OPEN_ATTEMPTS.set(0);
+            assert!(
+                matches!(Writer::open(&dir.0), Err(StoreError::Incompatible(_))),
+                "{text}"
+            );
+            assert!(
+                matches!(Reader::open(&dir.0), Err(StoreError::Incompatible(_))),
+                "{text}"
+            );
+            assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 0, "{text}");
+        }
+    }
+
     /// A ready store with one persisted pending marker written without a new graph version.
     struct Marked {
         writer: Writer,

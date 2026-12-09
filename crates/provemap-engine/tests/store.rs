@@ -1283,3 +1283,93 @@ fn revision14_readonly_main_does_not_admit_a_writer() {
     assert_eq!(next.graph_version, previous.graph_version + 1);
     assert_eq!(next.value, 1);
 }
+
+/// A literal schema-3 store: its format label and a database whose components name schema 3.
+fn revision15_schema_three_store(d: &std::path::Path) {
+    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+         INSERT INTO meta VALUES ('components', 'schema=3');",
+    )
+    .unwrap();
+    drop(conn);
+}
+
+/// Every entry name in a directory with its bytes (directories as empty), sorted.
+fn revision15_entries(d: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut entries: Vec<_> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let bytes = if entry.file_type().unwrap().is_file() {
+                std::fs::read(entry.path()).unwrap()
+            } else {
+                Vec::new()
+            };
+            (entry.file_name(), bytes)
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+#[test]
+fn revision15_schema_three_directory_is_refused_before_sqlite_byte_for_byte() {
+    for (case, extra) in [
+        ("main", None),
+        ("wal", Some(("graph.db-wal", &b"retained WAL bytes"[..]))),
+        ("reset", Some(("graph.db.reset", &b"reset"[..]))),
+    ] {
+        let d = dir(&format!("r15_schema_three_{case}"));
+        revision15_schema_three_store(&d);
+        if let Some((name, bytes)) = extra {
+            std::fs::write(d.join(name), bytes).unwrap();
+        }
+        let before = revision15_entries(&d);
+        assert!(
+            matches!(Writer::open(&d), Err(store::StoreError::Incompatible(_))),
+            "{case}"
+        );
+        assert!(
+            matches!(Reader::open(&d), Err(store::StoreError::Incompatible(_))),
+            "{case}"
+        );
+        assert_eq!(revision15_entries(&d), before, "{case}");
+    }
+}
+
+#[test]
+fn revision15_writer_labels_schema_four_in_a_new_engine_directory() {
+    let d = dir("r15_format_v4");
+    Writer::open(&d).unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(d.join("store-format")).unwrap(),
+        b"provemap-store-format-v1\nschema=4"
+    );
+    assert_eq!(
+        data_dir::engine_id(data_dir::COMPONENTS),
+        data_dir::engine_id(&[("schema", 4)])
+    );
+    assert_ne!(
+        data_dir::engine_id(data_dir::COMPONENTS),
+        data_dir::engine_id(&[("schema", 3)])
+    );
+}
+
+#[test]
+fn revision15_default_path_leaves_schema_three_and_its_hash_unchanged() {
+    let d = dir("r15_format_schema_three_separation");
+    let base = d.join("cache");
+    let root = r"C:\Example\Root";
+    let old = data_dir::data_dir(&base, root, &data_dir::engine_id(&[("schema", 3)]));
+    let current = data_dir::data_dir(&base, root, &data_dir::engine_id(data_dir::COMPONENTS));
+    assert_ne!(old, current);
+    std::fs::create_dir_all(&old).unwrap();
+    revision15_schema_three_store(&old);
+    let before = revision15_entries(&old);
+    incompatible(Writer::open(&old));
+    incompatible(Reader::open(&old));
+    Writer::open(&current).unwrap().unwrap();
+    assert_eq!(revision15_entries(&old), before);
+}
