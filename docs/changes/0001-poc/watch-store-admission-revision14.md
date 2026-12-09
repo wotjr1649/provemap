@@ -1,9 +1,9 @@
-# Store admission amendment — proposed revision 14
+# Store admission amendment — approved revision 14
 
-Status: **proposal, not approved**. The owner selected preparation and independent review of this direction on
-2026-12-09. That selection does not approve these exact clauses or authorize their implementation. Revision 13
-remains binding until the owner approves this proposal commit, the records below are applied and independently
-reviewed. All other queue work continues under its existing approval.
+Status: **owner-approved amendment**, 2026-12-09, exact proposal
+`3a0384ce048f61a8452690b8ebd8b1f05e264aae` (owner quote and two-selection context in status.md). The owner bound
+the independently reviewed design READY to this proposal. Applied records require independent post-approval review
+before S1 implementation. Revision 13 remains binding except for these explicit admission amendments.
 
 ## Intent and evidence
 

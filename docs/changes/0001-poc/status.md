@@ -7,11 +7,12 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29 and A1 PR #31 merged at owner-approved heads. Queue revision 13 records at 585e7ab and baseline fa752a3 passed independent review. Initial implementation f699071 has 7 independent source findings plus proof gaps; a bounded correction is in progress. Store admission S1 requires a design decision because ordinary SQLite read-only opens can write sidecars. Its approved contract remains unchanged. Refreshed WAL PR #30 head f40e9ec is independently reviewed and running CI 152; no merge approval. Other development continues. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Partial queue source b888897 independently resolves W1-W4/S2/S3/E1-E4, with 27 store passes and 2 retained S1 failures. The owner approved exact revision-14 proposal 3a0384c and its design READY. The intent/spec/plan/architecture/queue admission records are applied here and await independent post-approval review before S1 implementation. Other development continues; no full queue gate pass is claimed. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Actual record application requires independent post-approval review before code. No PR #30 merge or host change approved. |
+| Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record independent review precedes S1 code. No queue-PR merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Finish bounded queue corrections/review and independently audit the proposed admission revision 14. The owner selected preparation of the minimal SQLite sidecar-housekeeping direction; exact proposal approval and applied-record review still precede S1 implementation. Re-review final source before a frozen v3 administrator snapshot, full suite/corpus gates and PR CI. PR #30 merge remains a separate current-head decision. No host changes or formal timing. |
+| Next action | Independently verify these applied revision-14 records, integrate them and merged WAL baseline with partial queue source b888897, review integration, then implement/verify S1 under the approved boundary. Obtain exact-source review before a frozen v3 administrator snapshot, full suite/corpus gates and PR CI. Any queue-PR protected merge needs its own current-head owner approval. No host changes or formal timing. |
 
 ## Open items
 
@@ -3095,3 +3096,26 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   are inherited unchanged from reviewed `c0cf91b`. Existing source-bound administrator successes are retained,
   not presented as a newly executed combined whole suite. The new combined head requires independent integration
   review and named-head CI; CI 148 remains attached to the earlier WAL head. No success was rerun to change a verdict.
+
+- 2026-12-09 — Owner: "둘다 추천대로 진행한다." (proceed with both recommended selections), answering the two
+  current UI choices: approve exact admission revision-14 proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae`
+  for record application/independent review then S1 implementation, and approve PR #30 merge commit at exact head
+  `f40e9ecc5e49171281b377eba8b6b7f0152bde81`. This binds the separate independent design READY to that exact
+  proposal, with two independent exact-head design reviews at 0 open findings. It is distinct from the earlier
+  PR #29/revision-13 two-selection approval. Proposal SHA-256 before approval metadata changes:
+  `4cfeaab0eae631d0d02ef02a65fd68b4cbc6e3aa732b8c0302b2f31170aef904`.
+  Rechecked PR #30 head/main, required Windows ci and Linux CI 152 (run 48270542679, attempt 1, pull_request /
+  .github/workflows/ci.yml), latest independent report 0 open findings, no threads, enforced administrator protection
+  and merge tree equal to reviewed head. Quote/date/full head recorded in PR comment 7547775415, then conditional
+  merge completed as `51e5c109c6d4d1a12970de01b98523560cb925fb`. Windows checkout
+  `912151dce05d8649980ea7a8f6c51549a2fd6b5b` records 325 passed, 0 failed, 3 existing ignored, including physical A4
+  and four fixture checks; the A2/mutation steps also passed. CI log SHA-256
+  `02b9fb7c5a1bfefa7ad35dc89dca16e2daf7e583ec048eb69e695413d84360ba`. Numeric prior peaks retain old attribution.
+  This records approval and merge, not a new combined local administrator run or universal WAL/performance claim.
+- 2026-12-09 — This records branch integrated merged WAL main; only status conflicted, both parents' historical
+  entries were retained, and observer/evaluator inputs match main. Applied approved revision 14 to intent/spec/plan,
+  architecture section 14 and the queue contract, including the fifth journal artifact, orphan-layout refusals,
+  admitted O-5 reset exception and guarded-RO sidecar boundary. Only title/approval metadata changed in the complete
+  amendment; its approved normative body is unchanged. Independent applied-record review is pending; S1 code has
+  not started. Existing ordinary S1 failures remain in partial source b888897. Queue-PR merge, host changes, held-out
+  execution and formal timing receive no authorization from these selections. Stage remains in progress.

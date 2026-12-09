@@ -1,4 +1,4 @@
-# Watcher queue stability — approved revision 13
+# Watcher queue stability — approved revision 13, admission revision 14
 
 Status: **owner-approved contract**, 2026-12-09, exact proposal
 `53b76480acd72297fd12eb536143e101ddde95bb` (owner quote and selection context in status.md). Implementation awaits
@@ -7,6 +7,11 @@ A1-verdict-then-queue order. This queue-only amendment proceeds without settling
 settings range. It introduces no setting loader, repository configuration, dependency or host change. The existing
 combined proposal remains background; the concrete queue clauses below supersede its less precise queue wording
 under the owner approval and independent post-approval review.
+
+The owner approved exact admission revision-14 proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09
+(status.md). The complete [admission amendment](watch-store-admission-revision14.md) is normative and supersedes
+only this contract's admission guard/table/preservation/proof clauses as identified there. Other revision-13
+clauses remain in force. Independent review of the applied revision-14 records precedes its implementation.
 
 ## Exact intended amendments
 
@@ -32,20 +37,33 @@ Readers never write the label. Store admission follows this state matrix, before
 
 | Observed state | Required outcome |
 |---|---|
-| Confirmed missing label and confirmed absence of all four artifacts `graph.db`, `graph.db-wal`, `graph.db-shm`, `graph.db.reset` | Writer may publish its label, then initialize under the lease. Reader reports not initialized and creates nothing. Preserve unrelated files, as the existing raw-directory API does. |
+| Confirmed missing label and confirmed absence of all five artifacts `graph.db`, `graph.db-wal`, `graph.db-shm`, `graph.db.reset`, `graph.db-journal` | Writer may publish its label, then initialize under the lease. Reader reports not initialized and creates nothing. Preserve unrelated files, as the existing raw-directory API does. |
 | Missing label with any of those artifacts, including zero-byte main DB, sidecars/reset without main DB, or an entry of unexpected type | Typed incompatibility; preserve every existing artifact and do not resume reset or create a label. |
 | Label malformed, oversized or for another compiled format | Typed incompatibility, even if a reset marker exists or no DB exists; preserve files. |
-| Valid matching label, readable matching component metadata | Open normally under existing writer/read protocols. |
-| Valid matching label, readable conflicting or missing component metadata in an existing meta table | Typed incompatibility before initialization/reset; an existing reset marker cannot override it. |
-| Valid matching label, DB absent or a consistent empty/pre-meta DB after interrupted initialization | Writer resumes initialization under the lease; Reader reports not initialized without writing. A matching-labelled interrupted reset follows the existing reset protocol. |
+| Valid matching label, missing or zero-byte main DB with any rollback-journal artifact; or zero-byte main with any WAL artifact | `StoreError::Incompatible` before SQLite, even with a reset marker; preserve all names/bytes, no main/label creation, init or reset. |
+| Valid matching label, absent main with WAL and no reset marker | `StoreError::Incompatible` before SQLite; preserve every artifact and create no main DB. |
+| Valid matching label, absent main, existing reset marker and absent rollback journal | Reader reports reset in progress without creating files. Writer may resume the existing admitted O-5 reset under its lease, including stale WAL/SHM removal and replacement main creation. |
+| Valid matching label, readable matching component metadata | Guarded read-only admission in one snapshot, then normal writer/read protocols under revision 14. |
+| Valid matching label, readable conflicting, missing or ambiguous component metadata in an existing meta table | Typed incompatibility before initialization/reset; an existing reset marker cannot override it. Preserve existing persistent DB/WAL contents, label and marker; only the revision-14 coordination exception applies after guarded admission begins. |
+| Valid matching label, consistent empty/pre-meta main without a forbidden orphan layout, or absent main without WAL/journal/reset | Writer resumes admitted initialization under the lease. Reader reports not initialized, creates no missing main, and only for an existing regular main may SQLite manage sidecars under revision 14. |
 | Valid matching label, typed SQLite header/schema corruption at startup | Preserve O-5 rebuild/new epoch under the lease, including held readers. Runtime corruption still stops the writer. |
-| Presence/label probing is inaccessible or indeterminate, or SQLite reports BUSY, permission or transient I/O rather than corruption | Preserve files and return the applicable unavailable/I/O/BUSY outcome; never authorize initialization/reset from an inability to inspect. |
+| Presence/label probing is inaccessible or indeterminate, or SQLite reports BUSY, permission or transient I/O rather than corruption | Return the applicable unavailable/I/O/BUSY outcome; never authorize initialization/reset from inability to inspect. Pre-SQLite refusals preserve all artifacts. After guarded admission begins, only revision 14's coordination exception applies; existing DB/WAL contents, label and marker remain protected. |
 
-Thus old sidecars/reset state without a main DB is never classified as a pristine store. Interrupted label
+Thus old sidecars/reset/journal state without a main DB is never classified as a pristine store. Interrupted label
 publication without DB artifacts does not authorize overriding an invalid final label. Damage to both provenance
 and DB fails closed. The label is cache-format provenance, not authentication against an actor who can rewrite the
 owner's cache. It contains no root path or settings. Do not treat missing new health in an old store as false. O-8's extractor/resolver
 identity and O-10's graph-setting identity remain separate work.
+
+Revision 14's full admission boundary and verification clauses govern the table above. The only no-write exception
+is ordinary SQLite WAL/SHM coordination after a matching label and existing regular main pass the pre-SQLite
+guards. A read-only main connection has no main-file-create flag and checked `NO_CKPT_ON_CLOSE` before metadata;
+refused/pre-meta close cannot checkpoint existing persistent data. Classify exact, unambiguous component bytes in
+one SQLite read transaction. Writer checks probe close/cleanup before RW/reset and reopens an admitted existing
+main without CREATE; cleanup failure cannot authorize corruption reset. Admitted Reader restores normal close
+behavior as its last fallible setup. No immutable, EXCLUSIVE or readonly-SHM workaround replaces normal locking.
+Keep missing/invalid provenance strictly unchanged before SQLite. The admitted missing-main reset row is an
+explicit post-admission O-5 continuation, not an exception allowing an unverified probe to delete persistent data.
 
 ## Ownership and budgets
 
@@ -174,10 +192,15 @@ the approved records before code. During implementation require:
    hashes retained. Test format-label publication interruption, missing/mismatched/oversized labels and readable
    conflicting metadata; damage a current labelled DB's header/schema and require the unchanged O-5 rebuild/new
    epoch assertions, including held readers. Unverifiable double damage must preserve files and fail closed.
-   Cover every store-admission matrix row, especially unlabeled reset/WAL/SHM with no main DB, zero-byte legacy DB,
+   Cover every store-admission matrix row, especially unlabeled reset/WAL/SHM/journal with no main DB, zero-byte legacy DB,
    inaccessible artifact probes, matching label before first DB write and empty/pre-meta initialization, and a
    readable mismatch despite a reset marker. BUSY/permission/I/O must not be mistaken for typed corruption.
    Preserve unrelated raw-directory files through new initialization as before.
+   Revision 14 additionally requires the journal/orphan guards, actual conflicting committed WAL over matching
+   checkpointed main, closed/paired/unpaired WAL layouts, persistent-byte preservation and admitted coordination
+   exception, checked probe close/no-CREATE reopen, both normal opening orders, and explicit admitted init/reset
+   positives. Keep the superseded strict S1 RED artifacts. Only owner-approved matching-labelled existing-main
+   sidecar expectations change; pre-SQLite refusals and main-absent Readers remain strictly no-create.
    Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
