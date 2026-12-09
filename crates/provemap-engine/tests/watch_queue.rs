@@ -255,7 +255,7 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, ".git/HEAD", "original\n");
     put(&root, "same.toy", "def old\n");
-    put(&root, "healthy.toy", "def seed_0\n");
+    put(&root, "healthy.toy", "def seed_000\n");
     indexer(&root, &data).sweep().unwrap();
     let root_handle = Root::new(&root).unwrap();
     rewrite_keeping_stats(&root.join("same.toy"), "def new\n");
@@ -269,21 +269,25 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
     let mut reader = Reader::open(&data).unwrap();
     let (send, events) = event_channel();
     let (ready, started) = mpsc::channel();
+    let (starting, entered) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
+    let period = Duration::from_secs(2);
     let worker = std::thread::spawn(move || {
+        starting.send(Instant::now()).unwrap();
         run_ready(
             &mut ix,
             events,
             &Timing {
                 quick: Duration::ZERO,
-                sweep_every: Duration::from_secs(2),
+                sweep_every: period,
                 ..Timing::default()
             },
             &worker_stop,
-            || ready.send(()).unwrap(),
+            || ready.send(Instant::now()).unwrap(),
         )
     });
+    let startup_begin = entered.recv_timeout(Duration::from_secs(5)).unwrap();
     wait(|| {
         let (state, facts) = reader
             .read(|c| Ok((completion(c)?, store::dump(c)?)))
@@ -296,8 +300,9 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
 
     drop(head);
     rewrite_keeping_stats(&root.join("same.toy"), "def end\n");
+    let mut first_ordinary = None;
     for n in 1..=3 {
-        let seed = format!("seed_{n}");
+        let seed = format!("seed_{n:03}");
         rewrite_keeping_stats(&root.join("healthy.toy"), &format!("def {seed}\n"));
         file_event(&send, &root_handle.path().join("healthy.toy"));
         wait(|| {
@@ -307,6 +312,7 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
                 .value
                 .contains(&format!("\"{seed}\""))
         });
+        first_ordinary.get_or_insert_with(Instant::now);
         assert!(reader.read(completion).unwrap().value.discovery_pending);
     }
     let ordinary = reader
@@ -321,28 +327,70 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
             .contains("symbol\t\"same.toy\"\t\"toy_def\"\t\"new\"")
     );
 
-    mark_loss(&send); // Cannot advance the existing failed-HEAD retry.
-    let active = Arc::new(AtomicBool::new(true));
-    let traffic_active = active.clone();
+    // The failed startup pass finished between entry to the loop and publication of the first
+    // ordinary edit. Bound the existing deadline on both sides without changing the clock.
+    let earliest_due = startup_begin + period;
+    let ready_by = first_ordinary.unwrap() + period + Duration::from_millis(200);
+    let inject_after = startup_begin + Duration::from_millis(700);
+    std::thread::sleep(inject_after.saturating_duration_since(Instant::now()));
+    mark_loss(&send); // Cannot move the existing failed-HEAD retry.
+    let loss_at = Instant::now();
+    let acknowledge_until = earliest_due - Duration::from_millis(120);
     let traffic_path = root_handle.path().join("healthy.toy");
-    let traffic_send = send.clone();
-    let traffic = std::thread::spawn(move || {
-        while traffic_active.load(Ordering::Relaxed) {
-            file_event(&traffic_send, &traffic_path);
+    let mut accepted = 0;
+    let mut last_accepted = None;
+    while Instant::now() < acknowledge_until {
+        let symbol = format!("seed_{:03}", accepted + 4);
+        rewrite_keeping_stats(&root.join("healthy.toy"), &format!("def {symbol}\n"));
+        let acknowledge_by = acknowledge_until.min(Instant::now() + Duration::from_millis(250));
+        let mut acknowledged = false;
+        while Instant::now() < acknowledge_by {
+            file_event(&send, &traffic_path);
+            let observed = reader
+                .read(|conn| Ok((completion(conn)?, store::dump(conn)?)))
+                .unwrap();
+            if observed.value.1.contains(&format!(
+                "symbol\t\"healthy.toy\"\t\"toy_def\"\t\"{symbol}\""
+            )) {
+                // A completed full hash would also find the untouched sentinel's later bytes.
+                acknowledged = observed.value.0.discovery_pending
+                    && observed.value.0.rehash_owed == Some(RehashOwed::Unavailable)
+                    && observed
+                        .value
+                        .1
+                        .contains("symbol\t\"same.toy\"\t\"toy_def\"\t\"new\"");
+                break;
+            }
             std::thread::sleep(Duration::from_millis(30));
         }
-    });
-    let early = started.recv_timeout(Duration::from_millis(250));
-    let health = reader.read(completion);
-    let early_retry = early.is_ok();
-    let caught_up = early.or_else(|_| started.recv_timeout(Duration::from_secs(5)));
-    active.store(false, Ordering::Relaxed);
-    traffic.join().unwrap();
+        if !acknowledged {
+            break;
+        }
+        accepted += 1;
+        last_accepted = Some(Instant::now());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let caught_up = loop {
+        file_event(&send, &traffic_path);
+        let remaining = ready_by.saturating_duration_since(Instant::now());
+        match started.recv_timeout(remaining.min(Duration::from_millis(30))) {
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < ready_by => {}
+            result => break result,
+        }
+    };
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap().unwrap();
-    assert!(!early_retry);
-    assert!(health.unwrap().value.discovery_pending);
-    caught_up.unwrap();
+    assert!(
+        accepted >= 3,
+        "only {accepted} after-loss edits published while recovery was pending"
+    );
+    assert!(last_accepted.unwrap() >= loss_at + Duration::from_millis(250));
+    assert!(
+        loss_at < earliest_due && ready_by < loss_at + period,
+        "the fixture cannot distinguish a retry shifted by the new loss"
+    );
+    let ready_at = caught_up.expect("recovery missed the existing retry deadline");
+    assert!((earliest_due..=ready_by).contains(&ready_at));
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
 

@@ -1097,6 +1097,41 @@ fn conflicting_or_nocase_components_cannot_authorize_reset() {
     }
 }
 
+#[test]
+fn rtrim_components_conflict_cannot_authorize_reset() {
+    let d = dir("format_components_rtrim_reset");
+    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT COLLATE RTRIM, value TEXT);
+         INSERT INTO meta VALUES ('components', 'schema=3'), ('components ', 'schema=2');",
+    )
+    .unwrap();
+    let matches: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key = 'components'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(matches, 2);
+    drop(conn);
+    std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+    std::fs::copy(d.join("graph.db"), d.join("original.db")).unwrap();
+    let before = sqlite_artifacts(&d);
+    let reader = Reader::open(&d).err();
+    let writer = Writer::open(&d).err();
+    assert!(
+        matches!(reader, Some(store::StoreError::Incompatible(_)))
+            && matches!(writer, Some(store::StoreError::Incompatible(_))),
+        "ambiguous component lookup admitted: reader {reader:?}, writer {writer:?}"
+    );
+    assert!(
+        sqlite_artifacts(&d) == before,
+        "admission changed the store"
+    );
+}
+
 fn sqlite_artifacts(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     [
         "graph.db",

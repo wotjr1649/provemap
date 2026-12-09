@@ -162,7 +162,8 @@ fn initialized_in_snapshot(conn: &Connection) -> Result<bool> {
                  typeof(key) = 'text' AND CAST(key AS BLOB) = CAST('components' AS BLOB)
                  AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST(?1 AS BLOB)
              ), 0)
-             FROM meta WHERE CAST(lower(CAST(key AS TEXT)) AS BLOB) = CAST('components' AS BLOB)",
+             FROM meta WHERE key = 'components'
+                 OR CAST(lower(CAST(key AS TEXT)) AS BLOB) = CAST('components' AS BLOB)",
             [components_text()],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         );
