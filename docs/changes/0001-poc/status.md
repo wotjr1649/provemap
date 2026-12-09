@@ -2387,3 +2387,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   accounting per corpus/setting/tool, record starts before launch, seed each batch's tool order from the frozen
   global corpus order and distinguish preliminary retries from P9 void-session retries; retain P9's existing formal
   rules without adding a new decision gate. Historic owner decisions remain in the Log unchanged.
+- 2026-12-09 — Revision 11 independent review 2 at `d3d8273`: the sequencing and P9 findings are resolved; 1 open
+  finding, addressed for a new review: run one corpus/setting/tool unit per harness invocation so its start is durably
+  recorded immediately before launch. Cross-tool ratios are derived afterwards from matching original rows rather
+  than the single-tool summaries; failures, partial evidence and missing tool results remain explicit.

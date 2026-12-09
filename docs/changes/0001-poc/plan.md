@@ -190,7 +190,9 @@ alongside development without blocking subsequent work; see status.md for the ap
   order and each corpus's rotated tool order before launch. Mark a unit started in the manifest before starting it;
   keep every per-change row and the unit's completed, failed, void or interrupted state. Batches may split across
   working periods, continuing only unstarted units in that order. Since the harness resets rotation per invocation,
-  use one-corpus invocations with `--tools` set to that corpus's remaining planned tools in order. Record the batch
+  invoke one corpus/setting/tool unit at a time with `--tools` containing that one tool, following the frozen order.
+  A single-tool invocation cannot print cross-tool ratios; derive report-only ratios afterwards from matching
+  corpus/setting/change-kind rows, with every tool's successful/failed counts and missing evidence. Record the batch
   manifest, command lines, hashes, platform, start/end host load and known overlapping
   work. Workload records explain uncertainty; they do not correct timings or make the comparison controlled. Prioritize
   development: stop the measurement if it interferes, preserve its partial evidence and cleanup record, and continue
