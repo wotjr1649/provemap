@@ -625,11 +625,12 @@ TypeScript → T-SQL, Markdown rules for code-to-doc citations, decision-record 
 LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, cloud-synced folders (§10),
 Linux and macOS as supported platforms (they must still compile), and any network service.
 
-## 13. Proposed O-5 amendment (revision 12; not yet approved)
+## 13. O-5 failure-isolation amendment (approved revision 12)
 
-This exact amendment is proposed for owner approval with 0001-poc intent/spec/plan revision 12 and
-[o5-design.md](changes/0001-poc/o5-design.md). Until then the approved records remain the execution authority.
-On approval these rules qualify the named sections below; existing thresholds, limits and trust boundaries remain.
+The owner approved this exact amendment in proposal commit `3d197c1` with 0001-poc intent/spec/plan revision 12
+and [o5-design.md](changes/0001-poc/o5-design.md), recorded in status.md on 2026-12-09. Implementation follows the
+required post-approval independent review. These rules qualify the named sections below; existing thresholds,
+limits and trust boundaries remain.
 
 ### Snapshot and state model (sections 2, 3, 4 and 5)
 

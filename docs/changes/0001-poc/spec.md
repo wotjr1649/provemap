@@ -81,10 +81,11 @@ New repository; nothing existing changes. The owner's grammar repositories are o
 
 As in [intent.md](intent.md) §Limits.
 
-## Proposed O-5 amendment — revision 12 (not approved)
+## O-5 amendment — approved revision 12
 
-These exact qualifications to A1/A2/A4/A10 accompany intent revision 12, architecture section 13 and o5-design.md.
-All numeric thresholds, corpora, held-out restrictions and existing trust boundaries remain unchanged.
+These qualifications to A1/A2/A4/A10 were approved by the owner at proposal commit `3d197c1`, as recorded in
+status.md on 2026-12-09, with intent revision 12, architecture section 13 and o5-design.md. All numeric thresholds,
+corpora, held-out restrictions and existing trust boundaries remain unchanged.
 
 - **A1 and evaluation eligibility:** Before computing normal corpus metrics, assert persisted completion with the
   same graph snapshot. Unexpected queue/failed input, discovery_pending/rehash_owed, an unfinished first sweep or retryable

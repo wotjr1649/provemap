@@ -304,11 +304,11 @@ its module with attribution; if a feature name differs from this table, use the 
 Evaluation reports, goldens with SHA-256, and CI run links per step in `status.md`. Local scratch goes to the ignored
 `.scratch/`.
 
-## Proposed O-5 amendment — revision 12 (not approved)
+## O-5 amendment — approved revision 12
 
-The exact approval package is this section, the proposed intent/spec additions, architecture section 13 and
-[o5-design.md](o5-design.md). Revision 11 remains the approved execution baseline until owner approval and a new
-independent review. O-9 resource observations proceed under their existing authorization while this design is reviewed.
+The owner approved this section, the intent/spec additions, architecture section 13 and [o5-design.md](o5-design.md)
+at proposal commit `3d197c1`, recorded in status.md on 2026-12-09. Implementation requires the post-approval
+independent review. Revision 11's concurrent preliminary-measurement policy remains in force.
 
 - After the already-passed Rust speed component of P4r, implement O-5 only under the approved failure contract.
   Preliminary freshness completion is not a dependency. O-9 evidence remains required before storage redesign;

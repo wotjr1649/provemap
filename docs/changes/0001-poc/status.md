@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #28 merged at `0b62064`; revision 11 allows preliminary measurements alongside development. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units. O-9 baseline observations at `8235403` completed on three inputs, 30 saves reflected, report only. O-5 revision 12 is a proposed contract package, not implementation authority; independent review 1 found 8 gaps, revised for re-review. |
-| Proposed records | O-5 revision 12: proposed amendments in intent.md, spec.md, plan.md and architecture section 13, with o5-design.md's execution/check matrix. Owner approval and independent re-review are required before implementation. Approved revision 11 remains the execution baseline. |
+| Current step | O-5 revision 12 was approved by the owner at proposal head `3d197c1`; approval recorded below, post-approval independent re-review precedes implementation. O-9 baseline observations completed on three inputs, 30 saves reflected (report only). Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
+| O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Independently re-review the exact O-5 revision-12 record package, then obtain the owner's contract approval before implementation. O-9 observations are recorded, not proof of the hard WAL/latency gates. Unstarted preliminary units may continue separately; retrying the interrupted unit needs an owner decision. O-8/O-10 and P4d retain their prerequisites. Local Windows full-suite proof remains failed (symlink fixture privilege, Log). |
+| Next action | Independently re-review the owner-approved O-5 revision-12 package, then implement with failing regressions first and current gates intact. In parallel, propose the requested Windows local-validation and formal performance/WAL verification environment; do not change host settings before that separate decision. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
 
 ## Open items
 
@@ -2538,3 +2538,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   0 open findings; retained files/hashes, copied digests, 5,000 synthetic entries, all 30 reflections and every
   numeric table cell were independently checked without rerunning a measurement. O-5 implementation remains
   unapproved; ordinary preliminary measurement coverage is still 10 completed / 1 interrupted / 121 unstarted.
+- 2026-12-09 — Owner approval of O-5 revision 12 in this session, exact words:
+  "PR #29의 O-5 개정 12 계약을 승인하고, 승인 기록·독립 재검토 후 구현을 진행한다" (approve PR #29's O-5 revision-12
+  contract, then record approval, independently re-review and implement). The approved proposal head is
+  `3d197c16a6a50ce8aece670f56b86608c9b59253`, whose independent contract review ended with 0 open findings.
+  Scope: intent/spec/plan O-5 amendments, architecture section 13, and o5-design.md. The effective-label changes
+  record this approval without changing contract rules; a new independent review precedes product edits. This is
+  contract approval, not approval to merge PR #29 or modify live host settings. The owner additionally requested
+  web research and proposals to resolve the four local Windows privilege failures and formal performance/WAL
+  verification alongside implementation; those environment choices remain undecided.

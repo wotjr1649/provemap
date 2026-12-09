@@ -61,10 +61,11 @@ Owner decisions: D-001 to D-010. Design decisions to be approved with this inten
 All acceptance criteria in [spec.md](spec.md) pass on Windows with recorded evidence, and the owner accepts the
 evaluation report.
 
-## Proposed O-5 amendment — revision 12 (not approved)
+## O-5 amendment — approved revision 12
 
-This amendment is part of the exact O-5 approval package in architecture section 13 and o5-design.md. It is not
-implementation authority until owner approval and independent re-review. All other requirements remain unchanged.
+This amendment was approved by the owner at proposal commit `3d197c1`, as recorded in status.md on 2026-12-09,
+with architecture section 13 and o5-design.md. Implementation requires the post-approval independent re-review.
+All other requirements remain unchanged.
 
 - **R1:** Resolution proofs refer to the named graph snapshot. A published snapshot with committed transient
   unavailable inputs withdraws the extractor's proofs as unresolved/input_pending. A retained graph under unknown
