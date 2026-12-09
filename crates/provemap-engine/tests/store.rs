@@ -648,6 +648,7 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
     for case in [
         "temporary",
         "label",
+        "label_shm",
         "zero",
         "pre_meta",
         "pre_meta_wal",
@@ -662,6 +663,7 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
         }
         match case {
             "zero" => std::fs::write(d.join("graph.db"), b"").unwrap(),
+            "label_shm" => std::fs::write(d.join("graph.db-shm"), b"stale coordination").unwrap(),
             "pre_meta" | "pre_meta_wal" => {
                 let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
                 conn.pragma_update(None, "user_version", 1).unwrap();
@@ -686,10 +688,12 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
             _ => {}
         }
         if case == "reset" {
+            let before = sqlite_artifacts(&d);
             assert!(matches!(
                 Reader::open(&d),
                 Err(store::StoreError::Corrupt(_))
             ));
+            assert!(sqlite_artifacts(&d) == before);
         } else {
             let artifacts = || -> std::collections::BTreeMap<_, _> {
                 std::fs::read_dir(&d)
@@ -700,28 +704,23 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
                     })
                     .collect()
             };
-            let before = artifacts();
+            let mut before = artifacts();
             let outcome = Reader::open(&d).err();
-            if case == "pre_meta_unpaired_wal" && cfg!(windows) {
-                // Windows SQLite cannot lock an unpaired WAL in the side-effect-free read protocol.
-                assert!(
-                    matches!(
-                        outcome,
-                        Some(store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
-                            if error.extended_code == rusqlite::ffi::SQLITE_IOERR_LOCK
-                    ),
-                    "{case}: {outcome:?}"
-                );
-            } else {
-                assert!(
-                    matches!(outcome, Some(store::StoreError::NotInitialized)),
-                    "{case}: {outcome:?}"
-                );
-            }
             assert!(
-                artifacts() == before,
-                "{case}: a reader changed store artifacts"
+                matches!(outcome, Some(store::StoreError::NotInitialized)),
+                "{case}: {outcome:?}"
             );
+            let mut after = artifacts();
+            if before.contains_key(std::ffi::OsStr::new("graph.db")) {
+                let shm = std::ffi::OsStr::new("graph.db-shm");
+                before.remove(shm);
+                after.remove(shm);
+                let wal = std::ffi::OsStr::new("graph.db-wal");
+                if !before.contains_key(wal) {
+                    after.remove(wal);
+                }
+            }
+            assert!(after == before, "{case}: a reader changed store artifacts");
         }
         if case == "temporary" {
             assert!(!d.join("store-format").exists());
@@ -914,6 +913,7 @@ fn sqlite_artifacts(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
         "graph.db",
         "graph.db-wal",
         "graph.db-shm",
+        "graph.db-journal",
         "graph.db.reset",
         "store-format",
     ]
@@ -927,7 +927,7 @@ fn sqlite_artifacts(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn wal_store_admission_rejects_readable_foreign_components_without_mutation() {
+fn wal_store_admission_rejects_readable_foreign_components_without_changing_persistent_files() {
     let mut issues = Vec::new();
     for writer in [false, true] {
         for reset in [false, true] {
@@ -946,17 +946,21 @@ fn wal_store_admission_rejects_readable_foreign_components_without_mutation() {
             if reset {
                 std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
             }
-            let before = sqlite_artifacts(&d);
+            let unrelated = d.join("notes");
+            std::fs::write(&unrelated, b"unrelated data").unwrap();
+            let before = persistent_artifacts(&d);
             let error = if writer {
                 Writer::open(&d).err()
             } else {
                 Reader::open(&d).err()
             };
-            if !matches!(error, Some(store::StoreError::Incompatible(_)))
-                || sqlite_artifacts(&d) != before
-            {
+            let mut after = persistent_artifacts(&d);
+            // The WAL was absent before admission; SQLite may need to create it.
+            after.retain(|(name, _)| name != "graph.db-wal");
+            if !matches!(error, Some(store::StoreError::Incompatible(_))) || after != before {
                 issues.push((writer, reset, error));
             }
+            assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated data");
         }
     }
     assert!(
@@ -966,7 +970,7 @@ fn wal_store_admission_rejects_readable_foreign_components_without_mutation() {
 }
 
 #[test]
-fn crashed_pre_meta_pair_is_inspected_without_reconstructing_original_artifacts() {
+fn crashed_pre_meta_pair_keeps_its_existing_wal_and_main_during_reader_admission() {
     let d = dir("format_crashed_paired_wal");
     std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
     let src = d.join("generated.db");
@@ -981,16 +985,241 @@ fn crashed_pre_meta_pair_is_inspected_without_reconstructing_original_artifacts(
         .unwrap();
     }
     drop(conn);
-    let before = sqlite_artifacts(&d);
-    assert_eq!(before.len(), 4);
+    let unrelated = d.join("notes");
+    std::fs::write(&unrelated, b"unrelated data").unwrap();
+    let before = persistent_artifacts(&d);
+    assert_eq!(before.len(), 3);
     assert!(matches!(
         Reader::open(&d),
         Err(store::StoreError::NotInitialized)
     ));
     assert!(
-        sqlite_artifacts(&d) == before,
+        persistent_artifacts(&d) == before,
         "reader changed the crashed store"
     );
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated data");
     let writer = Writer::open(&d).unwrap().unwrap();
     assert_eq!(writer.graph_version().unwrap(), 0);
+}
+
+#[test]
+fn revision14_refuses_orphan_wal_and_rollback_journals_before_sqlite() {
+    let source = dir("format_revision14_wal_source");
+    let db = rusqlite::Connection::open(source.join("graph.db")).unwrap();
+    db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    db.execute_batch("CREATE TABLE sample (value); INSERT INTO sample VALUES ('committed');")
+        .unwrap();
+    let wal = std::fs::read(source.join("graph.db-wal")).unwrap();
+    assert!(wal.len() > 32);
+    drop(db);
+
+    let layouts = [
+        ("legacy_journal", false, false, false, true, false),
+        ("missing_journal", true, false, false, true, false),
+        ("reset_missing_journal", true, false, true, true, true),
+        ("zero_journal", true, true, false, true, false),
+        ("reset_zero_journal", true, true, false, true, true),
+        ("missing_wal", true, false, true, false, false),
+        ("zero_empty_wal", true, true, true, false, false),
+        ("zero_wal", true, true, true, false, false),
+        ("reset_zero_wal", true, true, true, false, true),
+    ];
+    let mut issues = Vec::new();
+    for (case, labelled, zero, with_wal, journal, reset) in layouts {
+        for writer in [false, true] {
+            let d = dir(&format!("format_rev14_{case}_{writer}"));
+            if labelled {
+                std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            }
+            if zero {
+                std::fs::write(d.join("graph.db"), b"").unwrap();
+            }
+            if with_wal {
+                let contents = if case == "zero_empty_wal" {
+                    &[]
+                } else {
+                    wal.as_slice()
+                };
+                std::fs::write(d.join("graph.db-wal"), contents).unwrap();
+            }
+            if journal {
+                std::fs::write(d.join("graph.db-journal"), b"preserve journal").unwrap();
+            }
+            if reset {
+                std::fs::write(d.join("graph.db.reset"), b"preserve reset").unwrap();
+            }
+            let before = sqlite_artifacts(&d);
+            let error = if writer {
+                Writer::open(&d).err()
+            } else {
+                Reader::open(&d).err()
+            };
+            if !matches!(error, Some(store::StoreError::Incompatible(_)))
+                || sqlite_artifacts(&d) != before
+                || d.join("writer.lock").exists()
+            {
+                issues.push((case, writer, error));
+            }
+        }
+    }
+    assert!(
+        issues.is_empty(),
+        "unverifiable artifact layout entered admission: {issues:?}"
+    );
+}
+
+fn persistent_artifacts(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    sqlite_artifacts(dir)
+        .into_iter()
+        .filter(|(name, _)| name != "graph.db-shm")
+        .collect()
+}
+
+#[test]
+fn revision14_applies_foreign_committed_wal_over_matching_checkpointed_components() {
+    let source = dir("format_revision14_foreign_wal_source");
+    let raw = rusqlite::Connection::open(source.join("graph.db")).unwrap();
+    raw.pragma_update(None, "journal_mode", "WAL").unwrap();
+    raw.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+                       INSERT INTO meta VALUES ('components', 'schema=3');",
+    )
+    .unwrap();
+    raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    raw.execute_batch("UPDATE meta SET value = 'schema=2' WHERE key = 'components'")
+        .unwrap();
+    let main = std::fs::read(source.join("graph.db")).unwrap();
+    let wal = std::fs::read(source.join("graph.db-wal")).unwrap();
+    assert!(wal.len() > 32);
+    let checkpoint = source.join("checkpoint.db");
+    std::fs::write(&checkpoint, &main).unwrap();
+    let checkpoint = rusqlite::Connection::open(checkpoint).unwrap();
+    assert_eq!(
+        checkpoint
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'components'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "schema=3",
+        "the main-file-only view must look compatible"
+    );
+    assert_eq!(
+        raw.query_row(
+            "SELECT value FROM meta WHERE key = 'components'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "schema=2",
+        "only committed WAL replaces the checkpointed components"
+    );
+    drop(checkpoint);
+    drop(raw);
+
+    let mut issues = Vec::new();
+    for writer in [false, true] {
+        for reset in [false, true] {
+            let d = dir(&format!(
+                "format_rev14_committed_foreign_wal_{writer}_{reset}"
+            ));
+            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            std::fs::write(d.join("graph.db"), &main).unwrap();
+            std::fs::write(d.join("graph.db-wal"), &wal).unwrap();
+            if reset {
+                std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+            }
+            let before = persistent_artifacts(&d);
+            let error = if writer {
+                Writer::open(&d).err()
+            } else {
+                Reader::open(&d).err()
+            };
+            if !matches!(error, Some(store::StoreError::Incompatible(_)))
+                || persistent_artifacts(&d) != before
+            {
+                issues.push((writer, reset, error));
+            }
+        }
+    }
+    assert!(
+        issues.is_empty(),
+        "committed WAL or component result changed: {issues:?}"
+    );
+}
+
+#[test]
+fn revision14_writer_does_not_recover_a_hot_rollback_journal_before_admission() {
+    let source = dir("format_revision14_hot_journal_source");
+    let raw = rusqlite::Connection::open(source.join("graph.db")).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+         INSERT INTO meta VALUES ('components', 'schema=2');
+         CREATE TABLE padding (payload);
+         WITH RECURSIVE x(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM x WHERE n<32)
+         INSERT INTO padding SELECT zeroblob(4096) FROM x;
+         PRAGMA synchronous = FULL;
+         PRAGMA cache_size = 3;
+         BEGIN IMMEDIATE;
+         UPDATE padding SET payload = randomblob(4096);",
+    )
+    .unwrap();
+    let main = std::fs::read(source.join("graph.db")).unwrap();
+    let journal = std::fs::read(source.join("graph.db-journal")).unwrap();
+    assert_eq!(
+        &journal[..8],
+        &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+    );
+    drop(raw);
+    std::fs::write(source.join("hot-main.input"), &main).unwrap();
+    std::fs::write(source.join("hot-journal.input"), &journal).unwrap();
+
+    let d = dir("format_revision14_hot_journal");
+    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    std::fs::write(d.join("graph.db"), &main).unwrap();
+    std::fs::write(d.join("graph.db-journal"), &journal).unwrap();
+    let before = sqlite_artifacts(&d);
+    let result = Writer::open(&d).err();
+    assert!(
+        matches!(result, Some(store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+        if error.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK),
+        "{result:?}"
+    );
+    assert!(
+        sqlite_artifacts(&d) == before,
+        "admission recovered the rollback journal"
+    );
+}
+
+#[test]
+fn revision14_healthy_writers_and_readers_coexist_in_both_opening_orders() {
+    for reader_first in [false, true] {
+        let d = dir(&format!("format_revision14_opening_order_{reader_first}"));
+        drop(Writer::open(&d).unwrap().unwrap());
+        let (mut writer, mut reader) = if reader_first {
+            let reader = Reader::open(&d).unwrap();
+            (Writer::open(&d).unwrap().unwrap(), reader)
+        } else {
+            let writer = Writer::open(&d).unwrap().unwrap();
+            (writer, Reader::open(&d).unwrap())
+        };
+        let epoch = writer.db_epoch().unwrap();
+        assert!(
+            !reader
+                .read(|conn| {
+                    Ok(conn
+                        .db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?)
+                })
+                .unwrap()
+                .value
+        );
+        let previous = reader.read(facts_version).unwrap();
+        commit_version(&mut writer);
+        let next = reader.read(facts_version).unwrap();
+        assert_eq!(next.value, 1);
+        assert_eq!(next.graph_version, previous.graph_version + 1);
+        assert_eq!(next.db_epoch, epoch);
+    }
 }

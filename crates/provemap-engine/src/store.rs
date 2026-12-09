@@ -7,6 +7,7 @@ pub(crate) mod queue;
 use crate::data_dir::{COMPONENTS, Lease};
 use crate::model::{Edge, FileFacts, Span};
 use format::RESET_MARK;
+use rusqlite::config::DbConfig;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -400,33 +401,44 @@ impl Writer {
             format::publish(dir)?;
         }
         let open = || -> Result<Connection> {
+            let check = if admission.database {
+                let probe = admission_connection(dir)?;
+                let metadata = format::initialized(&probe);
+                close_admission(probe, metadata)
+            } else {
+                Ok(false)
+            };
             if admission.reset {
-                if admission.database {
-                    // A readable mismatch or an unavailable database takes precedence over the reset marker.
-                    let check = open_database(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                        .and_then(|conn| format::initialized(&conn));
-                    if let Err(error) = check
-                        && !is_corrupt(&error)
-                    {
-                        return Err(error);
-                    }
+                // A readable mismatch or an unavailable probe takes precedence over the reset marker.
+                if let Err(error) = check
+                    && !is_corrupt(&error)
+                {
+                    return Err(error);
                 }
                 replace_db(dir)?;
+                return Self::open_db(dir, true);
             }
-            Self::open_db(dir)
+            check?;
+            #[cfg(test)]
+            tests::before_open_db();
+            Self::open_db(dir, !admission.database)
         };
         let conn = match open() {
-            Err(error) if is_corrupt(&error) && !admission.reset => {
+            Err(error) if is_corrupt(&error) && admission.database && !admission.reset => {
                 let raw = open_database(dir, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                match reset_db(&raw) {
+                let replaced = match reset_db(&raw) {
                     // Replacing is the fallback when SQLite cannot read the damaged header or schema.
                     Err(error) if is_corrupt(&error) => {
                         drop(raw);
                         replace_db(dir)?;
+                        true
                     }
-                    result => result?,
-                }
-                Self::open_db(dir)?
+                    result => {
+                        result?;
+                        false
+                    }
+                };
+                Self::open_db(dir, replaced)?
             }
             other => other?,
         };
@@ -442,8 +454,11 @@ impl Writer {
         }))
     }
 
-    fn open_db(dir: &Path) -> Result<Connection> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+    fn open_db(dir: &Path, create: bool) -> Result<Connection> {
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
         let mut conn = open_database(dir, flags)?;
         let initialized = format::initialized(&conn)?;
         // Reads every page, so damage anywhere is found before the writer relies on the file.
@@ -481,7 +496,7 @@ impl Writer {
     /// the writer keeps its old connection and may try again.
     pub fn rebuild(&mut self) -> Result<()> {
         reset_db(&self.conn)?;
-        self.conn = Self::open_db(&self.dir)?;
+        self.conn = Self::open_db(&self.dir, false)?;
         Ok(())
     }
 
@@ -658,9 +673,20 @@ impl Writer {
 mod tests {
     use super::{Reader, StoreError, Writer, new_epoch, read_version};
     use rusqlite::{Connection, ffi};
+    use std::cell::Cell;
     use std::ffi::{c_char, c_int, c_void};
     use std::path::PathBuf;
     use std::time::Duration;
+
+    std::thread_local! {
+        static BEFORE_OPEN_DB: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn before_open_db() {
+        if let Some(run) = BEFORE_OPEN_DB.take() {
+            run();
+        }
+    }
 
     struct TestStore(PathBuf);
 
@@ -698,6 +724,48 @@ mod tests {
             )
         };
         assert_eq!(code, ffi::SQLITE_OK);
+    }
+
+    #[test]
+    fn revision14_an_admitted_main_that_disappears_is_not_created_again() {
+        let dir = TestStore::new();
+        drop(Writer::open(&dir.0).unwrap().unwrap());
+        let db = dir.0.join("graph.db");
+        let detached = dir.0.join("detached.db");
+        let original = std::fs::read(&db).unwrap();
+        BEFORE_OPEN_DB.set(Some(Box::new({
+            let db = db.clone();
+            let detached = detached.clone();
+            move || std::fs::rename(db, detached).unwrap()
+        })));
+        let error = Writer::open(&dir.0).err();
+        assert!(
+            matches!(error, Some(StoreError::Sqlite(ref error))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)),
+            "{error:?}"
+        );
+        assert!(!db.exists());
+        assert!(std::fs::read(detached).unwrap() == original);
+    }
+
+    #[test]
+    fn revision14_admission_cleanup_failure_takes_precedence_over_corruption() {
+        let dir = TestStore::new();
+        let writer = Writer::open(&dir.0).unwrap().unwrap();
+        let epoch = writer.db_epoch().unwrap();
+        drop(writer);
+        super::format::AFTER_SCHEMA.set(Some(Box::new(|conn| {
+            assert!(conn.db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?);
+            deny_sql(conn, true);
+            Err(StoreError::Corrupt(
+                "injected damage after schema read".into(),
+            ))
+        })));
+        let error = Writer::open(&dir.0).err();
+        assert!(matches!(error, Some(StoreError::Cleanup(_))), "{error:?}");
+        let reader = Reader::open(&dir.0).unwrap().read(|_| Ok(())).unwrap();
+        assert_eq!(reader.db_epoch, epoch);
+        assert!(!dir.0.join("graph.db.reset").exists());
     }
 
     #[test]
@@ -1211,6 +1279,39 @@ fn open_database(dir: &Path, flags: OpenFlags) -> Result<Connection> {
     Ok(conn)
 }
 
+fn set_admission_close_policy(conn: &Connection, protect: bool) -> Result<()> {
+    let observed = conn
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, protect)
+        .map_err(|error| StoreError::Cleanup(format!("SQLite close policy: {error}")))?;
+    if observed != protect {
+        return Err(StoreError::Cleanup(
+            "SQLite close policy was not applied".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn admission_connection(dir: &Path) -> Result<Connection> {
+    let conn = open_database(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    match set_admission_close_policy(&conn, true) {
+        Ok(()) => Ok(conn),
+        Err(error) => close_admission(conn, Err(error)),
+    }
+}
+
+fn close_admission<T>(conn: Connection, result: Result<T>) -> Result<T> {
+    let clean = conn.is_autocommit();
+    conn.close().map_err(|(_, error)| {
+        StoreError::Cleanup(format!("admission connection close: {error}"))
+    })?;
+    if !clean {
+        return Err(StoreError::Cleanup(
+            "SQLite still has an open admission transaction".into(),
+        ));
+    }
+    result
+}
+
 fn connect(dir: &Path) -> Result<Connection> {
     let admission = format::admit(dir)?;
     if !admission.database {
@@ -1220,24 +1321,22 @@ fn connect(dir: &Path) -> Result<Connection> {
             StoreError::NotInitialized
         });
     }
-    if !admission.shared_wal && format::possibly_pre_meta(dir)? && format::probe_pre_meta(dir)? {
-        return Err(if admission.reset {
-            resetting()
-        } else {
-            StoreError::NotInitialized
-        });
-    }
-    let conn = open_database(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|conn| Ok((format::initialized(&conn)?, conn)));
-    match conn {
-        Err(error) if !admission.reset || !is_corrupt(&error) => Err(error),
-        _ if admission.reset => Err(resetting()),
-        Ok((false, _)) => Err(StoreError::NotInitialized),
-        Ok((true, conn)) => {
-            conn.pragma_update(None, "query_only", true)?;
-            Ok(conn)
+    let conn = admission_connection(dir)?;
+    match format::initialized(&conn) {
+        Err(error) if !admission.reset || !is_corrupt(&error) => close_admission(conn, Err(error)),
+        _ if admission.reset => close_admission(conn, Err(resetting())),
+        Ok(false) => close_admission(conn, Err(StoreError::NotInitialized)),
+        Ok(true) => {
+            let setup = conn
+                .pragma_update(None, "query_only", true)
+                .map_err(StoreError::from)
+                .and_then(|()| set_admission_close_policy(&conn, false));
+            match setup {
+                Ok(()) => Ok(conn),
+                Err(error) => close_admission(conn, Err(error)),
+            }
         }
-        Err(error) => Err(error),
+        Err(error) => close_admission(conn, Err(error)),
     }
 }
 
