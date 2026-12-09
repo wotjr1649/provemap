@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Corrected O-5 source `740abf7` passed the administrator workspace suite (309/0/3), source verification and cleanup; its new head CI is next. The earlier PR #29 Windows CI run 146 failed a synthetic 8.3 TEMP event setup; that exact failure was reproduced and the fixture corrected with no assertion, timing or product change. WAL `d7c633b` passed 314/0/3; corrected integration `ea02450` is the remaining local full-suite target. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| Current step | Corrected WAL integration `ea02450` passed the administrator workspace suite (314/0/3), confinement, source verification and cleanup. Corrected O-5 source `740abf7` passed 309/0/3 and is published in PR #29 at `edecc6c`; CI run 147 is in progress. Failed run 146 and its 8.3 TEMP reproduction remain preserved; only the synthetic event path changed. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Publish the reviewed O-5 corrected head for new Windows CI using the verified `740abf7` source archive. Owner runs `ea02450`; after proof publish the separate WAL evaluation. Preserve failed CI run 146 and the archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Complete current-head checks and independent review, then publish this separate WAL evaluation PR into main, dependent on PR #29. Obtain its required Windows CI result before claiming formal A4 acceptance. Preserve failed CI run 146 and archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal timing remains open; no host-setting change or PR merge approved. Other development continues. |
 
 ## Open items
 
@@ -2901,3 +2901,21 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   units and current coupling. Independent proposal review corrected Rust path versus lexical limits, extends
   loader versus final edge errors, package JSON counts and nominal wait versus total latency; **0 open findings**.
   Allowed ranges and the exact approved settings revision remain undecided; no new settings or bounds are active.
+- 2026-12-09 — Owner-run corrected WAL source `ea024505ed539cdea1155732d7903cd1e414365e` passes the full
+  administrator validation: confinement **6 passed**, workspace **314 passed, 0 failed, 3 existing ignored
+  diagnostics**, including the physical WAL assertion and all four fixture-lifecycle checks. Both commands exit 0,
+  source verification true, cleanup removed/no error, overall 0 at `06:11:00.9385910Z`; its protected stage is absent.
+  Result SHA-256 `b641eda9345a157574d1ca787ff72a6bd3c8be8f1b3242f833125349f41c664c`, workspace log
+  `80c466b7ce7b792578ba18c52757412ddf11396a4fb5c52de54e92854a816b1f`, confinement log
+  `a54de782b222b48201496e39c58e3e92eca022afb055155f158ff6b8fcad884f`. Rust/cargo 1.100.1, Windows
+  10.0.26300.0, source manifest `3f37798b654e8be6b638d20e61347602b96ad571bfcd0d61d5526ce265299814`.
+  Subsequent integration of `edecc6c` brings only reviewed status/proposal documentation; source, test,
+  configuration and dependency inputs remain identical. Captured passing output does not expose a new numeric
+  peak. The first 4,218,912-byte result stays bound to `00237aa`; formal A4 requires this change's Windows CI.
+  PR #29 head `edecc6c13181020c04cbbb3f9a00004c6df033fd` is published with verbatim independent review
+  (comment 7542232531); Windows CI run 48241520661 (number 147) is in progress, Linux passed when observed.
+  Neither PR has owner merge approval. No host setting or agent privilege changed.
+  At the documentation integration, workspace all-targets Clippy, fmt, licences/sources and product dependency
+  bans passed under attached `jobrun` processes. Existing manifest-unused-dependency, unmatched-licence and
+  duplicate-crate warnings remain; no dependency was added or changed. The exact administrator whole-suite
+  proof above covers identical program/test inputs rather than repeating a successful run.
