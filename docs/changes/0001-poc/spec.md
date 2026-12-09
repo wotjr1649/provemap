@@ -135,3 +135,16 @@ verification clauses of [watch-store-admission-revision14.md](watch-store-admiss
 the [queue admission table](watch-queue-contract.md), are normative A2/A4/A10 criteria. Apply them with the matching
 intent/plan/architecture amendments and independently review the applied records before S1 code. Every other
 revision-13 resource/origin/recovery/freshness/visibility clause, existing gate and CI venue remains unchanged.
+
+## Watcher path identity amendment — approved revision 15
+
+The owner approved exact proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` on 2026-12-10 (status.md). The transport/support, roles and namespace
+order, committed identity map and actual read, queue debt/publication/readers, bounds/compatibility and proof
+clauses of [watch-path-identity-revision15.md](watch-path-identity-revision15.md) are normative A2/A4/A10 criteria, reflected in the
+[queue contract](watch-queue-contract.md). Completion, Report, current structural reads and `read_fresh` read
+effective health (admission OR stat OR full) in the same SQLite snapshot as their facts and version.
+`Reader::read_min` keeps admission-only pending out of its reached result, as before, and reports reached = false
+while stat or full recovery is pending, read in its final snapshot with epoch/version unchanged. Formal precision,
+latency, A1/A2, seed budgets, corpus pins, the original physical-WAL workload (2,000 versions, four readers, strict
+`< 256 MiB`), the Windows CI venue and every original capacity assertion remain unchanged; the metadata-only
+physical-WAL workload is additional and does not replace it. No oracle, held-out run or formal timing is added.

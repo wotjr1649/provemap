@@ -1,4 +1,4 @@
-# Watcher queue stability — approved revision 13, admission revision 14
+# Watcher queue stability — approved revision 13, admission revision 14, identity revision 15
 
 Status: **owner-approved contract**, 2026-12-09, exact proposal
 `53b76480acd72297fd12eb536143e101ddde95bb` (owner quote and selection context in status.md). Implementation awaits
@@ -12,6 +12,12 @@ The owner approved exact admission revision-14 proposal `3a0384ce048f61a8452690b
 (status.md). The complete [admission amendment](watch-store-admission-revision14.md) is normative and supersedes
 only this contract's admission guard/table/preservation/proof clauses as identified there. Other revision-13
 clauses remain in force. Independent review of the applied revision-14 records precedes its implementation.
+
+The owner approved exact path identity revision-15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` on 2026-12-10 (status.md).
+The complete [identity amendment](watch-path-identity-revision15.md) is normative and supersedes this contract's
+schema component 3 (now 4, with a separate cache directory and label; explicit schema-2/3 directories are refused
+before SQLite), the producer/role and stat-health clauses it names, and adds its native metadata bound and proof.
+Other revision-13/14 clauses remain in force. Independent review of the applied revision-15 records precedes code.
 
 ## Exact intended amendments
 
@@ -72,6 +78,7 @@ explicit post-admission O-5 continuation, not an exception allowing an unverifie
 | Ingress | 256 retained compact batches, at most 16 paths and 16 KiB backing encoded path payload per batch; at most 4 MiB retained payload. Count reservation before copying, producer-held batches, queue slots and the consumer handoff together; dequeue alone does not release a reservation. |
 | Consumer | 4,096 owned path entries and 4 MiB encoded path payload combined across pending, deferred, active and temporary copies; transfers do not create an uncharged second copy. |
 | Durable watcher debt | At most 4,096 watch-tagged rows and 4 MiB UTF-8 normalized relative path payload, including rows tagged both watch and other, checked transactionally. This is a separate disk-debt bound with the same defaults, not an extra unbounded in-memory load. |
+| Native metadata (revision 15) | At most 64 bytes per endpoint and 64 bytes per retained batch, at most 272 KiB at the ingress limits; charged with tuples, normalization, folds and concurrent copies against consumer ownership before allocation. Durable: one fixed tuple per watch-tagged row, removed with that origin. Path budgets above are unchanged. |
 
 Payload storage must shed spare capacity before retention; count entries as well as bytes. Charge the retained
 representation's backing encoded bytes (including WTF-8 where applicable), never an estimated Windows UTF-16
@@ -204,6 +211,10 @@ the approved records before code. During implementation require:
    Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
+6. Revision 15's failure-first regressions 1–11 (alias rebinding, ID reuse and hard links, verified roles and
+   canaries, persisted native debt, stat-health transfer cuts, control precedence, native buffer/teardown, schema-4
+   admission, raw minimum semantics, metadata-only physical WAL and the name-only live fallback), with every
+   existing timing, cut, canary and health assertion retained.
 
 The owner approved the capacities and conservative recovery/visibility policy at the exact proposal named above.
 Implementation begins only after independent post-approval review of the applied records. This approval does not

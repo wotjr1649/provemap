@@ -772,7 +772,7 @@ limits and trust boundaries remain.
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
 
-## 14. Watcher queue stability amendment (approved revision 13, admission revision 14)
+## 14. Watcher queue stability amendment (approved revision 13, admission revision 14, identity revision 15)
 
 The owner approved proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (0001-poc status.md),
 including the intent/spec/plan amendments and the complete
@@ -811,3 +811,21 @@ only ordinary SQLite coordination sidecar creation/SHM management. Readable comp
 before init/reset. Check probe close before RW/reset, prioritize cleanup failures, and never CREATE a vanished
 admitted existing main. Restore normal Reader close behavior only after successful admission. Other queue,
 O-5 recovery, schema-2 isolation and formal acceptance rules remain unchanged.
+
+The owner approved path identity revision-15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` on 2026-12-10 (0001-poc status.md).
+Its complete [watcher identity and reconciliation amendment](changes/0001-poc/watch-path-identity-revision15.md)
+is normative for §§4/5/8/10/13 and this section. Independently review all applied records before its code.
+
+- A private Windows adapter over pinned windows-sys reports file ID, parent ID and endpoint role bound to the
+  checked registration's volume, root and generation. Without the extended API the existing name-only live
+  producer stays installed; its possibly aliased content uses conservative full recovery and no native claim.
+  Owned native IO is cancelled, drained and joined before teardown reports success.
+- Roles stay distinct (content, file target, directory target, old endpoint). Control paths keep explicit
+  priority with exact canonical identity for every component. A committed `native_ids` map (provenance of the last
+  committed logical path, not a historical global ID) is checked before a possibly rebound raw name is classified;
+  bytes are read only through the verified handle. `native_map_valid` is restored only by a covering native read.
+- Native WATCH debt and a separate `watch_stat_pending` marker persist across BUSY, partial scans, unrelated
+  commits and restart; coverage clears in the same COMMIT, including no-version commits, whose WAL growth enters the
+  existing checkpoint/deferred protocol. Effective health (admission OR stat OR full) is read in the same snapshot.
+- Schema component 4 and a separate cache label replace component 3; explicit schema-2/3 directories are refused
+  before SQLite. Path budgets are unchanged; fixed native metadata adds at most 272 KiB at the ingress limits.

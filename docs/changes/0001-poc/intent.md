@@ -103,3 +103,15 @@ precedes S1 implementation. Preserve existing main-DB/WAL contents and the immut
 admission. Only after matching provenance and an existing regular main pass the pre-SQLite guards may SQLite
 manage coordination sidecars during read-only admission. This narrowly replaces revision 13's pre-meta no-write
 promise and strengthens journal-inclusive legacy/orphan preservation guards. Other work and formal gates remain.
+
+## Watcher path identity amendment — approved revision 15
+
+The owner approved exact proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` (file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`)
+on 2026-12-10 (status.md) and, after the assessment delivered the same day, selected applying its records with
+independent applied-record review before code. The complete [watch-path-identity-revision15.md](watch-path-identity-revision15.md) is normative; its
+file stays byte-for-byte frozen, including its historical pre-approval status line. Preserve native event
+provenance through path admission, actual byte reading and transactional completion. A present-day name or an
+equal file ID alone is not historical identity. An ordinary verified file removal or rename keeps its applicable
+stat/target handling without silently forcing every file's bytes. Unknown content identity, including name-only
+input that could be an 8.3 alias, keeps conservative recovery and claims no native guarantee. Every existing
+correctness and performance gate remains. Revisions 13 and 14 stay in force except where this amendment says so.

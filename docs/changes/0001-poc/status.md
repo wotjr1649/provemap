@@ -3294,3 +3294,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   hold of the same day ends: Track 2 applies the five revision-15 records under the owner's revision-15 approval, with
   independent applied-record review before any revision-15 code. This approves no PR merge, host change or gate
   change. The owner also assigned roles on 2026-12-10: Claude implements; Codex (a separate pane) reviews and audits.
+- 2026-12-10 — Track 2: the five revision-15 records were applied on branch `poc/watch-path-identity` (stacked on
+  the queue branch) under the owner's revision-15 approval and two-track selection: intent/spec/plan amendment
+  sections, architecture section 14 and watch-queue-contract.md (header, supersession paragraph, native metadata
+  budget row, proof item 6). The approved proposal file stays byte-for-byte frozen. Independent applied-record review
+  (Codex, per the owner's role split) must report 0 open findings before any revision-15 code. No source, dependency,
+  host or gate change.

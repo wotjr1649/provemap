@@ -367,3 +367,32 @@ revision-13 work, gates, pins, seeds or venues.
    corruption and unchanged native-open/workload/WAL assertions. Independently review exact final source, then run
    the frozen administrator Windows suite/confinement, fixed development A1, A2/mutation and required current-head
    Windows CI. Filtered focused checks do not replace a whole gate. Keep failed inputs and do not rerun for green.
+
+## Watcher path identity amendment — approved revision 15
+
+The owner approved exact proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` on 2026-12-10 (status.md). Apply its intent/spec/architecture §14 and
+queue-contract clauses together and independently review those applied records before any revision-15 code.
+Follow [watch-path-identity-revision15.md](watch-path-identity-revision15.md) without changing other revision-13/14 work, gates, pins, seeds or venues.
+Stages may land as separate pull requests; the owner selected two tracks on 2026-12-10, so PR #32's own merge
+remains a separate exact-head decision.
+
+1. Retain both failed production corrections (`04729a8`, `9e7bb23`), the held design `d2126c0`/`15f54b6`, every
+   probe failure and its raw inputs. Add the amendment's failure-first regressions 1–11 before the code they cover;
+   change a fixture input only where the amendment allows it and name it for review.
+2. Store: schema component 4 with a separate cache directory and format label; pre-SQLite refusal of explicit
+   schema-2/3 directories; private `native_ids`, `native_map_valid`, `watch_stat_pending` and native debt tuples;
+   same-snapshot effective health; metadata-only commits through the existing checkpoint/deferred protocol with the
+   unchanged 64 MiB trigger. No migration or old-cache deletion.
+3. Producer: a private Windows adapter over the pinned windows-sys APIs with explicit capability outcomes; the
+   name-only live producer stays installed when the extended API is unsupported; cancellation, drain, join, root
+   replacement and bounded resource lifetimes are proved before the Windows producer is replaced. Non-Windows
+   producer semantics are unchanged. Existing-package feature flags only; no version or lockfile resolution change.
+4. Indexer and confinement: role-preserving batches, control-path priority, mapped-path verification before raw
+   name classification, same-handle metadata-first reads, explicit attempt coverage and stat-health transfer.
+5. Fixtures: search every `event_channel`/`EventSender`/`send` site in the workspace; give producer-sensitive
+   fixtures explicit provenance with a crate-private, labelled simulated provider; keep separate real-native and
+   name-only tests; keep `o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline` and the failure.rs HEAD-retry
+   counters unchanged. No public provenance bypass, conditional-away Windows case or ignored test.
+6. Independently review exact final source; then run the frozen administrator Windows suite/confinement, fixed
+   development A1, A2/mutation, the original and the metadata-only physical-WAL workloads and required current-head
+   Windows CI. Filtered focused checks do not replace a whole gate. Keep failed inputs and do not rerun for green.
