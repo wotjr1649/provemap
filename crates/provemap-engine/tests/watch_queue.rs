@@ -194,6 +194,154 @@ fn accepted_short_name_events_hash_same_stat_files() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+#[cfg(windows)]
+fn short_name_test_watcher(
+    root: &Root,
+    data: &Path,
+) -> (
+    EventSender,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<store::Result<()>>,
+) {
+    let mut ix = Indexer::new(root.clone(), Writer::open(data).unwrap().unwrap(), Toy);
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                sweep_every: Duration::from_secs(30),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    (send, stop, worker)
+}
+
+#[cfg(windows)]
+#[test]
+fn custom_short_name_without_tilde_is_reconciled_in_a_stat_sweep() {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, SetFileShortNameW,
+    };
+
+    let base = std::env::temp_dir().join(format!("provemap-custom-short-{}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
+    let (root, data) = (base.join("root"), base.join("data"));
+    let name = "longfilename_alias.toy";
+    put(&root, name, "def oldfile\n");
+    put(&root, ".gitignore", "unused-directory/\n");
+    let handle = std::fs::File::options()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(root.join(name))
+        .unwrap();
+    let short = "SHORT.TOY";
+    let wide: Vec<u16> = short.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the owned fixture handle is open and wide is NUL-terminated.
+    let result = unsafe { SetFileShortNameW(handle.as_raw_handle(), wide.as_ptr()) };
+    assert_ne!(
+        result,
+        0,
+        "SetFileShortNameW: {}",
+        std::io::Error::last_os_error()
+    );
+    drop(handle);
+    let root_handle = Root::new(&root).unwrap();
+    let alias = root_handle.path().join(short);
+    assert_eq!(std::fs::read_to_string(&alias).unwrap(), "def oldfile\n");
+    assert_eq!(root_handle.disk_rel(short).as_deref(), Some(name));
+    let (send, stop, worker) = short_name_test_watcher(&root_handle, &data);
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    assert!(baseline.value.contains("\"oldfile\""));
+    let path = root.join(name);
+    let before = std::fs::metadata(&path).unwrap();
+    rewrite_keeping_stats(&path, "def newfile\n");
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    put(&root, ".gitignore", "changed-directory/\n");
+    println!(
+        "fixture {base:?}: {alias:?}, {} bytes, {:?}",
+        after.len(),
+        after.modified().unwrap()
+    );
+    send.send(Ok(notify::Event::new(notify::EventKind::Any)
+        .add_path(alias)
+        .add_path(root_handle.path().join(".gitignore"))))
+        .unwrap();
+    wait(|| reader.read(store::dump).unwrap().graph_version > baseline.graph_version);
+    let snapshot = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    let expected = full_dump(&root, &base.join("full"));
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert_eq!(snapshot.value, expected);
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn renaming_a_literal_tilde_name_does_not_force_an_all_tree_hash() {
+    use notify::event::{ModifyKind, RenameMode};
+
+    let base = tmp("watch-literal-tilde-rename");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let old = "sources/literal~longname.toy";
+    let new = "sources/literal~newname.toy";
+    put(&root, old, "def moved\n");
+    put(&root, "quiet.toy", "def oldcanary\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = short_name_test_watcher(&root_handle, &data);
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    assert!(baseline.value.contains("\"oldcanary\""));
+    let quiet = root.join("quiet.toy");
+    let before = std::fs::metadata(&quiet).unwrap();
+    rewrite_keeping_stats(&quiet, "def newcanary\n");
+    let after = std::fs::metadata(&quiet).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    std::fs::rename(root.join(old), root.join(new)).unwrap();
+    println!(
+        "fixture {base:?}: rename {old} to {new}; unreported canary {} bytes, {:?}",
+        after.len(),
+        after.modified().unwrap()
+    );
+    send.send(Ok(notify::Event::new(notify::EventKind::Modify(
+        ModifyKind::Name(RenameMode::Both),
+    ))
+    .add_path(root_handle.path().join(old))
+    .add_path(root_handle.path().join(new))))
+        .unwrap();
+    wait(|| reader.read(store::dump).unwrap().graph_version > baseline.graph_version);
+    let snapshot = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert!(!snapshot.value.contains(old), "{}", snapshot.value);
+    assert!(snapshot.value.contains(new), "{}", snapshot.value);
+    assert!(
+        snapshot.value.contains("\"oldcanary\""),
+        "{}",
+        snapshot.value
+    );
+    assert!(
+        !snapshot.value.contains("\"newcanary\""),
+        "{}",
+        snapshot.value
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 fn gated(reader: &mut Reader, root: &Root) {
     let snapshot = reader.read(completion).unwrap();
     assert!(snapshot.value.discovery_pending);

@@ -130,6 +130,15 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
         return ancestor(root.path(), path, modified);
     };
+    classify_relative(root, rules, rel, modified)
+}
+
+fn classify_relative(
+    root: &Root,
+    rules: &mut Rules<'_>,
+    rel: String,
+    modified: bool,
+) -> Option<Signal> {
     let parts: Vec<String> = rel.split('/').map(fold_case).collect();
     if parts[0] == ".GIT" {
         return match parts[1..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -145,7 +154,7 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             _ => Some(Signal::Packages),
         };
     }
-    // The watcher resolves possible Windows aliases before retaining their paths.
+    // These spellings can affect a walk or package scan.
     if rel.contains('~')
         || parts.iter().any(|p| p == ".GIT")
         || parts.last().is_some_and(|p| p == ".GITIGNORE")
@@ -456,6 +465,55 @@ pub fn run_ready<E: Extractor>(
     run_with(ix, events, timing, stop, &mut || Coverage::INTACT, ready)
 }
 
+fn short_name_prefix(path: &[u8]) -> usize {
+    if !cfg!(windows) {
+        return 0;
+    }
+    let codepoints = |bytes: &[u8]| bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count();
+    let mut end = path.len();
+    for name in path.rsplit(|b| *b == b'/' || *b == b'\\') {
+        let mut fields = name.split(|b| *b == b'.');
+        let stem = fields.next().unwrap_or_default();
+        if !stem.is_empty()
+            && codepoints(stem) <= 8
+            && fields
+                .next()
+                .is_none_or(|ext| !ext.is_empty() && codepoints(ext) <= 3)
+            && fields.next().is_none()
+            && !name.iter().any(|b| matches!(b, b' ' | b':'))
+        {
+            return end;
+        }
+        end = end.saturating_sub(name.len() + 1);
+    }
+    0
+}
+
+fn resolve_watch_rel(root: &Root, rel: String) -> Option<String> {
+    let end = short_name_prefix(rel.as_bytes());
+    if end == 0 {
+        return Some(rel);
+    }
+    // A suffix that cannot contain a short alias can be named even after deletion.
+    let (prefix, suffix) = rel.split_at(end);
+    let mut disk = root.disk_rel(prefix)?;
+    if !suffix.is_empty() && !root.is_dir(&disk).is_ok_and(|dir| dir) {
+        return None;
+    }
+    disk.push_str(suffix);
+    check_rel(&disk).ok()?;
+    Some(disk)
+}
+
+fn known_namespace_churn(rel: &str) -> bool {
+    let mut names = rel.split('/');
+    let first = names.next().unwrap_or_default();
+    // No alias can change the depth of a path under the literal root .git or the
+    // leading dot of the literal cache directory under the root's node_modules.
+    (first.eq_ignore_ascii_case(".git") && names.nth(2).is_some())
+        || (first.eq_ignore_ascii_case("node_modules") && names.next().is_some_and(package_cache))
+}
+
 /// Reserve the entire batch before classification. One path is classified at a time, with headroom
 /// for its normalized result, folded names, and confined path/rule probes.
 fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
@@ -474,10 +532,11 @@ fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
     let expansion = |path: &Path| {
         let relative = path.strip_prefix(root.path()).unwrap_or(path);
         let bytes = relative.as_os_str().as_encoded_bytes();
-        if cfg!(windows) && bytes.contains(&b'~') {
+        let end = short_name_prefix(bytes);
+        if end != 0 {
             // disk_rel gets each component from WIN32_FIND_DATAW.cFileName (260 UTF-16 units).
-            let components = bytes.split(|b| *b == b'/' || *b == b'\\').count();
-            components * (4 * 260 + 1)
+            let components = bytes[..end].split(|b| *b == b'/' || *b == b'\\').count();
+            components * (4 * 260 + 1) + bytes.len() - end
         } else {
             0
         }
@@ -513,20 +572,24 @@ fn absorb_batch(
     }
     let mut admission_pending = false;
     for path in &batch.paths {
-        let signal = match rules {
-            Some(rules) => classify(root, rules, path, batch.modified),
-            None => ancestor(root.path(), path, batch.modified),
+        let signal = match (
+            rules.as_mut(),
+            path.to_str().and_then(|p| root.to_rel(p).ok()),
+        ) {
+            (Some(rules), Some(rel)) => {
+                if cfg!(windows) && known_namespace_churn(&rel) {
+                    continue;
+                }
+                let Some(disk) = resolve_watch_rel(root, rel) else {
+                    *pending = Pending::default();
+                    return None;
+                };
+                classify_relative(root, rules, disk, batch.modified)
+            }
+            _ => ancestor(root.path(), path, batch.modified),
         };
         if let Some(mut signal) = signal {
             if let Signal::Path(path) = &mut signal {
-                if cfg!(windows) && path.contains('~') {
-                    let Some(disk) = root.disk_rel(path).filter(|rel| check_rel(rel).is_ok())
-                    else {
-                        *pending = Pending::default();
-                        return None;
-                    };
-                    *path = disk;
-                }
                 *path = std::mem::take(path).into_boxed_str().into_string();
             }
             admission_pending |= signal == Signal::DiscoveryUnavailable;
@@ -942,6 +1005,9 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("provemap-consumer-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
+        for name in ["전.toy", "후.toy"] {
+            std::fs::write(directory.join(name), b"").unwrap();
+        }
         let root = Root::new(&directory).unwrap();
         let mut rules = Some(Rules::new(&root));
         let (send, events) = event_channel();
@@ -989,7 +1055,7 @@ mod tests {
         {
             let alias_batch = |destination| {
                 send.send(Ok(Event::new(EventKind::Any)
-                    .add_path(root.path().join("ordinary.toy"))
+                    .add_path(root.path().join("ordinary-long.toy"))
                     .add_path(root.path().join(destination))))
                     .unwrap();
                 events.receive(Duration::ZERO).unwrap()
@@ -1005,7 +1071,7 @@ mod tests {
                 path.replace_range(..4, &format!("{n:04}"));
                 pending.add(Signal::Path(path), Instant::now());
             }
-            let ordinary = alias_batch("PARENT1/CHILD1/FILE1.TOY");
+            let ordinary = alias_batch("plain-parent/plain-child/plain-file.toy");
             assert!(batch_fits(&pending, &ordinary, &root));
             drop(ordinary);
             let oversized = alias_batch("PARENT~1/CHILD~1/FILE~1.TOY");
@@ -1016,13 +1082,27 @@ mod tests {
             );
             assert!(pending.is_empty());
 
-            let unresolved = alias_batch("MISSING~1.TOY");
+            let unresolved = alias_batch("MISSING.TOY");
             assert!(batch_fits(&pending, &unresolved, &root));
             assert_eq!(
                 absorb_batch(&mut pending, unresolved, &root, &mut rules),
                 None
             );
             assert!(pending.is_empty());
+
+            send.send(Ok(Event::new(EventKind::Any)
+                .add_path(root.path().join(".git/objects/AA/MISSING.TOY"))
+                .add_path(root.path().join("node_modules/.cache/MISSING.TOY"))))
+                .unwrap();
+            let churn = events.receive(Duration::ZERO).unwrap();
+            assert_eq!(
+                absorb_batch(&mut pending, churn, &root, &mut rules),
+                Some(false)
+            );
+            assert!(pending.is_empty());
+        }
+        for name in ["전.toy", "후.toy"] {
+            std::fs::remove_file(directory.join(name)).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
     }
