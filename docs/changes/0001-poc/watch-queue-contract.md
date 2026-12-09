@@ -23,11 +23,17 @@ Windows confinement and strict A4 assertions. No oracle, held-out run or formal 
 
 **architecture.md §§4/5/8/10/13:** Adopt the interfaces and observable rules below. Store compatibility becomes schema
 component **3**, selecting a separate engine-id directory and initial full build; do not migrate, reset or delete a
-schema-2 directory. `Writer::open` and `Reader::open` also validate the recorded compatibility component before
-initialization, readiness or corruption/reset handling on an explicit existing directory. An incompatible or
-unverifiable nonempty store returns a typed incompatibility outcome without modifying it; a new empty store may
-initialize normally. Do not treat missing new state in an old store as a false marker. This isolates old readers
-that cannot recognize the new recovery state. O-8's extractor/resolver
+schema-2 directory. For explicit paths, add a small immutable `store-format` label outside SQLite. Its exact bytes
+are `provemap-store-format-v1\n` followed by the compiled `components_text()` bytes, bounded to 4 KiB. Before first
+DB initialization, the writer publishes a completed label without replacing an existing one, under its lease.
+Interrupted publication cannot authorize a mismatched store; test interruption before/after label publication.
+Readers never write the label. A nonempty existing DB without a valid matching label, or with readable component
+metadata that disagrees with it, returns typed incompatibility before initialization/reset/readiness; preserve its
+files. A matching label provides format provenance when SQLite's header/schema is unreadable: retain O-5's startup
+rebuild/new epoch under the existing lease and reset protocol. Runtime corruption still stops the writer. Damage
+to both provenance and DB is unverifiable and fails closed. A new empty store may initialize normally. This label
+is cache-format provenance, not authentication against an actor who can rewrite the owner's cache. It contains no
+root path or settings. Do not treat missing new health in an old store as false. O-8's extractor/resolver
 identity and O-10's graph-setting identity remain separate work.
 
 ## Ownership and budgets
@@ -55,8 +61,12 @@ Use the existing standard library bounded transport with nonblocking producer ad
 
 - Persist two origin bits for each queue path: `watch` and `other`. A path can carry both. Only direct accepted
   watcher paths enter as watch work; direct library callers, synthetic HEAD work, full-walk work and dependency/
-  hard-link expansion enter as other work. Carry origin through registration: do not reclassify a watch seed as
-  other merely because an attempt is retried. Actual graph-derived expansion remains graph-proportional work.
+  hard-link expansion enter as other work only for an independent non-watch scheduling reason. Carry origin through
+  every registration, including promoted ordinary stat sweeps: an unchanged file scheduled solely because its watch
+  seed is queued remains watch-only. Add other only for independent new/stat-changed input, committed failure,
+  actual graph-derived expansion or an explicit forced all-tree hash. Merely traversing a directory or retrying a
+  watch seed is not an independent reason. Preserve the evidence for both reasons when they overlap. Genuine
+  graph-derived/full-hash work remains graph-proportional work outside the watcher quota.
 - Before watch admission would exceed its quota, including adding a watch bit to an existing other row, atomically
   persist `watch_recovery_pending = true` and collapse watcher debt. Remove only the watch bit from overlapping rows;
   delete a row only when no other bit remains. Preserve all other work and
@@ -85,8 +95,10 @@ Use the existing standard library bounded transport with nonblocking producer ad
   `reached = false` while the recovery marker is set even when epoch/version match, reading that marker in its final
   query transaction. `read_fresh` applies the same recovery gate. Outside recovery, existing minimum-version and
   O-5 per-path semantics are unchanged. Raw `Reader::read` remains a committed-snapshot primitive, not a promise of
-  current filesystem state. Normal structural consumers must read effective health with their facts and either
-  refuse a current answer or mark it historical/pending; they cannot bypass the gate through a minimum-only read.
+  current filesystem state. Current structural tools read effective health with their facts and return
+  `input_pending` plus health while either global marker is set, as O-5 requires. Historical inspection remains on
+  the generic snapshot API; do not return the same normal structural payload with only a historical annotation.
+  Structural tools cannot bypass this gate through a minimum-only read.
 - Normal completion summaries count only named queued work and return an explicit unknown-scope health flag after
   collapse; zero named paths then does not mean no pending work. Normal pending lists are bounded requested-path
   membership results, not a truncated complete list. Full diagnostics remain explicit and exact. Apply the summary
@@ -136,7 +148,9 @@ the approved records before code. During implementation require:
 1. Exact-bound and first-over-bound production ingress tests, huge single events, complete renames, combined
    pending/deferred/active copies and normalization, producer reservations through handoff, retained encoding/spare
    capacity, consumer saturation, disjoint persisted batches, overlapping origins/transitions, replace-all setting
-   a previously false marker, and preserved other work/failures.
+   a previously false marker, and preserved other work/failures. Include repeated disjoint watcher-only waves that
+   reach registration in a promoted stat sweep and then encounter BUSY: sweep retry must not add an other bit or
+   let those waves survive collapse merely because they were traversed.
 2. Loss with unchanged HEAD and same-stat bytes; dropped HEAD, ignore and package edits; live root replacement;
    supported ancestor polling fallback; settled absence and permanent HEAD refusal; forced hashing even while HEAD is unavailable without prematurely clearing
    health. Recovery equality uses an independent full build, never the same cached resolver state.
@@ -146,7 +160,10 @@ the approved records before code. During implementation require:
    unknown-scope pending counts at each barrier in the same-snapshot protocol.
 4. Restart before latch persistence, after marker persistence and after graph commit; startup cached reads gated;
    schema-2/schema-3 directories isolated, explicit old-directory opens refused before init/reset/ready, and old data
-   hashes retained. Test stop/disconnect, reservation release and successful teardown.
+   hashes retained. Test format-label publication interruption, missing/mismatched/oversized labels and readable
+   conflicting metadata; damage a current labelled DB's header/schema and require the unchanged O-5 rebuild/new
+   epoch assertions, including held readers. Unverifiable double damage must preserve files and fail closed.
+   Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
 
