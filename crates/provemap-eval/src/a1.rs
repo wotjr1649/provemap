@@ -433,6 +433,24 @@ mod tests {
     }
 
     #[test]
+    fn uncovered_diagnostics_do_not_change_whole_language_metrics() {
+        let mut groups = BTreeMap::from([("calls".into(), Counts {
+            resolved: 1000, correct: 1000, oracle: 1000, recalled: 1000, covered: 1000,
+            ..Default::default()
+        })]);
+        let before = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
+        groups.insert(UNCOVERED.into(), Counts { resolved: 11, ..Default::default() });
+        let after = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
+        assert_eq!(
+            before.lines().find(|l| l.starts_with("rust (whole)")),
+            after.lines().find(|l| l.starts_with("rust (whole)")),
+            "sites outside A1 changed its metrics"
+        );
+        assert!(after.contains("uncovered sites (outside A1): 11"));
+        assert!(!after.contains("FAILS"));
+    }
+
+    #[test]
     fn method_calls_count_only_in_the_whole_languages_precision() {
         let mut groups = BTreeMap::new();
         groups.insert(
