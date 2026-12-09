@@ -805,7 +805,7 @@ pub fn check_call_failures(dir: &Path) {
     };
     drop(active);
 
-    for (expected, incoming, outgoing) in [(17, 43, 33), (0, 71, 5), (0, 91, ERROR_IO_PENDING)] {
+    let check_forward = |handle, expected, incoming, outgoing| {
         let mut calls = 0;
         unsafe { SetLastError(incoming) };
         let result = size_change(handle, false, || {
@@ -816,13 +816,33 @@ pub fn check_call_failures(dir: &Path) {
         });
         let actual_error = unsafe { GetLastError() };
         assert_eq!((result, actual_error, calls), (expected, outgoing, 1));
+    };
+
+    for (expected, incoming, outgoing) in [(17, 43, 33), (0, 71, 5), (0, 91, ERROR_IO_PENDING)] {
+        check_forward(handle, expected, incoming, outgoing);
         // The second and third calls exercise a failing observer query as well as failed I/O.
         observation().as_mut().unwrap().query_eof = |_| {
             unsafe { SetLastError(997) };
             None
         };
     }
+    check_forward(2usize as HANDLE, 21, 38, 67);
+    observation()
+        .as_mut()
+        .unwrap()
+        .handles
+        .get_mut(&(handle as usize))
+        .unwrap()
+        .marked = false;
+    check_forward(handle, 0, 48, 7);
+
     let mut run = finish();
+    let unknown = std::mem::take(&mut run.counts.unknown);
+    assert_eq!(unknown, 2, "missing and unmarked handles are both unknown");
+    assert_eq!(
+        run.counts.writes, 3,
+        "unknown handles must not use the WAL EOF query"
+    );
     assert_eq!(run.counts.query_errors, 4);
     assert_eq!(run.counts.io_errors, 2);
     assert_eq!(run.counts.unsupported, 1);
@@ -855,6 +875,13 @@ pub fn check_call_failures(dir: &Path) {
         "unsupported WAL I/O must reject otherwise complete proof"
     );
     run.counts.unsupported = 0;
+    assert!(run.complete());
+    run.counts.unknown = unknown;
+    assert!(
+        !run.complete(),
+        "unknown handles must reject otherwise complete proof"
+    );
+    run.counts.unknown = 0;
     assert!(run.complete());
     run.closing = 1;
     assert!(

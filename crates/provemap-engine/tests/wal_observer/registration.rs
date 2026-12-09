@@ -247,6 +247,11 @@ impl Installation {
                 "WAL observer SQLite 3.54.1 {source:?}, source SHA-256 {SOURCE_SHA256}, \
                  parent VFS win32 v3, options {relevant:?}, six named Win32 calls verified"
             );
+            eprintln!(
+                "WAL observer overhead: the mutex serializes hooked size operations. \
+                 Before/after EOF queries, path and file-ID lookups, and bookkeeping add \
+                 execution time and memory allocations."
+            );
             Ok(installation)
         }
     }
