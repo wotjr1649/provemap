@@ -909,6 +909,8 @@ mod tests {
         let writer = Writer::open(&data).unwrap().unwrap();
         let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, TypeScript::default());
         let watched_root = ix.root().clone();
+        // Native events use the registered root even when TEMP uses an 8.3 alias.
+        let unrelated = watched_root.path().join("healthy.ts");
         let (send, events) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -948,7 +950,6 @@ mod tests {
         let before = resolved_at(1);
         put(&head, "new\n");
         put(&decl, "declare module 'pm_o5_resync';\n");
-        let unrelated = root.join("healthy.ts");
         put(&unrelated, "export const next = 1;\n");
         send.send(Ok(Event::new(EventKind::Any).add_path(unrelated)))
             .unwrap();
