@@ -58,7 +58,10 @@ truncate FILE_ID_INFO or equate a 32-bit and 64-bit volume serial. Parent identi
 parent, not a root-confinement proof. Never open a path by ID or follow a reparse point to find an old object.
 
 Missing API, non-NTFS, invalid record, unsupported capability, zero-byte completion and ERROR_NOTIFY_ENUM_DIR
-must be explicit outcomes. Retain the existing polling/coverage fallback. Unidentified name-only content that
+must be explicit outcomes. When the existing name-only watcher can still register, retain that live producer
+and its event deadlines; lack of identity alone does not mean root-watch unavailability or permission to switch
+to ten-second polling. Use the existing polling/coverage fallback only when ordinary registration is unavailable
+under its existing rules. Never run both producers for the same registration. Unidentified name-only content that
 could be an alias uses conservative full recovery; do not claim native guarantees or native timings there.
 Public EventSender::send retains its signature but supplies no native attestation. A synthetic caller, cookie or
 user_data cannot opt into trusted identity. Record the tested capability venue in development evidence.
@@ -86,7 +89,11 @@ Control paths have explicit priority:
 - A genuinely absent root .git/HEAD produces the existing HEAD signal and retry obligation. Ordinary unrelated
   stat work cannot advance that retry. When present, its actual canonical leaf must be HEAD before reading it
   as control data. A manual HEAD alias for another entry is not HEAD.
-- Apply the same exact control-name discipline to .git/info/exclude and nested repository markers. Add the
+- Apply exact canonical identity to every control-path component, not just the last leaf: .git/info/exclude
+  cannot read .git/other/exclude through an info alias. Cover .gitignore and its parents, nested repository
+  markers, and all discover.rs Rules/exclude/control-read callers, not just watch.rs. Windows case-only spelling
+  remains equivalent under path_identity; an alias to a different logical component is refused before bytes.
+  Add the
   existing short_name refusal spelling to the confined control-read outcome if a distinct refusal is needed.
 - Reparse points, placeholders and inaccessible ancestors/leaves are not absence or safe readability. Verify
   attributes and confinement before byte reads. Existing O-5 refusal/admission semantics still apply.
@@ -104,10 +111,20 @@ is conservatively ambiguous until the existing hard-link rules cover every affec
 A mapped content fast path requires all of:
 - trusted current registration scope/generation and a valid native content record;
 - a safely confined current canonical candidate;
-- the actual handle used for reading bytes has the expected volume/file ID; capture native identity before and
-  after that read, with canonical/root checks, rather than looking up the pathname again;
+- metadata-first access to the actual handle: check root scope, final canonical path, attributes, type, volume,
+  expected file ID, live link count and native parent evidence before admitting any content read; then apply
+  the admission/ignore rules to that actual logical path. Only an admitted target's bytes may be read. After the
+  read, recheck witness and canonical/root constraints on that same handle, never a reopened pathname;
 - the committed identity index maps that ID to exactly the same canonical logical path, and that path has
   usable committed provenance. Missing, multiple, null, differently mapped or unverifiable identity is not proof.
+
+Path comparisons and unique logical-path checks use existing path_identity and one-to-one Windows fold_case,
+never SQL ASCII lower() or raw string equality. Preserve actual on-disk spelling in facts and inventory and
+atomically retire the old spelling on a case-only rename. Query cardinality alone is not a memory bound: borrow
+the SQL path value, inspect its actual encoded length and reserve the returned-name copy, folds, root/probe
+buffers and concurrent copies before allocation. A committed long name can exceed the short event's length.
+Keep at most two candidate identities, with the same read snapshot for uniqueness and path retrieval; budget
+failure follows the existing whole-batch pressure/full-recovery rule without collecting an unbounded row.
 
 Resolve a sole mapped canonical path before consulting a potentially rebound raw name. If that path's actual
 handle validates against the event, it is the candidate; a current alias pointing to an ignored B cannot hide
@@ -178,6 +195,10 @@ remain in the existing O-5 per-path state; they need not repeat already proved m
 represented as full require_ready. Clear only the covered stat reason in the same graph/metadata COMMIT,
 including no-version completion. Pre-COMMIT BUSY/error keeps it; a post-COMMIT maintenance error does not
 resurrect cleared work. Report a committed outcome/coverage explicitly, not by guessing from an empty error.
+Native identity/debt/health writes can grow WAL without increasing graph_version. Carry a metadata-write outcome
+to the existing checkpoint/deferred-checkpoint protocol and use the current committed version when no new
+version exists. Cover identity-only and other native metadata-only commit sequences; do not silently exclude
+them because Report.version is None. Preserve the 64 MiB checkpoint trigger and committed maintenance errors.
 
 Retry unfinished stat work on the existing independent periodic deadline. It does not cause all-tree hashing
 or an early failed-HEAD probe. Genuine new HEAD/control work remains distinct. Reuse ordinary sweep/package
@@ -185,10 +206,12 @@ debounce for ambiguous old work: this can use the existing 300 ms rather than a 
 The 1,000 ms maximum delay, eight-path threshold, 10 s sweep and 100 ms stop polling values do not change.
 State this classification and metadata-traversal cost; no formal speed improvement is asserted.
 
-Completion, Report, current_health/current structural reads, read_min and read_fresh must read effective
-admission OR stat OR full health in the same SQLite snapshot as their facts/version. Effective health means
-building, current input_pending and minimum/fresh reached=false. read_min's direct recovery query must include
-stat health too. Named queue count remains exact and zero does not erase unknown-scope stat work. Generic
+Completion, Report, current_health/current structural reads and read_fresh must read effective admission OR
+stat OR full health in the same SQLite snapshot as their facts/version. Effective health means building,
+current input_pending and freshness reached=false. Raw read_min keeps its existing admission-only semantics;
+its final snapshot gates reached on stat OR full, with epoch/version unchanged. read_current_min also applies
+current_health, so structural admission still cannot bypass its guard. No hidden change to raw admission-only
+minimum reads is permitted. Named queue count remains exact and zero does not erase unknown-scope stat work. Generic
 historical snapshots keep their existing meaning. Evaluation require_ready and every status/graph consumer
 must use the shared health assessment without loading the entire queue.
 
@@ -224,8 +247,9 @@ Before code, independently review the exact approved applied records. Then retai
 2. Model ID reuse at a different path, at the same path, hard links, missing/null/rollback inventory, same hash
    with changed identity, and replaced source at the old name. Native tests cover observable A/B separation;
    do not present a simulated historical reuse as a native collision.
-3. Verified file Remove/From/Both/To and same-name replacement preserve the unrelated same-stat canary and HEAD
-   deadline; native directory To covers same-stat descendants. Unknown roles/content use safe recovery.
+3. Verified file Remove/From/Both/To, Unicode/case-only rename and same-name replacement preserve the unrelated
+   same-stat canary and HEAD deadline; retire old spelling and identity atomically. Native directory To covers
+   same-stat descendants. Unknown roles/content use safe recovery.
 4. Persisted native debt survives BUSY, path disappearance, promoted stat scans and partial reads; unverified
    content never clears by walk completion. Verify all origin transitions, set_queue and quota collapse.
 5. Stat transfer BUSY, unrelated commit, partial package scan, no-version covering COMMIT, post-COMMIT error,
@@ -235,10 +259,27 @@ Before code, independently review the exact approved applied records. Then retai
 7. Native malformed buffers, overflow, capability failure, watch-root replacement, ancestor polling, cancellation
    and teardown retain the existing proof and bound checks. No success with unfinished owned IO/thread/handle.
 8. Schema-2/3 byte-preserving refusal and schema-4 init/reset/corruption with held readers retain admission proof.
+9. Admission-only pending keeps the old raw minimum-version result while current structural/freshness reads
+   retain their admission guard; stat-only and full pending both make raw minimum reached=false.
+10. The existing physical WAL observer must cover enough metadata-only identity/debt/health commits to exercise
+    the unchanged checkpoint threshold, reader-deferred checkpoint and post-COMMIT maintenance path without
+    graph-version increments. Keep this additional workload separate from the original 2,000-version/four-reader
+    assertion; do not lower its trigger/ceiling or substitute it for the original workload.
+11. Disable/unavailable extended capability while a plain watcher registration succeeds: the live event producer
+    remains installed, ordinary events arrive without waiting for periodic polling, and the declared conservative
+    identity policy applies. Separately test true watch-registration failure and the existing polling fallback.
 
-Existing native alias/canary fixtures may acquire genuine identity-bearing producer inputs to test the new
-provenance interface. Retain all substantive assertions, mutations, independent-full comparisons and original
-REDs; do not merely label public name-only events trusted. Keep a separate name-only conservative-fallback
+Existing Windows timing, commit-cut, recovery, origin/quota and failed-HEAD fixtures, not only alias/canary cases,
+need explicit producer provenance. Review all event send sites in tests/watch.rs, tests/watch_queue.rs,
+src/watch.rs test modules and the direct queue/attempt fixtures in src/index.rs. Where an assertion concerns
+ordinary verified native work (including item.toy and healthy.toy), use genuine native capture or a private
+test-only provider with actual fixture-handle identities and explicitly modelled event-time roles. Keep complete
+rename batches, every original timing/cut/canary/health assertion, mutation and independent-full comparison.
+No production/public switch may bless name-only input as native. Test-only provider records must be labelled
+simulated, and a separate real native integration must prove the production transport and guard path.
+Preserve original RED source/inputs; a changed producer input is permitted by this exact amendment only when
+its trace establishes the required provenance, not by changing expected results to tolerate full hashing.
+Non-Windows existing producer semantics remain unchanged. Keep a separate name-only conservative-fallback
 regression. Any changed fixture input must be named and reviewed under this exact amendment. Formal precision,
 latency, A1/A2, seed budgets, corpus pins, physical-WAL workload/readers/versions, strict 256 MiB limit, Windows CI
 venue and all original capacity assertions remain unchanged. A slower or larger implementation revises its
