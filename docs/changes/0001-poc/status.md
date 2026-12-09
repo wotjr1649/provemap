@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Corrected O-5 source `740abf7` passed the administrator workspace suite (309/0/3), source verification and cleanup; its new head CI is next. The earlier PR #29 Windows CI run 146 failed a synthetic 8.3 TEMP event setup; that exact failure was reproduced and the fixture corrected with no assertion, timing or product change. WAL `d7c633b` passed 314/0/3; corrected integration `ea02450` is the remaining local full-suite target. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| Current step | A1 repair source `4d8c5a6` on a separate local branch passes 55 evaluator tests, unchanged pinned 12 Rust/10 TypeScript development comparisons and independent source/artifact reviews; changed-source administrator full-suite result is pending. This branch proposes a queue-only revision 13 without implementation. Repeated compatibility edge cases returned its draft to Design for an explicit store-admission state matrix and independent re-review. Existing PR #29/#30 heads passed CI/review but remain unmerged and need owner approval. Preliminary measurements do not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Publish the reviewed O-5 corrected head for new Windows CI using the verified `740abf7` source archive. Owner runs `ea02450`; after proof publish the separate WAL evaluation. Preserve failed CI run 146 and the archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Finish independent review of the exact queue-only amendment and present its capacities, origin/recovery/read visibility and format-provenance policy for owner approval before any approved-record change or implementation. Read the separate A1 administrator result when available and keep its publication local until PR #29 lands. O-8/O-10 full settings ranges and formal timing remain separate pending work. No host changes or PR merge is authorized by the selected work order. |
 
 ## Open items
 
@@ -2853,3 +2853,19 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   units and current coupling. Independent proposal review corrected Rust path versus lexical limits, extends
   loader versus final edge errors, package JSON counts and nominal wait versus total latency; **0 open findings**.
   Allowed ranges and the exact approved settings revision remain undecided; no new settings or bounds are active.
+- 2026-12-09 — Owner selected A1 verdict reliability followed by queue stability. The separate A1 source
+  `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` passes 51 unit and 4 real-command tests after retained red
+  reproductions. Exact-head source and 109-file administrator artifact reviews have 0 open findings. Fresh pinned
+  development A1 on 12 Rust/10 TypeScript inputs exits 0 with all applicable gates holding and the prior metrics
+  unchanged; changed-source administrator whole-suite result is still pending. No A1-only PR is published before
+  its PR #29 dependency lands. PR #29 `edecc6c` CI run 147 and PR #30 `fdcb32b` run 148 passed Windows/Linux and
+  their exact-head independent reviews; no merge approval is inferred from this work-order selection.
+- 2026-12-09 — Drafted the [queue-only contract amendment](watch-queue-contract.md) on the unchanged `edecc6c`
+  engine baseline, without waiting for every O-8/O-10 setting range. First adversarial review at `85bc838` found
+  seven contract gaps. `5003ddd` closed quota/overflow/publication/HEAD/reader/replace-all gaps but left corruption
+  compatibility, promoted-sweep origins and structural-response ambiguity. `83ea4cd` closed origins/response and
+  added external format provenance; the interrupted legacy reset/no-main case remained open. Rather than continue
+  piecemeal compatibility edits, returned to Design: an explicit label/artifact/metadata/corruption state matrix
+  preserves O-5 startup recovery and current raw-directory behavior while refusing unlabeled legacy artifacts.
+  This consolidated proposal requires independent re-review and exact owner approval. No queue code, compatibility
+  constant, data file, approved intent/spec/plan record, setting, dependency or host configuration has changed.

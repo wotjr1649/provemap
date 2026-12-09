@@ -26,14 +26,23 @@ component **3**, selecting a separate engine-id directory and initial full build
 schema-2 directory. For explicit paths, add a small immutable `store-format` label outside SQLite. Its exact bytes
 are `provemap-store-format-v1\n` followed by the compiled `components_text()` bytes, bounded to 4 KiB. Before first
 DB initialization, the writer publishes a completed label without replacing an existing one, under its lease.
-Interrupted publication cannot authorize a mismatched store; test interruption before/after label publication.
-Readers never write the label. A nonempty existing DB without a valid matching label, or with readable component
-metadata that disagrees with it, returns typed incompatibility before initialization/reset/readiness; preserve its
-files. A matching label provides format provenance when SQLite's header/schema is unreadable: retain O-5's startup
-rebuild/new epoch under the existing lease and reset protocol. Runtime corruption still stops the writer. Damage
-to both provenance and DB is unverifiable and fails closed. A new empty store may initialize normally. This label
-is cache-format provenance, not authentication against an actor who can rewrite the owner's cache. It contains no
-root path or settings. Do not treat missing new health in an old store as false. O-8's extractor/resolver
+Readers never write the label. Store admission follows this state matrix, before initialization/reset/readiness:
+
+| Observed state | Required outcome |
+|---|---|
+| Confirmed missing label and confirmed absence of all four artifacts `graph.db`, `graph.db-wal`, `graph.db-shm`, `graph.db.reset` | Writer may publish its label, then initialize under the lease. Reader reports not initialized and creates nothing. Preserve unrelated files, as the existing raw-directory API does. |
+| Missing label with any of those artifacts, including zero-byte main DB, sidecars/reset without main DB, or an entry of unexpected type | Typed incompatibility; preserve every existing artifact and do not resume reset or create a label. |
+| Label malformed, oversized or for another compiled format | Typed incompatibility, even if a reset marker exists or no DB exists; preserve files. |
+| Valid matching label, readable matching component metadata | Open normally under existing writer/read protocols. |
+| Valid matching label, readable conflicting or missing component metadata in an existing meta table | Typed incompatibility before initialization/reset; an existing reset marker cannot override it. |
+| Valid matching label, DB absent or a consistent empty/pre-meta DB after interrupted initialization | Writer resumes initialization under the lease; Reader reports not initialized without writing. A matching-labelled interrupted reset follows the existing reset protocol. |
+| Valid matching label, typed SQLite header/schema corruption at startup | Preserve O-5 rebuild/new epoch under the lease, including held readers. Runtime corruption still stops the writer. |
+| Presence/label probing is inaccessible or indeterminate, or SQLite reports BUSY, permission or transient I/O rather than corruption | Preserve files and return the applicable unavailable/I/O/BUSY outcome; never authorize initialization/reset from an inability to inspect. |
+
+Thus old sidecars/reset state without a main DB is never classified as a pristine store. Interrupted label
+publication without DB artifacts does not authorize overriding an invalid final label. Damage to both provenance
+and DB fails closed. The label is cache-format provenance, not authentication against an actor who can rewrite the
+owner's cache. It contains no root path or settings. Do not treat missing new health in an old store as false. O-8's extractor/resolver
 identity and O-10's graph-setting identity remain separate work.
 
 ## Ownership and budgets
@@ -163,6 +172,10 @@ the approved records before code. During implementation require:
    hashes retained. Test format-label publication interruption, missing/mismatched/oversized labels and readable
    conflicting metadata; damage a current labelled DB's header/schema and require the unchanged O-5 rebuild/new
    epoch assertions, including held readers. Unverifiable double damage must preserve files and fail closed.
+   Cover every store-admission matrix row, especially unlabeled reset/WAL/SHM with no main DB, zero-byte legacy DB,
+   inaccessible artifact probes, matching label before first DB write and empty/pre-meta initialization, and a
+   readable mismatch despite a reset marker. BUSY/permission/I/O must not be mistaken for typed corruption.
+   Preserve unrelated raw-directory files through new initialization as before.
    Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
