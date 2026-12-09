@@ -9,8 +9,9 @@ reviewed. All other queue work continues under its existing approval.
 
 Protect an existing store's persistent data before deciding compatibility, while allowing SQLite's own temporary
 coordination files. Replace revision 13's strict pre-meta Reader no-write promise only in the matching-label,
-existing-regular-main-database case described below. Continue to refuse old or unverifiable provenance before any
-SQLite open. Preserve the schema-3 directory split and every existing queue, precision, equality, latency,
+existing-regular-main-database case described below. Also strengthen the missing-label artifact guard and the
+orphan-WAL/journal refusal rules below. Continue to refuse old or unverifiable provenance before any SQLite open.
+Preserve the schema-3 directory split and every existing queue, precision, equality, latency,
 confinement and strict `< 256 MiB` A4 criterion and its Windows-CI venue.
 
 Independent source review and retained negative controls found that a read-only SQLite connection can create WAL
@@ -33,15 +34,18 @@ rusqlite's checked `DbConfig` interface and the normal O-5 recovery protocol; ad
 - **intent.md:** Append this amendment: compatibility admission protects existing main-DB/WAL contents and the
   immutable label. After matching provenance and a regular existing main DB are confirmed, SQLite may manage
   coordination sidecars during a read-only admission query. This narrowly replaces the revision-13 pre-meta
-  no-write promise; other work and formal gates are unchanged.
+  no-write promise. Include the stronger journal-inclusive legacy and orphan-layout preservation guards below;
+  other work and formal gates are unchanged.
 - **spec.md:** Adopt the complete admission boundary, outcomes and assertions below as revision 14. Leave every
   other revision-13 resource, origin, recovery, freshness and visibility clause unchanged.
 - **plan.md:** Implement the guarded read-only admission and exact snapshot metadata classification, keep the old
   failures as changed-requirement evidence, add the preservation/coordination tests below, independently review the
   exact source and run the existing full Windows/corpus/CI checks. Do not substitute filtered focused tests for a
   full gate. No oracle, held-out or formal timing execution is added.
-- **architecture.md section 14 and watch-queue-contract.md:** Replace only the matching-label admission preservation
-  wording with the boundary below and link this complete amendment. Keep the original approval/history distinguishable
+- **architecture.md section 14 and watch-queue-contract.md:** Apply the boundary below to the admission table,
+  surrounding rules and proof list: update the pristine/missing-label guard from four artifacts to five by including
+  `graph.db-journal`, add the explicit orphan-layout refusals and admitted reset exception, and replace the
+  matching-label existing-main preservation wording. Link this complete amendment. Keep the original approval/history distinguishable
   from this revision's exact approval. Apply all five owning records together after approval, then independently
   review their consistency before implementing the changed boundary.
 
@@ -129,8 +133,9 @@ an immutable unlocked view. The label remains format provenance, not authenticat
   physical observer assertions; the exact source needs current required Windows CI.
 - Keep exact-value, key-collation and duplicate-component negatives (including NOCASE and RTRIM), initialization
   interleaving, SQLite BUSY, unavailable files and current typed corruption outcomes. A hot rollback journal must
-  not be recovered by an RW preflight before compatibility is known. Main-absent and all invalid-provenance rows
-  keep strict no-create/byte-preservation assertions.
+  not be recovered by an RW preflight before compatibility is known. Main-absent Readers, refused/unverifiable
+  Writers and all invalid-provenance rows keep strict no-create/byte-preservation assertions. Separately verify
+  the admitted Writer initialization and matching-labelled interrupted-reset exceptions from paragraph 2.
 - Verify failure close cannot checkpoint, truncate or delete existing persistent WAL data. Restore ordinary
   checkpoint behavior only after successful admission. Record any extra existing-writer open and startup work as
   implementation cost; no latency, all-workload WAL cap or universal resource/leak result follows from these tests.

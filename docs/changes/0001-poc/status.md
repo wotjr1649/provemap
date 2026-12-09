@@ -3008,3 +3008,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Partial correction `46461e5e8a118b1706f5436a197b339fd31fd4a0` resolves reviewed watcher source W1-W4 and snapshot
   S3. Follow-up review still finds the S2 RTRIM-key conflict and an E3 after-loss continuous-input timing proof gap;
   both are in a final bounded correction. S1's two ordinary failure tests remain tracked and RED, not ignored or removed.
+- 2026-12-09 — Final bounded partial source `b888897c5f56351288a625c056c3d13cee70bd67` resolves the RTRIM
+  component-key conflict and the after-loss continuous-input retry proof. Independent source follow-up confirms
+  W1-W4, S2/S3 and E1-E4, with S1 still explicitly open. The full store target ran once: 27 passed and exactly
+  the 2 unchanged ordinary S1 tests failed, 0 ignored. Focused engine 108 passed (3 existing ignored), final
+  watch_queue 10 and evaluator 55 passed, as did exact-source fmt/Clippy; dependency checks reuse unchanged inputs.
+  Source is not ready for administrator/full/corpus/PR gates until S1 is resolved under an approved contract.
+  Revision-14 design audit found first-query WAL deletion for zero/absent main and rollback-journal-only pristine
+  misclassification. The proposal now refuses those layouts before SQLite, preserves the explicitly admitted O-5
+  reset continuation, adds the fifth artifact and tests, and checks probe close before RW/reset. Its final wording
+  also reconciles the canonical admission table/proof updates and Reader/refused-Writer versus admitted-Writer cases.
