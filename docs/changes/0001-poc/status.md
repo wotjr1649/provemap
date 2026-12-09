@@ -2533,3 +2533,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   restrict completion assertions to provemap-graph consumers, preserving independent oracle generation; number the
   proposed architecture amendment 13 so existing section 12 non-goal references remain unambiguous. Rehash debt is
   versioned proof state and keeps building/eligibility/proof withdrawal active until a complete rehash clears it.
+- 2026-12-09 — O-5 re-review at `ed78611`: substantive findings resolved; 1 remaining plan cross-reference to the
+  old section 12, corrected to section 13 for final review. Independent O-9 evidence review at the same head:
+  0 open findings; retained files/hashes, copied digests, 5,000 synthetic entries, all 30 reflections and every
+  numeric table cell were independently checked without rerunning a measurement. O-5 implementation remains
+  unapproved; ordinary preliminary measurement coverage is still 10 completed / 1 interrupted / 121 unstarted.

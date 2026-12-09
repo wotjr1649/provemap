@@ -318,7 +318,7 @@ independent review. O-9 resource observations proceed under their existing autho
   explicit extractor resolution-cache reset after rollback; post-publication maintenance outcomes carrying version;
   shared persisted-completion assessment for all normal evaluation index/edges/differential and other provemap-graph consumers.
   Independent oracle generation keeps its existing input/output validation and gains no engine-completion dependency.
-- Update every caller/test extractor and architecture sections 2/3/4/5/6/7/8/10/11 through the precise section-12
+- Update every caller/test extractor and architecture sections 2/3/4/5/6/7/8/10/11 through the precise section-13
   amendment before implementation. Bump compatibility for stored semantics, with no new DDL or direct dependency.
 - Follow o5-design.md's ordered fault matrix. Check unexpected incomplete state before A1 metrics and before each
   full/incremental canonical dump. Keep normal thresholds/seeds/mutations and reject every unexpected retryable
