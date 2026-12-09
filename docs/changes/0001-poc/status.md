@@ -10,7 +10,7 @@ Working handoff. Update it whenever work stops.
 | Current step | O-5 repairs at `fae3334` have 59 focused Windows passes and 0 independent review findings; fresh development A1/A2/mutation evidence is recorded below. Separate WAL integration at `d7c633b` has 0 integration findings and four fixture-regression passes from its parent. The new source archives are ready for administrator full suites; Windows CI is still pending. Original `922bb00` administrator result remains 299 passes plus cleanup failure. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Owner runs corrected Inspect helper (new hash below), then reviewed exact-source validation for `fae3334` and `d7c633b` in separate fresh administrator sessions. Inspect alone does not delete; original staging remains until its concrete record is reviewed. After required full-suite evidence, publish current-head review/checks for Windows CI. Queue/O-8/O-10 remain proposed contracts with key/range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Owner completed reviewed Inspect and removal of the original staging. Run reviewed exact-source validation for `fae3334`, then `d7c633b`, in separate fresh administrator sessions. After required full-suite evidence, publish current-head review/checks for Windows CI. Queue/O-8/O-10 remain proposed contracts with key/range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
 
 ## Open items
 
@@ -2794,3 +2794,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `24b1d70b4932beaa430e37bf8f74f4619a9057c4992b86532d8987b40564999c`; shared native code, validation helper and
   source archives are unchanged. The owner received the corrected hash-read-once Inspect command for a fresh
   NoProfile session. Actual administrator inspection, removal and new full validation are still pending.
+- 2026-12-09 — Subsequent owner-run Inspect succeeded: the exact old staging identity/creation/protected ACL and
+  **19,364 entries** passed preflight, with no error. Record SHA-256
+  `e2b130ce835e20f85f1f603ab6b829c691426fb59b1e1d14e03054cab29c45a8` was reviewed before supplying the
+  concrete Remove command. The owner ran that command in a fresh administrator session. Removal records the same
+  inspected identity and tree, **removed**, no error; the target is now absent. Removal record SHA-256
+  `82a9d1376136dec8c54c94015897c4ed43feac1d9dd3e939bcaf89e08383d801`. Original `922bb00` result/log hashes
+  remain identical, including overall exit 1 and the 299-pass workspace result. This closes the retained original
+  staging cleanup; it does not rewrite the failed helper outcome or establish the new source's test results.
+  The owner received the reviewed hash-pinned `fae3334` full-validation command and source manifest; its execution
+  result is still pending. The agent remains ordinary; no global configuration, privileges or host ACL were changed.
