@@ -7,12 +7,12 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Applied revision-14 records e4d876f and their source/WAL integration passed independent review before S1 code. Final queue/admission source e068e54 has independent source/evidence review with 0 open findings, fixed development A1 45/45 and A2/mutation passes. Its frozen v3 administrator snapshot passed independent artifact audit; manual Windows full-suite/confinement execution and current-head PR CI remain pending. Other development continues; no full queue gate or formal timing pass is claimed. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Applied revision-14 records and integration passed independent review before S1 code. Final source e068e54 has source/evidence review with 0 open findings, fixed development A1 45/45 and A2/mutation passes. Its owner-run administrator workspace suite passed 376/0/3, separate confinement 6, source/completion verification and cleanup; independent completed-proof audit found 0 issues. This handoff is documentation only. Scoped queue PR publication/current-head CI remain next; formal timing is open. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Applied-record and baseline reviews passed before code. The later PR #30 merge has its own approval; no host change is approved. |
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Await the owner's already-selected manual administrator execution of frozen source e068e54, then directly verify its context/result/full logs/source verification/cleanup. Preserve failures and inputs rather than retrying for green. After the full Windows gate, refresh main, review/scan the scoped diff and publish the queue PR for required current-head CI. Its protected merge needs a new explicit owner approval naming that PR and head. No host changes, held-out/oracle execution or formal timing. |
+| Next action | Finish exact-head handoff/merge-impact review, refresh main and scan the scoped diff/history, then publish the queue PR for required current-head CI using the validated unchanged program/test inputs. Preserve failures and inputs rather than retrying for green. After CI and the latest independent report name that head, its protected merge needs a new explicit owner approval naming the PR and head. No host changes, held-out/oracle execution or formal timing. |
 
 ## Open items
 
@@ -3167,3 +3167,22 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   or execute the administrator helper. This handoff update is documentation only; the frozen program/test inputs
   remain e068e54. Required full Windows/confinement still precedes scoped PR publication; current-head CI must
   then pass before merge.
+
+- 2026-12-09 — The owner reported completion of the frozen e068e54 administrator run. Direct context/result/log
+  readback and independent completed-proof audit confirm Windows 10.0.26300.0, elevated token, exact source and
+  reviewed manifest, rustc 1.100.1 (20ddd0171), Cargo 1.100.1 (3acc79c0c). The 16 workspace summaries total
+  376 passed, 0 failed, 3 pre-existing ignored diagnostics, with zero measured/filtered cases; separate confinement
+  6 passed. The store 34, watch_queue 10 and physical WAL target 5 all pass. Both command exits are 0,
+  source_verified and validation_completed are true, cleanup removed/no error, overall exit 0 at
+  2026-12-09T11:10:29.6578446Z. The exact staging path is absent (independent Windows FileNotFound code 2);
+  source snapshot 120 files still match the manifest. No error file exists. Result SHA-256
+  `2a48f788fba3d750c5b433a3182049b8c3c7b03e36c4f7eadfbc2a607bdb1147`, context
+  `0ec097eae1d29757bd7437c3e0836297f630df4e0da7898e709463d3bd5f40e7`, workspace log
+  `4e3667d1a6a65b9f373422ecdf54f200330251b2040da8117988f54e744d8491`, confinement log
+  `da9a3f745d1f1b4e6be4aeff0f0ff65f70c3e9ffbacb025fc103044b41f23397`. The physical WAL assertion passed;
+  successful captured logs expose no new numeric peak. Earlier numeric peaks retain their original source binding.
+  This does not certify a universal WAL bound or formal performance. The audit did not re-execute the helper/tests.
+  Handoff head 1e61fe1 and this update change status documentation only from validated e068e54; all program,
+  tests, dependencies, configuration, corpora and approved normative inputs remain identical. Reuse the actual
+  source-bound success rather than repeating a successful full run. Required current-head CI and a future queue
+  PR's separate owner merge approval remain open. No unrelated failed/retained scratch input was removed.
