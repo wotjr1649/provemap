@@ -398,10 +398,7 @@ fn files_are_extracted_on_worker_threads() {
             language: &str,
             path: &str,
             text: &str,
-        ) -> (
-            Vec<provemap_engine::model::Symbol>,
-            Vec<provemap_engine::model::Site>,
-        ) {
+        ) -> provemap_engine::index::Extraction {
             let name = std::thread::current().name().map(str::to_string);
             self.0.lock().unwrap().push(name);
             Toy.extract(language, path, text)

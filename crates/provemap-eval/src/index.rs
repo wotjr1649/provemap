@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use provemap_engine::confine::Root;
 use provemap_engine::index::{Extractor, Indexer};
-use provemap_engine::store::{Reader, Writer};
+use provemap_engine::store::{Reader, Writer, completion};
 
 use crate::a1::{Edge, Target};
 
@@ -24,6 +24,7 @@ pub fn edges<E: Extractor>(tree: &Path, extractor: E) -> Result<(Vec<Edge>, std:
         took = started.elapsed();
         drop(ix);
         let answer = Reader::open(&data)?.read(|conn| {
+            completion(conn)?.require_ready()?;
             let mut stmt = conn.prepare(
                 "SELECT e.site_path, e.site_start, e.site_end, e.status, e.reason, s.path, s.name_start, s.name_end
                  FROM edges e LEFT JOIN edge_targets t
@@ -64,7 +65,9 @@ pub fn edges<E: Extractor>(tree: &Path, extractor: E) -> Result<(Vec<Edge>, std:
         })?;
         Ok(answer.value)
     })();
-    let _ = std::fs::remove_dir_all(&data);
+    if result.is_ok() {
+        let _ = std::fs::remove_dir_all(&data);
+    }
     Ok((result?, took))
 }
 
@@ -89,4 +92,33 @@ pub fn parse(tree: &Path, path: &str) -> (String, Option<tree_sitter::Tree>) {
     }
     let t = p.parse(&text, None);
     (text, t)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::edges;
+    use provemap_engine::typescript::TypeScript;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn a_corpus_with_unavailable_input_returns_no_edges_for_metrics() {
+        let tree = std::env::temp_dir().join(format!("provemap-o5-a1-{}", std::process::id()));
+        std::fs::create_dir(&tree).unwrap();
+        let source = tree.join("a.ts");
+        std::fs::write(&source, "export function f() {}\n").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(source)
+            .unwrap();
+        let result = edges(&tree, TypeScript::default());
+        drop(held);
+        std::fs::remove_dir_all(&tree).unwrap();
+
+        let error = result.expect_err("an incomplete corpus produced metrics inputs");
+        assert!(error.to_string().contains("incomplete index"));
+        assert!(error.to_string().contains("a.ts"));
+        let data = std::env::temp_dir().join(format!("provemap-eval-a1-{}", std::process::id()));
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

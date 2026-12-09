@@ -3,9 +3,10 @@
 //! blocks) are resolved here and travel in the qualifier as the bound symbol's name start.
 
 use super::{Qual, is_crate_root, kind, module_prefix};
+use crate::index::{Extraction, PARSE_LIMIT, parse};
 use crate::model::{EdgeKind, Site, Span, Symbol};
 use std::collections::HashSet;
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ns {
@@ -109,17 +110,8 @@ struct Seg<'t> {
     node: Option<Node<'t>>,
 }
 
-pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
-    let mut parser = Parser::new();
-    if parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .is_err()
-    {
-        return (vec![], vec![]);
-    }
-    let Some(tree) = parser.parse(text, None) else {
-        return (vec![], vec![]);
-    };
+pub(super) fn extract(path: &str, text: &str) -> Extraction {
+    let tree = parse(tree_sitter_rust::LANGUAGE.into(), text, PARSE_LIMIT)?;
     let mut ex = Ex {
         src: text,
         path,
@@ -174,7 +166,7 @@ pub(super) fn extract(path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
     ex.cfg = a.cfg;
     ex.mac = a.proc_macro;
     ex.children(root);
-    (ex.symbols, ex.sites)
+    Ok((ex.symbols, ex.sites))
 }
 
 fn named(n: Node) -> Vec<Node> {

@@ -10,8 +10,8 @@ mod extract;
 mod invalidate;
 mod resolve;
 
-use crate::index::{Extractor, Reach, SiteRow, SymbolChange};
-use crate::model::{Edge, Site, Symbol};
+use crate::index::{Extraction, Extractor, Reach, SiteRow, SymbolChange};
+use crate::model::Edge;
 use crate::store;
 use rusqlite::Connection;
 
@@ -28,11 +28,11 @@ impl Extractor for Rust {
         }
     }
 
-    fn extract(&self, language: &str, path: &str, text: &str) -> (Vec<Symbol>, Vec<Site>) {
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
         match language {
             "rust" => extract::extract(path, text),
-            "cargo" => (cargo::extract(text), vec![]),
-            _ => (vec![], vec![]),
+            "cargo" => Ok((cargo::extract(text), vec![])),
+            _ => Ok((vec![], vec![])),
         }
     }
 

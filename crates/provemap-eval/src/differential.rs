@@ -250,6 +250,7 @@ pub fn run_seed(
     let mut ix = Indexer::new(Root::new(&root)?, writer(&data)?, Rust);
     ix.invalidation = invalidation;
     ix.sweep()?;
+    Reader::open(&data)?.read(|conn| store::completion(conn)?.require_ready())?;
     let ops = 1 + state.rng.below(20);
     let mut log = vec![];
     for _ in 0..ops {
@@ -284,7 +285,12 @@ pub fn writer(data: &Path) -> Result<Writer> {
 }
 
 fn dump(data: &Path) -> Result<String> {
-    Ok(Reader::open(data)?.read(store::dump)?.value)
+    Ok(Reader::open(data)?
+        .read(|conn| {
+            store::completion(conn)?.require_ready()?;
+            store::dump(conn)
+        })?
+        .value)
 }
 
 fn full_dump(root: &Path, data: &Path) -> Result<String> {

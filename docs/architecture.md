@@ -157,6 +157,11 @@ test fails, the rule is widened, never the test.
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
   the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
   one is stale for at most 10 s.
+- Watch reconciliation checks the backend's live registration and the underlying directory identity, so a
+  terminated watch or a same-path directory replacement is registered again. Checked directory components are
+  pinned while configuring watches; an unpinnable or refused component stops descendant registration and defers
+  discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
+  ancestor notification coverage retains the package-rescan fallback above.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
   is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
@@ -184,6 +189,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
+  A query error or ordinary unwind ends the read transaction. If rollback cannot be confirmed, the reader drops
+  the connection before it can be reused; an unwind still propagates to the caller. A later read reconnects.
 - **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
   `wait_ms`. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
   for) and, while any differs from the index or the version is below
@@ -624,3 +631,140 @@ Type-aware method resolution, synthesized callback or event edges, framework rou
 TypeScript → T-SQL, Markdown rules for code-to-doc citations, decision-record links and fenced examples, embeddings,
 LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, cloud-synced folders (§10),
 Linux and macOS as supported platforms (they must still compile), and any network service.
+
+## 13. O-5 failure-isolation amendment (approved revision 12)
+
+The owner approved this exact amendment in proposal commit `3d197c1` with 0001-poc intent/spec/plan revision 12
+and [o5-design.md](changes/0001-poc/o5-design.md), recorded in status.md on 2026-12-09. Implementation follows the
+required post-approval independent review. These rules qualify the named sections below; existing thresholds,
+limits and trust boundaries remain.
+
+### Snapshot and state model (sections 2, 3, 4 and 5)
+
+- The path-only `queue` remains **unversioned scheduled work**, not proof that a read actually failed. Register work
+  before an attempt, retaining failed work already owed. Do not infer availability transitions from queue membership.
+- `meta.failed_inputs` is **graph-versioned**: a deterministic sorted list of unavailable input identities and failure
+  kinds (`io_error`, `parse_timeout`, `parse_error`, `parse_panic`, `scan_io_error`). Root files use canonical confined
+  relative names; existing hidden/ancestor package scans use their existing confined scan identities. An ancestor
+  scan key is not a root-relative queue path and must never be passed to the root path API. Store no absolute host
+  paths and add no new scan roots. This set, facts and relations commit atomically.
+- `meta.full_sweep_seen` records a completed enumeration with all admitted paths given an explicit outcome. An empty
+  clean first sweep still publishes that state and becomes ready. `meta.discovery_pending` is unversioned health,
+  like scheduled work: an admission/discovery failure requires a new complete sweep before further graph publication.
+  Read all health fields and graph data in the same SQLite read transaction. Health may change without a graph
+  version; the version names facts/proofs, not a unique identity for live scheduled work. Only the writer persists
+  discovery_pending. It clears the flag in the successful known-admission recovery sweep's graph transaction;
+  rollback or failed recovery commit leaves the flag set.
+- `index_state` remains `building|ready`. Building means no complete sweep yet, nonempty queue/failed_inputs, or
+  discovery_pending or rehash_owed. Report discovery_pending explicitly through Report/Freshness and the future MCP envelope;
+  do not invent an empty-path queue entry or claim an unknown scope has zero pending work.
+- A file-read I/O failure retains its previous hash/facts, or has no file row if new. Queue it and record io_error in
+  failed_inputs. A completed read whose extraction times out, fails or ordinarily unwinds writes its current hash,
+  the corresponding retryable file parse_status and **empty** symbols/sites/anchors; no partial extraction survives.
+  A successful empty parse is `ok`. Valid parser recovery trees retain today's extraction behavior and empty
+  error_ranges; implementing source error ranges is outside O-5. Language/grammar setup failure is fatal.
+- Confirmed absent, ignored and refused inputs keep the existing safe removal/skip behavior. Refusals must not retain
+  unsafe facts or become retries. Unsupported encoding is a permanent skip for those bytes, not a retryable failure.
+- A successful attempt, including same-hash success or a confirmed missing/refused path, clears the corresponding
+  failure and scheduled work atomically, even if no file replacement is needed. A metadata-only graph transaction
+  publishes failed-set/proof transitions. Never clear unrelated failed work. Repeated identical failures need not
+  create another graph version. Reload both scheduled and committed failed state at startup.
+- Before-commit failures retain old graph state and work owed. Confirm rollback and Connection::is_autocommit before
+  retry; failure to confirm is fatal. Reset TypeScript World explicitly on rollback because total_changes does not
+  roll back, and discard attempted read-stat/package/HEAD state. Only publish attempt-local caches after success.
+- SQL COMMIT is the **publication** boundary, consistent with section 5's synchronous=NORMAL power-loss behavior;
+  do not call it a stronger durability guarantee. Post-commit checkpoint failure cannot roll it back. Preserve the
+  committed version and advance indexer state before handling maintenance. Read the checkpoint result row's busy
+  flag as well as SQL errors: defer busy maintenance without reapplying facts; surface fatal maintenance with the
+  already-published version. Startup corruption rebuild stays as specified in section 5; runtime corruption stops
+  the writer and is not silently rebuilt inside the running attempt.
+- Bump the existing compatibility/schema component for the new stored status/reason/meta semantics. No table-layout
+  or storage-engine redesign is proposed. O-8 still adds extractor/resolver version components later.
+
+### Admission, proof scope and resolution (sections 3, 6 and 7)
+
+- Use typed outcomes for existence/rule/HEAD probes: known, confirmed missing/unsupported, permanent refusal, and
+  transient I/O are distinct. Never turn a locked ignore file, .git/info/exclude, nested .git marker or HEAD into
+  absence. Propagate admission uncertainty through discovery, incremental look/update, watcher classification and
+  fresh_paths. Preserve current confinement; classification must not probe an unapproved outside root.
+- On admission/discovery uncertainty, publish no new facts/proofs or deletions under unknown rules. Set
+  discovery_pending, retain the last graph, and hold **all** later update publication until a complete sweep with
+  known admission succeeds. Retained resolved edges are proofs only for the prior snapshot, not current discovery.
+  While that flag is set, fresh_paths reports reached=false and discovery_pending from its final graph/health read;
+  current structural MCP tools return input_pending and health rather than advertise retained relations as fresh.
+  Generic library snapshot reads may inspect retained historical data but do not promise current-file freshness.
+  A read-only fresh_paths call that directly observes unknown admission latches discovery_pending/reached=false for
+  its response even if the writer flag is not yet set. It writes no database state; combine that observation with
+  persisted health from the final graph snapshot. Test this interval and a failed recovery commit.
+- For known admission with transient unavailable inputs, use a deliberately coarse proof gate: **any currently
+  observed transient root-file or existing scan failure for an Indexer blocks that extractor's resolution proofs**.
+  All its sites become unresolved/input_pending with no targets. This includes path-only files: TypeScript's virtual
+  filesystem can consult their presence. Include Rust source/Cargo metadata; TypeScript/TSX; JavaScript with known
+  or unknown allowJs; all JSON objects that may be extended; and every already-supported hidden/ancestor scan.
+  This narrows completeness during faults, never the meaning of resolved. Healthy file facts may still commit.
+- The coarse input_pending reason takes precedence while the transient gate or rehash_owed is active. When inactive, existing
+  cfg_unknown, parse_error and other resolver reasons remain unchanged. In particular TypeScript's permanent edge
+  reason `parse_error` is distinct from a retryable **files.parse_status** of that spelling. It is not a corpus
+  failure by itself. Invalidate/re-resolve extractor-wide on entry to or recovery from the committed failed set,
+  even if symbols and paths otherwise did not change. Resetting a cache alone does not update stored edges.
+- Hidden/ancestor ambient/package scans must distinguish transient I/O from permanent unknowns (refusals, links,
+  unsupported input and scan limits). Persist the transient scan identity and retry after lock release even if
+  bytes, directory names and watcher events are unchanged. Reuse packages_changed to rescan existing roots at the
+  periodic retry if necessary; per-root dirty-cache optimization is not required. Permanent unknown behavior and
+  existing root/file/depth/size limits stay unchanged.
+
+### Retry, HEAD and per-request freshness (sections 4, 5, 8 and 10)
+
+- Schedule the periodic sweep deadline independently of debounce: continuous unrelated events cannot starve retry.
+  Retain failed work for its next periodic attempt (default 10 s), rather than feeding immediately-due work back to
+  the debounce queue. A genuine new event may request an ordinary debounced attempt; no tight retry or new tuning.
+- A failed/unavailable HEAD probe never becomes None or erases recorded HEAD. Persist graph-versioned
+  `meta.rehash_owed` (known target or unavailable probe) until a complete attempt hashes all required admitted bytes
+  under known rules with no retryable failures; permanent skips stay explicit. It keeps building/proof-pending state
+  active even after the individual locked file recovers. Its transition participates in proof invalidation and
+  canonical semantics along with failed_inputs; do not restore proofs merely because that set became empty.
+- A first newly observed HEAD target requests a rehash. If it fails, retain that target/debt and the next periodic
+  retry deadline. An ordinary unrelated event with the same owed target must not force another full rehash merely
+  because recorded HEAD is older: process its healthy incremental work when admission is known. Retry the rehash
+  at the periodic deadline, a relevant failed-path event, or a new HEAD event/value. Probe errors preserve debt and
+  defer that retry, while new facts can only publish under the conservative proof gate. Startup retries once through
+  its initial sweep. Record only the starting HEAD after a complete successful rehash and atomically clear its debt;
+  preserve the existing changed-during-attempt comparison. Test consecutive unrelated edits after failed rehash.
+
+- Retry pre-publication SQLite BUSY only after confirmed transaction cleanup and cache reset. SQLITE_LOCKED, IOERR,
+  CORRUPT, NOTADB, disk-full, ownership/invariant errors are not blanket retries. Separate typed file-read recovery
+  from generic StoreError::Io. Runtime fatal errors stop visibly; other development or measurements do not justify
+  suppressing them. Parse cancellation uses the pinned parser's cooperative 10 s progress callback; no detached
+  timeout worker or hard native-code kill. Catch ordinary Rust extraction unwinds per file, discarding partial facts;
+  native crashes, aborts, FFI-boundary panics and secondary panic during payload disposal remain fatal.
+- Each fresh_paths call makes one bounded filesystem observation per requested path before waiting. If a read is
+  unavailable, latch that path pending for this call and return a final snapshot with reached=false without waiting
+  for same-call recovery; the next request re-probes it. Mixed requests still return the available snapshot and each
+  requested outcome. Never conflate this state with confirmed missing (whose expected row is absent).
+- Decode observations to classify unsupported encoding as a permanent skip, retaining all current refusal/skip
+  semantics and limits. For readable requested paths compare expected hash, retryable parse status and requested
+  queue/failed state in the final **same** graph/health transaction. Use the writer's Windows canonical/folded path
+  identity, including case variants which cannot currently be opened. An unrelated failed path does not extend this
+  request's wait or by itself falsify reached; global discovery_pending does. Reached concerns requested contents
+  and min_version, not successful parsing of skipped inputs or overall graph completeness. Return global health
+  separately from reached. Propagate store-read errors rather than guess success.
+
+### Evaluation and exact caller assertions (section 11)
+
+- A1/A2/equality and other normal corpus acceptance runs must fail on any unexpected queued/failed input,
+  discovery_pending/rehash_owed, incomplete first sweep or retryable file parse status. Preserve those inputs; do not exclude
+  them, compare two empty failed parses as a pass, or retry to obtain a preferred verdict. Existing numeric gates,
+  corpus eligibility, held-out policy and refusal/unsupported boundaries remain unchanged.
+- Add one shared persisted-completion assessment in the engine, read with the graph. Every consumer of a provemap
+  graph, including A1 index/edges and differential full/incremental dumps, asserts it before treating results as
+  complete. Independent rust-analyzer/tsc oracle generation gains no engine-completion dependency; retain its
+  existing input/output validation. A golden builder uses this check only if it consumes a provemap graph.
+  Do not rely on sweep returning Ok or one attempt's Report, and do not mistake a legitimate edge reason
+  parse_error for a retryable file status. Include versioned failed_inputs/full_sweep_seen/rehash_owed in canonical semantics;
+  scheduled queue/discovery health remain separately observed. Normal complete dumps must remain deterministic.
+- Fault-state comparisons assert pending/health/proof-withdrawal separately: retained unreadable facts can differ
+  from a fresh incomplete build that never read them, and neither is a successful full build. After removing the
+  injected fault, require ready state and byte equality with an independent full rebuild of the same readable bytes.
+  Fault tests also cover empty clean first sweep, same-hash and missing recovery, restart around queue registration,
+  rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
+  events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.

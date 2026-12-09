@@ -7,9 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | P4r's Rust speed comparison passed at `607ee58`; the freshness harness merged in PR #26 (`65707e3`). Revision 11 is independently reviewed. Preliminary freshness: 10 of 132 units completed (500 timed changes), 1 interrupted before its first timed change, 121 unstarted; no measurement process remains. O-5 design investigation resumed alongside this batch and remains unapproved for implementation. |
+| Current step | Corrected O-5 source `740abf7` passed the administrator workspace suite (309/0/3), source verification and cleanup; its new head CI is next. The earlier PR #29 Windows CI run 146 failed a synthetic 8.3 TEMP event setup; that exact failure was reproduced and the fixture corrected with no assertion, timing or product change. WAL `d7c633b` passed 314/0/3; corrected integration `ea02450` is the remaining local full-suite target. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Review the final record in PR #28; continue O-5 contract design without waiting for the preliminary report. Unstarted measurement units may continue in development-first batches; retrying the interrupted unit needs an owner decision and is not automatic. O-9's observations remain tied to `8235403` and precede any storage redesign; O-5 implementation, O-8/O-10 design and P4d retain their own approvals, checks and prerequisites. P9's formal conditions remain in force. Local Windows workspace-test proof remains failed (symlink fixture privilege, Log). |
+| Next action | Publish the reviewed O-5 corrected head for new Windows CI using the verified `740abf7` source archive. Owner runs `ea02450`; after proof publish the separate WAL evaluation. Preserve failed CI run 146 and the archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
 
 ## Open items
 
@@ -2470,3 +2471,385 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Handoff: raw evidence is retained; no background run remains. Continue unstarted units only, under revision 11;
     the interrupted unit needs an explicit retry decision. Continue O-5 design independently, settling the contracts
     in `o5-design.md`; its implementation and the measured risks are not declared resolved.
+- 2026-12-09 — The owner selected the next package in this session: O-5 failure-isolation contract design and
+  independent review first, with O-9 resource observations alongside it; other development continues. This does not
+  approve an as-yet unwritten O-5 implementation contract. The owner separately selected:
+  "PR #28은 현재 head의 ci 통과와 최신 리뷰 확인 후 merge commit 병합을 승인한다 (추천)" (approve merging PR #28
+  after ci passes on the current head and the latest review is confirmed). The approved head was
+  `862bbb4e634ea04e94a971519589e716c6dcd877`, recorded verbatim in a PR comment. CI run
+  [48199091803](https://github.com/wotjr1649/provemap/actions/runs/48199091803), `pull_request`, passed `ci` and `linux`
+  on that head; the latest independent report named it and ended with 0 open findings, with no unresolved review
+  thread. `main` protection required `ci` and enforced administrators. PR #28 merged with
+  `gh pr merge 28 --merge --match-head-commit 862bbb4e634ea04e94a971519589e716c6dcd877`, as
+  `0b62064db61483c1de94f4f8d76d83d62458de58`. Local symlink-fixture failures remain recorded, not erased by CI.
+  The [O-9 observation plan](o9-observation-plan.md) and its throwaway example/driver are prepared for independent
+  inspection before running; they do not alter the engine or introduce a storage redesign.
+- 2026-12-09 — O-9 observer static review at `7bed9bf`: 4 open findings before any measured run: synthetic warm-up
+  repeated the indexed bytes; copied inputs and fresh data assumptions needed checks; deadline/failure/child cleanup
+  needed explicit handling; WAL sample accounting and the no-formal-speed-session prerequisite needed definition.
+  Re-review at `fe4e12b`: those resolved, 1 open finding (post-sweep file-map allocation contaminated peak working
+  set), resolved by using the existing full.changed count. Final static review of the plan and frozen artifacts:
+  **0 open findings**, then the measured run began. No earlier measured run or retry exists.
+  - Frozen commit: `8235403637cfcc2c1922707a5029a71137b7b965`, from git archive; engine source unchanged. Release
+    example `zz_o9.rs` SHA-256 `10443ee0836993aa8fe98b905e66b05aad79ae21009125fd098ce082292fc32b`, executable
+    `121e1f163c6ca80a3f22bba656f76db911978cf2357c9eeb23be08fe5dc94135`; driver `run-o9.ps1`
+    `9e70c4a9929178001ca64e3da9dddae61856cfdc34d7b2fc7fc8cc83bf015151`; pinned evaluation executable
+    `09d459a2ecb863d397fc7b9f3b1587eab7b06501a63616916fc98a14ed66c8d1` verifies the copied corpus digests.
+    Builds used --locked; observer reflection-predicate and driver-input self-checks passed. An initial preparation
+    script could not JSON-serialize a TOML date, before any run; inputs.json was narrowed to the pin fields needed.
+  - `jobrun --timeout 1200 -- pwsh -NoProfile -File <run-o9.ps1>`: exit 0. No formal speed session was known/listed
+    at launch. Windows 11 Pro `10.0.26300`, Core Ultra 9 285H, 16 logical processors, rustc/cargo 1.100.1;
+    ordinary development and O-5 review continued. All child processes exited; jobrun and a fresh task-path process
+    check found no remaining process. No host setting, priority, affinity or CPU-cap change.
+  - Pinned development corpora were copied without links and verified by the frozen fetcher's tree-digest check.
+    The deterministic TypeScript tree had exactly 5,000 files and unique source function names; its full build
+    indexed 5,000. Only generated fixtures were saved. Source text, exact commands, pins/digests, generated-file
+    hashes, metadata and raw observations are retained under `%LOCALAPPDATA%\provemap-eval\research\o9-8235403-2026-12-09`.
+
+    | Input | Indexed files | Full sweep (ms) | Largest observed full-build WAL (MiB) | Process peak working set (MiB) | Save-to-committed-reader median / sample p95 (ms) |
+    |---|---:|---:|---:|---:|---:|
+    | rust-oxidedb | 168 | 11610.51 | 11.72 | 52.63 | 124.30 / 137.98 |
+    | typescript-headlessui | 473 | 18427.19 | 82.13 | 230.23 | 4618.32 / 12742.56 |
+    | typescript-5000 | 5000 | 18963.60 | 7.02 | 53.39 | 342.42 / 393.34 |
+
+    Ten saves per input, all 30 reflected with matching current hash, ok parse status and a newer graph version;
+    one-second gaps follow reflection. p95 uses nearest rank (ceil(0.95*n)); with 10 samples it is the sample maximum,
+    not a stable population-tail estimate. Timings include the baseline commit's default watcher and 10 ms reader
+    polling, not MCP serialization. The example's OS peak includes observation overhead, not just engine allocations.
+    Full and final working-set peaks and WAL maxima were equal for each input. WAL is a 2 ms requested-interval
+    sample plus phase-boundary reads: 7,414 / 28,298 / 10,095 valid samples respectively; 7 / 45 / 14 absent-file
+    readings, 0 metadata errors. These physical-length observations are lower bounds on an unsampled maximum and
+    do **not** prove A4's 256 MiB cap. They neither pass nor replace A3/P9's formal latency comparison. Headlessui's
+    observed seconds-long reflection is a design risk; no cause or workload correction is claimed.
+- 2026-12-09 — O-5 contract review at `fe4e12b`: **8 open findings**, before implementation approval. The proposed
+  exact record package now addresses scheduled vs committed failures, typed admission and historical discovery
+  health, consistent coarse proof gating, existing hidden/ancestor scan retries, non-starving periodic/HEAD work,
+  confirmed rollback and post-publication maintenance, bounded reader observations and evaluation eligibility.
+  Architecture section 13 and the proposed intent/spec/plan revision-12 additions are part of the approval package,
+  not unspecified future edits. No O-5 product code, test, dependency or live host change has been made.
+- 2026-12-09 — O-5 re-review at `6ce4bc1`: the initial state/rollback/scan/reader gaps are resolved; 4 open findings,
+  corrected for a new review: retain and defer a failed HEAD rehash debt while processing unrelated healthy updates;
+  give discovery health writer-only persistence and atomic recovery, with a reader's own unavailable-admission latch;
+  restrict completion assertions to provemap-graph consumers, preserving independent oracle generation; number the
+  proposed architecture amendment 13 so existing section 12 non-goal references remain unambiguous. Rehash debt is
+  versioned proof state and keeps building/eligibility/proof withdrawal active until a complete rehash clears it.
+- 2026-12-09 — O-5 re-review at `ed78611`: substantive findings resolved; 1 remaining plan cross-reference to the
+  old section 12, corrected to section 13 for final review. Independent O-9 evidence review at the same head:
+  0 open findings; retained files/hashes, copied digests, 5,000 synthetic entries, all 30 reflections and every
+  numeric table cell were independently checked without rerunning a measurement. O-5 implementation remains
+  unapproved; ordinary preliminary measurement coverage is still 10 completed / 1 interrupted / 121 unstarted.
+- 2026-12-09 — Owner approval of O-5 revision 12 in this session, exact words:
+  "PR #29의 O-5 개정 12 계약을 승인하고, 승인 기록·독립 재검토 후 구현을 진행한다" (approve PR #29's O-5 revision-12
+  contract, then record approval, independently re-review and implement). The approved proposal head is
+  `3d197c16a6a50ce8aece670f56b86608c9b59253`, whose independent contract review ended with 0 open findings.
+  Scope: intent/spec/plan O-5 amendments, architecture section 13, and o5-design.md. The effective-label changes
+  record this approval without changing contract rules; a new independent review precedes product edits. This is
+  contract approval, not approval to merge PR #29 or modify live host settings. The owner additionally requested
+  web research and proposals to resolve the four local Windows privilege failures and formal performance/WAL
+  verification alongside implementation; those environment choices remain undecided.
+- 2026-12-09 — Post-approval independent audit at `ea17e1ef0d2e3945f58c77ddc51cc3dc1f84bd7a`, against
+  approved proposal `3d197c16a6a50ce8aece670f56b86608c9b59253`: **0 open findings**, implementation may begin.
+  The reviewer confirmed no author conversation/prior review transcript in its context and no normative contract
+  change. A prior same-context review was explicitly excluded from this gate. No merge or host-setting approval.
+  Pre-fix Windows regressions on this unchanged product source, `jobrun --timeout 240 -- cargo test -p provemap-engine --locked
+  --test failure`, exited 101 with all four intended failures: mixed healthy/unreadable writer work aborts with
+  OS 32; a new unreadable freshness request aborts with OS 32; a locked ignore file permits publication; an empty
+  first sweep lacks completion metadata. Raw output is retained in ignored `.scratch/o5-before.log`. No original
+  fixture or gate was weakened, and these ordinary-token faults require no symlink privilege.
+- 2026-12-09 — Additional Windows/formal-gate investigation: the local token lacks symlink privilege and Developer
+  Mode is absent/off; the installed Rust 1.100.1 implementation already passes the unprivileged-create flag. The
+  [proposal](windows-gate-readiness.md) compares test-only elevation with Developer Mode, and a dedicated formal
+  Windows venue with continued diagnostic-only work when none exists. It also identifies the existing A4 test's
+  post-commit WAL sampling gap and proposes independently reviewed full-write-path observation, plus phase-cost
+  attribution before P4d changes. No environment choice, new measurement venue, observer implementation, dependency,
+  host-setting change or gate result is approved or claimed by this investigation. O-5 implementation continues.
+- 2026-12-09 — Windows/formal-gate proposal independent review at `9dcd87d`: 2 open findings, resolved at
+  `cd82849e29d684b0ef392310c2a365bc915560e0`, re-reviewed with **0 open findings**: bind observed numbers to their
+  original commits/input evidence and preserve A3's development-machine/A4's Windows-CI venues. The private
+  administrator validation helper additionally received static review and corrections for exact source inventory,
+  fresh protected staging, selected/pinned tools, precise native exits and task-owned cleanup. Final helper SHA-256
+  `01e2a5a1b04773673bff415b36367f15e738090325d264f240328c344c25bc0d`: parser 0 errors, independent review
+  **0 open findings**; runtime permissions and test results remain unverified. It copies verified bytes into a new
+  protected temporary directory, changes only that directory's permissions, runs jobrun-wrapped locked tests and
+  cleans only its own stage. No existing ACL, policy, service, Developer Mode or agent elevation change.
+- 2026-12-09 — The owner selected in this session:
+  "별도 관리자 PowerShell에서 검증만 실행 (추천): 에이전트는 일반 권한으로 유지합니다. 고정된 소스와 검토한 jobrun/cargo test 명령을 준비한 뒤 사용자가 관리자 터미널에서 실행합니다. 영구 설정은 바꾸지 않습니다."
+  (test-only manual administrator PowerShell; coding agent stays ordinary; no persistent setting change), and
+  "현재 별도 장비가 없다: O-5·성능 개선·WAL 정확 계측을 먼저 진행하고 정식 시간 측정 환경은 준비 과제로 남깁니다. 바쁜 개발 PC의 참고 수치를 정식 통과로 바꾸지 않습니다."
+  (no separate machine; continue O-5, performance work and exact WAL observation preparation; formal timing remains
+  open). The frozen baseline is `ea17e1e`: 102 archived files, ZIP SHA-256
+  `6b7661261f0af42e057e3ac09f26a5ae524dacd3a4c2a82fac06bea35abc4cd7`, manifest SHA-256
+  `57613ccb6883d650b02fca2e0c560aa606ad1eb845acc0d2e3f62e6cf244ab91`. The archive lockfile uses Windows CRLF;
+  Git normalization matches the committed blob. The owner received the hash-checked, in-memory helper command.
+  Expected commands are `jobrun --timeout 600 -- <pinned cargo> test -p provemap-engine --locked --test confine`, then
+  only on success `jobrun --timeout 3600 -- <pinned cargo> test --workspace --locked`. No test has yet been observed
+  from this helper; no retry or local pass is claimed. A baseline pass will not substitute for the final O-5 head.
+- 2026-12-09 — A server restart interrupted the first O-5 worker. Its task-owned crates changes were preserved;
+  no jobrun command or task-path process remained on recovery. The empty `.scratch/o5-compile.log` is retained as
+  interrupted preparation, not a passed check. A replacement sole worker resumed those edits. The first resumed
+  jobrun-wrapped `cargo check --workspace --locked --all-targets` failed on a Rayon closure capturing the
+  non-Sync indexer; narrowing the capture to the extractor fixed the cause and the next check passed. The four
+  original fault regressions then passed unchanged in `.scratch/o5-resume-fault-1.log`. These are intermediate
+  mutable-source results, not final-head verification; the full fault matrix, existing gates and review remain open.
+- 2026-12-09 — The [WAL observation design](wal-observation-design.md) received independent static review at
+  `8d67b1e`: 3 findings, resolved at `d5e85eeb26a0cffcfff4398c9a5db810a17eb032` and re-reviewed with **0 open
+  findings**. The design now specifies the pinned Windows syscall paths and synchronous OVERLAPPED distinction,
+  SQLite WAL role/native-handle identity and generation-safe close/delete observation, exact Win32 ABI/error
+  preservation and named callback restoration, plus an active-WAL chunk-growth fixture. Source id and checksum
+  were independently confirmed. No observer is implemented or measured. The owner received a UI choice for this
+  exact follow-on design; implementation approval is pending. O-5 continues under its existing approval.
+- 2026-12-09 — The owner approved the exact WAL observation design at
+  `d5e85eeb26a0cffcfff4398c9a5db810a17eb032` in the UI question naming that commit, selecting:
+  "정확 WAL 관찰 설계를 승인하고 후속 구현 (추천): 기존 의존성과 테스트 전용 관찰기를 사용합니다. 실제 파일 크기 변경·핸들 수명·오류를 검증하고, 누락이 있으면 통과 처리하지 않습니다. O-5와 다른 개발을 계속합니다."
+  (approve exact WAL observation design for follow-on implementation, using existing dependencies and test-only
+  observation, rejecting missing coverage). The question explicitly places implementation in a separate evaluation
+  change after O-5's store work and review, preserving current tests, the 256 MiB criterion and Windows CI venue.
+  It approves no PR merge or host-setting change. Record labels change only; a post-approval independent record
+  audit precedes implementation. No observer is implemented or measured yet.
+- 2026-12-09 — WAL post-approval record audit at `8c95ad403d85e8d00276c28e3993520bdbe68a7f`, against the
+  exact approved design `d5e85eeb26a0cffcfff4398c9a5db810a17eb032`: **0 open findings**. Only the approval labels
+  and scope/history changed; the design body and assertions match. This enables the separate evaluation work after
+  O-5's store implementation and review, not a PR merge or host-setting change.
+- 2026-12-09 — O-5 implementation commits `823e6c8`, `1a4fd7b`, `98cf079`, `922bb00`. Independent implementation
+  review at `823e6c8`: 5 findings; their reported cases were resolved at `1a4fd7b`, whose review found 2 combined-fault
+  gaps. Those were resolved at `98cf079`; its review found one coverage-restoration gap, resolved at
+  `922bb004db26dd4e591630829271bc1f6bf02107` and independently re-reviewed with **0 open findings**.
+  Corrections retain old facts across a locked case-only rename; preserve hash obligations across discovery/BUSY
+  and restart; keep permanent encoding skips out of new scan roots; distinguish HEAD refusal without erasing
+  history or inventing retries; check normal graph consumers' completion; synchronize actual promoted sweeps;
+  refresh scans across newly established/unavailable watch coverage. Ordinary BUSY cannot postpone the armed
+  periodic deadline. Each reproduced failure and its inputs/output remain in ignored `.scratch/o5-*.log` files.
+  Intentional incomplete-state assertions and timeout diagnostics use explicit raw dumps; normal corpus gates remain checked.
+- 2026-12-09 — Windows 11 Pro `10.0.26300.9974` x64, rustc/cargo 1.100.1, ordinary token:
+  - At `98cf0791e7469e733c103bf61e3038b3398de936`,
+    `jobrun --timeout 300 -- cargo test -p provemap-engine -p provemap-eval --locked --lib --bins
+    --test differential --test failure --test watch --test index --test rust --test typescript --test store`:
+    exit 0, **288 passed**, 3 deliberately separate diagnostics ignored (one new callback-cost diagnostic, two
+    existing watcher timing diagnostics). The 22 failure tests include combined faults and BUSY rollback.
+    Library tests also cover rollback cleanup, checkpoint busy and fatal post-publication maintenance.
+    The confinement component-syntax and Windows short-name tests also pass
+    individually; the short-name fixture explicitly asserts its intentional building state and requested freshness.
+  - At `922bb00`, only watcher production/tests changed from `98cf079`. The affected
+    `jobrun --timeout 240 -- cargo test -p provemap-engine --locked --lib --test watch` passes **33 tests**
+    (23 library, 10 watcher), with the same 3 separate diagnostics ignored. Locked workspace all-targets check and
+    Clippy `-D warnings`, formatting and diff checks pass. No dependency, corpus, threshold, held-out or oracle change.
+    The unchanged direct index/store/extractor/evaluation paths reuse the `98cf079` correctness evidence below;
+    their corpus timings and counts remain explicitly bound to that parent, not measured again as `922bb00`.
+  - Release evaluation executable built with --locked at `98cf079`, SHA-256
+    `0028301c80dc72e58cb61988f4d75fe26e119fc3cc4a290e9c8b3deafc04f1c7`. Each following command used
+    `jobrun --timeout 420 -- <that executable>`, exit 0, defaults `eval/corpora.toml`, `eval/goldens`,
+    `eval/kinds.toml` and the verified development corpus cache; no held-out input:
+    `a1-rust` on all 12 listed Rust development corpora (b-trees through signals2), and `a1-typescript` on all 10
+    listed TypeScript development corpora (jotai through h3). Rust: 22,214 resolved, precision 1.0000, recall 0.8427,
+    coverage 0.9890; TypeScript: 183,842 resolved, precision 1.0000, recall 0.7907, coverage 0.8925; zero uncovered
+    resolved in both. All existing per-kind/whole-language gates hold. Exact command lists and output remain in
+    `.scratch/o5-98cf-a1-*.log` and the handoff evidence.
+    `differential-rust rust-crawdad --seeds 50 --jobs 4`: seeds 0–49, **566 operations**, every dump equal to an
+    independent full build. `differential-rust rust-crawdad --mutation --seeds 100 --jobs 4`: all 6 disabled rules
+    detected at seeds 0, 0, 28, 3, 4, 0. Earlier-head runs and failures remain separate evidence, not discarded retries.
+    License/source checks and product dependency bans pass with the same dependency inputs and existing warnings.
+  - Exactly one declared callback diagnostic at `823e6c879e37a6ac9438525897153a5607fac0ad`:
+    `jobrun --timeout 240 -- cargo test -p provemap-engine --release --locked --lib
+    index::tests::parse_callback_cost -- --exact --ignored --nocapture`, exit 0. Source and deterministic input
+    generation are that commit's index.rs test: fixed strings repeated 2,048 times, 21 alternating pairs per grammar.
+    Median parser times without/with callback (ns): Rust 61,440 bytes, 41,657,400 / 46,549,400;
+    TypeScript 81,920 bytes, 61,737,800 / 63,027,000; TSX 92,160 bytes, 86,976,200 / 93,539,500.
+    No launch-time separate input/source hash was recorded. Ordinary development was allowed; these are diagnostic
+    observations, not formal latency/speed verdicts, and were not rerun to improve their ratios.
+- 2026-12-09 — Fixed-source administrator validation input prepared from `922bb00`, independently audited without
+  execution: 105 source files/24 directories match the Git tree, with only Cargo.lock's Windows CRLF normalization.
+  ZIP SHA-256 `33b15c43ed61bfaa2c6ab2b0f740bbea95ad6f93ce4cc4b75852324cc45756ac`, manifest
+  `eb9215ea263f87aa662112e424085d9ae3ce40ce34d0a1af80836c781e982750`, helper
+  `8074e69b7f54c1b039940277af43686dd1f5bf06ba387754b7a979a7b668fa55`. The helper differs from the reviewed
+  baseline only in its two manifest hash literals; it still checks exact source inventory, uses new protected
+  task-owned staging and locked jobrun tests, preserves exits/logs and cleans only its own staging. Installed
+  approved toolchain/cache trust remains; this is input provenance, not host isolation. The owner received the new
+  hash-checked in-memory command. No helper execution/result is yet observed, and no old or current local full-suite
+  pass is claimed. The earlier `823e6c8` preparation is explicitly marked superseded and was not run. All agent-owned
+  implementation processes exited; no O-5 jobrun or task-path process remained at handoff.
+- 2026-12-09 — The owner supplied the result of the fixed-`922bb00` manual administrator validation. Readback of
+  `validation-run/context.json` confirms commit `922bb004db26dd4e591630829271bc1f6bf02107`, elevated token,
+  Windows `10.0.26300.0`, manifest `eb9215ea263f87aa662112e424085d9ae3ce40ce34d0a1af80836c781e982750`,
+  rustc 1.100.1 and cargo 1.100.1. The unchanged helper hash matches the reviewed artifact. The run lasted from
+  `04:17:39Z` to `04:21:39Z`. The separate confinement command passed all 6 tests, including the 4 that previously
+  failed with OS 1314 under the ordinary token. The workspace log contains 13 successful summaries totaling
+  **299 passed, 0 failed, 3 existing ignored diagnostics**; it reaches the final doctest summary. No `error.txt`
+  exists. The script reached cleanup after both commands and its post-run source-hash checks, so the nonzero
+  overall result does not represent a test failure.
+  - `Remove-Item -LiteralPath ... -Recurse -Force` failed on the intentional `confine_discover/root/nul` fixture.
+    `tests/confine.rs` creates reserved-name fixtures using a verbatim Windows path. The helper's cleanup catch
+    changes a successful exit to 1 and records retained staging. Keep that overall failure and the original logs;
+    do not rewrite the result or repeat the passed tests to obtain a different status. Cleanup remains unresolved.
+  - SHA-256: confinement log `f6003d66d72ed58abdac904073570015fb7775998550441f275541e41e47fb21`;
+    workspace log `6ba9f0a43772f379329cea492096e19750d17305824be3714d2383b199341dad`.
+    No test, helper or host configuration changed during this read-only diagnosis; retained elevated staging
+    was not deleted. The agent remains ordinary. This establishes the selected administrator test venue for O-5,
+    not ordinary-token symlink capability, the subsequent WAL source's full suite, Windows CI acceptance or
+    formal performance. No PR merge approval is inferred.
+- 2026-12-09 — At the owner's request, performed a read-only defect/resource/coverage audit and primary-source
+  research before proposing the next work package. Engine source: `922bb00` at parent head `a1df0bc`; separate WAL
+  head `f453eeb`, tested source `00237aa`. Two independent reviewers audited engine and WAL paths; the lead checked
+  the cited source, retained logs and fixture inventory. No regression, stress, formal timing or hook run occurred.
+  - Watch coverage: `watch.rs:222` retains ancestor package watches by path alone. The pinned notify 9.0.0 Windows
+    backend terminates watches on directory deletion/fatal errors. A same-path replacement before resync can leave
+    the old path recorded as watched, so later inner changes have no events and `index.rs:860` may reuse the cached
+    package scan. Root recursive coverage also has no re-registration after termination. Add same-path replacement
+    and terminated-watch regressions, then restore coverage and refresh scans under the existing correctness contract.
+  - Reader lifetime: `store.rs:1059` starts a raw transaction and calls the query before manual end/rollback. If a
+    caller catches a query panic and retains the Reader, the active transaction survives, subsequent BEGIN fails and
+    its snapshot may hold back WAL checkpoints. Add panic/catch/reuse/checkpoint regression and unwind-safe cleanup.
+  - Resource bound: `watch.rs:189` uses an unbounded channel; synchronous attempts at `watch.rs:321` do not drain it.
+    Bursty events during slow indexing can accumulate without a capacity limit. This is a confirmed unbounded path,
+    not a measured persistent allocation leak. Design nonblocking bounded ingress and sticky recovery of lost work
+    before implementation; preserve package, HEAD and graph-equality guarantees.
+  - WAL fixture: `tests/wal_observation.rs:18,47-76` makes a unique root but has no successful-run deletion. The retained
+    first successful local fixture contains 4 databases and one empty lock, 6,492,160 bytes total. Proposed fix: remove
+    only the current successful root after connections close, callbacks restore and final assertions pass; preserve
+    failed fixtures and retained logs. Test cleanup with small generated fixtures, not stress retries for green.
+  - Administrator cleanup: the exact old staging root still exists and is not a reparse point, but its contents cannot
+    be enumerated by the ordinary agent (access denied). Directory size and full contents remain unknown. `jobrun --list`
+    reports no runs for the project or staging path; ordinary-token process visibility is not a universal handle audit.
+    Prepare a separately reviewed cleanup-only action with exact target/ownership/process checks and reparse-safe
+    verbatim-path removal. Preserve the old overall exit 1 and append separate test/source/cleanup statuses.
+  - Coverage/publication: refreshed PR #29 is still draft at proposal `3d197c1`; local implementation and WAL source
+    have no current-head CI result. Existing Windows workflow discovers the WAL test; acceptance needs its actual run.
+    The CLI main is still empty, as planned for P8; MCP/lease integration and formal A3/P9 remain future work. No new
+    persistent memory, native handle or process leak was established in the checked paths; long-run trends were not
+    measured. Prior passing tests/reviews remain historical evidence, not closure of these new audit findings.
+    Research supports bounded channel handling, reparse-safe extended-path deletion, native memory/handle counters,
+    and retaining the distinction between SQLite journal_size_limit and a physical peak. Owner selection is pending;
+    no code, dependencies, host settings, elevated staging or remote resources were changed by this audit.
+- 2026-12-09 — The owner selected: "1. 정확성·정리 보완 + CI·설계 병행" (accuracy and cleanup repairs with CI and
+  design in parallel), following the audit and UI options in this session. This authorizes the bounded repair package,
+  not a PR merge, host-setting change or implementation of unseen queue/O-8/O-10 contract amendments.
+  An independent pre-build scope review checked ignored `.scratch/o5-repair-scope.json` against the approved records.
+  Its concrete additions are incorporated: checkpoint immediately after caught Reader panic before reconnection;
+  autocommit confirmation and connection disposal on failed cleanup; same-path replacement with an old directory
+  handle alive, terminated root/ancestor watch coverage and forced hashing after root coverage loss; exact protected
+  staging provenance/identity/ACL checks and reparse-safe deletion with old evidence unchanged. Engine and WAL
+  implementers have disjoint scopes/worktrees. The agent remains ordinary; the administrator cleanup action is
+  prepared for independent review and later manual owner execution only. New contracts remain proposals.
+- 2026-12-09 — Repair implementation and independent review: Reader regressions first failed for a caught query
+  panic retaining a WAL snapshot and for unconfirmed rollback. Transaction RAII followed by autocommit verification
+  now disposes an unconfirmed connection; the checkpoint assertion runs before the next Reader call. Watcher
+  regressions first failed for live same-path root/package replacement, second inner edits, backend termination and
+  failed ancestor registration. Reconciliation now compares native directory identity and actual backend coverage,
+  retaining hash/package recovery through BUSY. A subsequent review rejected metadata-only share-delete fallback;
+  after mini design review, two new red regressions proved descendant probing below an unpinnable ancestor and
+  falsely successful retirement. Pin failure now stops descendant registration and failed retirement stays pending.
+  The final focused Windows run passes **59 tests**, with 3 existing ignored diagnostics; engine Clippy, workspace
+  Clippy, fmt, diff, licences/sources and product dependency bans pass. Source blobs: store `a36240c`, watch
+  `1aa5bd7`, watch integration tests `184d377`; raw red/green commands/results remain in ignored repair-engine logs.
+  Independent source review: **0 open findings in the approved registration/Reader repair scope**. This is not a
+  claim of a broader classifier/scanner filesystem-race redesign, a bounded queue or a changed-source full suite.
+- 2026-12-09 — Isolated WAL fixture repair at `fbc9b790194e2f1845e5434092494438143b3c23`: successful runs remove only
+  their own root after connections/readers close, callback/VFS restoration and final assertions. Failures retain
+  evidence; cleanup errors fail. A reviewer found parallel timestamp-only root collisions; a deterministic
+  equal-clock regression failed with Windows 183, then passed with a process-local atomic suffix. Four focused
+  fixture tests, focused Clippy/fmt/diff pass; independent exact-head review **0 open findings**. The original
+  6,492,160-byte fixture and both red reproductions remain. No owning A4 stress rerun yet.
+- 2026-12-09 — Ignored administrator helpers were independently reviewed for native ABI/handles and separately for
+  PowerShell/provenance: both **0 open static findings** at cleanup SHA-256
+  `22fe23834c3b13568b7e0ca8bbeb0e86c2183c9b08159612977bcc25a13bd6d3`, validation
+  `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`, fixture
+  `52bef02019fb4f32be07135eaf4d812e3bd467e47d46ed36521526963309e750`. No execution preceded those reviews.
+  The first ordinary-token fixture execution passes reserved/trailing/Unicode/read-only forms, outside-junction
+  sentinel, live/unknown/replaced-root refusal, changed-content revision, process guards and late-entry failure.
+  UNC symlink creation reports OS privilege precondition; it is still pending administrator execution, not a pass.
+  The owner received a read-once hash-pinned **Inspect only** command; actual stage ACL/identity and removal are
+  not yet observed. The old source snapshot, helper, result 1 and test logs stay unchanged. New validation records
+  separate test exits, source verification and cleanup. No host settings or permissions were changed.
+- 2026-12-09 — The [queue and O-8/O-10 proposal](queue-o8-o10-proposal.md) received independent proposal review.
+  Four issues were corrected: sticky recovery-health/read visibility, persisted queued debt, supported ancestor
+  polling fallback, and exact trusted A1 cohorts/kinds/provenance. Review has **0 open proposal findings**; this
+  does not approve implementation. Final key/range/trust choices and an exact approved-record revision remain
+  necessary. No queue capacity, settings, identity format, A1 thresholds or workflow was changed.
+- 2026-12-09 — Committed the reviewed engine repairs and architecture clarification at
+  `fae3334ec742b071f815fcc62b1723dded957094`; exact-head independent report ends **0 open findings**. Rebuilt the
+  release evaluator with `cargo build --release -p provemap-eval --locked` under `jobrun --timeout 600` (exit 0),
+  executable SHA-256 `b3743d11daf395868c6368bc9ee7c5d3c10f94426ab061f820c14cc7f6433af8`. On the same ordinary-token
+  Windows 11 x64 host and Rust/cargo 1.100.1, these `jobrun --timeout 420` commands exit 0, using existing pinned,
+  verified development corpora/default goldens/kinds and no held-out inputs:
+  - `a1-rust` on all 12 development IDs: 22,214 resolved; displayed precision 1.0000, recall 0.8427, coverage 0.9890.
+    `a1-typescript` on all 10 development IDs: 183,842 resolved; displayed precision 1.0000, recall 0.7907,
+    coverage 0.8925. All applicable printed gates hold; uncovered resolved sites are 0. Reporter exit alone was not
+    treated as a verdict. The exact corpus lists are the same as the recorded `98cf079` commands above.
+  - `differential-rust rust-crawdad --seeds 50 --jobs 4`: seeds 0..50, 566 operations, every dump equal to full.
+    `differential-rust rust-crawdad --mutation --seeds 100 --jobs 4`: all six disabled rules detected, at seeds
+    0, 0, 28, 3, 4, 0. Logs retain commands/source/executable provenance under ignored repair-fae3334 files.
+    These correctness runs allowed concurrent development and are not formal performance measurements.
+- 2026-12-09 — Merged the reviewed engine repair into the isolated WAL branch and corrected one diagnostic word
+  so Reader rollback errors are not described as writer-only. Integration head
+  `d7c633b2b2e3329abc5a8dd08d504c5e70f0e542` has independent **0 open findings**. Frozen administrator archives
+  bind O-5 `fae3334` (105 files) and WAL `d7c633b` (109 files) to their Git trees, ZIPs and per-file SHA-256
+  manifests. Independent artifact audit: **0 open findings**; helper bytes equal the reviewed `d8a0e14...` file.
+  Both are unexecuted. The earlier `8d426ad` archive is superseded, preserved and never run. Current full-suite and
+  A4/Windows CI claims remain open; the first numeric WAL result remains bound to `00237aa`.
+- 2026-12-09 — The owner's first new Inspect call failed before directory pins, record creation or stage access:
+  an omitted optional `[Guid]` was null rather than Empty and incorrectly selected the earlier-record refusal.
+  Preserved the exact failed helper (SHA-256 `22fe2383...`) and reproduced its default-mode failure using only the
+  parsed real parameter declaration and two mode guards, without executing the helper body. Initializing the Guid
+  to Empty fixes the defect; all 8 valid/invalid Inspect/Remove argument cases pass. Supplemental independent
+  review: **0 open findings**. New cleanup helper SHA-256
+  `24b1d70b4932beaa430e37bf8f74f4619a9057c4992b86532d8987b40564999c`; shared native code, validation helper and
+  source archives are unchanged. The owner received the corrected hash-read-once Inspect command for a fresh
+  NoProfile session. Actual administrator inspection, removal and new full validation are still pending.
+- 2026-12-09 — Subsequent owner-run Inspect succeeded: the exact old staging identity/creation/protected ACL and
+  **19,364 entries** passed preflight, with no error. Record SHA-256
+  `e2b130ce835e20f85f1f603ab6b829c691426fb59b1e1d14e03054cab29c45a8` was reviewed before supplying the
+  concrete Remove command. The owner ran that command in a fresh administrator session. Removal records the same
+  inspected identity and tree, **removed**, no error; the target is now absent. Removal record SHA-256
+  `82a9d1376136dec8c54c94015897c4ed43feac1d9dd3e939bcaf89e08383d801`. Original `922bb00` result/log hashes
+  remain identical, including overall exit 1 and the 299-pass workspace result. This closes the retained original
+  staging cleanup; it does not rewrite the failed helper outcome or establish the new source's test results.
+  The owner received the reviewed hash-pinned `fae3334` full-validation command and source manifest; its execution
+  result is still pending. The agent remains ordinary; no global configuration, privileges or host ACL were changed.
+- 2026-12-09 — Owner-run fixed source `fae3334ec742b071f815fcc62b1723dded957094` administrator validation completed:
+  confinement **6 passed**, workspace **309 passed, 0 failed, 3 existing ignored diagnostics**; both commands exit 0,
+  source verification true, cleanup removed with no error, overall exit 0 at `05:30:57.0806929Z`. The run's own
+  protected staging is absent. Helper SHA-256 `d8a0e141...` and manifest `c4afa3cf...` match the independently reviewed
+  archive. Result SHA-256 `1a704cbe9d3188fea468d7a65ea5ea4b2851fbbecf9f151a961e2e04e441ab66`, confinement log
+  `e0bbcc128f98c585f30d17e490cd5a2124e79cf02bd46f96bb0138ce2c571984`, workspace log
+  `c249a2c8b3283b3b9c123922799877da18bd664ac22109ce56cda7cb912b1854`. No error file exists. Later commits change
+  status/proposal documentation only; source/config/dependency/test inputs are unchanged from the verified commit.
+  The owner received the separate reviewed `d7c633b` validation command. Its A4/full-suite result is not inferred
+  from the O-5 pass. PR #29 publication/CI may proceed within repository scope; merge approval is still absent.
+- 2026-12-09 — The owner's separate WAL source `d7c633b2b2e3329abc5a8dd08d504c5e70f0e542` administrator run passes:
+  confinement 6, workspace **314 passed, 0 failed, 3 existing ignored diagnostics**, including all four fixture
+  checks and `a4a_observes_the_physical_wal_peak`. Both exits 0, source verified, cleanup removed/no error, overall 0
+  at `05:38:39.3707260Z`; its protected staging is absent. Result SHA-256
+  `b93c70a630bd8a6eadbc1f1e0e59b9dabc033872609f5b5218a98ccfe5d2871b`, workspace log
+  `bb4369069e11e8b950038dfae3670a82eaf28ee9cce7af825312130c87208c10`, confinement log
+  `d5b921fbfa081fd6528fbc81b0b2b9143a06c4cbdd4d61e53c3157854e109812`. Captured test output proves the physical
+  peak assertion, not a new numeric peak; the 4,218,912-byte value remains bound to `00237aa`. Formal Windows CI
+  acceptance is still pending.
+- 2026-12-09 — PR #29 was published at `be3b8fede76f7a94ad871826a4f6451e4a65e314`, with rewritten implementation
+  description and an exact-head independent report posted verbatim by the owner's account (comment 7541530386).
+  Windows CI run 48237107668, attempt 1 / run number 146, failed Test: three `o5_watch_*` cases expected the second
+  ready graph but got None. Linux passed. The original job log is preserved; no job was rerun to change its verdict.
+  The shared test fixture constructed a synthetic event from raw TEMP, while native notify events use the registered
+  canonical root. An actual 8.3 TEMP alias locally reproduced the exact three failures. Moving that one event path
+  to `watched_root.path()` passes all three under the same alias; product behavior, expectations, deadlines and
+  gates are unchanged. Full affected library tests pass and workspace Clippy/fmt/diff pass. Independent fix review:
+  **0 open code findings**; new whole-suite proof remains required by the existing pre-push procedure.
+  A generated short-TEMP reproduction directory is retained outside the repository: automatic command approval
+  rejected two recursive PowerShell deletion requests with `blocked by policy` and gave no more specific reason.
+  No further removal was attempted. Its source/identity and 51 non-reparse descendants are recorded in ignored
+  local evidence; original CI and reproduction failures stay available. No host setting was changed.
+- 2026-12-09 — Exact corrected O-5 archive `740abf79c537fb8ec4e36667d664b76be6c2e88c` passes the required
+  administrator whole-suite run: confinement 6, workspace **309 passed, 0 failed, 3 existing ignored diagnostics**,
+  verified source, cleanup removed/no error, overall exit 0 at `06:01:58.8453318Z`. Its protected stage is absent.
+  Result SHA-256 `5c235706ba862ea7e95e1e51f0a0218a545234cd5f656f61f0395a7f4b3dddc4`, workspace log
+  `f5b71ba6332471310bb2bc00565e28c6c73ae0c7d3587e7f3d7daf14c5811346`, confinement log
+  `1c348d1cdcfe7244c482365ea2b9f19249990a801a96747a8c7d24ddb295431e`. The independently audited archive
+  includes the actual-short-prefix-tested canonical event fixture. Current-head publication does not waive the
+  local full-suite procedure or rerun the old failing CI. The owner received the corrected WAL `ea02450` command.
+- 2026-12-09 — Preserved all 51 entries (30 files, 568,539 bytes) from the policy-blocked short-TEMP reproduction
+  in an ignored ZIP plus per-file manifest. Re-read ZIP entry bytes and source files against every SHA-256; all
+  match, including hidden Git fixture files. ZIP SHA-256
+  `423347cfea77d634e23e6928789e560155ff4cce215af572412f0f64bb230f61`. This was a read-only source copy; the
+  outside-workspace original has not been removed and no blocked deletion was retried.
+- 2026-12-09 — The [settings inventory](settings-limit-inventory.md) records source-backed defaults, proposed keys,
+  units and current coupling. Independent proposal review corrected Rust path versus lexical limits, extends
+  loader versus final edge errors, package JSON counts and nominal wait versus total latency; **0 open findings**.
+  Allowed ranges and the exact approved settings revision remain undecided; no new settings or bounds are active.

@@ -1,102 +1,83 @@
-# O-5 — Parse limits and failure isolation
+# O-5 — Proposed contract and execution plan
 
-Status: **design investigation**, 2026-12-09. Not an approved contract or permission to implement the proposals below.
-Code inspected at `65707e3`; no product code has changed. This work proceeds alongside revision 11's preliminary
-freshness measurement, without waiting for its report.
+Status: **owner-approved contract**, O-5 revision 12, 2026-12-09, at proposal commit `3d197c1` (status.md).
+Implementation follows the required post-approval independent re-review. O-9 observations remain separate evidence.
 
-## Existing decisions and implementation gaps
+## Exact approval package
 
-O-5 combines the 10 s parsing safety limit with file I/O failure isolation (H2) and writer-loop failure handling
-(H3). The owner's 2026-12-06 decisions and their reviewed limits remain in `status.md`.
+The normative contract is [architecture section 13](../../architecture.md#13-o-5-failure-isolation-amendment-approved-revision-12),
+with the revision-12 additions in intent.md, spec.md and plan.md. The owner approved these exact record edits and
+this execution plan at `3d197c1`; they require post-approval independent re-review before implementation. No record
+change is deferred for invention during coding.
 
-- `index::Extractor::extract` returns only symbols and sites. Rust and TypeScript create a tree-sitter parser for
-  each file and return empty vectors if language setup or parsing fails. `Indexer::facts` records decoded text as
-  `parse_status = ok` regardless. A failed parse is therefore indistinguishable from a successful empty file.
-- `Indexer::consider` propagates `look`'s file I/O errors. Both a sweep and an incremental update stop at that file;
-  the healthy files accumulated for that transaction do not commit. A failed directory walk is a separate case:
-  treating an incompletely enumerated subtree as deleted would destroy facts.
-- `watch::run_with` postpones I/O failures to the periodic sweep and returns on other errors. An extraction panic
-  can unwind out of the Rayon work and stop the writer. Catching all errors and continuing would also hide database
-  corruption, broken invariants or lost writer ownership, so error categories must remain explicit.
-- `Writer::set_queue` can persist unversioned pending paths but has no product callers or readers yet; it does not
-  currently expose writer-pending paths to answers. `FileRecord` already has `parse_status`, and the store's
-  transaction rolls back on drop. Reuse the storage before adding storage or another worker service, and implement
-  reader-visible pending explicitly.
-- `StoredFile` exposes only hash, size and mtime. Both the sweep's stat shortcut and the read's matching-hash shortcut
-  can prevent a failed file from being retried. `fresh::pending_of` checks only the hash; adding parse-failure rows
-  without updating that reader could incorrectly report `reached = true` for a failed extraction.
-- Before its hash checks, `read_fresh` propagates `look`'s I/O errors with `?`, failing the whole request. Read-time
-  sharing failures, including a new path with no indexed row, need explicit pending/error and `reached` semantics;
-  persisting a writer queue alone does not solve them.
-- `typescript::resolve` already consumes non-`ok` parse statuses: `ambient` treats a visible TypeScript file (and
-  JavaScript under `allowJs`) with such a status as unknown ambient declarations. `import` can then return
-  `cfg_unknown` for bare specifiers even when the module path resolves. Failure and recovery can affect unchanged
-  importers, so resolver caches and invalidation belong to this change's reach.
+## Why these boundaries are needed
 
-## Smallest proposed implementation
+At inspected commit `65707e3`, extraction returns only facts, parser failure can look like empty success and decoded
+text is marked ok. One file I/O failure aborts healthy work. The queue has no production reader/caller, fresh_paths
+hashes before its deadline and propagates read I/O, and reader completion ignores failed parse state. Ignore/existence
+and HEAD probes can erase read errors into absence. Unknown package scan results can stay cached after a lock releases.
+The periodic retry can be starved by event traffic, rollback errors are ignored and checkpoint busy results are lost.
 
-1. Give extraction a fallible result, distinguishing successful empty output from `parse_timeout` and a defined
-   parse failure. Update Rust, TypeScript/TSX, Toy and test extractors together. Catch Rust extraction panics at the
-   per-file worker boundary, discard that file's partial output and record a distinct status. Do not catch a whole
-   transaction and pretend it succeeded.
-2. Use the pinned tree-sitter 0.27.2 `Parser::parse_with_options` and `ParseOptions::progress_callback`. The callback
-   returns `ControlFlow::Break(())` when the deadline has elapsed; it must not allocate, log or panic across FFI.
-   A per-parse `Instant` and the existing worker pool suffice; no new dependency or detached timeout thread is needed.
-   This is cooperative cancellation of parsing, not a hard kill of native code or a bound on later Rust AST walks.
-3. Handle a file read failure before it can abort healthy files. Preserve that path's previous facts and expose it
-   as pending, including a new file with no previous row. Keep the last successfully indexed hash rather than mark
-   unread bytes current. Do not delete unseen descendants after a directory enumeration failure; retain the previous
-   graph for that failed sweep and retry through the existing loop.
-4. Maintain failed/pending paths across the next commit and sweep. A recovered file must be retried despite unchanged
-   stats or a matching hash. Define the freshness result for failed parsing before storing a new hash with no facts;
-   the existing hash-only check cannot be reused unchanged. Persistent failures must not create a hot retry loop.
-5. Recover only the explicitly designed transient cases. Database corruption, lost ownership and invariant failures
-   stay visible and fail closed. Decide transaction-level transient errors and cache recovery before changing the
-   writer loop; a blanket `Err(_) => continue` or `catch_unwind` around the loop is insufficient.
+The revised proposal therefore distinguishes scheduled work, committed input failures and discovery health; preserves
+old facts without claiming them current; withdraws proofs conservatively during known transient failures; and keeps
+SQL publication distinct from later checkpoint maintenance. It retains existing permanent-unknown resolver behavior.
 
-## Decisions to settle before implementation
+## Interfaces and implementation order
 
-- **Unavailable-input equality:** retaining old facts is the existing preferred I/O policy, but an incremental graph
-  with old facts differs from a new full build that has never read that path. Specify what is comparable while a read
-  is unavailable; prove recovery equals a full rebuild on the same readable inputs. Do not describe that recovery
-  proof as equality during the fault, or silently relax the product's incremental-equals-full requirement.
-- **Parse-failure visibility and retry:** define statuses, `pending`/`skipped`, `reached`, retry cadence and treatment
-  of old facts together. Failure cannot masquerade as a successfully parsed empty file. Parsing a different file
-  must not be blocked by a retry. Define read-time I/O behavior for existing and brand-new paths and mixed healthy/
-  unreadable `fresh_paths` requests. Syntax-error recovery trees are distinct from parser cancellation or failure.
-  Define invalidation and cache reset when parse status or unreadability changes ambient-module knowledge; unchanged
-  importers must lose or recover proven relations conservatively, without waiting for their own content to change.
-- **Recovery boundary:** enumerate recoverable store errors and any indexer state to reset after rollback. Native
-  crashes and panics crossing FFI remain process-fatal; Rust `catch_unwind` does not isolate them. No process-isolation
-  system is proposed by this investigation.
+1. Add a fallible extraction result and defined file outcomes. Update Rust/TypeScript/TSX, Toy and test extractors
+   together. Use the installed parser's progress callback for the existing 10 s parse limit; catch ordinary Rust
+   extraction unwinds at the per-file boundary. No dependency, timer thread, native-crash isolation or range recorder.
+2. Add typed input/admission/HEAD/scan failures through confine.rs, discover.rs, index.rs, watch.rs, fresh.rs and
+   TypeScript modules/packages. Keep known absence, refusal and transient failure distinct, including existing
+   ancestor scans. Do not expand filesystem authority. Reuse existing scan identities and packages_changed retries.
+3. Connect queue/failed_inputs/full_sweep_seen/rehash_owed/discovery health to the store and Report. Queue work is unversioned;
+   failed_inputs/facts/proofs publish together. Same-hash or missing recovery and an empty first sweep must finish
+   without a mandatory file replacement. Bump the existing compatibility/schema component; no DDL redesign.
+4. Separate publication from checkpoint outcomes. Confirm rollback/autocommit before BUSY retry; explicitly reset
+   TypeScript World and all attempted index state at rollback. Add a default no-op extractor cache-reset hook, with
+   TypeScript clearing its existing World, rather than a new cache framework. Preserve committed version on a fatal
+   post-COMMIT maintenance error and inspect the checkpoint row's busy flag. Keep startup rebuild vs runtime fatal
+   corruption distinct.
+5. Apply committed-failure transitions to invalidation, using existing Reach machinery. While any transient observed
+   input remains unavailable, the extractor's sites are unresolved/input_pending. Existing cfg_unknown and edge
+   parse_error semantics apply only when that gate is inactive. Rebind unchanged importers on entry and recovery.
+6. Implement requested-only freshness with latched read-unavailable outcomes, same-snapshot status/queue/health,
+   Windows path identity and permanent skips. Expose discovery health; current structural tools must not advertise
+   retained historical relations as fresh. Keep the existing deadline, path count, budget and confinement limits.
+7. Add a shared persisted-completion assessment and reuse it in evaluation index/edges, A1, differential dumps and
+   other provemap-graph consumers. Independent oracle generation remains independent, with existing validation.
+   A returning Ok or two empty failed parses cannot pass a normal corpus gate. Include the proposed canonical
+   semantics and keep every threshold/held-out rule unchanged.
 
-These are proposed contracts for an owner-approved revision with independent review, not additional prerequisites
-for continuing preliminary measurements. O-9 evidence at `8235403` remains required before a storage redesign.
+## Required fault and regression matrix
 
-## Change reach and checks
+| Boundary | Assertion |
+|---|---|
+| Read error plus healthy edit | Healthy facts commit, prior unreadable facts/hash retained, new unreadable path pending; proofs withheld; release recovers to full equality. |
+| Same-hash/missing/refused recovery | Failed state and work clear atomically without a replacement; security refusals remain safe; no invented current hash. |
+| Queue registration/restart | Scheduled-but-unattempted and committed failures stay distinct; first failure with no fact changes withdraws proofs. |
+| Parser outcomes | Successful empty, cancellation, unexpected failure and ordinary unwind differ; partial facts never survive; real callback wiring tested without sleeping 10 s. |
+| Rules/discovery | Locked ignore/exclude/nested marker causes no unknown-admission publication or deletion, including a later ordinary edit before recovery. |
+| Resolution and scans | New/retained JSON config, JavaScript under known/unknown allowJs, path-only input, Rust/Cargo and package declaration lock; unchanged importers rebind after recovery without an emitted event. |
+| Retry and HEAD | Continuous events do not starve retry; after a failed rehash, unrelated edits use incremental work instead of immediately retrying the same debt; locked HEAD and changed-during-rehash remain owed; no immediate BUSY loop. |
+| Transactions/maintenance | Failed rollback is fatal; cache state resets; graph/failed-set/queue cleanup atomic; busy checkpoint defers and fatal post-publication error names its committed version. |
+| Reader | Mixed healthy/new-unreadable/case-variant/permanent-skip request, latched call vs subsequent recovery request, same-snapshot global health, real deadline and current limits. |
+| Completion/equality | Empty first sweep ready; unexpected incomplete corpus run fails before metrics/dump; legitimate TS edge parse_error remains allowed; fault recovery equals independent full rebuild. |
 
-Implementation reaches `index.rs`, `rust/{mod,extract}.rs`, `typescript/{mod,extract,resolve}.rs`, `toy.rs`, `watch.rs`,
-`store.rs`, `fresh.rs`, affected test extractors, and evaluation paths which currently compare dumps without checking
-parse failures. Update architecture sections 3, 4, 5, 8 and 10, the applicable approved records and the engine's
-component identity before changing stored output. Coordinate that identity change with O-8/O-10.
+Run focused Windows regressions, then applicable A1/A2/equality and repository checks for implemented code. Measure
+callback overhead once in a declared diagnostic run, recording source/inputs/platform and failures. No retry to
+obtain a preferred verdict. Native/abort/FFI/payload-disposal panics are outside recovery and remain explicitly fatal.
 
-- Windows regression: hold one file with sharing denied, change another, observe the healthy commit and pending
-  locked file, release the lock, then compare the recovered graph with a fresh rebuild. Include initial indexing,
-  an existing indexed file, unchanged-stat recovery, and a failed directory enumeration. Check a brand-new unreadable
-  path and a mixed healthy/unreadable `fresh_paths` request; verify pending visibility and `reached` on both sides of
-  recovery, not just a persisted queue row.
-- Deterministic extraction tests: inject cancellation and a Rust panic without a 10 s sleep; discard partial facts,
-  keep other files processing, expose failure and prove retry plus freshness behavior. Exercise the real parser's
-  cancellation wiring with a controlled callback, in addition to the production deadline callback.
-- TypeScript regression: a file that may declare ambient modules fails and recovers while a bare-specifier importer
-  is unchanged. Verify conservative relations, resolver-cache invalidation and equality with a full rebuild after
-  recovery; cover JavaScript visibility under `allowJs` as well.
-- Transaction regression: transient failure rolls back completely and recovers on the designed cadence; fatal
-  corruption still terminates visibly. No graph version claims an uncommitted change.
-- Existing A1, differential and equality checks must reject unexpected `parse_timeout` rather than compare two
-  truncated graphs as a pass. Measure the progress callback's cost once, bound to commit, inputs and platform;
-  concurrent-load timing is report only. Do not retry a failed acceptance run to obtain a passing result.
+## Review and implementation boundary
 
-No tests in this list have been implemented or run for O-5. The current session's baseline Windows confinement
-tests fail during symlink fixture creation with OS error 1314 under a non-administrator token; this is recorded in
-`status.md`, not bypassed or fixed by changing host security settings.
+Independent review 1 at `fe4e12b` found 8 open contract gaps, covered by architecture section 13 and this revised plan:
+state distinction; typed discovery and historical health; failure classification/reason precedence; scan retry;
+periodic/HEAD recovery; confirmed rollback and checkpoint results; bounded reader semantics; exact approved-record
+and evaluation eligibility changes. The final proposal review at `3d197c1` had 0 open findings; owner approval
+followed in this session. A new independent review now verifies the approved records before implementation.
+
+O-9 observations use unchanged engine commit `8235403` and do not certify a hard WAL/latency gate. O-5 does not wait
+for preliminary freshness completion. Existing local full-suite failure (four Windows symlink fixtures, OS 1314)
+remains open: focused tests or hosted CI cannot be reported as that local suite passing. No host/security changes,
+or test weakening is authorized by this contract. O-5 implementation is authorized only under the approved contract and its
+post-approval independent review.

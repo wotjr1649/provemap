@@ -6,6 +6,7 @@ mod common;
 
 use common::{dump, full_dump, indexer, put, tmp};
 use provemap_engine::index::Invalidation;
+use provemap_engine::store::{Reader, completion};
 use std::path::Path;
 
 /// Seeds run per pull request (A2: 50 per PR on small corpora).
@@ -305,6 +306,9 @@ fn run_seed(
     let mut ix = indexer(&root, &data);
     ix.invalidation = invalidation;
     ix.sweep()
+        .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
+    Reader::open(&data)
+        .and_then(|mut reader| reader.read(|conn| completion(conn)?.require_ready()))
         .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
     let mut rng = Rng(seed);
     let ops = 1 + rng.below(20);

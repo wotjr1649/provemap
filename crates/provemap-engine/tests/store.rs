@@ -497,7 +497,8 @@ fn edges_follow_the_status_rules_and_point_at_existing_symbols() {
     for r in Reason::ALL {
         assert_eq!(Reason::parse(r.as_str()), Some(*r));
     }
-    assert_eq!(Reason::ALL.len(), 18);
+    assert_eq!(Reason::parse("input_pending"), Some(Reason::InputPending));
+    assert_eq!(Reason::ALL.len(), 19);
     assert_eq!(EdgeKind::ALL.len(), 14);
 }
 

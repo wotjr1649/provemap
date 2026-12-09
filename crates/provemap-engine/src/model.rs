@@ -145,7 +145,7 @@ names! {
         DynamicSqlVariable = "dynamic_sql_variable", MacroUnexpanded = "macro_unexpanded", CfgUnknown = "cfg_unknown",
         ShortName = "short_name", MissingFile = "missing_file", MissingAnchor = "missing_anchor",
         CaseMismatch = "case_mismatch", OutsideRoot = "outside_root", LineOutOfRange = "line_out_of_range",
-        UnsupportedEncoding = "unsupported_encoding",
+        UnsupportedEncoding = "unsupported_encoding", InputPending = "input_pending",
     }
 }
 

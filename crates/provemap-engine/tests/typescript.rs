@@ -6,7 +6,7 @@
 mod common;
 
 use common::{dump, put, tmp, ts_full_dump, ts_indexer};
-use provemap_engine::store::Reader;
+use provemap_engine::store::{Reader, completion};
 use std::path::{Path, PathBuf};
 
 /// An edge row: status, reason, decider, target path and target name start.
@@ -57,6 +57,7 @@ impl Graph {
         let rows: Vec<EdgeRow> = Reader::open(&self.data)
             .unwrap()
             .read(|conn| {
+                completion(conn)?.require_ready()?;
                 let mut stmt = conn.prepare(sql)?;
                 let rows = stmt.query_map(rusqlite::params![path, start as i64], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -788,6 +789,7 @@ fn names_declared_many_times_are_bounded() {
     let q: String = Reader::open(&g.data)
         .unwrap()
         .read(|conn| {
+            completion(conn)?.require_ready()?;
             Ok(conn.query_row(
                 "SELECT qualifier FROM sites WHERE path = 'a.ts' AND start = ?1",
                 [start],
@@ -1461,6 +1463,7 @@ fn target_of(data: &Path, path: &str, start: usize) -> Vec<(String, String)> {
     Reader::open(data)
         .unwrap()
         .read(|conn| {
+            completion(conn)?.require_ready()?;
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map(rusqlite::params![path, start as i64], |r| {
                 Ok((

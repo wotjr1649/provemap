@@ -303,3 +303,26 @@ its module with attribution; if a feature name differs from this table, use the 
 
 Evaluation reports, goldens with SHA-256, and CI run links per step in `status.md`. Local scratch goes to the ignored
 `.scratch/`.
+
+## O-5 amendment — approved revision 12
+
+The owner approved this section, the intent/spec additions, architecture section 13 and [o5-design.md](o5-design.md)
+at proposal commit `3d197c1`, recorded in status.md on 2026-12-09. Implementation requires the post-approval
+independent review. Revision 11's concurrent preliminary-measurement policy remains in force.
+
+- After the already-passed Rust speed component of P4r, implement O-5 only under the approved failure contract.
+  Preliminary freshness completion is not a dependency. O-9 evidence remains required before storage redesign;
+  O-8/O-10 and P4d keep their other prerequisites. O-5 does not narrow TypeScript invalidation for speed.
+- API work: fallible extraction results; typed admission/existence/HEAD/scan outcomes; Report/Freshness discovery
+  health; scheduled queue vs versioned failed_inputs, full_sweep_seen and rehash_owed; transaction-safe completion clearing;
+  explicit extractor resolution-cache reset after rollback; post-publication maintenance outcomes carrying version;
+  shared persisted-completion assessment for all normal evaluation index/edges/differential and other provemap-graph consumers.
+  Independent oracle generation keeps its existing input/output validation and gains no engine-completion dependency.
+- Update every caller/test extractor and architecture sections 2/3/4/5/6/7/8/10/11 through the precise section-13
+  amendment before implementation. Bump compatibility for stored semantics, with no new DDL or direct dependency.
+- Follow o5-design.md's ordered fault matrix. Check unexpected incomplete state before A1 metrics and before each
+  full/incremental canonical dump. Keep normal thresholds/seeds/mutations and reject every unexpected retryable
+  parse failure; legitimate permanent-unknown resolver reasons stay in their existing categories.
+- Run focused Windows fault regressions and the applicable existing gates; do not call the full local suite passing
+  while the recorded OS 1314 fixtures remain failed. Record callback cost once as a declared diagnostic observation.
+  Independent review names the exact implementation head, and protected-path merge still needs owner approval.

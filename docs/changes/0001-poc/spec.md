@@ -80,3 +80,28 @@ New repository; nothing existing changes. The owner's grammar repositories are o
 ## Non-goals
 
 As in [intent.md](intent.md) §Limits.
+
+## O-5 amendment — approved revision 12
+
+These qualifications to A1/A2/A4/A10 were approved by the owner at proposal commit `3d197c1`, as recorded in
+status.md on 2026-12-09, with intent revision 12, architecture section 13 and o5-design.md. All numeric thresholds,
+corpora, held-out restrictions and existing trust boundaries remain unchanged.
+
+- **A1 and evaluation eligibility:** Before computing normal corpus metrics, assert persisted completion with the
+  same graph snapshot. Unexpected queue/failed input, discovery_pending/rehash_owed, an unfinished first sweep or retryable
+  files.parse_status is a failed run with retained inputs, not an omitted corpus or zero-fact pass. A legitimate
+  TypeScript edge reason parse_error remains an ordinary resolver outcome, distinct from files.parse_status.
+  This check applies only to consumers of a provemap graph, not independent rust-analyzer/tsc oracle generation.
+- **A2:** On complete readable admitted inputs retain the existing seed counts, mutation checks and byte equality.
+  Any unexpected incomplete normal run fails before comparing dumps. Additional fault-injection tests verify queued
+  vs committed failures, historical discovery state, conservative proof withdrawal and recovery to an independent
+  full rebuild; they do not replace any existing A2 gate or consume held-out inputs.
+- **A4:** Read graph/committed failed set and live health in one transaction; versions name graph facts/proofs.
+  Scheduled work/discovery health may change without a graph version, as explicitly reported. Never present a
+  post-COMMIT maintenance error as rollback of that version. Confirm rollback before retrying pre-COMMIT BUSY.
+  Existing WAL, snapshot, epoch and lease requirements stay; concurrent sampled O-9 observations alone cannot prove
+  the hard WAL cap or satisfy a formal latency gate.
+- **A10:** Add Windows faults for locked source/config/ignore/HEAD/package inputs, new and case-variant fresh_paths,
+  continuous-event retry, parser cancellation/unwind and transaction/maintenance outcomes. Preserve current path,
+  encoding, placeholder/reparse, deadline, result-budget and no-network checks; do not change host privileges or
+  security settings to turn a failing fixture into a pass.

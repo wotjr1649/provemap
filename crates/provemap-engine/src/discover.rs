@@ -36,13 +36,16 @@ pub enum Admission {
     Ignored,
     /// Refused or skipped by the rules of §10: reported.
     Skipped(Refusal),
+    Unavailable,
 }
 
 /// Ignore rules, with each directory's `.gitignore` read once through the confined root.
 pub struct Rules<'a> {
     root: &'a Root,
-    ignores: HashMap<String, Option<Gitignore>>,
+    ignores: HashMap<String, Result<Option<Gitignore>, ()>>,
     exclude: Option<Gitignore>,
+    exclude_text: Option<Option<String>>,
+    exclude_unavailable: bool,
 }
 
 fn built_in(name: &str) -> bool {
@@ -57,24 +60,41 @@ fn parent(rel: &str) -> &str {
 impl<'a> Rules<'a> {
     pub fn new(root: &'a Root) -> Rules<'a> {
         // .git/info/exclude applies only when .git is a directory; a worktree's exclude file lies outside the root
-        let exclude = if root.exists(".git/info").unwrap_or(false) {
-            Self::load(root, "", ".git/info/exclude")
-        } else {
-            None
+        let (exclude, exclude_text, exclude_unavailable) = match root.exists(".git/info") {
+            Ok(true) => match root.read(".git/info/exclude") {
+                Ok(f) => {
+                    let text = String::from_utf8_lossy(&f.bytes);
+                    (
+                        Self::load(root, "", &text),
+                        Some((f.size <= 64 << 10).then(|| text.into_owned())),
+                        false,
+                    )
+                }
+                Err(ReadError::Io(_)) => (None, None, true),
+                Err(ReadError::Refused(Refusal::Missing)) => (None, None, false),
+                Err(ReadError::Refused(_)) => (None, Some(None), false),
+            },
+            Err(ReadError::Io(_)) => (None, None, true),
+            _ => (None, None, false),
         };
         Rules {
             root,
             ignores: HashMap::new(),
             exclude,
+            exclude_text,
+            exclude_unavailable,
         }
     }
 
-    fn load(root: &Root, dir: &str, file: &str) -> Option<Gitignore> {
-        let text = match root.read(file) {
-            Ok(f) => String::from_utf8_lossy(&f.bytes).into_owned(),
-            // a missing, refused or unreadable ignore file adds no rules
-            Err(ReadError::Refused(_) | ReadError::Io(_)) => return None,
-        };
+    pub(crate) fn exclude_text(&self) -> Option<Option<&str>> {
+        self.exclude_text.as_ref().map(|s| s.as_deref())
+    }
+
+    pub(crate) fn exclude_unavailable(&self) -> bool {
+        self.exclude_unavailable
+    }
+
+    fn load(root: &Root, dir: &str, text: &str) -> Option<Gitignore> {
         let base = if dir.is_empty() {
             root.path().to_path_buf()
         } else {
@@ -88,28 +108,42 @@ impl<'a> Rules<'a> {
         builder.build().ok()
     }
 
-    fn dir_ignore(&mut self, dir: &str) -> Option<&Gitignore> {
+    fn dir_ignore(&mut self, dir: &str) -> Result<Option<&Gitignore>, ()> {
         if !self.ignores.contains_key(dir) {
             let file = if dir.is_empty() {
                 ".gitignore".to_string()
             } else {
                 format!("{dir}/.gitignore")
             };
-            let loaded = Self::load(self.root, dir, &file);
+            let loaded = match self.root.read(&file) {
+                Ok(f) => Ok(Self::load(
+                    self.root,
+                    dir,
+                    &String::from_utf8_lossy(&f.bytes),
+                )),
+                Err(ReadError::Refused(_)) => Ok(None),
+                Err(ReadError::Io(_)) => Err(()),
+            };
             self.ignores.insert(dir.to_string(), loaded);
         }
-        self.ignores[dir].as_ref()
+        match &self.ignores[dir] {
+            Ok(loaded) => Ok(loaded.as_ref()),
+            Err(()) => Err(()),
+        }
     }
 
     /// Whether ignore files exclude `rel`; the deepest matching rule wins, `.git/info/exclude` last.
-    fn ignored(&mut self, rel: &str, is_dir: bool) -> bool {
+    fn ignored(&mut self, rel: &str, is_dir: bool) -> Result<bool, ()> {
+        if self.exclude_unavailable {
+            return Err(());
+        }
         let abs = self.root.path().join(rel);
         let mut dir = parent(rel);
         loop {
-            if let Some(m) = self.dir_ignore(dir) {
+            if let Some(m) = self.dir_ignore(dir)? {
                 match m.matched(&abs, is_dir) {
-                    Match::Ignore(_) => return true,
-                    Match::Whitelist(_) => return false,
+                    Match::Ignore(_) => return Ok(true),
+                    Match::Whitelist(_) => return Ok(false),
                     Match::None => {}
                 }
             }
@@ -118,27 +152,45 @@ impl<'a> Rules<'a> {
             }
             dir = parent(dir);
         }
-        matches!(
+        Ok(matches!(
             self.exclude.as_ref().map(|m| m.matched(&abs, is_dir)),
             Some(Match::Ignore(_))
-        )
+        ))
     }
 
     /// The rules for one entry whose parent is admitted.
-    fn entry(&mut self, rel: &str, name: &str, is_dir: bool) -> Admission {
+    fn entry(&mut self, rel: &str, name: &str, is_dir: bool) -> (Admission, bool) {
         if let Err(r) = check_component(name) {
-            return Admission::Skipped(r);
+            return (Admission::Skipped(r), false);
         }
         if built_in(name) {
-            return Admission::Ignored;
+            return (Admission::Ignored, false);
         }
-        if is_dir && self.root.exists(&format!("{rel}/.git")).unwrap_or(false) {
-            return Admission::Ignored; // a nested repository or worktree
+        if is_dir {
+            match self.root.repository_marker(&format!("{rel}/.git")) {
+                Ok(true) => return (Admission::Ignored, true),
+                Err(ReadError::Io(_)) => return (Admission::Unavailable, false),
+                Err(ReadError::Refused(Refusal::ReparsePoint | Refusal::Placeholder)) => {
+                    return (
+                        Admission::Skipped(
+                            self.root
+                                .entry_refusal(rel)
+                                .unwrap_or(Refusal::ReparsePoint),
+                        ),
+                        false,
+                    );
+                }
+                _ => {}
+            }
         }
-        if self.ignored(rel, is_dir) {
-            return Admission::Ignored;
-        }
-        Admission::Admitted
+        (
+            match self.ignored(rel, is_dir) {
+                Ok(true) => Admission::Ignored,
+                Ok(false) => Admission::Admitted,
+                Err(()) => Admission::Unavailable,
+            },
+            false,
+        )
     }
 
     /// The decision for a file path: every ancestor directory and the file itself, as the walk decides them.
@@ -159,7 +211,7 @@ impl<'a> Rules<'a> {
         for i in 0..parts.len() {
             let path = parts[..=i].join("/");
             let is_dir = i + 1 < parts.len() || last_is_dir;
-            match self.entry(&path, parts[i], is_dir) {
+            match self.entry(&path, parts[i], is_dir).0 {
                 Admission::Admitted => {}
                 other => return other,
             }
@@ -210,6 +262,14 @@ pub type Discovery = (Vec<Entry>, Vec<(String, Refusal)>, Vec<(String, Hidden)>)
 /// Walks the root: admitted files (sorted by path) and the paths skipped by §10, with reasons.
 pub fn discover(root: &Root) -> io::Result<Discovery> {
     let mut rules = Rules::new(root);
+    discover_with_rules(root, &mut rules)
+}
+
+pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Result<Discovery> {
+    let unavailable = || io::Error::other("discovery rules are unavailable");
+    if rules.exclude_unavailable {
+        return Err(unavailable());
+    }
     let (mut files, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
     let mut stack = vec![String::new()];
     while let Some(dir) = stack.pop() {
@@ -241,23 +301,26 @@ pub fn discover(root: &Root) -> io::Result<Discovery> {
                     hidden.push((rel, Hidden::Packages(false)));
                     continue;
                 }
-                if rules.entry(&rel, &name, false) != Admission::Ignored {
+                let admission = rules.entry(&rel, &name, false).0;
+                if admission == Admission::Unavailable {
+                    return Err(unavailable());
+                }
+                if admission != Admission::Ignored {
                     skipped.push((rel.clone(), r));
                 }
                 hidden.push((rel, Hidden::Link(maybe_dir(&meta))));
                 continue;
             }
             let is_dir = meta.is_dir();
-            match rules.entry(&rel, &name, is_dir) {
+            let (admission, repository) = rules.entry(&rel, &name, is_dir);
+            match admission {
+                Admission::Unavailable => return Err(unavailable()),
                 Admission::Ignored if is_dir && packages => {
                     hidden.push((rel, Hidden::Packages(true)))
                 }
                 Admission::Ignored if name.eq_ignore_ascii_case(".git") => {}
                 Admission::Ignored => {
-                    if is_dir
-                        && !built_in(&name)
-                        && root.exists(&format!("{rel}/.git")).unwrap_or(false)
-                    {
+                    if repository {
                         hidden.push((rel, Hidden::Repository));
                     } else if is_dir || ambient_source(&name) {
                         hidden.push((rel, Hidden::Ignored(is_dir)));

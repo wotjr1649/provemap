@@ -3,7 +3,9 @@
 
 use crate::data_dir::{COMPONENTS, Lease};
 use crate::model::{Edge, FileFacts, Span};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
@@ -27,9 +29,162 @@ pub enum StoreError {
     Invalid(String),
     #[error("corrupt database: {0}")]
     Corrupt(String),
+    #[error("cannot confirm transaction cleanup: {0}")]
+    Cleanup(String),
+    #[error("discovery rules or enumeration are unavailable")]
+    DiscoveryUnavailable,
+    #[error("graph version {version} committed; checkpoint failed: {error}")]
+    Maintenance {
+        version: u64,
+        error: Box<StoreError>,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+impl StoreError {
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputFailure {
+    IoError,
+    ParseTimeout,
+    ParseError,
+    ParsePanic,
+    ScanIoError,
+}
+
+impl InputFailure {
+    pub(crate) fn parse_status(self) -> &'static str {
+        match self {
+            Self::IoError => "io_error",
+            Self::ParseTimeout => "parse_timeout",
+            Self::ParseError => "parse_error",
+            Self::ParsePanic => "parse_panic",
+            Self::ScanIoError => "scan_io_error",
+        }
+    }
+
+    pub(crate) fn from_parse_status(status: &str) -> Option<Self> {
+        match status {
+            "parse_timeout" => Some(Self::ParseTimeout),
+            "parse_error" => Some(Self::ParseError),
+            "parse_panic" => Some(Self::ParsePanic),
+            _ => None,
+        }
+    }
+}
+
+pub type FailedInputs = BTreeMap<String, InputFailure>;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RehashOwed {
+    Target(Option<String>),
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub failed_inputs: FailedInputs,
+    pub full_sweep_seen: bool,
+    pub discovery_pending: bool,
+    pub rehash_owed: Option<RehashOwed>,
+}
+
+impl Progress {
+    fn read(conn: &Connection) -> Result<Self> {
+        let parse_error = |e: serde_json::Error| invalid(format!("invalid input progress: {e}"));
+        let failed_inputs = match meta(conn, "failed_inputs")? {
+            Some(text) => serde_json::from_str::<Vec<_>>(&text)
+                .map_err(parse_error)?
+                .into_iter()
+                .collect(),
+            None => FailedInputs::new(),
+        };
+        let rehash_owed = match meta(conn, "rehash_owed")? {
+            Some(text) => serde_json::from_str(&text).map_err(parse_error)?,
+            None => None,
+        };
+        Ok(Self {
+            failed_inputs,
+            full_sweep_seen: meta(conn, "full_sweep_seen")?.as_deref() == Some("true"),
+            discovery_pending: meta(conn, "discovery_pending")?.as_deref() == Some("true"),
+            rehash_owed,
+        })
+    }
+}
+
+/// Health of the same persisted snapshot as the graph data.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Completion {
+    pub queued: Vec<String>,
+    pub failed_inputs: FailedInputs,
+    pub full_sweep_seen: bool,
+    pub discovery_pending: bool,
+    pub rehash_owed: Option<RehashOwed>,
+    pub retryable_parses: Vec<String>,
+}
+
+impl Completion {
+    pub fn index_state(&self) -> &'static str {
+        if self.full_sweep_seen
+            && self.queued.is_empty()
+            && self.failed_inputs.is_empty()
+            && !self.discovery_pending
+            && self.rehash_owed.is_none()
+            && self.retryable_parses.is_empty()
+        {
+            "ready"
+        } else {
+            "building"
+        }
+    }
+
+    pub fn require_ready(&self) -> Result<()> {
+        if self.index_state() == "ready" {
+            Ok(())
+        } else {
+            Err(invalid(format!("incomplete index: {self:?}")))
+        }
+    }
+}
+
+pub fn completion(conn: &Connection) -> Result<Completion> {
+    let progress = Progress::read(conn)?;
+    Ok(Completion {
+        queued: queued(conn)?,
+        failed_inputs: progress.failed_inputs,
+        full_sweep_seen: progress.full_sweep_seen,
+        discovery_pending: progress.discovery_pending,
+        rehash_owed: progress.rehash_owed,
+        retryable_parses: strings(
+            conn,
+            "SELECT path FROM files WHERE parse_status IN ('parse_timeout', 'parse_error', 'parse_panic') ORDER BY path",
+        )?,
+    })
+}
+
+fn strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(sql)?;
+    Ok(stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn queued(conn: &Connection) -> Result<Vec<String>> {
+    strings(conn, "SELECT path FROM queue ORDER BY path")
+}
+
+fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?)
+}
 
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
@@ -188,6 +343,7 @@ pub struct Writer {
     conn: Connection,
     dir: PathBuf,
     _lease: Lease,
+    rollback_error: Option<rusqlite::Error>,
 }
 
 impl Writer {
@@ -222,6 +378,7 @@ impl Writer {
             conn,
             dir: dir.to_path_buf(),
             _lease: lease,
+            rollback_error: None,
         }))
     }
 
@@ -280,7 +437,7 @@ impl Writer {
     pub fn files(&self) -> Result<BTreeMap<String, StoredFile>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, hash, size, mtime_ns FROM files")?;
+            .prepare("SELECT path, hash, size, mtime_ns, parse_status FROM files")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -288,6 +445,7 @@ impl Writer {
                     hash: r.get(1)?,
                     size: r.get::<_, i64>(2)? as u64,
                     mtime_ns: r.get(3)?,
+                    parse_status: r.get(4)?,
                 },
             ))
         })?;
@@ -310,14 +468,73 @@ impl Writer {
 
     /// A `meta` value stored as text, if the key is present.
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()?)
+        meta(&self.conn, key)
+    }
+
+    pub(crate) fn progress(&self) -> Result<Progress> {
+        Progress::read(&self.conn)
+    }
+
+    pub(crate) fn queued(&self) -> Result<Vec<String>> {
+        queued(&self.conn)
+    }
+
+    pub(crate) fn discovery_pending(&mut self) -> Result<()> {
+        self.confirm_cleanup()?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('discovery_pending', 'true')",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn confirm_cleanup(&self) -> Result<()> {
+        if let Some(error) = &self.rollback_error {
+            return Err(StoreError::Cleanup(error.to_string()));
+        }
+        if !self.conn.is_autocommit() {
+            return Err(StoreError::Cleanup(
+                "SQLite still has an open transaction".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `true` when an active reader made restart maintenance defer to a subsequent attempt.
+    pub(crate) fn checkpoint(&self, version: u64) -> Result<bool> {
+        self.checkpoint_above(version, WAL_CHECKPOINT_BYTES)
+    }
+
+    fn checkpoint_above(&self, version: u64, limit: u64) -> Result<bool> {
+        let maintain = || -> Result<bool> {
+            let wal = match std::fs::metadata(self.dir.join("graph.db-wal")) {
+                Ok(meta) => meta.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e.into()),
+            };
+            if wal <= limit {
+                return Ok(false);
+            }
+            Ok(self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+                    row.get::<_, i64>(0)
+                })?
+                != 0)
+        };
+        match maintain() {
+            Err(error) if error.is_busy() => Ok(true),
+            Err(error) => Err(StoreError::Maintenance {
+                version,
+                error: Box::new(error),
+            }),
+            Ok(busy) => Ok(busy),
+        }
     }
 
     /// Starts a write transaction (`BEGIN IMMEDIATE`). Dropping it uncommitted rolls it back.
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
+        self.confirm_cleanup()?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         Ok(WriteTxn {
             failed: false,
@@ -329,14 +546,166 @@ impl Writer {
 
     /// Replaces the writer's pending paths without changing the version.
     pub fn set_queue(&mut self, paths: &[String]) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("DELETE FROM queue", [])?;
-        for path in paths {
-            tx.execute("INSERT OR IGNORE INTO queue (path) VALUES (?1)", [path])?;
+        self.register(paths, true)
+    }
+
+    pub(crate) fn register(&mut self, paths: &[String], replace: bool) -> Result<()> {
+        if paths.is_empty() && !replace {
+            return Ok(());
         }
-        Ok(tx.commit()?)
+        let tx = self.begin()?;
+        if replace {
+            tx.conn().execute("DELETE FROM queue", [])?;
+        }
+        let mut insert = tx
+            .conn()
+            .prepare_cached("INSERT OR IGNORE INTO queue (path) VALUES (?1)")?;
+        for path in paths {
+            insert.execute([path])?;
+        }
+        drop(insert);
+        tx.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Reader, StoreError, Writer, new_epoch, read_version};
+    use rusqlite::{Connection, ffi};
+    use std::ffi::{c_char, c_int, c_void};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    struct TestStore(PathBuf);
+
+    impl TestStore {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("provemap-o5-{}", new_epoch()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestStore {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn deny_sql(conn: &Connection, deny: bool) {
+        unsafe extern "C" fn deny_all(
+            _: *mut c_void,
+            _: c_int,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+        ) -> c_int {
+            ffi::SQLITE_DENY
+        }
+        // SQLite owns no callback context; the static callback neither reads pointers nor unwinds.
+        let code = unsafe {
+            ffi::sqlite3_set_authorizer(
+                conn.handle(),
+                deny.then_some(deny_all),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, ffi::SQLITE_OK);
+    }
+
+    #[test]
+    fn rollback_that_sqlite_cannot_confirm_poisons_the_writer() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta("test_rollback", "uncommitted").unwrap();
+        deny_sql(tx.conn(), true);
+        drop(tx);
+        assert!(!writer.conn.is_autocommit());
+        assert!(matches!(writer.begin(), Err(StoreError::Cleanup(_))));
+        deny_sql(&writer.conn, false);
+        writer.conn.execute_batch("ROLLBACK").unwrap();
+        assert!(writer.conn.is_autocommit());
+        assert!(matches!(writer.begin(), Err(StoreError::Cleanup(_))));
+        assert_eq!(writer.meta("test_rollback").unwrap(), None);
+    }
+
+    #[test]
+    fn read_panic_releases_wal_before_the_next_read() {
+        assert_read_panic_cleanup(false);
+    }
+
+    #[test]
+    fn read_panic_discards_connection_when_rollback_fails() {
+        assert_read_panic_cleanup(true);
+    }
+
+    fn assert_read_panic_cleanup(deny_rollback: bool) {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let first = writer.begin().unwrap().publish().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: super::Result<super::Answer<()>> = reader.read(|conn| {
+                let second = writer.begin()?.publish()?;
+                assert!(writer.checkpoint_above(second, 0)?);
+                assert_eq!(read_version(conn)?.1, first);
+                if deny_rollback {
+                    deny_sql(conn, true);
+                }
+                std::panic::panic_any("read query panicked");
+            });
+        }))
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"read query panicked"));
+        assert!(!writer.checkpoint_above(first + 1, 0).unwrap());
+        assert_eq!(reader.conn.is_none(), deny_rollback);
+        assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, first + 1);
+    }
+
+    #[test]
+    fn read_error_discards_connection_when_rollback_fails() {
+        let dir = TestStore::new();
+        let _writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let result = reader.read::<()>(|conn| {
+            deny_sql(conn, true);
+            Err(StoreError::Invalid("query failed".into()))
+        });
+        assert!(matches!(result, Err(StoreError::Cleanup(_))));
+        assert!(reader.conn.is_none());
+        reader.read(|_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_busy_row_defers_and_fatal_maintenance_names_the_published_version() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let first = writer.begin().unwrap().publish().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let second = reader
+            .read(|conn| {
+                let second = writer.begin()?.publish()?;
+                assert!(writer.checkpoint_above(second, 0)?);
+                assert_eq!(read_version(conn)?.1, first);
+                Ok(second)
+            })
+            .unwrap()
+            .value;
+        assert_eq!(second, first + 1);
+        assert_eq!(writer.graph_version().unwrap(), second);
+        assert!(!writer.checkpoint_above(second, 0).unwrap());
+        assert_eq!(writer.graph_version().unwrap(), second);
+
+        let third = writer.begin().unwrap().publish().unwrap();
+        deny_sql(&writer.conn, true);
+        let maintenance = writer.checkpoint_above(third, 0).unwrap_err();
+        deny_sql(&writer.conn, false);
+        assert!(matches!(maintenance, StoreError::Maintenance { version, .. } if version == third));
+        assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
     }
 }
 
@@ -383,6 +752,37 @@ impl WriteTxn<'_> {
     pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
         let result = self.set_head_inner(head);
         self.track(result)
+    }
+
+    pub(crate) fn set_progress(&mut self, old: &Progress, new: &Progress) -> Result<()> {
+        let json_error = |e: serde_json::Error| invalid(e.to_string());
+        if old.failed_inputs != new.failed_inputs {
+            let text = serde_json::to_string(&new.failed_inputs.iter().collect::<Vec<_>>())
+                .map_err(json_error)?;
+            self.set_meta("failed_inputs", &text)?;
+        }
+        if old.full_sweep_seen != new.full_sweep_seen {
+            self.set_meta("full_sweep_seen", "true")?;
+        }
+        if old.rehash_owed != new.rehash_owed {
+            let text = serde_json::to_string(&new.rehash_owed).map_err(json_error)?;
+            self.set_meta("rehash_owed", &text)?;
+        }
+        if old.discovery_pending && !new.discovery_pending {
+            self.conn()
+                .execute("DELETE FROM meta WHERE key = 'discovery_pending'", [])?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_work(&mut self, paths: &BTreeSet<String>) -> Result<()> {
+        let mut stmt = self
+            .conn()
+            .prepare_cached("DELETE FROM queue WHERE path = ?1")?;
+        for path in paths {
+            stmt.execute([path])?;
+        }
+        Ok(())
     }
 
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
@@ -582,8 +982,18 @@ impl WriteTxn<'_> {
     }
 
     /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
-    /// next `graph_version` and returns it. On error nothing is committed.
+    /// next `graph_version` and returns it. A maintenance error names the already committed version.
     pub fn commit(mut self) -> Result<u64> {
+        let version = self.commit_graph()?;
+        self.writer.checkpoint(version)?;
+        Ok(version)
+    }
+
+    pub(crate) fn publish(mut self) -> Result<u64> {
+        self.commit_graph()
+    }
+
+    fn commit_graph(&mut self) -> Result<u64> {
         if self.failed {
             return Err(invalid(
                 "a step of this transaction failed; it was rolled back",
@@ -618,21 +1028,28 @@ impl WriteTxn<'_> {
             "UPDATE meta SET value = ?1 WHERE key = 'commit_time_ms'",
             [now_ms()],
         )?;
-        c.execute_batch("COMMIT")?;
-        self.done = true;
-        let wal = std::fs::metadata(self.writer.dir.join("graph.db-wal")).map_or(0, |m| m.len());
-        if wal > WAL_CHECKPOINT_BYTES {
-            // Busy readers can make it stop early; the next commit tries again.
-            c.query_row("PRAGMA wal_checkpoint(RESTART)", [], |_| Ok(()))?;
-        }
+        self.finish_inner()?;
         Ok(version)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.finish_inner()
+    }
+
+    fn finish_inner(&mut self) -> Result<()> {
+        self.conn().execute_batch("COMMIT")?;
+        self.done = true;
+        Ok(())
     }
 }
 
 impl Drop for WriteTxn<'_> {
     fn drop(&mut self) {
-        if !self.done {
-            let _ = self.writer.conn.execute_batch("ROLLBACK");
+        if !self.done
+            && !self.writer.conn.is_autocommit()
+            && let Err(e) = self.writer.conn.execute_batch("ROLLBACK")
+        {
+            self.writer.rollback_error = Some(e);
         }
     }
 }
@@ -650,6 +1067,7 @@ pub struct StoredFile {
     pub hash: String,
     pub size: u64,
     pub mtime_ns: i64,
+    pub parse_status: String,
 }
 
 /// `min_version` is meaningful only within its `db_epoch`.
@@ -672,9 +1090,19 @@ pub struct Answer<T> {
 /// A read-only connection. Each read runs in one read transaction that reads the version first.
 pub struct Reader {
     dir: PathBuf,
-    /// Dropped after an error that says the file is damaged, so the writer can replace the file (Windows refuses to
-    /// delete a file that is open); the next read opens it again.
+    /// Dropped after database damage or an unconfirmed rollback. The next read opens it again.
     conn: Option<Connection>,
+}
+
+struct ReadCleanup<'a>(&'a mut Option<Connection>);
+
+impl Drop for ReadCleanup<'_> {
+    fn drop(&mut self) {
+        // The transaction guard has already tried to roll back, including while unwinding.
+        if self.0.as_ref().is_some_and(|conn| !conn.is_autocommit()) {
+            *self.0 = None;
+        }
+    }
 }
 
 fn connect(dir: &Path) -> Result<Connection> {
@@ -692,18 +1120,15 @@ fn read_on<T>(
     conn: &Connection,
     query: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<Answer<T>> {
-    conn.execute_batch("BEGIN")?;
-    let answer = read_version(conn).and_then(|(db_epoch, graph_version)| {
-        Ok(Answer {
-            db_epoch,
-            graph_version,
-            reached: None,
-            value: query(conn)?,
-        })
-    });
-    let end = conn.execute_batch(if answer.is_ok() { "COMMIT" } else { "ROLLBACK" });
-    let answer = answer?;
-    end?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let (db_epoch, graph_version) = read_version(&tx)?;
+    let answer = Answer {
+        db_epoch,
+        graph_version,
+        reached: None,
+        value: query(&tx)?,
+    };
+    tx.commit()?;
     Ok(answer)
 }
 
@@ -723,11 +1148,17 @@ impl Reader {
                 "the writer is replacing a damaged database".into(),
             ));
         }
-        let conn = match &self.conn {
-            Some(conn) => conn,
-            None => self.conn.insert(connect(&self.dir)?),
-        };
-        let answer = read_on(conn, query);
+        if self.conn.is_none() {
+            self.conn = Some(connect(&self.dir)?);
+        }
+        let guard = ReadCleanup(&mut self.conn);
+        let answer = read_on(guard.0.as_ref().expect("open reader"), query);
+        drop(guard);
+        if self.conn.is_none() {
+            return Err(StoreError::Cleanup(
+                "SQLite still has an open read transaction".into(),
+            ));
+        }
         if matches!(&answer, Err(e) if is_corrupt(e)) {
             self.conn = None;
         }
@@ -782,6 +1213,14 @@ pub fn dump(conn: &Connection) -> Result<String> {
     let s = |row: &rusqlite::Row<'_>, i: usize| -> rusqlite::Result<String> {
         Ok(json(row.get::<_, Option<String>>(i)?.as_deref()))
     };
+    rows(
+        "SELECT key, value FROM meta WHERE (key = 'full_sweep_seen' AND value = 'true') OR
+         (key = 'rehash_owed' AND value <> 'null') OR (key = 'failed_inputs' AND value <> '[]') ORDER BY key",
+        &mut |r, o| {
+            write!(o, "meta\t{}\t{}", s(r, 0)?, s(r, 1)?).ok();
+            Ok(())
+        },
+    )?;
     rows(
         "SELECT path, hash, encoding, parse_status, error_ranges FROM files ORDER BY path",
         &mut |r, o| {
