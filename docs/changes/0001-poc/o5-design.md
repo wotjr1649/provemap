@@ -5,7 +5,7 @@ and independent review, alongside O-9 observations; that selection did not appro
 
 ## Exact approval package
 
-The normative proposal is [architecture section 12](../../architecture.md#12-proposed-o-5-amendment-revision-12-not-yet-approved),
+The normative proposal is [architecture section 13](../../architecture.md#13-proposed-o-5-amendment-revision-12-not-yet-approved),
 with the proposed revision-12 additions in intent.md, spec.md and plan.md. Those exact record edits, this execution
 plan and their current reviewed commit form one approval package. The approved baseline stays binding until the owner
 approves the revision and it is independently re-reviewed. No record change is deferred for invention during coding.
@@ -30,7 +30,7 @@ SQL publication distinct from later checkpoint maintenance. It retains existing 
 2. Add typed input/admission/HEAD/scan failures through confine.rs, discover.rs, index.rs, watch.rs, fresh.rs and
    TypeScript modules/packages. Keep known absence, refusal and transient failure distinct, including existing
    ancestor scans. Do not expand filesystem authority. Reuse existing scan identities and packages_changed retries.
-3. Connect queue/failed_inputs/full_sweep_seen/discovery health to the store and Report. Queue work is unversioned;
+3. Connect queue/failed_inputs/full_sweep_seen/rehash_owed/discovery health to the store and Report. Queue work is unversioned;
    failed_inputs/facts/proofs publish together. Same-hash or missing recovery and an empty first sweep must finish
    without a mandatory file replacement. Bump the existing compatibility/schema component; no DDL redesign.
 4. Separate publication from checkpoint outcomes. Confirm rollback/autocommit before BUSY retry; explicitly reset
@@ -45,8 +45,9 @@ SQL publication distinct from later checkpoint maintenance. It retains existing 
    Windows path identity and permanent skips. Expose discovery health; current structural tools must not advertise
    retained historical relations as fresh. Keep the existing deadline, path count, budget and confinement limits.
 7. Add a shared persisted-completion assessment and reuse it in evaluation index/edges, A1, differential dumps and
-   golden builders. A returning Ok or two empty failed parses cannot pass a normal corpus gate. Include the proposed
-   canonical semantics and keep every threshold/held-out rule unchanged.
+   other provemap-graph consumers. Independent oracle generation remains independent, with existing validation.
+   A returning Ok or two empty failed parses cannot pass a normal corpus gate. Include the proposed canonical
+   semantics and keep every threshold/held-out rule unchanged.
 
 ## Required fault and regression matrix
 
@@ -58,7 +59,7 @@ SQL publication distinct from later checkpoint maintenance. It retains existing 
 | Parser outcomes | Successful empty, cancellation, unexpected failure and ordinary unwind differ; partial facts never survive; real callback wiring tested without sleeping 10 s. |
 | Rules/discovery | Locked ignore/exclude/nested marker causes no unknown-admission publication or deletion, including a later ordinary edit before recovery. |
 | Resolution and scans | New/retained JSON config, JavaScript under known/unknown allowJs, path-only input, Rust/Cargo and package declaration lock; unchanged importers rebind after recovery without an emitted event. |
-| Retry and HEAD | Continuous unrelated events do not starve periodic recovery; locked HEAD never erases recorded HEAD; changed-during-rehash remains owed; no immediate BUSY retry loop. |
+| Retry and HEAD | Continuous events do not starve retry; after a failed rehash, unrelated edits use incremental work instead of immediately retrying the same debt; locked HEAD and changed-during-rehash remain owed; no immediate BUSY loop. |
 | Transactions/maintenance | Failed rollback is fatal; cache state resets; graph/failed-set/queue cleanup atomic; busy checkpoint defers and fatal post-publication error names its committed version. |
 | Reader | Mixed healthy/new-unreadable/case-variant/permanent-skip request, latched call vs subsequent recovery request, same-snapshot global health, real deadline and current limits. |
 | Completion/equality | Empty first sweep ready; unexpected incomplete corpus run fails before metrics/dump; legitimate TS edge parse_error remains allowed; fault recovery equals independent full rebuild. |
@@ -69,7 +70,7 @@ obtain a preferred verdict. Native/abort/FFI/payload-disposal panics are outside
 
 ## Review and implementation boundary
 
-Independent review 1 at `fe4e12b` found 8 open contract gaps, covered by architecture section 12 and this revised plan:
+Independent review 1 at `fe4e12b` found 8 open contract gaps, covered by architecture section 13 and this revised plan:
 state distinction; typed discovery and historical health; failure classification/reason precedence; scan retry;
 periodic/HEAD recovery; confirmed rollback and checkpoint results; bounded reader semantics; exact approved-record
 and evaluation eligibility changes. A new independent review must verify these before implementation approval.

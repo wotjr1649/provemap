@@ -8,7 +8,7 @@ Working handoff. Update it whenever work stops.
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
 | Current step | PR #28 merged at `0b62064`; revision 11 allows preliminary measurements alongside development. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units. O-9 baseline observations at `8235403` completed on three inputs, 30 saves reflected, report only. O-5 revision 12 is a proposed contract package, not implementation authority; independent review 1 found 8 gaps, revised for re-review. |
-| Proposed records | O-5 revision 12: proposed amendments in intent.md, spec.md, plan.md and architecture section 12, with o5-design.md's execution/check matrix. Owner approval and independent re-review are required before implementation. Approved revision 11 remains the execution baseline. |
+| Proposed records | O-5 revision 12: proposed amendments in intent.md, spec.md, plan.md and architecture section 13, with o5-design.md's execution/check matrix. Owner approval and independent re-review are required before implementation. Approved revision 11 remains the execution baseline. |
 | Last commit | see `git log` |
 | Next action | Independently re-review the exact O-5 revision-12 record package, then obtain the owner's contract approval before implementation. O-9 observations are recorded, not proof of the hard WAL/latency gates. Unstarted preliminary units may continue separately; retrying the interrupted unit needs an owner decision. O-8/O-10 and P4d retain their prerequisites. Local Windows full-suite proof remains failed (symlink fixture privilege, Log). |
 
@@ -2525,5 +2525,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   exact record package now addresses scheduled vs committed failures, typed admission and historical discovery
   health, consistent coarse proof gating, existing hidden/ancestor scan retries, non-starving periodic/HEAD work,
   confirmed rollback and post-publication maintenance, bounded reader observations and evaluation eligibility.
-  Architecture section 12 and the proposed intent/spec/plan revision-12 additions are part of the approval package,
+  Architecture section 13 and the proposed intent/spec/plan revision-12 additions are part of the approval package,
   not unspecified future edits. No O-5 product code, test, dependency or live host change has been made.
+- 2026-12-09 — O-5 re-review at `6ce4bc1`: the initial state/rollback/scan/reader gaps are resolved; 4 open findings,
+  corrected for a new review: retain and defer a failed HEAD rehash debt while processing unrelated healthy updates;
+  give discovery health writer-only persistence and atomic recovery, with a reader's own unavailable-admission latch;
+  restrict completion assertions to provemap-graph consumers, preserving independent oracle generation; number the
+  proposed architecture amendment 13 so existing section 12 non-goal references remain unambiguous. Rehash debt is
+  versioned proof state and keeps building/eligibility/proof withdrawal active until a complete rehash clears it.

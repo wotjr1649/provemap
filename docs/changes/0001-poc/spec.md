@@ -83,13 +83,14 @@ As in [intent.md](intent.md) §Limits.
 
 ## Proposed O-5 amendment — revision 12 (not approved)
 
-These exact qualifications to A1/A2/A4/A10 accompany intent revision 12, architecture section 12 and o5-design.md.
+These exact qualifications to A1/A2/A4/A10 accompany intent revision 12, architecture section 13 and o5-design.md.
 All numeric thresholds, corpora, held-out restrictions and existing trust boundaries remain unchanged.
 
 - **A1 and evaluation eligibility:** Before computing normal corpus metrics, assert persisted completion with the
-  same graph snapshot. Unexpected queue/failed input, discovery_pending, an unfinished first sweep or retryable
+  same graph snapshot. Unexpected queue/failed input, discovery_pending/rehash_owed, an unfinished first sweep or retryable
   files.parse_status is a failed run with retained inputs, not an omitted corpus or zero-fact pass. A legitimate
   TypeScript edge reason parse_error remains an ordinary resolver outcome, distinct from files.parse_status.
+  This check applies only to consumers of a provemap graph, not independent rust-analyzer/tsc oracle generation.
 - **A2:** On complete readable admitted inputs retain the existing seed counts, mutation checks and byte equality.
   Any unexpected incomplete normal run fails before comparing dumps. Additional fault-injection tests verify queued
   vs committed failures, historical discovery state, conservative proof withdrawal and recovery to an independent

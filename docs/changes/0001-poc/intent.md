@@ -63,7 +63,7 @@ evaluation report.
 
 ## Proposed O-5 amendment — revision 12 (not approved)
 
-This amendment is part of the exact O-5 approval package in architecture section 12 and o5-design.md. It is not
+This amendment is part of the exact O-5 approval package in architecture section 13 and o5-design.md. It is not
 implementation authority until owner approval and independent re-review. All other requirements remain unchanged.
 
 - **R1:** Resolution proofs refer to the named graph snapshot. A published snapshot with committed transient

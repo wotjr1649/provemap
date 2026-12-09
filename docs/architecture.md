@@ -625,7 +625,7 @@ TypeScript → T-SQL, Markdown rules for code-to-doc citations, decision-record 
 LLM passes, visualisation, cross-repository graphs, cleanup of old engine-id directories, cloud-synced folders (§10),
 Linux and macOS as supported platforms (they must still compile), and any network service.
 
-## 12. Proposed O-5 amendment (revision 12; not yet approved)
+## 13. Proposed O-5 amendment (revision 12; not yet approved)
 
 This exact amendment is proposed for owner approval with 0001-poc intent/spec/plan revision 12 and
 [o5-design.md](changes/0001-poc/o5-design.md). Until then the approved records remain the execution authority.
@@ -644,9 +644,11 @@ On approval these rules qualify the named sections below; existing thresholds, l
   clean first sweep still publishes that state and becomes ready. `meta.discovery_pending` is unversioned health,
   like scheduled work: an admission/discovery failure requires a new complete sweep before further graph publication.
   Read all health fields and graph data in the same SQLite read transaction. Health may change without a graph
-  version; the version names facts/proofs, not a unique identity for live scheduled work.
+  version; the version names facts/proofs, not a unique identity for live scheduled work. Only the writer persists
+  discovery_pending. It clears the flag in the successful known-admission recovery sweep's graph transaction;
+  rollback or failed recovery commit leaves the flag set.
 - `index_state` remains `building|ready`. Building means no complete sweep yet, nonempty queue/failed_inputs, or
-  discovery_pending. Report discovery_pending explicitly through Report/Freshness and the future MCP envelope;
+  discovery_pending or rehash_owed. Report discovery_pending explicitly through Report/Freshness and the future MCP envelope;
   do not invent an empty-path queue entry or claim an unknown scope has zero pending work.
 - A file-read I/O failure retains its previous hash/facts, or has no file row if new. Queue it and record io_error in
   failed_inputs. A completed read whose extraction times out, fails or ordinarily unwinds writes its current hash,
@@ -683,13 +685,16 @@ On approval these rules qualify the named sections below; existing thresholds, l
   While that flag is set, fresh_paths reports reached=false and discovery_pending from its final graph/health read;
   current structural MCP tools return input_pending and health rather than advertise retained relations as fresh.
   Generic library snapshot reads may inspect retained historical data but do not promise current-file freshness.
+  A read-only fresh_paths call that directly observes unknown admission latches discovery_pending/reached=false for
+  its response even if the writer flag is not yet set. It writes no database state; combine that observation with
+  persisted health from the final graph snapshot. Test this interval and a failed recovery commit.
 - For known admission with transient unavailable inputs, use a deliberately coarse proof gate: **any currently
   observed transient root-file or existing scan failure for an Indexer blocks that extractor's resolution proofs**.
   All its sites become unresolved/input_pending with no targets. This includes path-only files: TypeScript's virtual
   filesystem can consult their presence. Include Rust source/Cargo metadata; TypeScript/TSX; JavaScript with known
   or unknown allowJs; all JSON objects that may be extended; and every already-supported hidden/ancestor scan.
   This narrows completeness during faults, never the meaning of resolved. Healthy file facts may still commit.
-- The coarse input_pending reason takes precedence while the transient gate is active. When inactive, existing
+- The coarse input_pending reason takes precedence while the transient gate or rehash_owed is active. When inactive, existing
   cfg_unknown, parse_error and other resolver reasons remain unchanged. In particular TypeScript's permanent edge
   reason `parse_error` is distinct from a retryable **files.parse_status** of that spelling. It is not a corpus
   failure by itself. Invalidate/re-resolve extractor-wide on entry to or recovery from the committed failed set,
@@ -705,10 +710,19 @@ On approval these rules qualify the named sections below; existing thresholds, l
 - Schedule the periodic sweep deadline independently of debounce: continuous unrelated events cannot starve retry.
   Retain failed work for its next periodic attempt (default 10 s), rather than feeding immediately-due work back to
   the debounce queue. A genuine new event may request an ordinary debounced attempt; no tight retry or new tuning.
-- A failed/unavailable HEAD probe never becomes None or erases recorded HEAD. Preserve rehash owed until a complete
-  attempt has hashed all required admitted bytes under known rules, with no retryable failures; permanent skips stay
-  explicit. Record only the HEAD observed at that attempt's start. Preserve the existing comparison for a HEAD that
-  changes during the attempt so a subsequent rehash remains owed.
+- A failed/unavailable HEAD probe never becomes None or erases recorded HEAD. Persist graph-versioned
+  `meta.rehash_owed` (known target or unavailable probe) until a complete attempt hashes all required admitted bytes
+  under known rules with no retryable failures; permanent skips stay explicit. It keeps building/proof-pending state
+  active even after the individual locked file recovers. Its transition participates in proof invalidation and
+  canonical semantics along with failed_inputs; do not restore proofs merely because that set became empty.
+- A first newly observed HEAD target requests a rehash. If it fails, retain that target/debt and the next periodic
+  retry deadline. An ordinary unrelated event with the same owed target must not force another full rehash merely
+  because recorded HEAD is older: process its healthy incremental work when admission is known. Retry the rehash
+  at the periodic deadline, a relevant failed-path event, or a new HEAD event/value. Probe errors preserve debt and
+  defer that retry, while new facts can only publish under the conservative proof gate. Startup retries once through
+  its initial sweep. Record only the starting HEAD after a complete successful rehash and atomically clear its debt;
+  preserve the existing changed-during-attempt comparison. Test consecutive unrelated edits after failed rehash.
+
 - Retry pre-publication SQLite BUSY only after confirmed transaction cleanup and cache reset. SQLITE_LOCKED, IOERR,
   CORRUPT, NOTADB, disk-full, ownership/invariant errors are not blanket retries. Separate typed file-read recovery
   from generic StoreError::Io. Runtime fatal errors stop visibly; other development or measurements do not justify
@@ -730,13 +744,15 @@ On approval these rules qualify the named sections below; existing thresholds, l
 ### Evaluation and exact caller assertions (section 11)
 
 - A1/A2/equality and other normal corpus acceptance runs must fail on any unexpected queued/failed input,
-  discovery_pending, incomplete first sweep or retryable file parse status. Preserve those inputs; do not exclude
+  discovery_pending/rehash_owed, incomplete first sweep or retryable file parse status. Preserve those inputs; do not exclude
   them, compare two empty failed parses as a pass, or retry to obtain a preferred verdict. Existing numeric gates,
   corpus eligibility, held-out policy and refusal/unsupported boundaries remain unchanged.
-- Add one shared persisted-completion assessment in the engine, read with the graph; the evaluation index/edges,
-  differential full/incremental dump and golden-building callers must all assert it before treating results as
-  complete. Do not rely on sweep returning Ok or one attempt's Report, and do not mistake a legitimate edge reason
-  parse_error for a retryable file status. Include versioned failed_inputs/full_sweep_seen in canonical semantics;
+- Add one shared persisted-completion assessment in the engine, read with the graph. Every consumer of a provemap
+  graph, including A1 index/edges and differential full/incremental dumps, asserts it before treating results as
+  complete. Independent rust-analyzer/tsc oracle generation gains no engine-completion dependency; retain its
+  existing input/output validation. A golden builder uses this check only if it consumes a provemap graph.
+  Do not rely on sweep returning Ok or one attempt's Report, and do not mistake a legitimate edge reason
+  parse_error for a retryable file status. Include versioned failed_inputs/full_sweep_seen/rehash_owed in canonical semantics;
   scheduled queue/discovery health remain separately observed. Normal complete dumps must remain deterministic.
 - Fault-state comparisons assert pending/health/proof-withdrawal separately: retained unreadable facts can differ
   from a fresh incomplete build that never read them, and neither is a successful full build. After removing the

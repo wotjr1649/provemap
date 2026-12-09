@@ -306,7 +306,7 @@ Evaluation reports, goldens with SHA-256, and CI run links per step in `status.m
 
 ## Proposed O-5 amendment — revision 12 (not approved)
 
-The exact approval package is this section, the proposed intent/spec additions, architecture section 12 and
+The exact approval package is this section, the proposed intent/spec additions, architecture section 13 and
 [o5-design.md](o5-design.md). Revision 11 remains the approved execution baseline until owner approval and a new
 independent review. O-9 resource observations proceed under their existing authorization while this design is reviewed.
 
@@ -314,9 +314,10 @@ independent review. O-9 resource observations proceed under their existing autho
   Preliminary freshness completion is not a dependency. O-9 evidence remains required before storage redesign;
   O-8/O-10 and P4d keep their other prerequisites. O-5 does not narrow TypeScript invalidation for speed.
 - API work: fallible extraction results; typed admission/existence/HEAD/scan outcomes; Report/Freshness discovery
-  health; scheduled queue vs versioned failed_inputs and full_sweep_seen; transaction-safe completion clearing;
+  health; scheduled queue vs versioned failed_inputs, full_sweep_seen and rehash_owed; transaction-safe completion clearing;
   explicit extractor resolution-cache reset after rollback; post-publication maintenance outcomes carrying version;
-  shared persisted-completion assessment for all normal evaluation index/edges/golden/differential callers.
+  shared persisted-completion assessment for all normal evaluation index/edges/differential and other provemap-graph consumers.
+  Independent oracle generation keeps its existing input/output validation and gains no engine-completion dependency.
 - Update every caller/test extractor and architecture sections 2/3/4/5/6/7/8/10/11 through the precise section-12
   amendment before implementation. Bump compatibility for stored semantics, with no new DDL or direct dependency.
 - Follow o5-design.md's ordered fault matrix. Check unexpected incomplete state before A1 metrics and before each
