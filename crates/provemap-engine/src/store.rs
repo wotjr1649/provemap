@@ -750,24 +750,40 @@ mod tests {
             .map(|artifact| (false, std::slice::from_ref(artifact)))
             .chain(labelled.iter().map(|artifacts| (true, *artifacts)))
         {
-            let dir = TestStore::new();
-            if labelled {
-                super::format::publish(&dir.0).unwrap();
-            }
-            for artifact in artifacts {
-                std::fs::write(dir.0.join(artifact), b"").unwrap();
-            }
+            let wal_payloads: &[&[u8]] = if artifacts.contains(&"graph.db-wal") {
+                &[b"", b"retained WAL bytes"]
+            } else {
+                &[b""]
+            };
+            for &wal_payload in wal_payloads {
+                let dir = TestStore::new();
+                if labelled {
+                    super::format::publish(&dir.0).unwrap();
+                }
+                for artifact in artifacts {
+                    let payload = if *artifact == "graph.db-wal" {
+                        wal_payload
+                    } else {
+                        b""
+                    };
+                    std::fs::write(dir.0.join(artifact), payload).unwrap();
+                }
 
-            SQLITE_OPEN_ATTEMPTS.set(0);
-            assert!(
-                matches!(Writer::open(&dir.0), Err(StoreError::Incompatible(_))),
-                "{artifacts:?}"
-            );
-            assert!(
-                matches!(Reader::open(&dir.0), Err(StoreError::Incompatible(_))),
-                "{artifacts:?}"
-            );
-            assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 0, "{artifacts:?}");
+                SQLITE_OPEN_ATTEMPTS.set(0);
+                assert!(
+                    matches!(Writer::open(&dir.0), Err(StoreError::Incompatible(_))),
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+                assert!(
+                    matches!(Reader::open(&dir.0), Err(StoreError::Incompatible(_))),
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+                assert_eq!(
+                    SQLITE_OPEN_ATTEMPTS.get(),
+                    0,
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+            }
         }
 
         let dir = TestStore::new();
