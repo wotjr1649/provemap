@@ -2470,3 +2470,16 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Handoff: raw evidence is retained; no background run remains. Continue unstarted units only, under revision 11;
     the interrupted unit needs an explicit retry decision. Continue O-5 design independently, settling the contracts
     in `o5-design.md`; its implementation and the measured risks are not declared resolved.
+- 2026-12-09 — The owner selected the next package in this session: O-5 failure-isolation contract design and
+  independent review first, with O-9 resource observations alongside it; other development continues. This does not
+  approve an as-yet unwritten O-5 implementation contract. The owner separately selected:
+  "PR #28은 현재 head의 ci 통과와 최신 리뷰 확인 후 merge commit 병합을 승인한다 (추천)" (approve merging PR #28
+  after ci passes on the current head and the latest review is confirmed). The approved head was
+  `862bbb4e634ea04e94a971519589e716c6dcd877`, recorded verbatim in a PR comment. CI run
+  [48199091803](https://github.com/wotjr1649/provemap/actions/runs/48199091803), `pull_request`, passed `ci` and `linux`
+  on that head; the latest independent report named it and ended with 0 open findings, with no unresolved review
+  thread. `main` protection required `ci` and enforced administrators. PR #28 merged with
+  `gh pr merge 28 --merge --match-head-commit 862bbb4e634ea04e94a971519589e716c6dcd877`, as
+  `0b62064db61483c1de94f4f8d76d83d62458de58`. Local symlink-fixture failures remain recorded, not erased by CI.
+  The [O-9 observation plan](o9-observation-plan.md) and its throwaway example/driver are prepared for independent
+  inspection before running; they do not alter the engine or introduce a storage redesign.
