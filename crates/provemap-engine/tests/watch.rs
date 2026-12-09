@@ -333,6 +333,105 @@ fn the_watcher_reads_ancestor_packages() {
     h.join().unwrap().unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn replacing_a_live_root_recovers_its_recursive_watch() {
+    let base = tmp("watch_live_root_replacement");
+    let (root, next) = (base.join("root"), base.join("next"));
+    put(&root, "inner/a.toy", "def old\n");
+    put(&next, "inner/a.toy", "def new\n");
+    put(&next, "replacement.toy", "def marker\n");
+    let original_time = std::fs::metadata(root.join("inner/a.toy"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(next.join("inner/a.toy"))
+        .unwrap()
+        .set_modified(original_time)
+        .unwrap();
+
+    with_replacement_watcher(
+        indexer(&root, &base.join("data")),
+        &base.join("data"),
+        |data| {
+            std::fs::rename(&root, base.join("old")).unwrap();
+            std::fs::rename(&next, &root).unwrap();
+            wait_for(
+                data,
+                &full_dump(&root, &base.join("full")),
+                Duration::from_secs(5),
+            );
+            put(&root, "inner/a.toy", "def again\n");
+            wait_for(
+                data,
+                &full_dump(&root, &base.join("full")),
+                Duration::from_secs(5),
+            );
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn replacing_a_live_ancestor_package_recovers_its_recursive_watch() {
+    let base = tmp("watch_live_package_replacement");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let (root, packages, next) = (
+        parent.join("root"),
+        parent.join("node_modules"),
+        parent.join("next"),
+    );
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    put(&packages, "lib/index.d.ts", "export {};\n");
+    put(&next, "lib/index.d.ts", "declare module 'x';\n");
+
+    with_replacement_watcher(ts_indexer(&root, &data), &data, |data| {
+        std::fs::rename(&packages, parent.join("old")).unwrap();
+        std::fs::rename(&next, &packages).unwrap();
+        wait_for(
+            data,
+            &ts_full_dump(&root, &base.join("full")),
+            Duration::from_secs(5),
+        );
+        put(&packages, "lib/index.d.ts", "export {};\n");
+        wait_for(
+            data,
+            &ts_full_dump(&root, &base.join("full")),
+            Duration::from_secs(5),
+        );
+    });
+}
+
+#[cfg(windows)]
+fn with_replacement_watcher<E: provemap_engine::index::Extractor + Send + 'static>(
+    mut ix: provemap_engine::index::Indexer<E>,
+    data: &Path,
+    steps: impl FnOnce(&Path),
+) {
+    let timing = Timing {
+        sweep_every: Duration::from_secs(60),
+        ..Timing::default()
+    };
+    let (stop, worker) = spawn(move |stop| watch(&mut ix, &timing, stop));
+    let steps = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_built(data);
+        steps(data);
+    }));
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    if let Err(panic) = steps {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
     let base = tmp("watch_missed");
