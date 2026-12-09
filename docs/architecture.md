@@ -771,3 +771,43 @@ limits and trust boundaries remain.
   Fault tests also cover empty clean first sweep, same-hash and missing recovery, restart around queue registration,
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
+
+## 14. Watcher queue stability amendment (approved revision 13, admission revision 14)
+
+The owner approved proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (0001-poc status.md),
+including the intent/spec/plan amendments and the complete
+[watcher queue contract](changes/0001-poc/watch-queue-contract.md). Its ownership/budgets, work origins/store
+interfaces, recovery/read visibility, store-admission matrix and required-proof sections are normative amendments
+to §§4/5/8/10/13. This is the approved target; code follows independent post-approval review.
+
+- Retained ingress, combined consumer payload/copies and durable watch-tagged debt have their separate approved
+  entry/byte limits. Origin changes, temporary copies, producer/handoff reservations and promoted sweeps cannot
+  bypass them. Collapse only watcher debt and preserve overlapping other work and committed failures.
+- Distinct unversioned watch recovery is read with graph facts. Its effective discovery health gates current
+  structural tools with `input_pending`, minimum-only reached and freshness. Generic historical snapshot reads
+  keep their existing meaning. Normal summaries/membership are bounded; complete diagnostics remain explicit.
+- File hashing is independent of HEAD success. Recovery, supported polling, settled absence/permanent refusal,
+  transient retry deadlines, startup readiness and ordinary/recovery commit cuts follow the approved contract.
+  Accepted FIFO events retain ordinary debounce. The declared pre-persistence/final-cut snapshot visibility window
+  is not a cross-process instantaneous freshness guarantee. Canonical graph dumps exclude this unversioned health.
+- Schema component 3 and the immutable bounded `store-format` label isolate incompatible stores, including explicit
+  raw-directory callers. Every store-admission matrix row applies before init/reset/readiness: old/unverifiable
+  artifacts are preserved, matching-labelled startup corruption retains O-5 rebuild/new epoch, and BUSY/I/O are
+  not corruption. Reader opens do not write the label. Existing schema-2 data is not migrated or deleted.
+
+No runtime settings loader, new dependency, host change, oracle or held-out execution is included. Existing
+precision/latency/WAL thresholds, seeds, corpus pins and confinement remain unchanged; these payload limits do not
+claim a whole-process memory cap. O-8/O-10's remaining version components/settings identity remain separate work.
+
+The owner approved admission revision-14 proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09
+(0001-poc status.md). Its complete [admission boundary and proof](changes/0001-poc/watch-store-admission-revision14.md)
+and the revised queue admission table supersede only this section's admission preservation/guard/proof wording.
+Independently review all applied records before S1 code. The pre-SQLite guard includes `graph.db-journal` as the
+fifth artifact. Missing/invalid provenance, forbidden zero/absent-main WAL/journal layouts and inaccessible probing
+cannot authorize SQLite creation/reset. The explicitly admitted matching-label missing-main O-5 reset continuation
+remains separate. A matching-labelled existing regular main may undergo coherent read-only metadata admission
+with checked no-checkpoint-on-close; protect existing main/WAL contents, label and reset marker while allowing
+only ordinary SQLite coordination sidecar creation/SHM management. Readable component conflicts/ambiguity refuse
+before init/reset. Check probe close before RW/reset, prioritize cleanup failures, and never CREATE a vanished
+admitted existing main. Restore normal Reader close behavior only after successful admission. Other queue,
+O-5 recovery, schema-2 isolation and formal acceptance rules remain unchanged.

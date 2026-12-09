@@ -52,12 +52,14 @@ fn pending_of(
                 }
             }
         }
-        let active = completion
-            .queued
-            .iter()
-            .chain(completion.failed_inputs.keys())
-            .chain(&completion.retryable_parses)
-            .find(|p| path_identity(p) == id);
+        let queued = store::queued_path(conn, rel)?;
+        let active = queued.as_ref().or_else(|| {
+            completion
+                .failed_inputs
+                .keys()
+                .chain(&completion.retryable_parses)
+                .find(|p| path_identity(p) == id)
+        });
         let matches = match want {
             Expected::Hash(want) => have.as_ref().is_some_and(|(_, hash)| hash == want),
             Expected::Absent => have.is_none(),

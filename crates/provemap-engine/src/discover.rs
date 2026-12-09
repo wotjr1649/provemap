@@ -43,6 +43,7 @@ pub enum Admission {
 pub struct Rules<'a> {
     root: &'a Root,
     ignores: HashMap<String, Result<Option<Gitignore>, ()>>,
+    cache_misses: bool,
     exclude: Option<Gitignore>,
     exclude_text: Option<Option<String>>,
     exclude_unavailable: bool,
@@ -80,9 +81,18 @@ impl<'a> Rules<'a> {
         Rules {
             root,
             ignores: HashMap::new(),
+            cache_misses: true,
             exclude,
             exclude_text,
             exclude_unavailable,
+        }
+    }
+
+    pub(crate) fn for_watch(root: &'a Root) -> Rules<'a> {
+        // A stream of unrelated names must not turn missing rule files into a retained path list.
+        Rules {
+            cache_misses: false,
+            ..Self::new(root)
         }
     }
 
@@ -124,6 +134,9 @@ impl<'a> Rules<'a> {
                 Err(ReadError::Refused(_)) => Ok(None),
                 Err(ReadError::Io(_)) => Err(()),
             };
+            if !self.cache_misses && !matches!(&loaded, Ok(Some(_))) {
+                return loaded.map(|_| None);
+            }
             self.ignores.insert(dir.to_string(), loaded);
         }
         match &self.ignores[dir] {

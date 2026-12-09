@@ -126,9 +126,13 @@ fn store_failure(error: &store::StoreError) -> String {
             None => format!("I/O error {:?}", error.kind()),
         },
         store::StoreError::Invalid(_) => "invalid graph facts or version".into(),
+        store::StoreError::Incompatible(_) => "incompatible store".into(),
+        store::StoreError::NotInitialized => "store not initialized".into(),
         store::StoreError::Corrupt(_) => "corrupt database".into(),
         store::StoreError::Cleanup(_) => "could not confirm transaction cleanup".into(),
         store::StoreError::DiscoveryUnavailable => "discovery unavailable".into(),
+        store::StoreError::InputPending(_) => "input pending".into(),
+        store::StoreError::WatchPayload => "watcher path payload exhausted".into(),
         store::StoreError::Maintenance { version, error } => {
             format!(
                 "checkpoint failed after commit {version}: {}",

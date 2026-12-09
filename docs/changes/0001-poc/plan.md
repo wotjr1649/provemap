@@ -326,3 +326,44 @@ independent review. Revision 11's concurrent preliminary-measurement policy rema
 - Run focused Windows fault regressions and the applicable existing gates; do not call the full local suite passing
   while the recorded OS 1314 fixtures remain failed. Record callback cost once as a declared diagnostic observation.
   Independent review names the exact implementation head, and protected-path merge still needs owner approval.
+
+## Watcher queue amendment — approved revision 13
+
+The owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (status.md), together
+with the intent/spec/architecture clauses and [watch-queue-contract.md](watch-queue-contract.md). Apply and
+independently re-review the approved records before implementation. Keep the A1 repair separately validated;
+other development and preliminary report-only measurement continue. Full O-8/O-10 settings ranges remain separate.
+
+1. Reproduce budget/loss/origin/reader/compatibility defects with the contract's exact-bound, first-over, fault and
+   restart assertions. Introduce the schema-3 format label and store-admission state matrix without breaking
+   current-format corruption recovery or touching incompatible stores.
+2. Add origin-aware registration/collapse, bounded watcher loading, normal summary/membership and explicit full
+   diagnostics. Preserve other-origin/failed work and prevent promoted stat sweeps from reclassifying watch-only
+   retries. Test BUSY before/after registration and every origin transition.
+3. Integrate bounded nonblocking ingress, charged reservations/copies, consumer saturation, sticky loss and a
+   distinct persisted recovery reason. Force file hashing independently of HEAD; retain supported polling and
+   settled refusal policy. Test every ordinary/recovery publication cut and the defined snapshot visibility window.
+4. Update min-version/freshness/structural/evaluation consumers and the watcher startup readiness barrier. Verify
+   same-snapshot pending/health, no early HEAD retry, stop deadlines, new loss and accepted FIFO during recovery,
+   startup takeover and full-rebuild equality after recovery. Keep every existing acceptance assertion intact.
+5. Run focused Windows tests, workspace checks and applicable pinned A1/A2/mutation/A4 proof. Record resource
+   diagnostics without a formal timing verdict. Obtain independent exact-head review and the required Windows
+   whole suite before a scoped main-targeted PR. Required current-head CI and owner merge approval still apply.
+
+## Store admission amendment — approved revision 14
+
+The owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09 (status.md). Apply its
+intent/spec/architecture and queue-contract clauses together; independently review those applied records before
+S1 code. Follow [watch-store-admission-revision14.md](watch-store-admission-revision14.md) without changing other
+revision-13 work, gates, pins, seeds or venues.
+
+1. Retain the original strict S1 failures, input/source artifacts and outcomes as superseded-requirement evidence.
+   Add failing regressions for pre-SQLite five-artifact/orphan refusals, actual committed-WAL metadata, cleanup
+   precedence and no-CREATE reopen. Change only the explicitly approved existing-main sidecar expectations.
+2. Reuse guarded ordinary RO connections, checked no-checkpoint-on-close configuration, coherent exact metadata
+   transactions and the writer lease. Preserve the explicitly admitted O-5 reset/init path and normal successful
+   Reader/Writer locking/close policy. Add no VFS, dependency, global SQLite override or host setting.
+3. Verify every preservation/coordination/error/opening-order assertion in the amendment, including held-reader
+   corruption and unchanged native-open/workload/WAL assertions. Independently review exact final source, then run
+   the frozen administrator Windows suite/confinement, fixed development A1, A2/mutation and required current-head
+   Windows CI. Filtered focused checks do not replace a whole gate. Keep failed inputs and do not rerun for green.

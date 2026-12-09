@@ -23,6 +23,13 @@ fn completion(data: &Path) -> Completion {
         .value
 }
 
+fn queued(data: &Path) -> Vec<String> {
+    Reader::open(data)
+        .unwrap()
+        .read(store::queued_paths)
+        .unwrap()
+        .value
+}
 fn reopen<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
     Indexer::new(
         Root::new(root).unwrap(),
@@ -301,7 +308,7 @@ fn o5_extraction_outcomes_discard_partial_results_and_retry_the_same_bytes() {
     let stopped = ix.update(&["grammar.toy".into()]).unwrap_err();
     assert!(stopped.to_string().contains("parser grammar setup failed"));
     assert_eq!(raw_dump(&data), graph);
-    assert!(completion(&data).queued.iter().any(|p| p == "grammar.toy"));
+    assert!(queued(&data).iter().any(|p| p == "grammar.toy"));
 
     drop(ix);
     let mut ix = reopen(&root, &data, Toy);
@@ -322,7 +329,7 @@ fn o5_queue_survives_restart_and_busy_rollback_without_claiming_failure() {
     drop(ix);
     let faults = Faults::default();
     let mut ix = reopen(&root, &data, faults.clone());
-    assert_eq!(completion(&data).queued, paths);
+    assert_eq!(queued(&data), paths);
     assert!(completion(&data).failed_inputs.is_empty());
     assert_eq!(raw_dump(&data), old);
     assert!(completion(&data).require_ready().is_err());
@@ -338,7 +345,7 @@ fn o5_queue_survives_restart_and_busy_rollback_without_claiming_failure() {
     );
     assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
     assert_eq!(ix.writer().graph_version().unwrap(), initial);
-    assert_eq!(completion(&data).queued, [".git/HEAD", "a.toy"]);
+    assert_eq!(queued(&data), [".git/HEAD", "a.toy"]);
     assert_eq!(raw_dump(&data), old);
 
     faults.resolve_busy.store(false, Ordering::Relaxed);
@@ -415,7 +422,7 @@ fn o5_typescript_world_rebinds_after_rollback_at_the_same_total_changes() {
     ));
     let (site, stamp) = attempted.lock().unwrap().take().unwrap();
     assert_eq!(raw_dump(&data), before);
-    assert_eq!(completion(&data).queued, [".git/HEAD", "tsconfig.json"]);
+    assert_eq!(queued(&data), [".git/HEAD", "tsconfig.json"]);
     {
         let probe = ix.writer().begin().unwrap();
         assert_eq!(probe.conn().total_changes(), stamp);
@@ -705,7 +712,7 @@ fn o5_head_observed_before_a_busy_commit_owes_hashing_after_restart() {
     assert_eq!(raw_dump(&data), before);
     let pending = completion(&data);
     assert!(pending.rehash_owed.is_none());
-    assert_eq!(pending.queued, [".git/HEAD", "healthy.toy"]);
+    assert_eq!(queued(&data), [".git/HEAD", "healthy.toy"]);
     drop((ix, head));
 
     let mut ix = reopen(&root, &data, Toy);
@@ -1010,7 +1017,7 @@ fn o5_package_scan_locks_retry_without_a_file_or_package_event() {
         let held = lock(&package_root.join(declaration));
         let fault = ix.sweep().unwrap();
         assert_eq!(fault.failed_inputs[scan], InputFailure::ScanIoError);
-        assert!(completion(&data).queued.is_empty());
+        assert!(queued(&data).is_empty());
         assert_withdrawn(&data);
         drop(held);
 
@@ -1037,7 +1044,7 @@ fn o5_periodic_retry_runs_during_continuous_unrelated_events() {
     ix.update(&["a.toy".into()]).unwrap();
     assert_withdrawn(&data);
 
-    let (send, events) = std::sync::mpsc::channel();
+    let (send, events) = provemap_engine::watch::event_channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     let timing = Timing {
@@ -1047,11 +1054,11 @@ fn o5_periodic_retry_runs_during_continuous_unrelated_events() {
         sweep_every: Duration::from_millis(125),
         ..Timing::default()
     };
-    let worker = std::thread::spawn(move || run(&mut ix, &events, &timing, &worker_stop));
+    let worker = std::thread::spawn(move || run(&mut ix, events, &timing, &worker_stop));
     let unrelated = root.join("b.toy");
     let start = Instant::now();
     let mut held = Some(held);
-    while start.elapsed() < Duration::from_secs(2) && !completion(&data).queued.is_empty() {
+    while start.elapsed() < Duration::from_secs(2) && !queued(&data).is_empty() {
         let mut event = Event::new(EventKind::Any);
         event.paths.push(unrelated.clone());
         send.send(Ok(event)).unwrap();
@@ -1076,20 +1083,20 @@ fn o5_watch_defers_busy_work_until_the_periodic_deadline() {
     let faults = Faults::default();
     faults.resolve_busy.store(true, Ordering::Relaxed);
     let mut ix = reopen(&root, &data, faults.clone());
-    let (_send, events) = std::sync::mpsc::channel();
+    let (_send, events) = provemap_engine::watch::event_channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     let timing = Timing {
         sweep_every: Duration::from_millis(300),
         ..Timing::default()
     };
-    let worker = std::thread::spawn(move || run(&mut ix, &events, &timing, &worker_stop));
+    let worker = std::thread::spawn(move || run(&mut ix, events, &timing, &worker_stop));
     let start = Instant::now();
     while faults.resets.load(Ordering::Relaxed) == 0 && start.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(5));
     }
     let first = faults.resets.load(Ordering::Relaxed);
-    let queued = completion(&data).queued;
+    let queued = queued(&data);
     faults.resolve_busy.store(false, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(75));
     let still_unpublished = !completion(&data).full_sweep_seen;
@@ -1118,7 +1125,7 @@ fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
         ..Faults::default()
     };
     let mut ix = reopen(&root, &data, faults.clone());
-    let (send, events) = std::sync::mpsc::channel();
+    let (send, events) = provemap_engine::watch::event_channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
     let timing = Timing {
@@ -1126,7 +1133,7 @@ fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
         sweep_every: Duration::from_millis(1_200),
         ..Timing::default()
     };
-    let worker = std::thread::spawn(move || run(&mut ix, &events, &timing, &worker_stop));
+    let worker = std::thread::spawn(move || run(&mut ix, events, &timing, &worker_stop));
     let startup = Instant::now();
     while !completion(&data).full_sweep_seen && startup.elapsed() < Duration::from_secs(4) {
         std::thread::sleep(Duration::from_millis(5));

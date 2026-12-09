@@ -1,8 +1,13 @@
 //! The graph database: schema, `db_epoch`, write and read protocols, read-your-writes by version and the canonical
 //! dump (docs/architecture.md §2, §5, §11).
 
+mod format;
+pub(crate) mod queue;
+
 use crate::data_dir::{COMPONENTS, Lease};
 use crate::model::{Edge, FileFacts, Span};
+use format::RESET_MARK;
+use rusqlite::config::DbConfig;
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -27,12 +32,20 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("incompatible store: {0}")]
+    Incompatible(&'static str),
+    #[error("the store is not initialized")]
+    NotInitialized,
     #[error("corrupt database: {0}")]
     Corrupt(String),
     #[error("cannot confirm transaction cleanup: {0}")]
     Cleanup(String),
     #[error("discovery rules or enumeration are unavailable")]
     DiscoveryUnavailable,
+    #[error("input_pending: {0:?}")]
+    InputPending(Box<Completion>),
+    #[error("watcher path payload exhausted")]
+    WatchPayload,
     #[error("graph version {version} committed; checkpoint failed: {error}")]
     Maintenance {
         version: u64,
@@ -90,6 +103,7 @@ pub enum RehashOwed {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Progress {
+    pub watch_recovery_pending: bool,
     pub failed_inputs: FailedInputs,
     pub full_sweep_seen: bool,
     pub discovery_pending: bool,
@@ -112,6 +126,7 @@ impl Progress {
         };
         Ok(Self {
             failed_inputs,
+            watch_recovery_pending: watch_recovery_pending(conn)?,
             full_sweep_seen: meta(conn, "full_sweep_seen")?.as_deref() == Some("true"),
             discovery_pending: meta(conn, "discovery_pending")?.as_deref() == Some("true"),
             rehash_owed,
@@ -122,7 +137,8 @@ impl Progress {
 /// Health of the same persisted snapshot as the graph data.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Completion {
-    pub queued: Vec<String>,
+    /// Number of named queued paths. Discovery health separately reports work of unknown scope.
+    pub queued_count: i64,
     pub failed_inputs: FailedInputs,
     pub full_sweep_seen: bool,
     pub discovery_pending: bool,
@@ -133,7 +149,7 @@ pub struct Completion {
 impl Completion {
     pub fn index_state(&self) -> &'static str {
         if self.full_sweep_seen
-            && self.queued.is_empty()
+            && self.queued_count == 0
             && self.failed_inputs.is_empty()
             && !self.discovery_pending
             && self.rehash_owed.is_none()
@@ -157,10 +173,10 @@ impl Completion {
 pub fn completion(conn: &Connection) -> Result<Completion> {
     let progress = Progress::read(conn)?;
     Ok(Completion {
-        queued: queued(conn)?,
+        queued_count: conn.query_row("SELECT count(*) FROM queue", [], |row| row.get(0))?,
         failed_inputs: progress.failed_inputs,
         full_sweep_seen: progress.full_sweep_seen,
-        discovery_pending: progress.discovery_pending,
+        discovery_pending: progress.discovery_pending || progress.watch_recovery_pending,
         rehash_owed: progress.rehash_owed,
         retryable_parses: strings(
             conn,
@@ -176,8 +192,31 @@ fn strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn queued(conn: &Connection) -> Result<Vec<String>> {
+/// Full, untruncated diagnostic list. Normal readers use summaries or requested-path membership.
+pub fn queued_paths(conn: &Connection) -> Result<Vec<String>> {
     strings(conn, "SELECT path FROM queue ORDER BY path")
+}
+
+/// Visits the named queue one borrowed row at a time, in normalized path identity order.
+pub fn visit_queued_paths(conn: &Connection, visit: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    queue::visit(conn, false, visit)
+}
+
+fn watch_recovery_pending(conn: &Connection) -> Result<bool> {
+    Ok(meta(conn, queue::RECOVERY)?.as_deref() == Some("true"))
+}
+
+pub(crate) fn has_retryable_parse(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM files WHERE parse_status IN ('parse_timeout', 'parse_error', 'parse_panic'))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// Returns the pending spelling of one requested path according to the writer's path identity.
+pub fn queued_path(conn: &Connection, path: &str) -> Result<Option<String>> {
+    queue::matched(conn, &crate::index::path_identity(path))
 }
 
 fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -188,7 +227,13 @@ fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
 
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
-CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE queue (
+    identity TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    origins INTEGER NOT NULL CHECK (origins BETWEEN 1 AND 3),
+    active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+) WITHOUT ROWID;
+CREATE INDEX queue_watch ON queue(identity) WHERE origins & 1;
 CREATE TABLE files (
     path TEXT PRIMARY KEY, language TEXT, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
     hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL
@@ -249,9 +294,6 @@ fn reset_db(conn: &Connection) -> Result<()> {
     cleared?;
     Ok(conn.execute_batch("VACUUM")?)
 }
-
-/// Present while the writer replaces a damaged database; readers drop their connection and answer with an error.
-const RESET_MARK: &str = "graph.db.reset";
 
 /// Deletes a database SQLite cannot reset. Windows refuses to delete a file a reader holds open, and a reader may
 /// keep answering from its page cache without noticing the damage, so the mark tells readers to let go; the writer
@@ -350,23 +392,53 @@ impl Writer {
     /// Takes the lease and opens (or creates) the database; `None` while another writer holds the lease.
     /// A corrupt database is deleted and rebuilt with a new `db_epoch`.
     pub fn open(dir: &Path) -> Result<Option<Writer>> {
+        format::admit(dir)?;
         let Some(lease) = Lease::try_acquire(dir)? else {
             return Ok(None);
         };
-        if dir.join(RESET_MARK).exists() {
-            // a replacement of a damaged database was interrupted: finish it
-            replace_db(dir)?;
+        let admission = format::admit(dir)?;
+        if !admission.labelled {
+            format::publish(dir)?;
         }
-        let conn = match Self::open_db(dir) {
-            Err(e) if is_corrupt(&e) => {
-                let raw = Connection::open(db_path(dir))?;
-                raw.busy_timeout(BUSY)?;
-                // Replacing is the fallback when SQLite cannot even read the schema (a damaged header or schema page).
-                if reset_db(&raw).is_err() {
-                    drop(raw);
-                    replace_db(dir)?;
+        let open = || -> Result<Connection> {
+            let check = if admission.database {
+                let probe = admission_connection(dir)?;
+                let metadata = format::initialized(&probe);
+                close_admission(probe, metadata)
+            } else {
+                Ok(false)
+            };
+            if admission.reset {
+                // A readable mismatch or an unavailable probe takes precedence over the reset marker.
+                if let Err(error) = check
+                    && !is_corrupt(&error)
+                {
+                    return Err(error);
                 }
-                Self::open_db(dir)?
+                replace_db(dir)?;
+                return Self::open_db(dir, true);
+            }
+            check?;
+            #[cfg(test)]
+            tests::before_open_db();
+            Self::open_db(dir, !admission.database)
+        };
+        let conn = match open() {
+            Err(error) if is_corrupt(&error) && admission.database && !admission.reset => {
+                let raw = open_database(dir, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                let replaced = match reset_db(&raw) {
+                    // Replacing is the fallback when SQLite cannot read the damaged header or schema.
+                    Err(error) if is_corrupt(&error) => {
+                        drop(raw);
+                        replace_db(dir)?;
+                        true
+                    }
+                    result => {
+                        result?;
+                        false
+                    }
+                };
+                Self::open_db(dir, replaced)?
             }
             other => other?,
         };
@@ -382,9 +454,13 @@ impl Writer {
         }))
     }
 
-    fn open_db(dir: &Path) -> Result<Connection> {
-        let mut conn = Connection::open(db_path(dir))?;
-        conn.busy_timeout(BUSY)?;
+    fn open_db(dir: &Path, create: bool) -> Result<Connection> {
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+        if create {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut conn = open_database(dir, flags)?;
+        let initialized = format::initialized(&conn)?;
         // Reads every page, so damage anywhere is found before the writer relies on the file.
         let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if check != "ok" {
@@ -402,12 +478,7 @@ impl Writer {
         conn.pragma_update(None, "cache_size", -32 * 1024)?;
         // the statements of replace_file, remove_file and set_edge (18), prepared once per connection
         conn.set_prepared_statement_cache_capacity(32);
-        let exists: i64 = conn.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
-            [],
-            |r| r.get(0),
-        )?;
-        if exists == 0 {
+        if !initialized {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA)?;
             tx.execute(
@@ -425,7 +496,7 @@ impl Writer {
     /// the writer keeps its old connection and may try again.
     pub fn rebuild(&mut self) -> Result<()> {
         reset_db(&self.conn)?;
-        self.conn = Self::open_db(&self.dir)?;
+        self.conn = Self::open_db(&self.dir, false)?;
         Ok(())
     }
 
@@ -475,8 +546,26 @@ impl Writer {
         Progress::read(&self.conn)
     }
 
-    pub(crate) fn queued(&self) -> Result<Vec<String>> {
-        queued(&self.conn)
+    pub(crate) fn queued_path(&self, identity: &str) -> Result<Option<String>> {
+        queue::matched(&self.conn, identity)
+    }
+
+    pub(crate) fn queue_origins(&self, identity: &str) -> Result<u8> {
+        queue::origins(&self.conn, identity)
+    }
+
+    pub(crate) fn visit_watch(&self, visit: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        queue::visit(&self.conn, true, visit)
+    }
+
+    pub(crate) fn active_watch(&self, identity: &str) -> Result<bool> {
+        queue::active(&self.conn, identity)
+    }
+
+    pub(crate) fn mark_watch_loss(&mut self) -> Result<()> {
+        let tx = self.begin()?;
+        queue::set_recovery(tx.conn(), true)?;
+        tx.finish()
     }
 
     pub(crate) fn discovery_pending(&mut self) -> Result<()> {
@@ -546,25 +635,37 @@ impl Writer {
 
     /// Replaces the writer's pending paths without changing the version.
     pub fn set_queue(&mut self, paths: &[String]) -> Result<()> {
-        self.register(paths, true)
+        let tx = self.begin()?;
+        if queue::usage(tx.conn())?.0 != 0 {
+            queue::set_recovery(tx.conn(), true)?;
+        }
+        tx.conn().execute("DELETE FROM queue", [])?;
+        queue::register(&tx, paths.iter().map(String::as_str), false)?;
+        tx.finish()
     }
 
-    pub(crate) fn register(&mut self, paths: &[String], replace: bool) -> Result<()> {
-        if paths.is_empty() && !replace {
+    pub(crate) fn register(&mut self, paths: &[String]) -> Result<()> {
+        if paths.is_empty() {
             return Ok(());
         }
         let tx = self.begin()?;
-        if replace {
-            tx.conn().execute("DELETE FROM queue", [])?;
-        }
-        let mut insert = tx
-            .conn()
-            .prepare_cached("INSERT OR IGNORE INTO queue (path) VALUES (?1)")?;
-        for path in paths {
-            insert.execute([path])?;
-        }
-        drop(insert);
+        queue::register(&tx, paths.iter().map(String::as_str), false)?;
         tx.finish()
+    }
+
+    pub(crate) fn register_watch(&mut self, paths: &BTreeSet<String>) -> Result<bool> {
+        if paths.is_empty() {
+            return Ok(true);
+        }
+        let tx = self.begin()?;
+        // Deferred seeds retain their quota while only the new batch drives ordinary work.
+        tx.conn().execute(
+            "UPDATE queue SET active = 0 WHERE origins & 1 AND active",
+            [],
+        )?;
+        let admitted = queue::register(&tx, paths.iter().map(String::as_str), true)?;
+        tx.finish()?;
+        Ok(admitted)
     }
 }
 
@@ -572,9 +673,21 @@ impl Writer {
 mod tests {
     use super::{Reader, StoreError, Writer, new_epoch, read_version};
     use rusqlite::{Connection, ffi};
+    use std::cell::Cell;
     use std::ffi::{c_char, c_int, c_void};
     use std::path::PathBuf;
     use std::time::Duration;
+
+    std::thread_local! {
+        static BEFORE_OPEN_DB: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+        pub(super) static SQLITE_OPEN_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn before_open_db() {
+        if let Some(run) = BEFORE_OPEN_DB.take() {
+            run();
+        }
+    }
 
     struct TestStore(PathBuf);
 
@@ -612,6 +725,114 @@ mod tests {
             )
         };
         assert_eq!(code, ffi::SQLITE_OK);
+    }
+
+    #[test]
+    fn revision14_forbidden_layouts_do_not_attempt_sqlite_open() {
+        let legacy: &[&str] = &[
+            "graph.db",
+            "graph.db-wal",
+            "graph.db-shm",
+            "graph.db-journal",
+            "graph.db.reset",
+        ];
+        let labelled: &[&[&str]] = &[
+            &["graph.db-wal"],
+            &["graph.db", "graph.db-wal"],
+            &["graph.db", "graph.db-wal", "graph.db.reset"],
+            &["graph.db-journal"],
+            &["graph.db-journal", "graph.db-wal", "graph.db.reset"],
+            &["graph.db", "graph.db-journal"],
+            &["graph.db", "graph.db-journal", "graph.db.reset"],
+        ];
+        for (labelled, artifacts) in legacy
+            .iter()
+            .map(|artifact| (false, std::slice::from_ref(artifact)))
+            .chain(labelled.iter().map(|artifacts| (true, *artifacts)))
+        {
+            let wal_payloads: &[&[u8]] = if artifacts.contains(&"graph.db-wal") {
+                &[b"", b"retained WAL bytes"]
+            } else {
+                &[b""]
+            };
+            for &wal_payload in wal_payloads {
+                let dir = TestStore::new();
+                if labelled {
+                    super::format::publish(&dir.0).unwrap();
+                }
+                for artifact in artifacts {
+                    let payload = if *artifact == "graph.db-wal" {
+                        wal_payload
+                    } else {
+                        b""
+                    };
+                    std::fs::write(dir.0.join(artifact), payload).unwrap();
+                }
+
+                SQLITE_OPEN_ATTEMPTS.set(0);
+                assert!(
+                    matches!(Writer::open(&dir.0), Err(StoreError::Incompatible(_))),
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+                assert!(
+                    matches!(Reader::open(&dir.0), Err(StoreError::Incompatible(_))),
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+                assert_eq!(
+                    SQLITE_OPEN_ATTEMPTS.get(),
+                    0,
+                    "{artifacts:?}, WAL: {wal_payload:?}"
+                );
+            }
+        }
+
+        let dir = TestStore::new();
+        let _writer = Writer::open(&dir.0).unwrap().unwrap();
+        assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 1);
+        let _reader = Reader::open(&dir.0).unwrap();
+        assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 2);
+    }
+
+    #[test]
+    fn revision14_an_admitted_main_that_disappears_is_not_created_again() {
+        let dir = TestStore::new();
+        drop(Writer::open(&dir.0).unwrap().unwrap());
+        let db = dir.0.join("graph.db");
+        let detached = dir.0.join("detached.db");
+        let original = std::fs::read(&db).unwrap();
+        BEFORE_OPEN_DB.set(Some(Box::new({
+            let db = db.clone();
+            let detached = detached.clone();
+            move || std::fs::rename(db, detached).unwrap()
+        })));
+        let error = Writer::open(&dir.0).err();
+        assert!(
+            matches!(error, Some(StoreError::Sqlite(ref error))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)),
+            "{error:?}"
+        );
+        assert!(!db.exists());
+        assert!(std::fs::read(detached).unwrap() == original);
+    }
+
+    #[test]
+    fn revision14_admission_cleanup_failure_takes_precedence_over_corruption() {
+        let dir = TestStore::new();
+        let writer = Writer::open(&dir.0).unwrap().unwrap();
+        let epoch = writer.db_epoch().unwrap();
+        drop(writer);
+        super::format::AFTER_SCHEMA.set(Some(Box::new(|conn| {
+            assert!(conn.db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE)?);
+            deny_sql(conn, true);
+            Err(StoreError::Corrupt(
+                "injected damage after schema read".into(),
+            ))
+        })));
+        let error = Writer::open(&dir.0).err();
+        assert!(matches!(error, Some(StoreError::Cleanup(_))), "{error:?}");
+        let reader = Reader::open(&dir.0).unwrap().read(|_| Ok(())).unwrap();
+        assert_eq!(reader.db_epoch, epoch);
+        assert!(!dir.0.join("graph.db.reset").exists());
     }
 
     #[test]
@@ -775,14 +996,14 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
-    pub(crate) fn clear_work(&mut self, paths: &BTreeSet<String>) -> Result<()> {
-        let mut stmt = self
-            .conn()
-            .prepare_cached("DELETE FROM queue WHERE path = ?1")?;
-        for path in paths {
-            stmt.execute([path])?;
-        }
-        Ok(())
+    pub(crate) fn clear_work(
+        &mut self,
+        full: bool,
+        watch: bool,
+        attempted: &BTreeSet<String>,
+        failed: &BTreeSet<String>,
+    ) -> Result<()> {
+        queue::complete(self.conn(), full, watch, attempted, failed)
     }
 
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
@@ -984,16 +1205,24 @@ impl WriteTxn<'_> {
     /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
     /// next `graph_version` and returns it. A maintenance error names the already committed version.
     pub fn commit(mut self) -> Result<u64> {
-        let version = self.commit_graph()?;
+        let version = self.commit_graph(|_| Ok(()))?;
         self.writer.checkpoint(version)?;
         Ok(version)
     }
 
-    pub(crate) fn publish(mut self) -> Result<u64> {
-        self.commit_graph()
+    #[cfg(test)]
+    fn publish(self) -> Result<u64> {
+        self.publish_with(|_| Ok(()))
     }
 
-    fn commit_graph(&mut self) -> Result<u64> {
+    pub(crate) fn publish_with(
+        mut self,
+        cut: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<u64> {
+        self.commit_graph(cut)
+    }
+
+    fn commit_graph(&mut self, cut: impl FnOnce(&Connection) -> Result<()>) -> Result<u64> {
         if self.failed {
             return Err(invalid(
                 "a step of this transaction failed; it was rolled back",
@@ -1028,11 +1257,17 @@ impl WriteTxn<'_> {
             "UPDATE meta SET value = ?1 WHERE key = 'commit_time_ms'",
             [now_ms()],
         )?;
+        cut(c)?;
         self.finish_inner()?;
         Ok(version)
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
+        self.finish_inner()
+    }
+
+    pub(crate) fn finish_with(mut self, cut: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+        cut(self.conn())?;
         self.finish_inner()
     }
 
@@ -1105,14 +1340,85 @@ impl Drop for ReadCleanup<'_> {
     }
 }
 
-fn connect(dir: &Path) -> Result<Connection> {
-    let conn = Connection::open_with_flags(
-        db_path(dir),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+fn open_database(dir: &Path, flags: OpenFlags) -> Result<Connection> {
+    #[cfg(test)]
+    tests::SQLITE_OPEN_ATTEMPTS.with(|count| count.set(count.get() + 1));
+    let conn = Connection::open_with_flags(db_path(dir), flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    // SQLite can fall back to read-only when its writable open fails.
+    if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) && conn.is_readonly("main")? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the main database cannot be opened for writing",
+        )
+        .into());
+    }
     conn.busy_timeout(BUSY)?;
-    conn.pragma_update(None, "query_only", true)?;
     Ok(conn)
+}
+
+fn set_admission_close_policy(conn: &Connection, protect: bool) -> Result<()> {
+    let observed = conn
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, protect)
+        .map_err(|error| StoreError::Cleanup(format!("SQLite close policy: {error}")))?;
+    if observed != protect {
+        return Err(StoreError::Cleanup(
+            "SQLite close policy was not applied".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn admission_connection(dir: &Path) -> Result<Connection> {
+    let conn = open_database(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    match set_admission_close_policy(&conn, true) {
+        Ok(()) => Ok(conn),
+        Err(error) => close_admission(conn, Err(error)),
+    }
+}
+
+fn close_admission<T>(conn: Connection, result: Result<T>) -> Result<T> {
+    let clean = conn.is_autocommit();
+    conn.close().map_err(|(_, error)| {
+        StoreError::Cleanup(format!("admission connection close: {error}"))
+    })?;
+    if !clean {
+        return Err(StoreError::Cleanup(
+            "SQLite still has an open admission transaction".into(),
+        ));
+    }
+    result
+}
+
+fn connect(dir: &Path) -> Result<Connection> {
+    let admission = format::admit(dir)?;
+    if !admission.database {
+        return Err(if admission.reset {
+            resetting()
+        } else {
+            StoreError::NotInitialized
+        });
+    }
+    let conn = admission_connection(dir)?;
+    match format::initialized(&conn) {
+        Err(error) if !admission.reset || !is_corrupt(&error) => close_admission(conn, Err(error)),
+        _ if admission.reset => close_admission(conn, Err(resetting())),
+        Ok(false) => close_admission(conn, Err(StoreError::NotInitialized)),
+        Ok(true) => {
+            let setup = conn
+                .pragma_update(None, "query_only", true)
+                .map_err(StoreError::from)
+                .and_then(|()| set_admission_close_policy(&conn, false));
+            match setup {
+                Ok(()) => Ok(conn),
+                Err(error) => close_admission(conn, Err(error)),
+            }
+        }
+        Err(error) => close_admission(conn, Err(error)),
+    }
+}
+
+fn resetting() -> StoreError {
+    StoreError::Corrupt("the writer is replacing a damaged database".into())
 }
 
 /// `BEGIN` → read `db_epoch` and `graph_version` → `query` → `COMMIT`: one answer never mixes versions.
@@ -1121,6 +1427,9 @@ fn read_on<T>(
     query: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<Answer<T>> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    if !format::initialized(&tx)? {
+        return Err(StoreError::NotInitialized);
+    }
     let (db_epoch, graph_version) = read_version(&tx)?;
     let answer = Answer {
         db_epoch,
@@ -1142,11 +1451,9 @@ impl Reader {
 
     /// One read in one read transaction (see [`read_on`]).
     pub fn read<T>(&mut self, query: impl FnOnce(&Connection) -> Result<T>) -> Result<Answer<T>> {
-        if self.dir.join(RESET_MARK).exists() {
+        if format::regular(&self.dir.join(RESET_MARK))? {
             self.conn = None;
-            return Err(StoreError::Corrupt(
-                "the writer is replacing a damaged database".into(),
-            ));
+            self.conn = Some(connect(&self.dir)?);
         }
         if self.conn.is_none() {
             self.conn = Some(connect(&self.dir)?);
@@ -1163,6 +1470,24 @@ impl Reader {
             self.conn = None;
         }
         answer
+    }
+
+    /// Reads current structural facts or returns their same-snapshot pending health.
+    pub fn read_current<T>(
+        &mut self,
+        query: impl FnOnce(&Connection, Completion) -> Result<T>,
+    ) -> Result<Answer<T>> {
+        self.read(|conn| query(conn, current_health(conn)?))
+    }
+
+    /// Like [Self::read_current], with the minimum-version wait of [Self::read_min].
+    pub fn read_current_min<T>(
+        &mut self,
+        min: &MinVersion,
+        wait: Duration,
+        query: impl FnOnce(&Connection, Completion) -> Result<T>,
+    ) -> Result<Answer<T>> {
+        self.read_min(min, wait, |conn| query(conn, current_health(conn)?))
     }
 
     /// Like `read`, but first polls for up to `wait` (at most [`MAX_WAIT`]) until `min` is reached. A
@@ -1184,10 +1509,28 @@ impl Reader {
             }
             std::thread::sleep(POLL);
         }
-        let mut answer = self.read(query)?;
-        answer.reached =
-            Some(answer.db_epoch == min.db_epoch && answer.graph_version >= min.graph_version);
-        Ok(answer)
+        let answer = self.read(|conn| Ok((watch_recovery_pending(conn)?, query(conn)?)))?;
+        let (recovering, value) = answer.value;
+        Ok(Answer {
+            reached: Some(
+                !recovering
+                    && answer.db_epoch == min.db_epoch
+                    && answer.graph_version >= min.graph_version,
+            ),
+            db_epoch: answer.db_epoch,
+            graph_version: answer.graph_version,
+            value,
+        })
+    }
+}
+
+/// Same-snapshot guard for structural queries used inside a freshness transaction.
+pub fn current_health(conn: &Connection) -> Result<Completion> {
+    let health = completion(conn)?;
+    if health.discovery_pending {
+        Err(StoreError::InputPending(Box::new(health)))
+    } else {
+        Ok(health)
     }
 }
 

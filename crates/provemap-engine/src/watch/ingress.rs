@@ -1,0 +1,248 @@
+use notify::{Event, EventKind, event::ModifyKind};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
+
+const BATCHES: usize = 256;
+const PATHS: usize = 16;
+pub(super) const BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct Ingress {
+    retained: AtomicUsize,
+    lost: AtomicBool,
+    closed: AtomicBool,
+}
+
+struct Reservation(Arc<Ingress>);
+
+impl Reservation {
+    fn try_acquire(ingress: &Arc<Ingress>) -> Option<Self> {
+        ingress
+            .retained
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
+                (retained < BATCHES).then_some(retained + 1)
+            })
+            .ok()?;
+        Some(Self(ingress.clone()))
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.retained.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(super) struct Batch {
+    pub paths: Box<[Box<Path>]>,
+    pub modified: bool,
+    _reservation: Reservation,
+}
+
+#[derive(Clone)]
+pub struct EventSender {
+    send: SyncSender<Batch>,
+    ingress: Arc<Ingress>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the watcher event consumer disconnected")]
+pub struct Disconnected;
+
+pub struct Events {
+    receive: Receiver<Batch>,
+    ingress: Arc<Ingress>,
+}
+
+pub fn event_channel() -> (EventSender, Events) {
+    let (send, receive) = sync_channel(BATCHES);
+    let ingress = Arc::new(Ingress::default());
+    (
+        EventSender {
+            send,
+            ingress: ingress.clone(),
+        },
+        Events { receive, ingress },
+    )
+}
+
+impl EventSender {
+    /// Drops an entire event on pressure or loss, retaining the reconciliation obligation independently.
+    pub fn send(&self, incoming: notify::Result<Event>) -> Result<(), Disconnected> {
+        if self.ingress.closed.load(Ordering::Acquire) {
+            return Err(Disconnected);
+        }
+        let Ok(event) = incoming else {
+            self.lost();
+            return Ok(());
+        };
+        if event.need_rescan() || event.paths.len() > PATHS {
+            self.lost();
+            return Ok(());
+        }
+        let mut bytes = 0;
+        for path in &event.paths {
+            let len = path.as_os_str().as_encoded_bytes().len();
+            if len > BYTES - bytes {
+                self.lost();
+                return Ok(());
+            }
+            bytes += len;
+        }
+        let Some(reservation) = Reservation::try_acquire(&self.ingress) else {
+            self.lost();
+            return Ok(());
+        };
+        let modified = matches!(
+            event.kind,
+            EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        );
+        let batch = Batch {
+            paths: event
+                .paths
+                .into_iter()
+                .map(|path| path.into_boxed_path())
+                .collect(),
+            modified,
+            _reservation: reservation,
+        };
+        match self.send.try_send(batch) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.lost();
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(_)) => Err(Disconnected),
+        }
+    }
+
+    fn lost(&self) {
+        self.ingress.lost.store(true, Ordering::Release);
+    }
+}
+
+impl Events {
+    pub(super) fn receive(&self, timeout: Duration) -> Result<Batch, RecvTimeoutError> {
+        self.receive.recv_timeout(timeout)
+    }
+
+    pub(super) fn take_loss(&self) -> bool {
+        self.ingress.lost.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.ingress.closed.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{Flag, RenameMode};
+    use std::path::PathBuf;
+
+    fn rename(paths: impl IntoIterator<Item = PathBuf>) -> Event {
+        let mut event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)));
+        for path in paths {
+            event = event.add_path(path);
+        }
+        event
+    }
+
+    #[test]
+    fn exact_limits_and_spare_capacity_are_enforced_before_retention() {
+        let (send, events) = event_channel();
+        let mut spare = PathBuf::with_capacity(BYTES * 8);
+        spare.push("a".repeat(BYTES / PATHS));
+        assert!(spare.capacity() > BYTES);
+        let mut paths = vec![spare];
+        paths.extend((1..PATHS).map(|_| PathBuf::from("b".repeat(BYTES / PATHS))));
+        send.send(Ok(rename(paths))).unwrap();
+        let batch = events.receive(Duration::ZERO).unwrap();
+        assert_eq!(batch.paths.len(), PATHS);
+        assert!(!batch.modified);
+        assert!(!events.take_loss());
+        let retained: usize = Vec::from(batch.paths)
+            .into_iter()
+            .map(|path| {
+                let bytes = path.as_os_str().as_encoded_bytes().len();
+                assert_eq!(path.into_path_buf().capacity(), bytes);
+                bytes
+            })
+            .sum();
+        assert_eq!(retained, BYTES);
+
+        for event in [
+            rename((0..=PATHS).map(|_| PathBuf::from("x"))),
+            rename([PathBuf::from("a".repeat(BYTES)), "b".into()]),
+            rename([PathBuf::from("x".repeat(BYTES * 8))]),
+            Event::new(EventKind::Other).set_flag(Flag::Rescan),
+        ] {
+            send.send(Ok(event)).unwrap();
+            assert!(events.take_loss());
+            assert!(matches!(
+                events.receive(Duration::ZERO),
+                Err(RecvTimeoutError::Timeout)
+            ));
+        }
+        send.send(Err(notify::Error::generic("backend failed")))
+            .unwrap();
+        assert!(events.take_loss());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn limits_count_wtf8_backing_bytes() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        let (send, events) = event_channel();
+        let path = |suffix: usize| {
+            let mut wide = vec![0xd800; BYTES / 3];
+            wide.extend(std::iter::repeat_n(0x61, suffix));
+            PathBuf::from(OsString::from_wide(&wide))
+        };
+        let exact = path(BYTES % 3);
+        assert_eq!(exact.as_os_str().as_encoded_bytes().len(), BYTES);
+        send.send(Ok(rename([exact]))).unwrap();
+        assert!(events.receive(Duration::ZERO).is_ok());
+        send.send(Ok(rename([path(BYTES % 3 + 1)]))).unwrap();
+        assert!(events.take_loss());
+    }
+
+    #[test]
+    fn handoff_owns_a_slot_and_disconnect_drops_every_retained_batch() {
+        let (send, events) = event_channel();
+        let producer = Reservation::try_acquire(&send.ingress).unwrap();
+        for _ in 1..BATCHES {
+            send.send(Ok(rename(["a".into(), "b".into()]))).unwrap();
+        }
+        let active = events.receive(Duration::ZERO).unwrap();
+        assert_eq!(send.ingress.retained.load(Ordering::Acquire), BATCHES);
+        send.send(Ok(rename(["excess".into()]))).unwrap();
+        assert!(events.take_loss());
+        assert_eq!(send.ingress.retained.load(Ordering::Acquire), BATCHES);
+        drop(active);
+        send.send(Ok(rename(["next".into()]))).unwrap();
+        assert!(!events.take_loss());
+        assert_eq!(send.ingress.retained.load(Ordering::Acquire), BATCHES);
+        drop(events);
+        assert_eq!(send.ingress.retained.load(Ordering::Acquire), 1);
+        drop(producer);
+        assert_eq!(send.ingress.retained.load(Ordering::Acquire), 0);
+        assert!(send.send(Ok(rename(["closed".into()]))).is_err());
+
+        let (send, events) = event_channel();
+        send.send(Ok(rename(["remaining".into()]))).unwrap();
+        drop(send);
+        drop(events.receive(Duration::ZERO).unwrap());
+        assert!(matches!(
+            events.receive(Duration::ZERO),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+    }
+}
