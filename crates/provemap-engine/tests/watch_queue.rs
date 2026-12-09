@@ -1,0 +1,563 @@
+//! Deterministic publication cuts and restart barriers for watcher recovery (revision 13).
+
+mod common;
+
+use common::{dump, full_dump, indexer, put, raw_dump, rewrite_keeping_stats, tmp};
+use provemap_engine::confine::Root;
+use provemap_engine::fresh::read_fresh;
+use provemap_engine::index::{Extraction, Extractor, Indexer, SiteRow};
+use provemap_engine::model::Edge;
+use provemap_engine::store::{self, MinVersion, Reader, StoreError, Writer, completion};
+use provemap_engine::toy::Toy;
+use provemap_engine::watch::{EventSender, Timing, event_channel, run_ready};
+use rusqlite::Connection;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+type Hook = Arc<Mutex<Option<(Sender<()>, Receiver<()>)>>>;
+
+struct PausingToy(Hook);
+
+impl Extractor for PausingToy {
+    fn language(&self, path: &str) -> Option<&'static str> {
+        Toy.language(path)
+    }
+
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        Toy.extract(language, path, text)
+    }
+
+    fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        let hook = self.0.lock().unwrap().take();
+        if let Some((arrived, proceed)) = hook {
+            let _ = arrived.send(());
+            let _ = proceed.recv_timeout(Duration::from_secs(6));
+        }
+        Toy.resolve(conn, site)
+    }
+}
+
+fn arm(hook: &Hook) -> (Receiver<()>, Sender<()>) {
+    let (arrival, arrived) = mpsc::channel();
+    let (proceed, release) = mpsc::channel();
+    assert!(hook.lock().unwrap().replace((arrival, release)).is_none());
+    (arrived, proceed)
+}
+
+fn file_event(send: &EventSender, path: &Path) {
+    send.send(Ok(
+        notify::Event::new(notify::EventKind::Any).add_path(path.to_path_buf())
+    ))
+    .unwrap();
+}
+
+fn mark_loss(send: &EventSender) {
+    send.send(Ok(
+        notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan)
+    ))
+    .unwrap();
+}
+
+fn wait(mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(Instant::now() < deadline, "watch phase never reached");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn gated(reader: &mut Reader, root: &Root) {
+    let snapshot = reader.read(completion).unwrap();
+    assert!(snapshot.value.discovery_pending);
+    assert_eq!(snapshot.value.index_state(), "building");
+    let min = MinVersion {
+        db_epoch: snapshot.db_epoch,
+        graph_version: snapshot.graph_version,
+    };
+    assert_eq!(
+        reader
+            .read_min(&min, Duration::ZERO, |_| Ok(()))
+            .unwrap()
+            .reached,
+        Some(false)
+    );
+    let (answer, fresh) =
+        read_fresh(reader, root, &[], Some(&min), Duration::ZERO, |_| Ok(())).unwrap();
+    assert_eq!(answer.reached, Some(false));
+    assert!(fresh.pending.is_empty());
+    assert!(fresh.discovery_pending);
+    let query = |_: &Connection, _| -> store::Result<()> { panic!("current facts leaked") };
+    assert!(
+        matches!(reader.read_current(query), Err(StoreError::InputPending(health))
+        if health.discovery_pending)
+    );
+    assert!(
+        matches!(reader.read_current_min(&min, Duration::ZERO, query), Err(StoreError::InputPending(health))
+        if health.discovery_pending)
+    );
+}
+
+#[test]
+fn losses_during_ordinary_and_recovery_publication_are_in_the_commit_cut() {
+    let base = tmp("v3_cut");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "item.toy", "def old\n");
+    put(&root, "user.toy", "use old\n");
+    put(&root, "quiet.toy", "def old\n");
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let ix_hook = hook.clone();
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(root_handle.clone(), writer, PausingToy(ix_hook));
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                quick: Duration::ZERO,
+                sweep_every: Duration::from_millis(1600),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read(store::dump).unwrap();
+    let (arrived, release) = arm(&hook);
+    put(&root, "item.toy", "def new\n");
+    file_event(&send, &root_handle.path().join("item.toy"));
+    arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (recovery_arrived, recovery_release) = arm(&hook);
+    rewrite_keeping_stats(&root.join("quiet.toy"), "def new\n");
+    mark_loss(&send);
+    // This transaction predates the cut. It still names and may serve the old committed snapshot.
+    assert_eq!(reader.read(store::dump).unwrap(), baseline);
+    assert!(
+        reader
+            .read_current(|_, health| health.require_ready())
+            .is_err()
+    ); // named queued work
+    assert!(!reader.read(completion).unwrap().value.discovery_pending);
+    release.send(()).unwrap();
+
+    recovery_arrived
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    gated(&mut reader, &root_handle);
+    assert_eq!(reader.read(completion).unwrap().value.queued_count, 4);
+    let ordinary = reader.read(store::dump).unwrap();
+    assert!(ordinary.value.contains("\"new\""));
+    assert!(
+        ordinary
+            .value
+            .contains("symbol\t\"quiet.toy\"\t\"toy_def\"\t\"old\"")
+    );
+
+    rewrite_keeping_stats(&root.join("quiet.toy"), "def end\n");
+    mark_loss(&send);
+    recovery_release.send(()).unwrap();
+    wait(|| reader.read(store::dump).unwrap().graph_version > ordinary.graph_version);
+    let partial = reader
+        .read(|c| Ok((completion(c)?, store::dump(c)?)))
+        .unwrap();
+    assert_eq!(partial.value.0.queued_count, 0);
+    assert!(
+        partial
+            .value
+            .1
+            .contains("symbol\t\"quiet.toy\"\t\"toy_def\"\t\"new\"")
+    );
+    gated(&mut reader, &root_handle);
+
+    wait(|| reader.read(completion).unwrap().value.index_state() == "ready");
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn startup_barrier_and_the_fifo_after_hash_have_separate_publications() {
+    let base = tmp("v3_startup_fifo");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "item.toy", "def old\n");
+    put(&root, "user.toy", "use old\nuse new\nuse end\n");
+    indexer(&root, &data).sweep().unwrap();
+    let root_handle = Root::new(&root).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read(store::dump).unwrap();
+    rewrite_keeping_stats(&root.join("item.toy"), "def new\n");
+
+    let hook = Hook::default();
+    let (arrived, release) = arm(&hook);
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(root_handle.clone(), writer, PausingToy(hook));
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                quick: Duration::from_millis(600),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+
+    arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(started.try_recv().is_err());
+    assert_eq!(reader.read(store::dump).unwrap(), baseline);
+    gated(&mut reader, &root_handle);
+    rewrite_keeping_stats(&root.join("item.toy"), "def end\n");
+    file_event(&send, &root_handle.path().join("item.toy"));
+    release.send(()).unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let first = reader.read(store::dump).unwrap();
+    assert!(first.value.contains("\"new\""));
+    assert!(!first.value.contains("\"end\"\t0"));
+    assert_ne!(first.graph_version, baseline.graph_version);
+    assert_eq!(
+        reader.read(completion).unwrap().value.index_state(),
+        "ready"
+    );
+
+    let expected = full_dump(&root, &base.join("full"));
+    wait(|| raw_dump(&data) == expected);
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert!(
+        send.send(Ok(notify::Event::new(notify::EventKind::Any)))
+            .is_err()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
+    use provemap_engine::store::RehashOwed;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let base = tmp("v3_locked_head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, "same.toy", "def old\n");
+    indexer(&root, &data).sweep().unwrap();
+    let root_handle = Root::new(&root).unwrap();
+    rewrite_keeping_stats(&root.join("same.toy"), "def new\n");
+    let head = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(".git/HEAD"))
+        .unwrap();
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(root_handle.clone(), writer, Toy);
+    let mut reader = Reader::open(&data).unwrap();
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                quick: Duration::ZERO,
+                sweep_every: Duration::from_secs(2),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    wait(|| {
+        let (state, facts) = reader
+            .read(|c| Ok((completion(c)?, store::dump(c)?)))
+            .unwrap()
+            .value;
+        state.rehash_owed == Some(RehashOwed::Unavailable) && facts.contains("\"new\"")
+    });
+    gated(&mut reader, &root_handle);
+    assert!(started.try_recv().is_err());
+
+    drop(head);
+    rewrite_keeping_stats(&root.join("same.toy"), "def end\n");
+    put(&root, "healthy.toy", "def healthy\n");
+    file_event(&send, &root_handle.path().join("healthy.toy"));
+    wait(|| {
+        reader
+            .read(store::dump)
+            .unwrap()
+            .value
+            .contains("\"healthy\"")
+    });
+    let ordinary = reader
+        .read(|c| Ok((completion(c)?, store::dump(c)?)))
+        .unwrap()
+        .value;
+    assert_eq!(ordinary.0.rehash_owed, Some(RehashOwed::Unavailable));
+    assert!(ordinary.0.discovery_pending);
+    assert!(
+        ordinary
+            .1
+            .contains("symbol\t\"same.toy\"\t\"toy_def\"\t\"new\"")
+    );
+
+    mark_loss(&send); // Cannot advance the existing failed-HEAD retry.
+    assert!(started.recv_timeout(Duration::from_millis(250)).is_err());
+    gated(&mut reader, &root_handle);
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn backend_loss_refreshes_rules_and_packages_with_no_head_or_stat_hint() {
+    use common::{ts_full_dump, ts_indexer};
+
+    let base = tmp("v3_lost_rules_packages");
+    let (root, data) = (base.join("parent/root"), base.join("data"));
+    let ancestor = root.parent().unwrap();
+    put(&root, ".gitignore", "old.ts\n");
+    put(&root, "old.ts", "export const old = 1;\n");
+    put(&root, "new.ts", "export const new = 1;\n");
+    put(&root, "main.ts", "import { f } from 'queue_pkg';\nf();\n");
+    put(
+        ancestor,
+        "node_modules/queue_pkg/index.d.ts",
+        "export {};\ndeclare module 'queue_pkg' {}\n",
+    );
+    let mut ix = ts_indexer(&root, &data);
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(&mut ix, events, &Timing::default(), &worker_stop, || {
+            ready.send(()).unwrap()
+        })
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let initial = dump(&data);
+
+    rewrite_keeping_stats(&root.join(".gitignore"), "new.ts\n");
+    put(
+        ancestor,
+        "node_modules/queue_pkg/index.d.ts",
+        "declare module 'queue_pkg';\n",
+    );
+    put(&root, ".git/HEAD", "unreported\n");
+    send.send(Err(notify::Error::generic("lost rule and package events")))
+        .unwrap();
+    let expected = ts_full_dump(&root, &base.join("full"));
+    assert_ne!(initial, expected);
+    wait(|| raw_dump(&data) == expected);
+    let mut reader = Reader::open(&data).unwrap();
+    wait(|| reader.read(completion).unwrap().value.index_state() == "ready");
+    let head = reader
+        .read(|conn| {
+            Ok(
+                conn.query_row("SELECT value FROM meta WHERE key = 'head'", [], |row| {
+                    row.get::<_, String>(0)
+                })?,
+            )
+        })
+        .unwrap();
+    assert_eq!(head.value, "unreported");
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn stable_refused_head_settles_loss_without_erasing_history() {
+    let base = tmp("v3_refused_head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "recorded\n");
+    put(&root, "same.toy", "def old\n");
+    indexer(&root, &data).sweep().unwrap();
+    std::fs::remove_file(root.join(".git/HEAD")).unwrap();
+    std::fs::create_dir(root.join(".git/HEAD")).unwrap();
+    rewrite_keeping_stats(&root.join("same.toy"), "def new\n");
+    let root_handle = Root::new(&root).unwrap();
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(root_handle, writer, Toy);
+    let (_send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(&mut ix, events, &Timing::default(), &worker_stop, || {
+            ready.send(()).unwrap()
+        })?;
+        ix.writer().head()
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(worker.join().unwrap().unwrap().as_deref(), Some("recorded"));
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn busy_health_write_holds_publication_until_the_existing_retry_deadline() {
+    let base = tmp("v3_busy_health");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "one.toy", "def one\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let tx = ix.writer().begin().unwrap();
+    tx.conn().busy_timeout(Duration::ZERO).unwrap();
+    tx.commit().unwrap();
+    let root_handle = ix.root().clone();
+    let lock = Connection::open(data.join("graph.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let previous = reader.read(store::dump).unwrap();
+    rewrite_keeping_stats(&root.join("one.toy"), "def two\n");
+    let (send, events) = event_channel();
+    mark_loss(&send);
+    file_event(&send, &root_handle.path().join("one.toy"));
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                sweep_every: Duration::from_millis(300),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    assert!(started.recv_timeout(Duration::from_millis(110)).is_err());
+    assert_eq!(reader.read(store::dump).unwrap(), previous);
+    assert_eq!(
+        reader.read(completion).unwrap().value.index_state(),
+        "ready"
+    );
+    lock.execute_batch("ROLLBACK").unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+
+    // Disconnect is visible and drops the receiver and all remaining reservations.
+    drop(send);
+    let result = worker.join().unwrap().unwrap_err();
+    assert!(matches!(result, StoreError::Invalid(text) if text.contains("watcher stopped")));
+}
+
+#[test]
+fn takeover_reconciles_after_a_persisted_marker_and_again_after_commit() {
+    let base = tmp("v3_recovery_takeover");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "item.toy", "def old\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_meta("watch_recovery_pending", "true").unwrap();
+    tx.commit().unwrap();
+    drop(ix);
+    let root_handle = Root::new(&root).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    gated(&mut reader, &root_handle);
+    for (next, full) in [("new", "full-first"), ("end", "full-second")] {
+        rewrite_keeping_stats(&root.join("item.toy"), &format!("def {next}\n"));
+        let mut ix = Indexer::new(
+            root_handle.clone(),
+            Writer::open(&data).unwrap().unwrap(),
+            Toy,
+        );
+        let (_send, events) = event_channel();
+        let stop = AtomicBool::new(false);
+        run_ready(&mut ix, events, &Timing::default(), &stop, || {
+            stop.store(true, Ordering::Relaxed)
+        })
+        .unwrap();
+        assert_eq!(
+            reader.read(completion).unwrap().value.index_state(),
+            "ready"
+        );
+        assert_eq!(dump(&data), full_dump(&root, &base.join(full)));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_source_keeps_partial_recovery_and_ordinary_healthy_facts_pending() {
+    use provemap_engine::store::InputFailure;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let base = tmp("v3_locked_source");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "locked.toy", "def old\n");
+    put(&root, "fixed.toy", "def old\n");
+    indexer(&root, &data).sweep().unwrap();
+    let root_handle = Root::new(&root).unwrap();
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(root_handle.clone(), writer, Toy);
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                quick: Duration::ZERO,
+                sweep_every: Duration::from_millis(900),
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(()).unwrap(),
+        )
+    });
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    rewrite_keeping_stats(&root.join("locked.toy"), "def new\n");
+    rewrite_keeping_stats(&root.join("fixed.toy"), "def new\n");
+    let locked = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join("locked.toy"))
+        .unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    mark_loss(&send);
+    wait(|| {
+        reader
+            .read(completion)
+            .unwrap()
+            .value
+            .failed_inputs
+            .get("locked.toy")
+            == Some(&InputFailure::IoError)
+    });
+    gated(&mut reader, &root_handle);
+    assert!(raw_dump(&data).contains("symbol\t\"fixed.toy\"\t\"toy_def\"\t\"new\""));
+
+    // Healthy ordinary facts can move while the later forced pass is still owed.
+    put(&root, "recent.toy", "def recent\n");
+    file_event(&send, &root_handle.path().join("recent.toy"));
+    wait(|| raw_dump(&data).contains("\"recent\""));
+    gated(&mut reader, &root_handle);
+    drop(locked);
+    wait(|| reader.read(completion).unwrap().value.index_state() == "ready");
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}

@@ -121,8 +121,7 @@ fn spawn(
 }
 
 fn ready_after_work(mut completion: Completion) -> store::Result<bool> {
-    let scheduled = !completion.queued.is_empty();
-    completion.queued.clear();
+    let scheduled = std::mem::take(&mut completion.queued_count) != 0;
     completion.require_ready()?;
     Ok(!scheduled)
 }
@@ -158,7 +157,12 @@ fn wait_for_graph(
         if let Ok(mut reader) = Reader::open(data) {
             let current = reader
                 .read(|conn| {
-                    if ready(store::completion(conn)?)? {
+                    let recovering: bool = conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'watch_recovery_pending')",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    if !recovering && ready(store::completion(conn)?)? {
                         Ok(Some(store::dump(conn)?))
                     } else {
                         Ok(None)
@@ -184,7 +188,8 @@ fn wait_built(data: &Path) {
     loop {
         if let Ok(mut reader) = Reader::open(data)
             && let Ok(answer) = reader.read(store::completion)
-            && (answer.graph_version > 0 || answer.value.discovery_pending)
+            && answer.value.full_sweep_seen
+            && !answer.value.discovery_pending
             && ready_after_work(answer.value).unwrap()
         {
             return;
@@ -439,13 +444,13 @@ fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
     put(&root, ".git/HEAD", "ref: refs/heads/main\n");
     put(&root, "a.toy", "def x\n");
     put(&root, "b.toy", "use x\n");
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = provemap_engine::watch::event_channel();
     let timing = Timing {
         sweep_every: Duration::from_secs(2),
         ..Timing::default()
     };
     let (r2, d2) = (root.clone(), data.clone());
-    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &rx, &timing, stop));
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), rx, &timing, stop));
     wait_built(&data);
     let full = |n: &str| full_dump(&root, &base.join(n));
 
@@ -521,7 +526,7 @@ fn a_head_changed_while_stopped_hashes_every_file_at_startup() {
     rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
     put(&root, ".git/HEAD", "ref: refs/heads/topic\n");
     let want = full_dump(&root, &base.join("full"));
-    let (_tx, rx) = std::sync::mpsc::channel();
+    let (_tx, rx) = provemap_engine::watch::event_channel();
     let (r2, d2) = (root.clone(), data.clone());
     let (stop, h) = spawn(move |stop| {
         let writer = provemap_engine::store::Writer::open(&d2).unwrap().unwrap();
@@ -532,7 +537,7 @@ fn a_head_changed_while_stopped_hashes_every_file_at_startup() {
         );
         run(
             &mut ix,
-            &rx,
+            rx,
             &Timing {
                 sweep_every: Duration::from_secs(3600),
                 ..Timing::default()
@@ -556,13 +561,13 @@ fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
     put(&root, "a.toy", "def x\n");
     put(&root, "b.toy", "use x\n");
     put(&root, "lock.toy", "def l\n");
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = provemap_engine::watch::event_channel();
     let timing = Timing {
         sweep_every: Duration::from_secs(1),
         ..Timing::default()
     };
     let (r2, d2) = (root.clone(), data.clone());
-    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &rx, &timing, stop));
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), rx, &timing, stop));
     wait_built(&data);
     let lock = std::fs::File::options()
         .read(true)
@@ -959,4 +964,35 @@ fn save_patterns() {
         split, 0,
         "{split} saves had events further apart than the quick wait"
     );
+}
+
+#[test]
+fn queue_v3_startup_rehashes_same_stat_bytes_even_with_the_same_head() {
+    let base = tmp("queue_v3_startup_same_head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "a.toy", "def x\n");
+    indexer(&root, &data).sweep().unwrap();
+    rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    let want = full_dump(&root, &base.join("full"));
+    let (_tx, rx) = provemap_engine::watch::event_channel();
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, thread) = spawn(move |stop| {
+        let writer = store::Writer::open(&d2).unwrap().unwrap();
+        let mut ix = provemap_engine::index::Indexer::new(
+            Root::new(&r2).unwrap(),
+            writer,
+            provemap_engine::toy::Toy,
+        );
+        run(&mut ix, rx, &Timing::default(), stop)
+    });
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut actual = raw_dump(&data);
+    while actual != want && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        actual = raw_dump(&data);
+    }
+    stop.store(true, Ordering::Relaxed);
+    thread.join().unwrap().unwrap();
+    assert_eq!(actual, want);
 }

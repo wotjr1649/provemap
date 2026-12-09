@@ -7,14 +7,25 @@ use crate::model::{
     Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol, SymbolKey,
 };
 use crate::store::{
-    self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
+    self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer, queue,
 };
+use crate::watch::budget::Payload;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
 const HEAD_PATH: &str = ".git/HEAD";
+
+#[derive(Default)]
+pub(crate) struct AttemptOptions<'a> {
+    pub sweep: bool,
+    pub retry_head: bool,
+    pub force_hash: bool,
+    pub recovery: bool,
+    pub watch_paths: bool,
+    pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
+}
 
 #[derive(Debug)]
 pub enum ExtractionError {
@@ -415,6 +426,7 @@ pub struct Indexer<E: Extractor> {
     /// writer reads them once more.
     read_stats: HashMap<String, ReadStat>,
     discovery_observed: bool,
+    watch_head_observed: bool,
     checkpoint_owed: Option<u64>,
 }
 
@@ -496,6 +508,7 @@ impl<E: Extractor> Indexer<E> {
             batch_bytes: 64 << 20,
             read_stats: HashMap::new(),
             discovery_observed: false,
+            watch_head_observed: false,
             checkpoint_owed: None,
         }
     }
@@ -517,12 +530,29 @@ impl<E: Extractor> Indexer<E> {
     /// A full stat sweep: files whose size or modification time differ from the index, or from the read that last found
     /// a file unchanged or binary, are read and hashed; files no longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, false, &mut || true)
+        self.run_attempt(
+            &[],
+            AttemptOptions {
+                sweep: true,
+                retry_head: true,
+                ..AttemptOptions::default()
+            },
+            &mut || true,
+        )
     }
 
     /// A sweep that hashes every file, as after a git `HEAD` change (architecture §3 step 2).
     pub fn rehash(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, true, &mut || true)
+        self.run_attempt(
+            &[],
+            AttemptOptions {
+                sweep: true,
+                retry_head: true,
+                force_hash: true,
+                ..AttemptOptions::default()
+            },
+            &mut || true,
+        )
     }
 
     /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
@@ -537,21 +567,23 @@ impl<E: Extractor> Indexer<E> {
     }
 
     pub(crate) fn discovery_pending(&mut self) -> store::Result<()> {
-        self.discovery_observed = true;
+        self.observe_discovery_pending();
         self.writer.discovery_pending()?;
         self.discovery_observed = false;
         Ok(())
     }
 
+    pub(crate) fn observe_discovery_pending(&mut self) {
+        self.discovery_observed = true;
+    }
+
     pub(crate) fn run_attempt(
         &mut self,
         paths: &[String],
-        sweep: bool,
-        retry_head: bool,
-        force_hash: bool,
+        options: AttemptOptions<'_>,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
-        let result = self.attempt(paths, sweep, retry_head, force_hash, resync);
+        let result = self.attempt(paths, options, resync);
         let mut report = match result {
             Ok(report) => report,
             Err(error) => {
@@ -582,23 +614,28 @@ impl<E: Extractor> Indexer<E> {
     fn attempt(
         &mut self,
         paths: &[String],
-        sweep: bool,
-        retry_head: bool,
-        force_hash: bool,
+        options: AttemptOptions<'_>,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
+        let AttemptOptions {
+            sweep,
+            retry_head,
+            force_hash,
+            recovery,
+            watch_paths,
+            watch_cut,
+        } = options;
+        let watch = watch_cut.is_some();
         if self.discovery_observed {
             self.discovery_pending()?;
         }
         let old = self.writer.progress()?;
         let mut new = old.clone();
         let stored = self.writer.files()?;
-        let mut queued = self.writer.queued()?;
         let head_id = path_identity(HEAD_PATH);
-        let head_scheduled = queued.iter().any(|path| path_identity(path) == head_id);
-        let known: BTreeMap<String, &str> = queued
-            .iter()
-            .chain(stored.keys())
+        let head_scheduled = !watch && self.writer.queue_origins(&head_id)? != 0;
+        let known: BTreeMap<String, &str> = stored
+            .keys()
             .map(|p| (path_identity(p), p.as_str()))
             .collect();
         let mut skipped = Vec::new();
@@ -606,37 +643,53 @@ impl<E: Extractor> Indexer<E> {
         for p in paths {
             match self.root.to_rel(p) {
                 Ok(rel) => {
-                    let name = self
-                        .root
-                        .disk_rel(&rel)
-                        .or_else(|| known.get(&path_identity(&rel)).map(|&p| p.to_string()))
-                        .unwrap_or(rel);
+                    let name = if let Some(disk) = self.root.disk_rel(&rel) {
+                        disk
+                    } else {
+                        let identity = path_identity(&rel);
+                        known
+                            .get(&identity)
+                            .map(|&p| p.to_string())
+                            .or(self.writer.queued_path(&identity)?)
+                            .unwrap_or(rel)
+                    };
                     rels.insert(name);
                 }
                 Err(reason) => skipped.push((p.clone(), reason.as_str().to_string())),
             }
         }
         let rels: Vec<String> = rels.into_iter().collect();
+        let delayed_head = watch && !retry_head && self.watch_head_observed;
+        let probe_head = !delayed_head
+            && (!watch || !old.watch_recovery_pending || retry_head || old.rehash_owed.is_none());
+        if delayed_head {
+            new.rehash_owed.get_or_insert(RehashOwed::Unavailable);
+        }
         let mut work = rels.clone();
-        work.push(HEAD_PATH.into());
-        self.writer.register(&work, false)?;
-        queued.extend(work);
+        if probe_head {
+            work.push(HEAD_PATH.into());
+        }
+        self.writer.register(&work)?;
         let recorded = self.writer.head()?;
-        let start_head = self.head();
+        let start_head = probe_head.then(|| self.head());
         // Unfinished discovery or scheduled HEAD work may hold an observation that never reached publication.
-        let must_hash =
-            force_hash || old.discovery_pending || head_scheduled && old.rehash_owed.is_none();
+        // A routine watcher probe registers HEAD, but only an actual observation survives a rollback as hash debt.
+        let must_hash = force_hash
+            || old.discovery_pending && !old.watch_recovery_pending
+            || head_scheduled && old.rehash_owed.is_none()
+            || watch && retry_head && self.watch_head_observed;
         let target = match &start_head {
-            Ok(head) => (must_hash || *head != recorded || old.rehash_owed.is_some())
+            Some(Ok(head)) => (must_hash || *head != recorded || old.rehash_owed.is_some())
                 .then(|| RehashOwed::Target(head.clone())),
-            Err(ReadError::Refused(reason)) => {
+            Some(Err(ReadError::Refused(reason))) => {
                 skipped.push((HEAD_PATH.into(), reason.as_str().into()));
                 (must_hash || old.rehash_owed.is_some()).then_some(RehashOwed::Unavailable)
             }
-            Err(ReadError::Io(_)) => {
+            Some(Err(ReadError::Io(_))) => {
                 new.rehash_owed = Some(RehashOwed::Unavailable);
                 None
             }
+            None => None,
         };
         let rehash = target.is_some_and(|target| {
             let relevant = rels.iter().any(|path| {
@@ -654,8 +707,12 @@ impl<E: Extractor> Indexer<E> {
             }
             due
         });
-        let rules_sweep = self.needs_sweep(&rels, &stored)?;
-        let sweep = sweep || rehash || old.discovery_pending || rules_sweep;
+        let hash_every = rehash || force_hash;
+        if watch && (rehash || new.rehash_owed != old.rehash_owed) {
+            self.watch_head_observed = true;
+        }
+        let rules_sweep = self.needs_sweep(&rels, &stored, watch_paths)?;
+        let sweep = sweep || hash_every || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
             if !resync() {
                 self.packages_changed();
@@ -666,10 +723,10 @@ impl<E: Extractor> Indexer<E> {
                     .values()
                     .any(|f| *f == InputFailure::ScanIoError);
             let (attempt, inputs, packages) =
-                self.sweep_with(rehash, &old, &stored, &queued, retry_scans)?;
+                self.sweep_with(hash_every, &old, &stored, retry_scans)?;
             (attempt, inputs, Some(packages), true)
         } else {
-            let (attempt, inputs) = self.update_with(&rels, &stored, &old)?;
+            let (attempt, inputs) = self.update_with(&rels, &stored, &old, watch_paths)?;
             if attempt
                 .skipped
                 .iter()
@@ -677,8 +734,7 @@ impl<E: Extractor> Indexer<E> {
             {
                 resync();
                 self.packages_changed();
-                let (attempt, inputs, packages) =
-                    self.sweep_with(false, &old, &stored, &queued, true)?;
+                let (attempt, inputs, packages) = self.sweep_with(false, &old, &stored, true)?;
                 (attempt, inputs, Some(packages), true)
             } else {
                 (attempt, inputs, None, false)
@@ -698,20 +754,29 @@ impl<E: Extractor> Indexer<E> {
         if full {
             new.discovery_pending = false;
         }
-        let head = if rehash && new.failed_inputs.is_empty() {
-            let end_head = self.head();
-            if let Err(ReadError::Refused(reason)) = &end_head {
-                skipped.push((HEAD_PATH.into(), reason.as_str().into()));
-            }
-            new.rehash_owed = match (&start_head, end_head) {
-                (Ok(start), Ok(end)) if *start == end => None,
-                (Err(ReadError::Refused(start)), Err(ReadError::Refused(end))) if *start == end => {
-                    None
+        let head = if hash_every
+            && new.failed_inputs.is_empty()
+            && let Some(start) = start_head
+        {
+            if matches!(start, Err(ReadError::Io(_))) {
+                None
+            } else {
+                let end = self.head();
+                if let Err(ReadError::Refused(reason)) = &end {
+                    skipped.push((HEAD_PATH.into(), reason.as_str().into()));
                 }
-                (_, Ok(end)) => Some(RehashOwed::Target(end)),
-                _ => Some(RehashOwed::Unavailable),
-            };
-            start_head.ok()
+                new.rehash_owed = match (&start, end) {
+                    (Ok(start), Ok(end)) if *start == end => None,
+                    (Err(ReadError::Refused(start)), Err(ReadError::Refused(end)))
+                        if *start == end =>
+                    {
+                        None
+                    }
+                    (_, Ok(end)) => Some(RehashOwed::Target(end)),
+                    _ => Some(RehashOwed::Unavailable),
+                };
+                start.ok()
+            }
         } else {
             None
         };
@@ -721,17 +786,25 @@ impl<E: Extractor> Indexer<E> {
             .filter(|(_, failure)| **failure != InputFailure::ScanIoError)
             .map(|(path, _)| path_identity(path))
             .collect();
-        let attempted: BTreeSet<_> = attempted.into_iter().map(|p| path_identity(&p)).collect();
-        let clear = self
-            .writer
-            .queued()?
-            .into_iter()
-            .filter(|path| {
-                let id = path_identity(path);
-                id == head_id || (full || attempted.contains(&id)) && !failed_paths.contains(&id)
-            })
-            .collect();
-        let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
+        let mut attempted: BTreeSet<_> = attempted.into_iter().map(|p| path_identity(&p)).collect();
+        if probe_head {
+            attempted.insert(head_id);
+        }
+        let report = self.apply(
+            changes,
+            skipped,
+            head,
+            inputs,
+            &old,
+            new,
+            &attempted,
+            &failed_paths,
+            full,
+            recovery && full && hash_every,
+            watch_paths,
+            watch_cut,
+        )?;
+        self.watch_head_observed = false;
         self.read_stats = stats;
         if let Some(packages) = packages {
             self.packages = Some(packages);
@@ -744,7 +817,6 @@ impl<E: Extractor> Indexer<E> {
         hash_every: bool,
         old: &Progress,
         stored: &BTreeMap<String, StoredFile>,
-        queued: &[String],
         retry_scans: bool,
     ) -> store::Result<(Attempt, String, PackageScans)> {
         let root = self.root.clone();
@@ -758,39 +830,44 @@ impl<E: Extractor> Indexer<E> {
                 .collect(),
             ..Attempt::new(stored)
         };
-        let active: BTreeSet<_> = queued
-            .iter()
-            .chain(old.failed_inputs.keys())
+        let failed: BTreeSet<_> = old
+            .failed_inputs
+            .keys()
             .filter(|p| check_rel(p).is_ok())
             .map(|p| path_identity(p))
             .collect();
         let last = std::mem::take(&mut self.read_stats);
         let mut seen = BTreeSet::new();
         let mut scheduled = Vec::new();
+        let mut other = Vec::new();
         for entry in &entries {
             let identity = path_identity(&entry.rel);
             let indexed = stored.get(&entry.rel);
-            let retry = active.contains(&identity);
+            let failed = failed.contains(&identity);
+            let queued = self.writer.queue_origins(&identity)? != 0;
             seen.insert(identity);
             let same = |size: u64, mtime_ns: i64| size == entry.size && mtime_ns == entry.mtime_ns;
-            if !hash_every && !retry {
-                if indexed.is_some_and(|s| {
-                    InputFailure::from_parse_status(&s.parse_status).is_none()
-                        && same(s.size, s.mtime_ns)
-                }) {
-                    continue;
-                }
-                if let Some(r) = last.get(&entry.rel).filter(|r| {
-                    same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
-                }) {
+            let unchanged = indexed.is_some_and(|s| {
+                InputFailure::from_parse_status(&s.parse_status).is_none()
+                    && same(s.size, s.mtime_ns)
+            });
+            let last_read = last.get(&entry.rel).filter(|r| {
+                same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
+            });
+            let independent = hash_every || failed || !(unchanged || last_read.is_some());
+            if !independent && !queued {
+                if !unchanged && let Some(r) = last_read {
                     if r.hash.is_none() {
                         attempt
                             .skipped
                             .push((entry.rel.clone(), "binary".to_string()));
                     }
                     attempt.stats.insert(entry.rel.clone(), r.clone());
-                    continue;
                 }
+                continue;
+            }
+            if independent {
+                other.push(entry.rel.clone());
             }
             scheduled.push(entry.rel.clone());
         }
@@ -798,16 +875,17 @@ impl<E: Extractor> Indexer<E> {
         // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
         for rel in stored.keys().filter(|r| !seen.contains(&path_identity(r))) {
             scheduled.push(rel.clone());
+            other.push(rel.clone());
             attempt.changes.insert(rel.clone(), None);
         }
-        self.writer.register(&scheduled, false)?;
+        self.writer.register(&other)?;
         let mut linked = Vec::new();
         for entry in &scheduled[..present] {
-            linked.extend(self.consider(&mut rules, entry, stored, &mut attempt)?);
+            linked.extend(self.consider(&mut rules, entry, stored, &mut attempt, true)?);
         }
-        self.writer.register(&linked, false)?;
+        self.writer.register(&linked)?;
         for rel in &linked {
-            self.consider(&mut rules, rel, stored, &mut attempt)?;
+            self.consider(&mut rules, rel, stored, &mut attempt, true)?;
         }
         self.extract_reads(stored, &mut attempt)?;
         // Nested repositories hide what tsc may still find, as skipped directories do.
@@ -908,7 +986,7 @@ impl<E: Extractor> Indexer<E> {
     /// sweep).
     fn walk_inputs(
         &self,
-        scope: Option<&[String]>,
+        scope: Option<(&BTreeSet<String>, bool)>,
         skipped: &[(String, String)],
         packages: Option<&Packages>,
         exclude_text: Option<Option<&str>>,
@@ -925,17 +1003,21 @@ impl<E: Extractor> Indexer<E> {
                 a == b
             }
         };
-        let mut paths: BTreeSet<String> = match scope {
-            None => BTreeSet::new(),
-            Some(scope) => old["skipped"]
+        let mut paths = BTreeSet::new();
+        if let Some((scope, watch)) = scope {
+            for path in old["skipped"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|p| p.as_str())
-                .filter(|p| !scope.iter().any(|s| same(s, p)))
-                .map(String::from)
-                .collect(),
-        };
+            {
+                if !scope.iter().any(|s| same(s, path))
+                    && !(watch && self.writer.active_watch(&path_identity(path))?)
+                {
+                    paths.insert(path.to_string());
+                }
+            }
+        }
         paths.extend(
             skipped
                 .iter()
@@ -988,22 +1070,32 @@ impl<E: Extractor> Indexer<E> {
     /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
     /// below it, or an ignore file turns into a sweep.
     pub fn update(&mut self, paths: &[String]) -> store::Result<Report> {
-        self.run_attempt(paths, false, false, false, &mut || true)
+        self.run_attempt(paths, AttemptOptions::default(), &mut || true)
     }
 
     fn needs_sweep(
         &mut self,
         paths: &[String],
         stored: &BTreeMap<String, StoredFile>,
+        watch: bool,
     ) -> store::Result<bool> {
         let mut packages = false;
         let mut sweep = false;
-        let mut admit = Rules::new(&self.root);
+        let mut admit = if watch {
+            Rules::for_watch(&self.root)
+        } else {
+            Rules::new(&self.root)
+        };
         if admit.exclude_unavailable() {
             return Err(StoreError::DiscoveryUnavailable);
         }
         let keys: BTreeSet<_> = stored.keys().map(|p| path_identity(p)).collect();
-        for path in paths {
+        let mut check = |path: &str| -> store::Result<()> {
+            // A short alias can expand by many components; the full walk handles it and its package effects.
+            if path.contains('~') {
+                packages = true;
+                return Ok(());
+            }
             let folded = fold_case(path);
             let pkg_path = folded.split('/').any(|p| p == "NODE_MODULES");
             let unread = self.packages.iter().any(|(dirs, readings)| {
@@ -1041,7 +1133,7 @@ impl<E: Extractor> Indexer<E> {
                         Ok(None)
                     )
                 });
-            packages |= pkg_path || unread || skipped_ambient || link || path.contains('~');
+            packages |= pkg_path || unread || skipped_ambient || link;
             let below = format!("{}/", path_identity(path));
             sweep |= is_dir
                 || folded.split('/').any(|p| p == ".GIT")
@@ -1050,6 +1142,19 @@ impl<E: Extractor> Indexer<E> {
                     .range(below.clone()..)
                     .next()
                     .is_some_and(|p| p.starts_with(&below));
+            Ok(())
+        };
+        for path in paths {
+            check(path)?;
+        }
+        if watch {
+            let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
+            self.writer.visit_watch(|path| {
+                if !Payload::default().reserve_probe(path.as_bytes(), root_bytes) {
+                    return Err(StoreError::WatchPayload);
+                }
+                check(path)
+            })?;
         }
         if packages {
             self.packages_changed();
@@ -1062,9 +1167,14 @@ impl<E: Extractor> Indexer<E> {
         rels: &[String],
         stored: &BTreeMap<String, StoredFile>,
         old: &Progress,
+        watch: bool,
     ) -> store::Result<(Attempt, String)> {
         let root = self.root.clone();
-        let mut rules = Rules::new(&root);
+        let mut rules = if watch {
+            Rules::for_watch(&root)
+        } else {
+            Rules::new(&root)
+        };
         let mut linked = Vec::new();
         let mut attempt = Attempt {
             stats: std::mem::take(&mut self.read_stats),
@@ -1072,15 +1182,35 @@ impl<E: Extractor> Indexer<E> {
             ..Attempt::new(stored)
         };
         for rel in rels {
-            linked.extend(self.consider(&mut rules, rel, stored, &mut attempt)?);
+            linked.extend(self.consider(&mut rules, rel, stored, &mut attempt, true)?);
         }
-        self.writer.register(&linked, false)?;
+        if watch {
+            let mut payload = Payload::default();
+            let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
+            self.writer.visit_watch(|rel| {
+                if !payload.reserve_probe(rel.as_bytes(), root_bytes) {
+                    return Err(StoreError::WatchPayload);
+                }
+                let previous = attempt.skipped.len();
+                linked.extend(self.consider(&mut rules, rel, stored, &mut attempt, false)?);
+                for (path, _) in &mut attempt.skipped[previous..] {
+                    *path = std::mem::take(path).into_boxed_str().into_string();
+                    if !payload.add(1, path.capacity()) {
+                        return Err(StoreError::WatchPayload);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        self.writer.register(&linked)?;
         for rel in &linked {
-            self.consider(&mut rules, rel, stored, &mut attempt)?;
+            if !watch || !self.writer.active_watch(&path_identity(rel))? {
+                self.consider(&mut rules, rel, stored, &mut attempt, true)?;
+            }
         }
         self.extract_reads(stored, &mut attempt)?;
-        let scope: Vec<String> = attempt.paths.iter().cloned().collect();
-        let inputs = self.walk_inputs(Some(&scope), &attempt.skipped, None, None)?;
+        let inputs =
+            self.walk_inputs(Some((&attempt.paths, watch)), &attempt.skipped, None, None)?;
         Ok((attempt, inputs))
     }
 
@@ -1090,11 +1220,15 @@ impl<E: Extractor> Indexer<E> {
         rel: &str,
         stored: &BTreeMap<String, StoredFile>,
         attempt: &mut Attempt,
+        remember_path: bool,
     ) -> store::Result<Vec<String>> {
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
-        if !attempt.paths.insert(rel.to_string()) {
+        if attempt.paths.contains(rel) {
             return Ok(vec![]);
+        }
+        if remember_path {
+            attempt.paths.insert(rel.to_string());
         }
         let identity = path_identity(rel);
         attempt.failed.retain(|path, failure| {
@@ -1165,14 +1299,16 @@ impl<E: Extractor> Indexer<E> {
                 return Ok(self.root.other_names(rel));
             }
             Look::Binary { size, mtime_ns } => {
-                attempt.stats.insert(
-                    rel.to_string(),
-                    ReadStat {
-                        size,
-                        mtime_ns,
-                        hash: None,
-                    },
-                );
+                if remember_path || stored.contains_key(rel) {
+                    attempt.stats.insert(
+                        rel.to_string(),
+                        ReadStat {
+                            size,
+                            mtime_ns,
+                            hash: None,
+                        },
+                    );
+                }
                 attempt
                     .skipped
                     .push((rel.to_string(), "binary".to_string()));
@@ -1301,7 +1437,12 @@ impl<E: Extractor> Indexer<E> {
         inputs: String,
         old: &Progress,
         new: Progress,
-        clear: &BTreeSet<String>,
+        attempted: &BTreeSet<String>,
+        failed: &BTreeSet<String>,
+        full: bool,
+        recovered: bool,
+        watch_paths: bool,
+        watch_cut: Option<&mut dyn FnMut() -> bool>,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
@@ -1320,21 +1461,37 @@ impl<E: Extractor> Indexer<E> {
             || old.full_sweep_seen != new.full_sweep_seen;
         let mut report = Report {
             skipped,
-            discovery_pending: new.discovery_pending,
+            discovery_pending: new.discovery_pending || new.watch_recovery_pending,
             failed_inputs: new.failed_inputs.clone(),
             rehash_owed: new.rehash_owed.clone(),
             ..Report::default()
         };
-        if !versioned && old == &new && clear.is_empty() {
+        let watch = watch_cut.is_some();
+        if !versioned && old == &new && attempted.is_empty() && !full && !watch {
             return Ok(report);
         }
+        let cut = |conn: &Connection| -> store::Result<()> {
+            let loss = watch_cut.is_some_and(|sample| sample());
+            if loss {
+                queue::set_recovery(conn, true)?;
+                report.discovery_pending = true;
+            } else if recovered
+                && new.failed_inputs.is_empty()
+                && new.rehash_owed.is_none()
+                && !store::has_retryable_parse(conn)?
+            {
+                queue::set_recovery(conn, false)?;
+                report.discovery_pending = new.discovery_pending;
+            }
+            Ok(())
+        };
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
         tx.set_progress(old, &new)?;
-        tx.clear_work(clear)?;
+        tx.clear_work(full, watch_paths, attempted, failed)?;
         if !versioned {
-            tx.finish()?;
+            tx.finish_with(cut)?;
             return Ok(report);
         }
         if new_head {
@@ -1455,7 +1612,7 @@ impl<E: Extractor> Indexer<E> {
         for edge in &edges {
             tx.set_edge(edge)?;
         }
-        report.version = Some(tx.publish()?);
+        report.version = Some(tx.publish_with(cut)?);
         report.changed = paths;
         report.resolved = edges.len();
         Ok(report)
@@ -1567,4 +1724,110 @@ fn load_sites<P: rusqlite::Params>(
         into.insert(row.key.clone(), row);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod watch_origins {
+    use super::*;
+    use crate::store::{Reader, completion, queued_paths};
+    use crate::toy::Toy;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    struct LockingToy {
+        db: std::path::PathBuf,
+        armed: AtomicBool,
+        lock: Mutex<Option<Connection>>,
+    }
+
+    impl Extractor for LockingToy {
+        fn language(&self, path: &str) -> Option<&'static str> {
+            Toy.language(path)
+        }
+
+        fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+            if path == "trigger.toy" && self.armed.swap(false, Ordering::Relaxed) {
+                let conn = Connection::open(&self.db).unwrap();
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                *self.lock.lock().unwrap() = Some(conn);
+            }
+            Toy.extract(language, path, text)
+        }
+
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            Toy.resolve(conn, site)
+        }
+    }
+
+    #[test]
+    fn busy_promoted_stat_sweep_does_not_upgrade_watch_only_waves() {
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("provemap-watch-waves-{id}"));
+        let (root, data) = (base.join("root"), base.join("data"));
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "stable\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "never/\n").unwrap();
+        std::fs::write(root.join("trigger.toy"), "def initial\n").unwrap();
+        for n in 0..12 {
+            std::fs::write(root.join(format!("watch-{n}.toy")), "def watch\n").unwrap();
+        }
+        let mut w = Writer::open(&data).unwrap().unwrap();
+        let tx = w.begin().unwrap();
+        tx.conn().busy_timeout(Duration::ZERO).unwrap();
+        tx.finish().unwrap();
+        let mut ix = Indexer::new(
+            Root::new(&root).unwrap(),
+            w,
+            LockingToy {
+                db: data.join("graph.db"),
+                armed: AtomicBool::new(false),
+                lock: Mutex::new(None),
+            },
+        );
+        ix.sweep().unwrap();
+        for wave in 0..3 {
+            let mut paths: BTreeSet<_> = (wave * 4..wave * 4 + 4)
+                .map(|n| format!("watch-{n}.toy"))
+                .collect();
+            paths.insert(".gitignore".into()); // production watcher paths promote this attempt to a stat sweep
+            assert!(ix.writer.register_watch(&paths).unwrap());
+            std::fs::write(root.join("trigger.toy"), format!("def changed_{wave}\n")).unwrap();
+            ix.extractor.armed.store(true, Ordering::Relaxed);
+            let error = ix
+                .run_attempt(
+                    &[],
+                    AttemptOptions {
+                        watch_cut: Some(&mut || false),
+                        watch_paths: true,
+                        ..AttemptOptions::default()
+                    },
+                    &mut || true,
+                )
+                .unwrap_err();
+            assert!(error.is_busy(), "wave {wave}: {error}");
+            drop(ix.extractor.lock.lock().unwrap().take().unwrap());
+            for n in 0..wave * 4 + 4 {
+                let path = format!("watch-{n}.toy");
+                assert_eq!(
+                    ix.writer.queue_origins(&path_identity(&path)).unwrap(),
+                    queue::WATCH,
+                    "wave {wave}: {path} was scheduled only because of its watcher origin"
+                );
+            }
+        }
+        ix.writer.mark_watch_loss().unwrap();
+        let inspection = Reader::open(&data)
+            .unwrap()
+            .read(|conn| Ok((queued_paths(conn)?, completion(conn)?)))
+            .unwrap()
+            .value;
+        assert_eq!(inspection.0, [".git/HEAD", "trigger.toy"]);
+        assert!(inspection.1.discovery_pending);
+        drop(ix);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

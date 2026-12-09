@@ -890,11 +890,10 @@ impl Answerer {
     fn ask(&mut self, wants: &[Want], deadline: Instant) -> Answer {
         match self {
             Answerer::Provemap(reader) => {
-                let read = reader.read(|conn| {
-                    let mut completion = provemap_engine::store::completion(conn)?;
-                    let queued = std::mem::take(&mut completion.queued);
+                let read = reader.read_current(|conn, mut completion| {
+                    let queued = std::mem::take(&mut completion.queued_count);
                     completion.require_ready()?;
-                    if !queued.is_empty() {
+                    if queued != 0 {
                         return Ok(None);
                     }
                     let mut stmt = conn.prepare("SELECT 1 FROM symbols WHERE name = ?1 LIMIT 1")?;

@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use provemap_engine::confine::Root;
 use provemap_engine::index::{Extractor, Indexer};
-use provemap_engine::store::{Reader, Writer, completion};
+use provemap_engine::store::{Reader, Writer};
 
 use crate::a1::{Edge, Target};
 
@@ -23,8 +23,8 @@ pub fn edges<E: Extractor>(tree: &Path, extractor: E) -> Result<(Vec<Edge>, std:
         ix.sweep()?;
         took = started.elapsed();
         drop(ix);
-        let answer = Reader::open(&data)?.read(|conn| {
-            completion(conn)?.require_ready()?;
+        let answer = Reader::open(&data)?.read_current(|conn, health| {
+            health.require_ready()?;
             let mut stmt = conn.prepare(
                 "SELECT e.site_path, e.site_start, e.site_end, e.status, e.reason, s.path, s.name_start, s.name_end
                  FROM edges e LEFT JOIN edge_targets t

@@ -1,17 +1,22 @@
 //! Change detection (docs/architecture.md §4): `notify` events as hints, provemap's own debounce, and stat sweeps at
 //! startup, every 10 s, on watcher overflow and when git `HEAD` changes.
 
+pub(crate) mod budget;
+mod ingress;
+
 use crate::confine::{ReadError, Root, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
-use crate::index::{Extractor, Indexer};
+use crate::index::{AttemptOptions, Extractor, Indexer};
 use crate::store::{self, StoreError};
-use notify::event::ModifyKind;
-use notify::{Event, EventKind, RecursiveMode, Watcher};
+use budget::Payload;
+use ingress::Batch;
+pub use ingress::{EventSender, Events, event_channel};
+use notify::{RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 /// How often the loop looks at its stop flag while it waits.
@@ -187,35 +192,51 @@ pub fn watch<E: Extractor>(
     timing: &Timing,
     stop: &AtomicBool,
 ) -> store::Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let watcher = notify::recommended_watcher(tx).map_err(std::io::Error::other)?;
-    watch_with(ix, &rx, timing, stop, watcher)
+    watch_ready(ix, timing, stop, || {})
+}
+
+/// Calls `ready` once the startup recovery commits. A server must await this before serving cached data.
+pub fn watch_ready<E: Extractor>(
+    ix: &mut Indexer<E>,
+    timing: &Timing,
+    stop: &AtomicBool,
+    ready: impl FnOnce(),
+) -> store::Result<()> {
+    let (tx, rx) = event_channel();
+    let watcher = notify::recommended_watcher(move |event| {
+        let _ = tx.send(event);
+    })
+    .map_err(std::io::Error::other)?;
+    watch_with(ix, rx, timing, stop, watcher, ready)
 }
 
 fn watch_with<E: Extractor>(
     ix: &mut Indexer<E>,
-    rx: &Receiver<notify::Result<Event>>,
+    rx: Events,
     timing: &Timing,
     stop: &AtomicBool,
     mut watcher: impl Watcher,
+    ready: impl FnOnce(),
 ) -> store::Result<()> {
     let root = ix.root().clone();
     let mut watches = Watches::default();
     let mut resync = move || watches.resync(&mut watcher, root.path(), Directory::probe);
-    run_with(ix, rx, timing, stop, &mut resync)
+    run_with(ix, rx, timing, stop, &mut resync, ready)
 }
 
 #[derive(Clone, Copy)]
 struct Coverage {
     root_available: bool,
-    force_hash: bool,
+    root_replaced: bool,
+    poll_root: bool,
     packages_current: bool,
 }
 
 impl Coverage {
     const INTACT: Self = Self {
         root_available: true,
-        force_hash: false,
+        root_replaced: false,
+        poll_root: false,
         packages_current: true,
     };
 }
@@ -364,8 +385,8 @@ impl Watches {
             let status = ensure(path, &dir, mode);
             if path == root {
                 coverage.root_available = true;
-                coverage.force_hash = status == Registration::Unavailable
-                    || self.started && status == Registration::Installed;
+                coverage.poll_root = status == Registration::Unavailable;
+                coverage.root_replaced = self.started && status == Registration::Installed;
                 coverage.packages_current &= status == Registration::Kept;
             } else {
                 coverage.packages_current &= status == Registration::Kept;
@@ -392,116 +413,232 @@ impl Watches {
     }
 }
 
-/// The loop of [`watch`], fed by any event source.
+/// The loop of [watch], fed by any producer using the same bounded ingress.
 pub fn run<E: Extractor>(
     ix: &mut Indexer<E>,
-    events: &Receiver<notify::Result<Event>>,
+    events: Events,
     timing: &Timing,
     stop: &AtomicBool,
 ) -> store::Result<()> {
-    run_with(ix, events, timing, stop, &mut || Coverage::INTACT)
+    run_ready(ix, events, timing, stop, || {})
 }
 
-/// [`run`], checking watch coverage before work. A registration cannot report edits made before it was installed.
+/// Synthetic or native events use the same startup-ready barrier.
+pub fn run_ready<E: Extractor>(
+    ix: &mut Indexer<E>,
+    events: Events,
+    timing: &Timing,
+    stop: &AtomicBool,
+    ready: impl FnOnce(),
+) -> store::Result<()> {
+    run_with(ix, events, timing, stop, &mut || Coverage::INTACT, ready)
+}
+
+/// Reserve the entire batch before classification. One path is classified at a time, with headroom
+/// for its normalized result, folded names, and confined path/rule probes.
+fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
+    let mut payload = Payload::default();
+    let named = pending.paths.len() + batch.paths.len();
+    let bytes = pending.paths.iter().map(String::capacity).sum::<usize>()
+        + batch
+            .paths
+            .iter()
+            .map(|p| p.as_os_str().as_encoded_bytes().len())
+            .sum::<usize>();
+    let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
+    // Reserve the largest folded identity used while registering any of the retained paths.
+    payload.add(named, bytes)
+        && payload.add(1, 6 * ingress::BYTES)
+        && batch
+            .paths
+            .iter()
+            .all(|p| payload.reserve_probe(p.as_os_str().as_encoded_bytes(), root_bytes))
+}
+
+fn absorb_batch(
+    pending: &mut Pending,
+    batch: Batch,
+    root: &Root,
+    rules: &mut Option<Rules<'_>>,
+) -> Option<bool> {
+    if !batch_fits(pending, &batch, root) {
+        *pending = Pending::default();
+        return None;
+    }
+    let mut admission_pending = false;
+    for path in &batch.paths {
+        let signal = match rules {
+            Some(rules) => classify(root, rules, path, batch.modified),
+            None => ancestor(root.path(), path, batch.modified),
+        };
+        if let Some(mut signal) = signal {
+            if let Signal::Path(path) = &mut signal {
+                *path = std::mem::take(path).into_boxed_str().into_string();
+            }
+            admission_pending |= signal == Signal::DiscoveryUnavailable;
+            pending.add(signal, Instant::now());
+        }
+    }
+    Some(admission_pending)
+}
+
 fn run_with<E: Extractor>(
     ix: &mut Indexer<E>,
-    events: &Receiver<notify::Result<Event>>,
+    events: Events,
     timing: &Timing,
     stop: &AtomicBool,
     resync: &mut dyn FnMut() -> Coverage,
+    ready: impl FnOnce(),
 ) -> store::Result<()> {
     let root = ix.root().clone();
+    let mut ready = Some(ready);
     let mut rules = None;
     let mut next_sweep = Instant::now();
     let mut pending = Pending::default();
-    let mut deferred = BTreeSet::new();
-    let mut force_hash = false;
+    let mut lost = true; // The former producer's latch is process-local; every startup reconciles from bytes.
+    let mut recovering = false;
+    let mut awaiting_root = false;
+    let mut immediate = false;
     let mut packages_current = true;
+    let mut blocked_until = None;
     while !stop.load(Ordering::Relaxed) {
+        if events.take_loss() {
+            lost = true;
+            pending = Pending::default();
+        }
         let now = Instant::now();
-        if now < next_sweep && pending.due(timing).is_none_or(|due| now < due) {
-            let next = pending
-                .due(timing)
-                .unwrap_or(next_sweep)
-                .min(next_sweep)
-                .min(now + STOP_POLL);
-            match events.recv_timeout(next.saturating_duration_since(now)) {
-                Ok(Ok(event)) if !event.need_rescan() => {
-                    // a content or metadata change, not a rename
-                    let modified = matches!(
-                        event.kind,
-                        EventKind::Modify(
-                            ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)
-                        )
-                    );
-                    for p in &event.paths {
-                        let signal = match &mut rules {
-                            Some(rules) => classify(&root, rules, p, modified),
-                            None => ancestor(root.path(), p, modified),
-                        };
-                        if let Some(signal) = signal {
-                            if signal == Signal::DiscoveryUnavailable {
-                                match ix.discovery_pending() {
-                                    Err(error) if error.is_busy() => {}
-                                    result => result?,
-                                }
+        let blocked = blocked_until.is_some_and(|deadline| now < deadline);
+        if !blocked {
+            blocked_until = None;
+            if lost {
+                match ix.writer().mark_watch_loss() {
+                    Ok(()) => {
+                        lost = false;
+                        immediate |= !recovering
+                            || awaiting_root && ix.writer().progress()?.rehash_owed.is_none();
+                        recovering = true;
+                    }
+                    Err(error) if error.is_busy() => {
+                        ix.writer().confirm_cleanup()?;
+                        blocked_until = Some(next_sweep.max(now + timing.sweep_every));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let periodic = now >= next_sweep;
+            if immediate || periodic || pending.due(timing).is_some_and(|due| now >= due) {
+                if periodic {
+                    next_sweep = now + timing.sweep_every;
+                }
+                let coverage = resync();
+                packages_current &= coverage.packages_current;
+                if !recovering
+                    && (!coverage.root_available
+                        || coverage.root_replaced
+                        || (periodic && coverage.poll_root))
+                {
+                    lost = true;
+                    pending = Pending::default();
+                    continue;
+                }
+                let recovery = recovering && (immediate || periodic);
+                immediate = false;
+                if !coverage.root_available {
+                    awaiting_root = true;
+                    rules = None;
+                    pending = Pending::default();
+                    match ix.discovery_pending() {
+                        Err(error) if error.is_busy() => ix.writer().confirm_cleanup()?,
+                        result => result?,
+                    }
+                    continue;
+                }
+                awaiting_root = false;
+                match ix.writer().register_watch(&pending.paths) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        immediate = !recovering || recovery;
+                        recovering = true;
+                        pending = Pending::default();
+                        continue;
+                    }
+                    Err(error) if error.is_busy() => {
+                        ix.writer().confirm_cleanup()?;
+                        blocked_until = Some(next_sweep);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                let work = std::mem::take(&mut pending);
+                let (sweep, head, packages) = (work.sweep, work.head, work.packages);
+                let watch_paths = !work.paths.is_empty();
+                drop(work);
+                if packages || recovery {
+                    ix.packages_changed();
+                }
+                let mut cut_loss = false;
+                let result = ix.run_attempt(
+                    &[],
+                    AttemptOptions {
+                        sweep: periodic || sweep || recovery,
+                        retry_head: recovery || (!recovering && (periodic || head)),
+                        force_hash: recovery,
+                        recovery,
+                        watch_paths,
+                        watch_cut: Some(&mut || {
+                            cut_loss = events.take_loss();
+                            cut_loss
+                        }),
+                    },
+                    &mut || std::mem::replace(&mut packages_current, true),
+                );
+                rules = Some(Rules::for_watch(&root));
+                match result {
+                    Ok(report) => {
+                        if cut_loss {
+                            immediate = !recovering;
+                            recovering = true;
+                        } else if recovery && !report.discovery_pending {
+                            recovering = false;
+                            if let Some(ready) = ready.take() {
+                                ready();
                             }
-                            pending.add(signal, Instant::now());
+                        }
+                    }
+                    Err(error) if error.is_busy() => {
+                        if cut_loss {
+                            lost = true;
+                            blocked_until = Some(next_sweep);
+                        }
+                    }
+                    Err(StoreError::WatchPayload) => lost = true,
+                    Err(error) => return Err(error),
+                }
+                continue;
+            }
+        }
+
+        let wake = blocked_until
+            .unwrap_or_else(|| pending.due(timing).unwrap_or(next_sweep).min(next_sweep));
+        match events.receive(wake.min(now + STOP_POLL).saturating_duration_since(now)) {
+            Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules) {
+                None => lost = true,
+                Some(true) => {
+                    ix.observe_discovery_pending();
+                    if !blocked && !lost {
+                        match ix.discovery_pending() {
+                            Err(error) if error.is_busy() => {}
+                            result => result?,
                         }
                     }
                 }
-                // an overflow (ERROR_NOTIFY_ENUM_DIR) or a watcher error: events were lost
-                Ok(_) => pending.add(Signal::Packages, Instant::now()),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(StoreError::Invalid("the watcher stopped".into()));
-                }
+                Some(false) => {}
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(StoreError::Invalid("the watcher stopped".into()));
             }
-        }
-        let now = Instant::now();
-        let periodic = now >= next_sweep;
-        if !periodic && pending.due(timing).is_none_or(|due| now < due) {
-            continue;
-        }
-        let mut work = std::mem::take(&mut pending);
-        if periodic {
-            work.paths.append(&mut deferred);
-        }
-        let coverage = resync();
-        force_hash |= coverage.force_hash || !coverage.root_available;
-        packages_current &= coverage.packages_current;
-        if work.packages || force_hash {
-            ix.packages_changed();
-        }
-        let paths = work.paths.into_iter().collect::<Vec<_>>();
-        let result = if coverage.root_available {
-            let sweep = periodic || work.sweep || force_hash;
-            let result = ix.run_attempt(
-                &paths,
-                sweep,
-                periodic || work.head,
-                force_hash,
-                &mut || std::mem::replace(&mut packages_current, true),
-            );
-            rules = Some(Rules::new(&root));
-            result.map(|report| {
-                if !report.discovery_pending {
-                    force_hash = false;
-                }
-            })
-        } else {
-            rules = None;
-            ix.discovery_pending()
-        };
-        if periodic {
-            next_sweep = Instant::now() + timing.sweep_every;
-        }
-        match result {
-            Ok(()) => {}
-            Err(e) if e.is_busy() => {
-                deferred.extend(paths);
-            }
-            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -512,6 +649,96 @@ mod tests {
     use super::*;
     use crate::store::{Reader, Writer, completion};
     use crate::typescript::TypeScript;
+    use notify::{Event, EventKind};
+
+    #[test]
+    fn consumer_reserves_normalization_for_the_entire_rename_or_discards_its_watch_debt() {
+        use notify::event::{ModifyKind, RenameMode};
+        let directory =
+            std::env::temp_dir().join(format!("provemap-consumer-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let root = Root::new(&directory).unwrap();
+        let mut rules = Some(Rules::new(&root));
+        let (send, events) = event_channel();
+        let rename = || {
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(root.path().join("전.toy"))
+                .add_path(root.path().join("후.toy"))
+        };
+        let mut pending = Pending::default();
+        send.send(Ok(rename())).unwrap();
+        let batch = events.receive(Duration::ZERO).unwrap();
+        assert_eq!(
+            absorb_batch(&mut pending, batch, &root, &mut rules),
+            Some(false)
+        );
+        assert_eq!(
+            pending.paths,
+            BTreeSet::from(["전.toy".into(), "후.toy".into()])
+        );
+        assert!(
+            pending
+                .paths
+                .iter()
+                .all(|path| path.capacity() == path.len())
+        );
+
+        for n in 0..crate::store::queue::MAX_PATHS - 2 {
+            pending.add(Signal::Path(format!("p{n}.toy")), Instant::now());
+        }
+        send.send(Ok(rename())).unwrap();
+        let batch = events.receive(Duration::ZERO).unwrap();
+        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules), None);
+        assert!(pending.paths.is_empty());
+
+        pending.add(
+            Signal::Path("z".repeat(crate::store::queue::MAX_BYTES - 128)),
+            Instant::now(),
+        );
+        send.send(Ok(rename())).unwrap();
+        let batch = events.receive(Duration::ZERO).unwrap();
+        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules), None);
+        assert!(pending.is_empty());
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn loss_after_the_final_sample_reaches_the_next_snapshot_without_mixing_transactions() {
+        let base = std::env::temp_dir().join(format!("provemap-cut-window-{}", std::process::id()));
+        let mut writer = Writer::open(&base).unwrap().unwrap();
+        writer.mark_watch_loss().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta("full_sweep_seen", "true").unwrap();
+        let (send, events) = event_channel();
+        tx.publish_with(|conn| {
+            assert!(!events.take_loss());
+            crate::store::queue::set_recovery(conn, false)?;
+            // A producer can publish loss after the final sample, before the transaction commits.
+            send.send(Err(notify::Error::generic("after sample")))
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        let mut reader = Reader::open(&base).unwrap();
+        let ready = reader
+            .read(|conn| {
+                let before = completion(conn)?;
+                assert_eq!(before.index_state(), "ready");
+                assert!(events.take_loss());
+                writer.mark_watch_loss()?;
+                assert_eq!(completion(conn)?, before);
+                Ok(before)
+            })
+            .unwrap();
+        let pending = reader.read(completion).unwrap();
+        assert_eq!(ready.graph_version, pending.graph_version);
+        assert_eq!(pending.value.queued_count, 0);
+        assert!(pending.value.discovery_pending);
+        drop(reader);
+        drop(writer);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[cfg(windows)]
     mod coverage {
@@ -627,7 +854,7 @@ mod tests {
                 events
                     .send(Err(notify::Error::generic("watch terminated")))
                     .unwrap();
-                wait_for(data, |answer| answer.value.discovery_pending);
+                wait_for_root_unavailable(data);
                 assert_eq!(reader.read(store::dump).unwrap(), before);
                 assert!(!active.lock().unwrap().keys().any(|p| p.starts_with(parent)));
                 drop(delete_handle);
@@ -751,7 +978,7 @@ mod tests {
                     .send(Err(notify::Error::generic("watch terminated")))
                     .unwrap();
                 let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    wait_for(data, |answer| answer.value.discovery_pending);
+                    wait_for_root_unavailable(data);
                     assert!(!active.lock().unwrap().keys().any(|p| p.starts_with(parent)));
                 }));
                 std::fs::remove_dir(parent).unwrap();
@@ -763,12 +990,7 @@ mod tests {
 
         fn check_recovery(
             case: &str,
-            check: impl FnOnce(
-                &Path,
-                &Path,
-                &ActiveWatches,
-                &std::sync::mpsc::Sender<notify::Result<Event>>,
-            ),
+            check: impl FnOnce(&Path, &Path, &ActiveWatches, &EventSender),
         ) {
             let base = std::env::temp_dir()
                 .join(format!("provemap-o5-watch-{case}-{}", std::process::id()));
@@ -787,7 +1009,7 @@ mod tests {
                 reject_unwatch: None,
             };
             let mut ix = Indexer::new(root.clone(), writer, crate::toy::Toy);
-            let (send, events) = std::sync::mpsc::channel();
+            let (send, events) = event_channel();
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
             let worker = std::thread::spawn(move || {
@@ -796,7 +1018,7 @@ mod tests {
                     sweep_every: Duration::from_secs(60),
                     ..Timing::default()
                 };
-                watch_with(&mut ix, &events, &timing, &worker_stop, watcher)
+                watch_with(&mut ix, events, &timing, &worker_stop, watcher, || {})
             });
             let checks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 wait_for(&data, |answer| answer.value.index_state() == "ready");
@@ -821,11 +1043,37 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+
+        fn wait_for_root_unavailable(data: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut reader = Reader::open(data).unwrap();
+            loop {
+                let answer = reader
+                    .read(|conn| {
+                        let unavailable: bool = conn.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'discovery_pending')",
+                            [],
+                            |row| row.get(0),
+                        )?;
+                        Ok((unavailable, completion(conn)?.discovery_pending))
+                    })
+                    .unwrap();
+                if answer.value.0 {
+                    assert!(answer.value.1);
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "root unavailability did not reach readers"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     #[test]
     fn o5_watch_resyncs_when_a_missed_head_event_promotes_an_ordinary_edit() {
-        assert_ambient_scan_refreshed("promoted", |_| false);
+        assert_ambient_scan_refreshed("promoted", false, |_| false);
     }
 
     #[test]
@@ -833,7 +1081,7 @@ mod tests {
         let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
         let mut watches = Watches::default();
         let mut first = true;
-        assert_ambient_scan_refreshed("watch-established", move |root| {
+        assert_ambient_scan_refreshed("watch-established", false, move |root| {
             if std::mem::take(&mut first) {
                 return false;
             }
@@ -866,7 +1114,7 @@ mod tests {
         let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
         let mut watches = Watches::default();
         let mut first = true;
-        assert_ambient_scan_refreshed("unavailable-probe", move |root| {
+        assert_ambient_scan_refreshed("unavailable-probe", false, move |root| {
             let fail = !std::mem::take(&mut first);
             let packages = root.path().parent().unwrap().join("node_modules");
             watches
@@ -881,8 +1129,14 @@ mod tests {
         });
     }
 
+    #[test]
+    fn recovery_preserves_periodic_ancestor_package_polling_without_events() {
+        assert_ambient_scan_refreshed("ancestor-poll", true, |_| false);
+    }
+
     fn assert_ambient_scan_refreshed(
         case: &str,
+        polling: bool,
         mut resync: impl FnMut(&Root) -> bool + Send + 'static,
     ) {
         let base =
@@ -911,19 +1165,30 @@ mod tests {
         let watched_root = ix.root().clone();
         // Native events use the registered root even when TEMP uses an 8.3 alias.
         let unrelated = watched_root.path().join("healthy.ts");
-        let (send, events) = std::sync::mpsc::channel();
+        let (send, events) = event_channel();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let worker = std::thread::spawn(move || {
             let timing = Timing {
                 quick: Duration::ZERO,
-                sweep_every: Duration::from_secs(60),
+                sweep_every: if polling {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_secs(60)
+                },
                 ..Timing::default()
             };
-            run_with(&mut ix, &events, &timing, &worker_stop, &mut || Coverage {
-                packages_current: resync(&watched_root),
-                ..Coverage::INTACT
-            })
+            run_with(
+                &mut ix,
+                events,
+                &timing,
+                &worker_stop,
+                &mut || Coverage {
+                    packages_current: resync(&watched_root),
+                    ..Coverage::INTACT
+                },
+                || {},
+            )
         });
         let mut reader = Reader::open(&data).unwrap();
         let mut resolved_at = |version| {
@@ -948,11 +1213,15 @@ mod tests {
             None
         };
         let before = resolved_at(1);
-        put(&head, "new\n");
+        if !polling {
+            put(&head, "new\n");
+        }
         put(&decl, "declare module 'pm_o5_resync';\n");
         put(&unrelated, "export const next = 1;\n");
-        send.send(Ok(Event::new(EventKind::Any).add_path(unrelated)))
-            .unwrap();
+        if !polling {
+            send.send(Ok(Event::new(EventKind::Any).add_path(unrelated)))
+                .unwrap();
+        }
         let after = resolved_at(2);
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap().unwrap();

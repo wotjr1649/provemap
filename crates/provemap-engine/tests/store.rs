@@ -780,3 +780,288 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
     let a = r.read(facts_version).unwrap();
     assert_eq!((a.db_epoch, a.graph_version, a.value), (fresh, 1, 1));
 }
+
+#[test]
+fn queue_v3_refuses_unlabelled_legacy_artifacts() {
+    for artifact in ["graph.db", "graph.db-wal", "graph.db-shm", "graph.db.reset"] {
+        let d = dir(&format!("legacy_{artifact}"));
+        let path = d.join(artifact);
+        std::fs::write(&path, b"").unwrap();
+        assert!(Writer::open(&d).is_err(), "opened with {artifact}");
+        assert!(Reader::open(&d).is_err(), "reader opened with {artifact}");
+        assert_eq!(std::fs::read(path).unwrap(), b"");
+        assert!(!d.join("store-format").exists());
+    }
+}
+
+#[test]
+fn queue_v3_writer_labels_the_compiled_format_without_touching_unrelated_files() {
+    let d = dir("format_v3");
+    let unrelated = d.join("notes");
+    std::fs::write(&unrelated, b"keep").unwrap();
+    assert!(Reader::open(&d).is_err());
+    assert!(!d.join("store-format").exists());
+    Writer::open(&d).unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(d.join("store-format")).unwrap(),
+        b"provemap-store-format-v1\nschema=3"
+    );
+    assert_eq!(std::fs::read(unrelated).unwrap(), b"keep");
+}
+
+#[test]
+fn queue_v3_minimum_read_does_not_reach_during_recovery() {
+    let d = dir("minimum_recovery");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let min = MinVersion {
+        db_epoch: w.db_epoch().unwrap(),
+        graph_version: 2,
+    };
+    let mut tx = w.begin().unwrap();
+    tx.set_meta("watch_recovery_pending", "true").unwrap();
+    tx.commit().unwrap();
+    let mut r = Reader::open(&d).unwrap();
+    assert_eq!(
+        r.read_min(&min, Duration::ZERO, |_| Ok(()))
+            .unwrap()
+            .reached,
+        Some(false)
+    );
+    assert_eq!(r.read(|_| Ok(())).unwrap().graph_version, 2);
+}
+
+const LABEL_V3: &[u8] = b"provemap-store-format-v1\nschema=3";
+
+fn incompatible<T>(position: store::Result<T>) {
+    assert!(matches!(position, Err(store::StoreError::Incompatible(_))));
+}
+
+#[test]
+fn queue_v3_admission_preserves_incompatible_and_unverifiable_store_bytes() {
+    for (case, label) in [
+        ("invalid", &b"broken provenance"[..]),
+        ("foreign", &b"provemap-store-format-v1\nschema=2"[..]),
+        ("oversized", &vec![b'x'; 4097][..]),
+    ] {
+        let d = dir(case);
+        std::fs::write(d.join("store-format"), label).unwrap();
+        incompatible(Reader::open(&d));
+        incompatible(Writer::open(&d));
+        let damage = [0x5a; 4096];
+        std::fs::write(d.join("graph.db"), damage).unwrap();
+        std::fs::write(d.join("graph.db.reset"), b"reset").unwrap();
+        incompatible(Reader::open(&d));
+        incompatible(Writer::open(&d));
+        assert_eq!(std::fs::read(d.join("graph.db")).unwrap(), damage);
+        assert_eq!(std::fs::read(d.join("graph.db.reset")).unwrap(), b"reset");
+        assert_eq!(std::fs::read(d.join("store-format")).unwrap(), label);
+    }
+
+    let d = dir("artifact_is_directory");
+    std::fs::create_dir(d.join("graph.db-wal")).unwrap();
+    incompatible(Reader::open(&d));
+    incompatible(Writer::open(&d));
+    assert!(d.join("graph.db-wal").is_dir());
+    assert!(!d.join("store-format").exists());
+}
+
+#[test]
+fn queue_v3_writer_resumes_each_label_publication_stage() {
+    for case in [
+        "temporary",
+        "label",
+        "zero",
+        "pre_meta",
+        "pre_meta_wal",
+        "pre_meta_unpaired_wal",
+        "reset",
+    ] {
+        let d = dir(&format!("format_{case}"));
+        let temporary = d.join("store-format.interrupted.tmp");
+        std::fs::write(&temporary, b"partial bytes").unwrap();
+        if case != "temporary" {
+            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+        }
+        match case {
+            "zero" => std::fs::write(d.join("graph.db"), b"").unwrap(),
+            "pre_meta" | "pre_meta_wal" => {
+                let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+                conn.pragma_update(None, "user_version", 1).unwrap();
+                if case == "pre_meta_wal" {
+                    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+                }
+            }
+            "pre_meta_unpaired_wal" => {
+                let source = d.join("generated.db");
+                let conn = rusqlite::Connection::open(&source).unwrap();
+                conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+                conn.pragma_update(None, "user_version", 1).unwrap();
+                std::fs::copy(source, d.join("graph.db")).unwrap();
+                assert!(
+                    std::fs::copy(d.join("generated.db-wal"), d.join("graph.db-wal")).unwrap() > 32
+                );
+            }
+            "reset" => {
+                std::fs::write(d.join("graph.db.reset"), b"").unwrap();
+                std::fs::write(d.join("graph.db-wal"), b"").unwrap();
+            }
+            _ => {}
+        }
+        if case == "reset" {
+            assert!(matches!(
+                Reader::open(&d),
+                Err(store::StoreError::Corrupt(_))
+            ));
+        } else {
+            let artifacts = || -> std::collections::BTreeMap<_, _> {
+                std::fs::read_dir(&d)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        (entry.file_name(), std::fs::read(entry.path()).unwrap())
+                    })
+                    .collect()
+            };
+            let before = artifacts();
+            let outcome = Reader::open(&d).err();
+            if case == "pre_meta_unpaired_wal" && cfg!(windows) {
+                // Windows SQLite cannot lock an unpaired WAL in the side-effect-free read protocol.
+                assert!(
+                    matches!(
+                        outcome,
+                        Some(store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                            if error.extended_code == rusqlite::ffi::SQLITE_IOERR_LOCK
+                    ),
+                    "{case}: {outcome:?}"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Some(store::StoreError::NotInitialized)),
+                    "{case}: {outcome:?}"
+                );
+            }
+            assert!(
+                artifacts() == before,
+                "{case}: a reader changed store artifacts"
+            );
+        }
+        if case == "temporary" {
+            assert!(!d.join("store-format").exists());
+        }
+        let w = Writer::open(&d).unwrap().unwrap();
+        assert_eq!(w.graph_version().unwrap(), 0);
+        assert_eq!(std::fs::read(d.join("store-format")).unwrap(), LABEL_V3);
+        assert_eq!(std::fs::read(temporary).unwrap(), b"partial bytes");
+        assert!(!d.join("graph.db.reset").exists());
+        assert_eq!(
+            Reader::open(&d)
+                .unwrap()
+                .read(|_| Ok(()))
+                .unwrap()
+                .graph_version,
+            0
+        );
+    }
+}
+
+#[test]
+fn queue_v3_readable_component_mismatch_outweighs_reset() {
+    for missing in [false, true] {
+        let d = dir(if missing {
+            "format_missing_components"
+        } else {
+            "format_old_components"
+        });
+        std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+        let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value);")
+            .unwrap();
+        if !missing {
+            conn.execute_batch("INSERT INTO meta VALUES ('components', 'schema=2');")
+                .unwrap();
+        }
+        drop(conn);
+        let original = std::fs::read(d.join("graph.db")).unwrap();
+        std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+        incompatible(Reader::open(&d));
+        incompatible(Writer::open(&d));
+        assert_eq!(std::fs::read(d.join("graph.db")).unwrap(), original);
+        assert_eq!(std::fs::read(d.join("graph.db.reset")).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn queue_v3_default_path_leaves_schema_two_and_its_hash_unchanged() {
+    let d = dir("format_schema_separation");
+    let base = d.join("cache");
+    let root = r"C:\Example\Root";
+    let old = data_dir::data_dir(&base, root, &data_dir::engine_id(&[("schema", 2)]));
+    let current = data_dir::data_dir(&base, root, &data_dir::engine_id(data_dir::COMPONENTS));
+    assert_ne!(old, current);
+    std::fs::create_dir_all(&old).unwrap();
+    let conn = rusqlite::Connection::open(old.join("graph.db")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+                        INSERT INTO meta VALUES ('components', 'schema=2');",
+    )
+    .unwrap();
+    drop(conn);
+    let bytes = std::fs::read(old.join("graph.db")).unwrap();
+    incompatible(Writer::open(&old));
+    incompatible(Reader::open(&old));
+    Writer::open(&current).unwrap().unwrap();
+    assert_eq!(std::fs::read(old.join("graph.db")).unwrap(), bytes);
+    assert!(!old.join("store-format").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn queue_v3_unavailable_label_or_database_is_never_reset() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = dir("format_unavailable");
+    drop(Writer::open(&d).unwrap().unwrap());
+    let label = d.join("store-format");
+    let db = d.join("graph.db");
+    let bytes = std::fs::read(&db).unwrap();
+    for path in [&label, &db] {
+        let exclusive = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        for error in [
+            Reader::open(&d).err().unwrap(),
+            Writer::open(&d).err().unwrap(),
+        ] {
+            assert!(!store::is_corrupt(&error), "{error}");
+            assert!(
+                !matches!(error, store::StoreError::Incompatible(_)),
+                "{error}"
+            );
+        }
+        assert!(!d.join("graph.db.reset").exists());
+        drop(exclusive);
+    }
+    assert_eq!(std::fs::read(db).unwrap(), bytes);
+    assert_eq!(std::fs::read(label).unwrap(), LABEL_V3);
+}
+
+#[test]
+fn queue_v3_sqlite_busy_does_not_authorize_an_interrupted_reset() {
+    let d = dir("format_sqlite_busy");
+    drop(Writer::open(&d).unwrap().unwrap());
+    let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+    conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+    let original = std::fs::read(d.join("graph.db")).unwrap();
+    conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+    let error = Writer::open(&d).err().unwrap();
+    assert!(!store::is_corrupt(&error), "{error}");
+    assert!(matches!(error, store::StoreError::Sqlite(error)
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
+    assert_eq!(std::fs::read(d.join("graph.db.reset")).unwrap(), b"keep");
+    conn.execute_batch("ROLLBACK").unwrap();
+    drop(conn);
+    assert_eq!(std::fs::read(d.join("graph.db")).unwrap(), original);
+}
