@@ -2391,3 +2391,28 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   finding, addressed for a new review: run one corpus/setting/tool unit per harness invocation so its start is durably
   recorded immediately before launch. Cross-tool ratios are derived afterwards from matching original rows rather
   than the single-tool summaries; failures, partial evidence and missing tool results remain explicit.
+- 2026-12-09 — Revision 11 independent review 3 at `b0160b6`: 0 open findings. Measured artifacts were then frozen
+  from `git archive` of `65707e3`: the release `provemap-eval` binary and the previously reviewed throwaway `zz_fresh`
+  example, built with `--locked`. The example's SHA-256 is
+  `330c1222a49c56906aa9797563b260f21d2cf9008ac457584ddab0784c2619c3`;
+  the binaries' SHA-256 values are `680a11f30085e2dc577540f6455842b87aad1fadeeba3278c821310b6620ad67`
+  (`provemap-eval.exe`) and `8017fde2b1669b01f68c421d45051c1f2a36c176e702c79c876e7999c7e0d36e`
+  (`zz_fresh.exe`). The existing installations were checked again: all 1,654 files of CodeGraph's reviewed native
+  package match it, and all 2,298 hashed graphify environment RECORD entries match; no installation or upgrade ran.
+  The coverage manifest freezes 22 development corpora (Rust and TypeScript interleaved in their listed order),
+  2 settings, 3 tools and 10 cycles of 5 changes: 132 units, 6,600 planned timed changes. The first batch is
+  `rust-b-trees` and `typescript-jotai`, with each corpus's tool order rotated by its global index. No held-out inputs
+  are used. D-028 snapshots and host-load readings accompany the run; ordinary development and O-5 design continue.
+- 2026-12-09 — Windows checks on unchanged product code at `b0160b6`: `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo deny check licenses sources`, and
+  `cargo deny --workspace --exclude provemap-eval check bans` pass (existing manifest/dependency warnings remain).
+  `cargo test --workspace --locked` exits 1: 17 library tests and 2 confinement tests pass, but 4 Windows confinement
+  tests fail at `tests/confine.rs:79`, creating a symlink with OS error 1314. The shell's token is not administrator;
+  the remaining suites did not run. No retry, test change, skip, privilege elevation or host setting change was made.
+  This is a failed local check, not a passing workspace result; review and design can continue, but acceptance proof
+  remains incomplete.
+- 2026-12-09 — O-5 design resumed alongside measurement. [The design investigation](o5-design.md) maps extraction,
+  file I/O, writer and freshness paths, reuses the pinned parser's cancellation API, and identifies the contracts
+  to settle before implementation. In particular, pending old facts during an unavailable read need an explicit
+  equality contract; a hash-only freshness check cannot treat a failed parse as successfully reached. No O-5 product
+  implementation, architecture change or design approval is claimed.
