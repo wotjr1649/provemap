@@ -60,3 +60,22 @@ Owner decisions: D-001 to D-010. Design decisions to be approved with this inten
 
 All acceptance criteria in [spec.md](spec.md) pass on Windows with recorded evidence, and the owner accepts the
 evaluation report.
+
+## Proposed O-5 amendment — revision 12 (not approved)
+
+This amendment is part of the exact O-5 approval package in architecture section 12 and o5-design.md. It is not
+implementation authority until owner approval and independent re-review. All other requirements remain unchanged.
+
+- **R1:** Resolution proofs refer to the named graph snapshot. A published snapshot with committed transient
+  unavailable inputs withdraws the extractor's proofs as unresolved/input_pending. A retained graph under unknown
+  discovery is historical only and is not advertised as current by structural tools.
+- **R3:** Graph facts and their committed unavailable set are versioned together. Scheduled work and discovery
+  health are unversioned but read with the graph in the same transaction. Reached is per requested input/min_version,
+  not global completeness; discovery_pending prevents a current structural answer. SQL COMMIT publishes a version;
+  synchronous=NORMAL does not promise stronger power-loss durability.
+- **R4:** Complete admitted readable inputs require byte-identical incremental and full graphs. An incomplete read
+  is not a successful full build: unexpected incompleteness fails an ordinary acceptance run, rather than being
+  excluded. Fault tests assert unavailable-state behavior and require full equality after recovery on the same bytes.
+- **R8:** Preserve confinement and permanent refusal behavior; distinguish transient input I/O and cooperative parse
+  cancellation from successful empty extraction. Retry only the defined recoverable cases. Native/abort/FFI failures
+  remain fatal; no new process isolation, network access, dependency or host setting is introduced.

@@ -7,9 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | P4r's Rust speed comparison passed at `607ee58`; the freshness harness merged in PR #26 (`65707e3`). Revision 11 is independently reviewed. Preliminary freshness: 10 of 132 units completed (500 timed changes), 1 interrupted before its first timed change, 121 unstarted; no measurement process remains. O-5 design investigation resumed alongside this batch and remains unapproved for implementation. |
+| Current step | PR #28 merged at `0b62064`; revision 11 allows preliminary measurements alongside development. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units. O-9 baseline observations at `8235403` completed on three inputs, 30 saves reflected, report only. O-5 revision 12 is a proposed contract package, not implementation authority; independent review 1 found 8 gaps, revised for re-review. |
+| Proposed records | O-5 revision 12: proposed amendments in intent.md, spec.md, plan.md and architecture section 12, with o5-design.md's execution/check matrix. Owner approval and independent re-review are required before implementation. Approved revision 11 remains the execution baseline. |
 | Last commit | see `git log` |
-| Next action | Review the final record in PR #28; continue O-5 contract design without waiting for the preliminary report. Unstarted measurement units may continue in development-first batches; retrying the interrupted unit needs an owner decision and is not automatic. O-9's observations remain tied to `8235403` and precede any storage redesign; O-5 implementation, O-8/O-10 design and P4d retain their own approvals, checks and prerequisites. P9's formal conditions remain in force. Local Windows workspace-test proof remains failed (symlink fixture privilege, Log). |
+| Next action | Independently re-review the exact O-5 revision-12 record package, then obtain the owner's contract approval before implementation. O-9 observations are recorded, not proof of the hard WAL/latency gates. Unstarted preliminary units may continue separately; retrying the interrupted unit needs an owner decision. O-8/O-10 and P4d retain their prerequisites. Local Windows full-suite proof remains failed (symlink fixture privilege, Log). |
 
 ## Open items
 
@@ -2483,3 +2484,46 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `0b62064db61483c1de94f4f8d76d83d62458de58`. Local symlink-fixture failures remain recorded, not erased by CI.
   The [O-9 observation plan](o9-observation-plan.md) and its throwaway example/driver are prepared for independent
   inspection before running; they do not alter the engine or introduce a storage redesign.
+- 2026-12-09 — O-9 observer static review at `7bed9bf`: 4 open findings before any measured run: synthetic warm-up
+  repeated the indexed bytes; copied inputs and fresh data assumptions needed checks; deadline/failure/child cleanup
+  needed explicit handling; WAL sample accounting and the no-formal-speed-session prerequisite needed definition.
+  Re-review at `fe4e12b`: those resolved, 1 open finding (post-sweep file-map allocation contaminated peak working
+  set), resolved by using the existing full.changed count. Final static review of the plan and frozen artifacts:
+  **0 open findings**, then the measured run began. No earlier measured run or retry exists.
+  - Frozen commit: `8235403637cfcc2c1922707a5029a71137b7b965`, from git archive; engine source unchanged. Release
+    example `zz_o9.rs` SHA-256 `10443ee0836993aa8fe98b905e66b05aad79ae21009125fd098ce082292fc32b`, executable
+    `121e1f163c6ca80a3f22bba656f76db911978cf2357c9eeb23be08fe5dc94135`; driver `run-o9.ps1`
+    `9e70c4a9929178001ca64e3da9dddae61856cfdc34d7b2fc7fc8cc83bf015151`; pinned evaluation executable
+    `09d459a2ecb863d397fc7b9f3b1587eab7b06501a63616916fc98a14ed66c8d1` verifies the copied corpus digests.
+    Builds used --locked; observer reflection-predicate and driver-input self-checks passed. An initial preparation
+    script could not JSON-serialize a TOML date, before any run; inputs.json was narrowed to the pin fields needed.
+  - `jobrun --timeout 1200 -- pwsh -NoProfile -File <run-o9.ps1>`: exit 0. No formal speed session was known/listed
+    at launch. Windows 11 Pro `10.0.26300`, Core Ultra 9 285H, 16 logical processors, rustc/cargo 1.100.1;
+    ordinary development and O-5 review continued. All child processes exited; jobrun and a fresh task-path process
+    check found no remaining process. No host setting, priority, affinity or CPU-cap change.
+  - Pinned development corpora were copied without links and verified by the frozen fetcher's tree-digest check.
+    The deterministic TypeScript tree had exactly 5,000 files and unique source function names; its full build
+    indexed 5,000. Only generated fixtures were saved. Source text, exact commands, pins/digests, generated-file
+    hashes, metadata and raw observations are retained under `%LOCALAPPDATA%\provemap-eval\research\o9-8235403-2026-12-09`.
+
+    | Input | Indexed files | Full sweep (ms) | Largest observed full-build WAL (MiB) | Process peak working set (MiB) | Save-to-committed-reader median / sample p95 (ms) |
+    |---|---:|---:|---:|---:|---:|
+    | rust-oxidedb | 168 | 11610.51 | 11.72 | 52.63 | 124.30 / 137.98 |
+    | typescript-headlessui | 473 | 18427.19 | 82.13 | 230.23 | 4618.32 / 12742.56 |
+    | typescript-5000 | 5000 | 18963.60 | 7.02 | 53.39 | 342.42 / 393.34 |
+
+    Ten saves per input, all 30 reflected with matching current hash, ok parse status and a newer graph version;
+    one-second gaps follow reflection. p95 uses nearest rank (ceil(0.95*n)); with 10 samples it is the sample maximum,
+    not a stable population-tail estimate. Timings include the baseline commit's default watcher and 10 ms reader
+    polling, not MCP serialization. The example's OS peak includes observation overhead, not just engine allocations.
+    Full and final working-set peaks and WAL maxima were equal for each input. WAL is a 2 ms requested-interval
+    sample plus phase-boundary reads: 7,414 / 28,298 / 10,095 valid samples respectively; 7 / 45 / 14 absent-file
+    readings, 0 metadata errors. These physical-length observations are lower bounds on an unsampled maximum and
+    do **not** prove A4's 256 MiB cap. They neither pass nor replace A3/P9's formal latency comparison. Headlessui's
+    observed seconds-long reflection is a design risk; no cause or workload correction is claimed.
+- 2026-12-09 — O-5 contract review at `fe4e12b`: **8 open findings**, before implementation approval. The proposed
+  exact record package now addresses scheduled vs committed failures, typed admission and historical discovery
+  health, consistent coarse proof gating, existing hidden/ancestor scan retries, non-starving periodic/HEAD work,
+  confirmed rollback and post-publication maintenance, bounded reader observations and evaluation eligibility.
+  Architecture section 12 and the proposed intent/spec/plan revision-12 additions are part of the approval package,
+  not unspecified future edits. No O-5 product code, test, dependency or live host change has been made.
