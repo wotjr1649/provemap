@@ -2427,8 +2427,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-09 — First concurrent preliminary batch, measured commit `65707e3`, using the frozen artifacts above:
   **partial, report only**. Platform: Windows 11 Pro `10.0.26300`, Intel Core Ultra 9 285H, 16 logical processors,
   31.50 GiB reported physical memory; Node 26.13.1, Python 3.14.8, rustc 1.100.1. Other development was permitted;
-  this session ran O-5 design/review and the recorded build/checks alongside the batch. Start/end CPU-load and
-  available-memory samples are in each unit's manifest entry, not used to correct timings. Earlier probe records
+  this session ran O-5 design/review and the recorded build/checks alongside the batch. The 10 completed units have
+  start/end CPU-load and available-memory samples; the interrupted unit has a start sample only; the 121 unstarted
+  units have none. These manifest samples are not used to correct timings. Earlier probe records
   used Windows `10.0.26200`; these are not controlled before/after comparisons.
   - Execution: `jobrun --timeout 1800 -- pwsh -NoProfile -File <run-batch.ps1>`. Each unit invokes
     `<frozen-eval> freshness session <corpus> --setting <default|min-wait> --tools <tool> --cycles 10 --out <unit-dir>
