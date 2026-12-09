@@ -52,8 +52,8 @@ rusqlite's checked `DbConfig` interface and the normal O-5 recovery protocol; ad
    artifact guard. Missing-label legacy artifacts (including a rollback journal alone), a malformed,
    oversized or different label, an unexpected artifact type, or inaccessible/indeterminate provenance still refuse
    before SQLite. Preserve their existing names and bytes; create no label or sidecar. Unrelated files are untouched.
-2. If the main DB is absent, a Reader still creates no DB or sidecar and reports the existing not-initialized or
-   reset-in-progress outcome. Writer creation/resumption requires the confirmed-pristine or matching-labelled
+2. If the main DB is absent, a Reader still creates no DB or sidecar and, except for the unverifiable layouts below,
+   reports the existing not-initialized or reset-in-progress outcome. Writer creation/resumption requires the confirmed-pristine or matching-labelled
    interrupted-initialization/reset state and its writer lease, with these explicit preservation guards:
    - A missing or zero-byte main DB with an existing rollback-journal artifact is unverifiable: refuse before any
      SQLite open/create, preserve all artifacts and do not create a missing main or label, even with a reset marker.
@@ -67,8 +67,9 @@ rusqlite's checked `DbConfig` interface and the normal O-5 recovery protocol; ad
    - A matching-label zero-byte main without WAL/journal, or absent main without WAL/journal/reset, retains the
      interrupted-init path. SHM alone contains no persistent state. A missing-label sidecar/journal-only layout
      remains incompatible under paragraph 1.
-   Use a typed unavailable/incompatible outcome for these unverifiable layouts, never `Corrupt` or another result
-   that authorizes an automatic reset. This adds no permission to manufacture a main after an inspection error.
+   These confirmed unverifiable layouts return `StoreError::Incompatible`, never `Corrupt` or another result that
+   authorizes an automatic reset. Inaccessible/indeterminate probing still returns its applicable I/O outcome.
+   This adds no permission to manufacture a main after an inspection error.
 3. Only a confirmed matching label with an existing regular main DB permits an admission connection. Open the main
    DB read-only with no main-file-create flag. Before any schema/metadata query, set and check the existing
    `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` option. During this admission phase the application performs no write,
