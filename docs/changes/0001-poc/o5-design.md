@@ -18,11 +18,20 @@ O-5 combines the 10 s parsing safety limit with file I/O failure isolation (H2) 
 - `watch::run_with` postpones I/O failures to the periodic sweep and returns on other errors. An extraction panic
   can unwind out of the Rayon work and stop the writer. Catching all errors and continuing would also hide database
   corruption, broken invariants or lost writer ownership, so error categories must remain explicit.
-- `Writer::set_queue` already exposes unversioned pending paths. `FileRecord` already has `parse_status`, and the
-  store's transaction rolls back on drop. Reuse these contracts before adding storage or another worker service.
+- `Writer::set_queue` can persist unversioned pending paths but has no product callers or readers yet; it does not
+  currently expose writer-pending paths to answers. `FileRecord` already has `parse_status`, and the store's
+  transaction rolls back on drop. Reuse the storage before adding storage or another worker service, and implement
+  reader-visible pending explicitly.
 - `StoredFile` exposes only hash, size and mtime. Both the sweep's stat shortcut and the read's matching-hash shortcut
   can prevent a failed file from being retried. `fresh::pending_of` checks only the hash; adding parse-failure rows
   without updating that reader could incorrectly report `reached = true` for a failed extraction.
+- Before its hash checks, `read_fresh` propagates `look`'s I/O errors with `?`, failing the whole request. Read-time
+  sharing failures, including a new path with no indexed row, need explicit pending/error and `reached` semantics;
+  persisting a writer queue alone does not solve them.
+- `typescript::resolve` already consumes non-`ok` parse statuses: `ambient` treats a visible TypeScript file (and
+  JavaScript under `allowJs`) with such a status as unknown ambient declarations. `import` can then return
+  `cfg_unknown` for bare specifiers even when the module path resolves. Failure and recovery can affect unchanged
+  importers, so resolver caches and invalidation belong to this change's reach.
 
 ## Smallest proposed implementation
 
@@ -53,7 +62,10 @@ O-5 combines the 10 s parsing safety limit with file I/O failure isolation (H2) 
   proof as equality during the fault, or silently relax the product's incremental-equals-full requirement.
 - **Parse-failure visibility and retry:** define statuses, `pending`/`skipped`, `reached`, retry cadence and treatment
   of old facts together. Failure cannot masquerade as a successfully parsed empty file. Parsing a different file
-  must not be blocked by a retry. Syntax-error recovery trees are distinct from parser cancellation or failure.
+  must not be blocked by a retry. Define read-time I/O behavior for existing and brand-new paths and mixed healthy/
+  unreadable `fresh_paths` requests. Syntax-error recovery trees are distinct from parser cancellation or failure.
+  Define invalidation and cache reset when parse status or unreadability changes ambient-module knowledge; unchanged
+  importers must lose or recover proven relations conservatively, without waiting for their own content to change.
 - **Recovery boundary:** enumerate recoverable store errors and any indexer state to reset after rollback. Native
   crashes and panics crossing FFI remain process-fatal; Rust `catch_unwind` does not isolate them. No process-isolation
   system is proposed by this investigation.
@@ -63,17 +75,22 @@ for continuing preliminary measurements. O-9 evidence at `8235403` remains requi
 
 ## Change reach and checks
 
-Implementation reaches `index.rs`, `rust/{mod,extract}.rs`, `typescript/{mod,extract}.rs`, `toy.rs`, `watch.rs`,
+Implementation reaches `index.rs`, `rust/{mod,extract}.rs`, `typescript/{mod,extract,resolve}.rs`, `toy.rs`, `watch.rs`,
 `store.rs`, `fresh.rs`, affected test extractors, and evaluation paths which currently compare dumps without checking
 parse failures. Update architecture sections 3, 4, 5, 8 and 10, the applicable approved records and the engine's
 component identity before changing stored output. Coordinate that identity change with O-8/O-10.
 
 - Windows regression: hold one file with sharing denied, change another, observe the healthy commit and pending
   locked file, release the lock, then compare the recovered graph with a fresh rebuild. Include initial indexing,
-  an existing indexed file, unchanged-stat recovery, and a failed directory enumeration.
+  an existing indexed file, unchanged-stat recovery, and a failed directory enumeration. Check a brand-new unreadable
+  path and a mixed healthy/unreadable `fresh_paths` request; verify pending visibility and `reached` on both sides of
+  recovery, not just a persisted queue row.
 - Deterministic extraction tests: inject cancellation and a Rust panic without a 10 s sleep; discard partial facts,
   keep other files processing, expose failure and prove retry plus freshness behavior. Exercise the real parser's
   cancellation wiring with a controlled callback, in addition to the production deadline callback.
+- TypeScript regression: a file that may declare ambient modules fails and recovers while a bare-specifier importer
+  is unchanged. Verify conservative relations, resolver-cache invalidation and equality with a full rebuild after
+  recovery; cover JavaScript visibility under `allowJs` as well.
 - Transaction regression: transient failure rolls back completely and recovers on the designed cadence; fatal
   corruption still terminates visibly. No graph version claims an uncommitted change.
 - Existing A1, differential and equality checks must reject unexpected `parse_timeout` rather than compare two

@@ -2416,3 +2416,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   to settle before implementation. In particular, pending old facts during an unavailable read need an explicit
   equality contract; a hash-only freshness check cannot treat a failed parse as successfully reached. No O-5 product
   implementation, architecture change or design approval is claimed.
+- 2026-12-09 — Independent review at `e72b898`: policy remains clean; 2 O-5 investigation findings, addressed for
+  re-review. The draft now distinguishes dormant queue persistence from reader-visible pending and covers read-time
+  I/O errors in `fresh_paths`, including new and mixed healthy/unreadable paths. It also includes TypeScript's
+  existing non-`ok` ambient-module behavior, resolver-cache invalidation and unchanged-importer failure/recovery tests.
