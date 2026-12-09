@@ -157,6 +157,11 @@ test fails, the rule is widened, never the test.
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
   the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
   one is stale for at most 10 s.
+- Watch reconciliation checks the backend's live registration and the underlying directory identity, so a
+  terminated watch or a same-path directory replacement is registered again. Checked directory components are
+  pinned while configuring watches; an unpinnable or refused component stops descendant registration and defers
+  discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
+  ancestor notification coverage retains the package-rescan fallback above.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
   is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
@@ -184,6 +189,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
+  A query error or ordinary unwind ends the read transaction. If rollback cannot be confirmed, the reader drops
+  the connection before it can be reused; an unwind still propagates to the caller. A later read reconnects.
 - **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
   `wait_ms`. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
   for) and, while any differs from the index or the version is below

@@ -3,7 +3,9 @@
 
 use crate::data_dir::{COMPONENTS, Lease};
 use crate::model::{Edge, FileFacts, Span};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, Hasher};
@@ -27,7 +29,7 @@ pub enum StoreError {
     Invalid(String),
     #[error("corrupt database: {0}")]
     Corrupt(String),
-    #[error("cannot confirm write transaction cleanup: {0}")]
+    #[error("cannot confirm transaction cleanup: {0}")]
     Cleanup(String),
     #[error("discovery rules or enumeration are unavailable")]
     DiscoveryUnavailable,
@@ -630,6 +632,54 @@ mod tests {
     }
 
     #[test]
+    fn read_panic_releases_wal_before_the_next_read() {
+        assert_read_panic_cleanup(false);
+    }
+
+    #[test]
+    fn read_panic_discards_connection_when_rollback_fails() {
+        assert_read_panic_cleanup(true);
+    }
+
+    fn assert_read_panic_cleanup(deny_rollback: bool) {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let first = writer.begin().unwrap().publish().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: super::Result<super::Answer<()>> = reader.read(|conn| {
+                let second = writer.begin()?.publish()?;
+                assert!(writer.checkpoint_above(second, 0)?);
+                assert_eq!(read_version(conn)?.1, first);
+                if deny_rollback {
+                    deny_sql(conn, true);
+                }
+                std::panic::panic_any("read query panicked");
+            });
+        }))
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"read query panicked"));
+        assert!(!writer.checkpoint_above(first + 1, 0).unwrap());
+        assert_eq!(reader.conn.is_none(), deny_rollback);
+        assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, first + 1);
+    }
+
+    #[test]
+    fn read_error_discards_connection_when_rollback_fails() {
+        let dir = TestStore::new();
+        let _writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let result = reader.read::<()>(|conn| {
+            deny_sql(conn, true);
+            Err(StoreError::Invalid("query failed".into()))
+        });
+        assert!(matches!(result, Err(StoreError::Cleanup(_))));
+        assert!(reader.conn.is_none());
+        reader.read(|_| Ok(())).unwrap();
+    }
+
+    #[test]
     fn checkpoint_busy_row_defers_and_fatal_maintenance_names_the_published_version() {
         let dir = TestStore::new();
         let mut writer = Writer::open(&dir.0).unwrap().unwrap();
@@ -1040,9 +1090,19 @@ pub struct Answer<T> {
 /// A read-only connection. Each read runs in one read transaction that reads the version first.
 pub struct Reader {
     dir: PathBuf,
-    /// Dropped after an error that says the file is damaged, so the writer can replace the file (Windows refuses to
-    /// delete a file that is open); the next read opens it again.
+    /// Dropped after database damage or an unconfirmed rollback. The next read opens it again.
     conn: Option<Connection>,
+}
+
+struct ReadCleanup<'a>(&'a mut Option<Connection>);
+
+impl Drop for ReadCleanup<'_> {
+    fn drop(&mut self) {
+        // The transaction guard has already tried to roll back, including while unwinding.
+        if self.0.as_ref().is_some_and(|conn| !conn.is_autocommit()) {
+            *self.0 = None;
+        }
+    }
 }
 
 fn connect(dir: &Path) -> Result<Connection> {
@@ -1060,18 +1120,15 @@ fn read_on<T>(
     conn: &Connection,
     query: impl FnOnce(&Connection) -> Result<T>,
 ) -> Result<Answer<T>> {
-    conn.execute_batch("BEGIN")?;
-    let answer = read_version(conn).and_then(|(db_epoch, graph_version)| {
-        Ok(Answer {
-            db_epoch,
-            graph_version,
-            reached: None,
-            value: query(conn)?,
-        })
-    });
-    let end = conn.execute_batch(if answer.is_ok() { "COMMIT" } else { "ROLLBACK" });
-    let answer = answer?;
-    end?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let (db_epoch, graph_version) = read_version(&tx)?;
+    let answer = Answer {
+        db_epoch,
+        graph_version,
+        reached: None,
+        value: query(&tx)?,
+    };
+    tx.commit()?;
     Ok(answer)
 }
 
@@ -1091,11 +1148,17 @@ impl Reader {
                 "the writer is replacing a damaged database".into(),
             ));
         }
-        let conn = match &self.conn {
-            Some(conn) => conn,
-            None => self.conn.insert(connect(&self.dir)?),
-        };
-        let answer = read_on(conn, query);
+        if self.conn.is_none() {
+            self.conn = Some(connect(&self.dir)?);
+        }
+        let guard = ReadCleanup(&mut self.conn);
+        let answer = read_on(guard.0.as_ref().expect("open reader"), query);
+        drop(guard);
+        if self.conn.is_none() {
+            return Err(StoreError::Cleanup(
+                "SQLite still has an open read transaction".into(),
+            ));
+        }
         if matches!(&answer, Err(e) if is_corrupt(e)) {
             self.conn = None;
         }
