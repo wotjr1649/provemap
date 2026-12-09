@@ -199,29 +199,49 @@ pub fn watch<E: Extractor>(
     for a in root.path().ancestors().skip(1) {
         parents &= watcher.watch(a, RecursiveMode::NonRecursive).is_ok();
     }
-    let mut watched: Vec<std::path::PathBuf> = vec![];
+    let mut watched = Vec::new();
     let mut resync = move || {
-        let want: Vec<_> = root
-            .ancestor_packages()
-            .into_iter()
-            .filter_map(|(_, r)| Some(r.ok()??.path().to_path_buf()))
-            .collect();
-        for p in watched.iter().filter(|p| !want.contains(p)) {
-            let _ = watcher.unwatch(p);
-        }
-        watched.retain(|p| want.contains(p));
-        let mut all = parents;
-        for p in want {
-            if !watched.contains(&p) {
-                match watcher.watch(&p, RecursiveMode::Recursive) {
-                    Ok(()) => watched.push(p),
-                    Err(_) => all = false,
-                }
-            }
-        }
-        all
+        resync_package_watches(
+            &mut watcher,
+            &mut watched,
+            parents,
+            root.ancestor_packages(),
+        )
     };
     run_with(ix, &rx, timing, stop, &mut resync)
+}
+
+/// A newly installed watch cannot report changes that happened before it started.
+fn resync_package_watches(
+    watcher: &mut impl Watcher,
+    watched: &mut Vec<std::path::PathBuf>,
+    parents: bool,
+    packages: Vec<(String, std::io::Result<Option<Root>>)>,
+) -> bool {
+    let mut can_reuse_scan = parents;
+    let want: Vec<_> = packages
+        .into_iter()
+        .filter_map(|(_, result)| match result {
+            Ok(root) => root.map(|r| r.path().to_path_buf()),
+            Err(_) => {
+                can_reuse_scan = false;
+                None
+            }
+        })
+        .collect();
+    for p in watched.iter().filter(|p| !want.contains(p)) {
+        let _ = watcher.unwatch(p);
+    }
+    watched.retain(|p| want.contains(p));
+    for p in want {
+        if !watched.contains(&p) {
+            can_reuse_scan = false;
+            if watcher.watch(&p, RecursiveMode::Recursive).is_ok() {
+                watched.push(p);
+            }
+        }
+    }
+    can_reuse_scan
 }
 
 /// The loop of [`watch`], fed by any event source.
@@ -234,8 +254,8 @@ pub fn run<E: Extractor>(
     run_with(ix, events, timing, stop, &mut || true)
 }
 
-/// [`run`], calling `resync` before every sweep to watch the ancestors' `node_modules`; when it reports a watch
-/// missing, the sweep reads the packages again (§4).
+/// [`run`], calling `resync` before every sweep to watch the ancestors' `node_modules`; incomplete or newly
+/// established coverage makes the sweep read the packages again (§4).
 fn run_with<E: Extractor>(
     ix: &mut Indexer<E>,
     events: &Receiver<notify::Result<Event>>,
@@ -323,7 +343,60 @@ mod tests {
 
     #[test]
     fn o5_watch_resyncs_when_a_missed_head_event_promotes_an_ordinary_edit() {
-        let base = std::env::temp_dir().join(format!("provemap-o5-resync-{}", std::process::id()));
+        assert_ambient_scan_refreshed("promoted", |_| false);
+    }
+
+    #[test]
+    fn o5_watch_refreshes_packages_when_recursive_coverage_is_established() {
+        let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let mut watched = Vec::new();
+        let mut first = true;
+        assert_ambient_scan_refreshed("watch-established", move |root| {
+            if std::mem::take(&mut first) {
+                return false;
+            }
+            let packages = root.ancestor_packages();
+            let want = packages
+                .iter()
+                .find(|(key, _)| key == "../node_modules")
+                .unwrap()
+                .1
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .path()
+                .to_path_buf();
+            let ready = resync_package_watches(&mut watcher, &mut watched, true, packages);
+            assert!(watched.contains(&want));
+            ready
+        });
+    }
+
+    #[test]
+    fn o5_watch_refreshes_packages_when_a_probe_fails_before_a_readable_sweep() {
+        let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let mut watched = Vec::new();
+        let mut first = true;
+        assert_ambient_scan_refreshed("unavailable-probe", move |root| {
+            let mut packages = root.ancestor_packages();
+            if !std::mem::take(&mut first) {
+                let (_, result) = packages
+                    .iter_mut()
+                    .find(|(key, _)| key == "../node_modules")
+                    .unwrap();
+                *result = Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            resync_package_watches(&mut watcher, &mut watched, true, packages)
+        });
+    }
+
+    fn assert_ambient_scan_refreshed(
+        case: &str,
+        mut resync: impl FnMut(&Root) -> bool + Send + 'static,
+    ) {
+        let base =
+            std::env::temp_dir().join(format!("provemap-o5-resync-{case}-{}", std::process::id()));
         let (parent, data) = (base.join("parent"), base.join("data"));
         let root = parent.join("root");
         let put = |path: &Path, text: &str| {
@@ -345,6 +418,7 @@ mod tests {
         put(&root.join("a.ts"), "export function f() {}\n");
         let writer = Writer::open(&data).unwrap().unwrap();
         let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, TypeScript::default());
+        let watched_root = ix.root().clone();
         let (send, events) = std::sync::mpsc::channel();
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
@@ -354,7 +428,9 @@ mod tests {
                 sweep_every: Duration::from_secs(60),
                 ..Timing::default()
             };
-            run_with(&mut ix, &events, &timing, &worker_stop, &mut || false)
+            run_with(&mut ix, &events, &timing, &worker_stop, &mut || {
+                resync(&watched_root)
+            })
         });
         let mut reader = Reader::open(&data).unwrap();
         let mut resolved_at = |version| {
