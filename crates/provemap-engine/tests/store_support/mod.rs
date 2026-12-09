@@ -127,7 +127,7 @@ fn store_failure(error: &store::StoreError) -> String {
         },
         store::StoreError::Invalid(_) => "invalid graph facts or version".into(),
         store::StoreError::Corrupt(_) => "corrupt database".into(),
-        store::StoreError::Cleanup(_) => "could not confirm write transaction cleanup".into(),
+        store::StoreError::Cleanup(_) => "could not confirm transaction cleanup".into(),
         store::StoreError::DiscoveryUnavailable => "discovery unavailable".into(),
         store::StoreError::Maintenance { version, error } => {
             format!(
