@@ -680,6 +680,7 @@ mod tests {
 
     std::thread_local! {
         static BEFORE_OPEN_DB: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+        pub(super) static SQLITE_OPEN_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn before_open_db() {
@@ -724,6 +725,56 @@ mod tests {
             )
         };
         assert_eq!(code, ffi::SQLITE_OK);
+    }
+
+    #[test]
+    fn revision14_forbidden_layouts_do_not_attempt_sqlite_open() {
+        let legacy: &[&str] = &[
+            "graph.db",
+            "graph.db-wal",
+            "graph.db-shm",
+            "graph.db-journal",
+            "graph.db.reset",
+        ];
+        let labelled: &[&[&str]] = &[
+            &["graph.db-wal"],
+            &["graph.db", "graph.db-wal"],
+            &["graph.db", "graph.db-wal", "graph.db.reset"],
+            &["graph.db-journal"],
+            &["graph.db-journal", "graph.db-wal", "graph.db.reset"],
+            &["graph.db", "graph.db-journal"],
+            &["graph.db", "graph.db-journal", "graph.db.reset"],
+        ];
+        for (labelled, artifacts) in legacy
+            .iter()
+            .map(|artifact| (false, std::slice::from_ref(artifact)))
+            .chain(labelled.iter().map(|artifacts| (true, *artifacts)))
+        {
+            let dir = TestStore::new();
+            if labelled {
+                super::format::publish(&dir.0).unwrap();
+            }
+            for artifact in artifacts {
+                std::fs::write(dir.0.join(artifact), b"").unwrap();
+            }
+
+            SQLITE_OPEN_ATTEMPTS.set(0);
+            assert!(
+                matches!(Writer::open(&dir.0), Err(StoreError::Incompatible(_))),
+                "{artifacts:?}"
+            );
+            assert!(
+                matches!(Reader::open(&dir.0), Err(StoreError::Incompatible(_))),
+                "{artifacts:?}"
+            );
+            assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 0, "{artifacts:?}");
+        }
+
+        let dir = TestStore::new();
+        let _writer = Writer::open(&dir.0).unwrap().unwrap();
+        assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 1);
+        let _reader = Reader::open(&dir.0).unwrap();
+        assert_eq!(SQLITE_OPEN_ATTEMPTS.get(), 2);
     }
 
     #[test]
@@ -1274,7 +1325,17 @@ impl Drop for ReadCleanup<'_> {
 }
 
 fn open_database(dir: &Path, flags: OpenFlags) -> Result<Connection> {
+    #[cfg(test)]
+    tests::SQLITE_OPEN_ATTEMPTS.with(|count| count.set(count.get() + 1));
     let conn = Connection::open_with_flags(db_path(dir), flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    // SQLite can fall back to read-only when its writable open fails.
+    if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) && conn.is_readonly("main")? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the main database cannot be opened for writing",
+        )
+        .into());
+    }
     conn.busy_timeout(BUSY)?;
     Ok(conn)
 }

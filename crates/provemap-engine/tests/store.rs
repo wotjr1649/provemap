@@ -1175,6 +1175,15 @@ fn revision14_writer_does_not_recover_a_hot_rollback_journal_before_admission() 
     drop(raw);
     std::fs::write(source.join("hot-main.input"), &main).unwrap();
     std::fs::write(source.join("hot-journal.input"), &journal).unwrap();
+    std::fs::write(
+        source.join("hot-input-blake3.txt"),
+        format!(
+            "{}  hot-main.input\n{}  hot-journal.input\n",
+            blake3::hash(&main).to_hex(),
+            blake3::hash(&journal).to_hex(),
+        ),
+    )
+    .unwrap();
 
     let d = dir("format_revision14_hot_journal");
     std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
@@ -1222,4 +1231,55 @@ fn revision14_healthy_writers_and_readers_coexist_in_both_opening_orders() {
         assert_eq!(next.graph_version, previous.graph_version + 1);
         assert_eq!(next.db_epoch, epoch);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn revision14_readonly_main_does_not_admit_a_writer() {
+    use std::os::windows::fs::MetadataExt;
+
+    let d = dir("format_revision14_readonly_main");
+    let writer = Writer::open(&d).unwrap().unwrap();
+    let epoch = writer.db_epoch().unwrap();
+    drop(writer);
+
+    let main = d.join("graph.db");
+    let writable = std::fs::metadata(&main).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&main, readonly).unwrap();
+    let input = std::fs::metadata(&main).unwrap();
+    assert!(input.permissions().readonly());
+    std::fs::copy(&main, d.join("input-main.db")).unwrap();
+    std::fs::set_permissions(d.join("input-main.db"), writable.clone()).unwrap();
+    std::fs::write(
+        d.join("input-attributes.txt"),
+        format!(
+            "Windows file attributes while opening: {:#x}\n",
+            input.file_attributes()
+        ),
+    )
+    .unwrap();
+
+    let mut reader = Reader::open(&d).unwrap();
+    let previous = reader.read(facts_version).unwrap();
+    let before = persistent_artifacts(&d);
+    let error = Writer::open(&d).err();
+    let unchanged = persistent_artifacts(&d) == before;
+    std::fs::set_permissions(&main, writable).unwrap();
+
+    assert!(
+        matches!(error, Some(store::StoreError::Io(ref error))
+        if error.kind() == std::io::ErrorKind::PermissionDenied),
+        "{error:?}"
+    );
+    assert!(unchanged, "failed admission changed persistent artifacts");
+    assert_eq!(reader.read(facts_version).unwrap(), previous);
+    assert!(!d.join("graph.db.reset").exists());
+    let mut writer = Writer::open(&d).unwrap().expect("writer lease released");
+    assert_eq!(writer.db_epoch().unwrap(), epoch);
+    commit_version(&mut writer);
+    let next = reader.read(facts_version).unwrap();
+    assert_eq!(next.graph_version, previous.graph_version + 1);
+    assert_eq!(next.value, 1);
 }
