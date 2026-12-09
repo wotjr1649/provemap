@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Corrected O-5 source `740abf7` passed the administrator workspace suite (309/0/3), source verification and cleanup; its new head CI is next. The earlier PR #29 Windows CI run 146 failed a synthetic 8.3 TEMP event setup; that exact failure was reproduced and the fixture corrected with no assertion, timing or product change. WAL `d7c633b` passed 314/0/3; corrected integration `ea02450` is the remaining local full-suite target. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| Current step | Owner selected A1 verdict reliability followed by watcher queue stability. The isolated A1 repair passes 51 evaluator unit tests and 4 real-CLI regressions after retained failing reproductions. Full Windows validation and pinned development comparisons remain to be completed. PR #29 `edecc6c` and separate WAL PR #30 `fdcb32b` passed their current-head Windows/Linux CI and independent reviews; both await owner merge approval. Preliminary measurements do not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Publish the reviewed O-5 corrected head for new Windows CI using the verified `740abf7` source archive. Owner runs `ea02450`; after proof publish the separate WAL evaluation. Preserve failed CI run 146 and the archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Complete A1 pinned development comparisons, exact-head independent review and the required administrator whole-suite proof. Keep the repair local until PR #29 lands, then publish an A1-only main-targeted PR. Queue/O-8/O-10 exact contracts and ranges require approval before implementation; design continues. Formal timing remains open. No host-setting change or PR merge is approved by the work-order selection. |
 
 ## Open items
 
@@ -2853,3 +2853,34 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   units and current coupling. Independent proposal review corrected Rust path versus lexical limits, extends
   loader versus final edge errors, package JSON counts and nominal wait versus total latency; **0 open findings**.
   Allowed ranges and the exact approved settings revision remain undecided; no new settings or bounds are active.
+- 2026-12-09 — Subsequent verification, without changing either pending PR head: O-5 PR #29
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd` passed required Windows `ci` and Linux in run 48241520661 (147),
+  attempt 1, pull_request. WAL PR #30 `fdcb32bbe74d2063159cf82ade93c70db7304168` passed both in run
+  48242599906 (148), attempt 1. The latter Windows job passed the physical A4 assertion and four fixture checks;
+  A4(a) proof is established for the pinned workload/build, not arbitrary inputs or formal latency. The owner's
+  corrected WAL administrator run at `ea02450` passed 314/0/3, confinement 6, verified source, removed staging and
+  overall 0. Both current-head independent reports end 0 open findings; neither PR has owner merge approval.
+- 2026-12-09 — Owner chose "1. A1 판정 신뢰성 → 큐 안정성 순서로 진행하겠다." (A1 verdict reliability,
+  then watcher queue stability). Work is isolated from PR #29/#30 on a local branch from `edecc6c`. The
+  [A1 repair plan](a1-verdict-plan.md) at `85c04e7` received three adversarial findings: uncovered diagnostics
+  polluted whole-language totals; a failing eligible kind could hide behind a passing whole; publishing before
+  the dependency landed would include unrelated changes. All were resolved in plan `52c7157`; supplemental
+  independent review ended **0 open findings** before implementation. The review confirms enforcement of existing
+  A1 requirements needs no intent/spec/plan amendment. This does not approve the separate queue/settings contracts.
+- 2026-12-09 — Retained A1 regressions at `b1c9ae15ed1c5448bdb02d92db38b7951ac11641`: both real language
+  commands printed the expected precision failure, wrote 11 wrong-resolved plus 11 missed records, yet exited
+  successfully; duplicate IDs were accepted. All three process tests failed for those assertions. A separate
+  regression failed when 11 outside-A1 resolutions changed a perfect 1,000-edge whole to 1,011 / precision 0.9891.
+  The initial generated-fixture preflight had missing Rust crate metadata and an incorrect diagnostic-record count;
+  its source/output/roots remain. Only that new synthetic fixture was corrected, based on actual comparator output.
+  No product rule, golden, corpus pin or gate was changed to obtain a passing result.
+- 2026-12-09 — This commit's A1 implementation returns typed report text and an aggregate of every applicable
+  existing check. Both CLI commands write report/mismatches before a gate error; duplicate IDs fail before work.
+  Uncovered diagnostics remain separately visible and are excluded from whole metrics as the existing covered-site
+  contract requires. Windows ordinary-token `cargo test -p provemap-eval --locked` passes **51 unit + 4 process
+  tests**, including every gate, inclusive boundaries, both whole/kind failure directions, report-only small kinds,
+  empty results/IDs, uncovered diagnostics and both language commands. Successful process fixtures are removed;
+  red/preflight evidence stays under ignored target/tmp. Workspace all-targets Clippy, fmt, licences/sources and
+  product dependency bans pass under attached jobrun commands. Existing dependency warnings remain. No dependency,
+  engine source, CI configuration or approved contract record changed. Pinned corpus comparisons, changed-source
+  administrator whole suite, exact-head implementation review and publication/CI are still pending.
