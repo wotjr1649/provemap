@@ -631,6 +631,9 @@ fn a1_command(
     misses: Option<&Path>,
     paths: &Paths,
 ) -> Result<()> {
+    if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
+        bail!("duplicate corpus IDs are not allowed");
+    }
     let list = corpora::load(&paths.corpora)?;
     let table = kinds::load(kinds)?;
     let lang = match language {
@@ -706,9 +709,12 @@ fn a1_command(
         "rust" => a1::report(&total, 0.50, "rust (whole)", Some(a1::RUST_GATED)),
         _ => a1::report(&total, 0.60, "typescript (whole)", None),
     };
-    println!("\n{report}");
+    println!("\n{}", report.text);
     if let Some(path) = misses {
         std::fs::write(path, miss_lines)?;
+    }
+    if !report.passed {
+        bail!("A1 quality gates failed; see the report and mismatch output");
     }
     Ok(())
 }

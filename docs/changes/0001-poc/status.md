@@ -7,11 +7,11 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Owner approved PR #29 merge and exact queue revision 13 proposal `53b7648`. PR #29 merged as `fa82c6f`; the verified A1-only repair is being prepared separately. Queue intent/spec/plan/architecture clauses and approval record are applied; independent post-approval re-review is required before implementation. No queue code has begun. PR #30 remains unapproved. Preliminary measurements do not block development. |
+| Current step | PR #29 merged as fa82c6f. The separately verified A1 repair is incorporated as the queue implementation baseline. Queue revision 13 records at 585e7ab passed independent post-approval review with 0 open findings; the exact approved contract is unchanged. No queue code has begun. A1 PR publication/CI proceeds separately; PR #30 remains unapproved. Other development continues. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Actual record application requires independent post-approval review before code. No PR #30 merge or host change approved. |
 | Last commit | see `git log` |
-| Next action | Independently compare the applied revision-13 records with approved proposal `53b7648`; only after no open finding implement its ordered regression/store/watch/reader work. Publish the separately verified A1 repair against merged main with current-head review and CI. Keep PR #30 and future protected PR merges as separate owner approvals. O-8/O-10 full settings and formal timing remain separate; no host changes. |
+| Next action | Verify this baseline integration preserves the applied approved records, then implement the ordered queue regressions/store/watch/readers and retain existing gates. Publish the separately reviewed A1 PR for current-head CI and later owner merge approval. PR #30 and future protected merges remain separate decisions; no host changes or formal timing. |
 
 ## Open items
 
@@ -2891,3 +2891,71 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   This commit applies the approved record clauses and changes only approval/status metadata in the full contract;
   its budgets, origin policy, read visibility and store-admission state matrix are unchanged. Post-approval review
   remains pending and no queue implementation has run. Stage is not done; owner acceptance remains necessary.
+- 2026-12-09 — Subsequent verification, without changing either pending PR head: O-5 PR #29
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd` passed required Windows `ci` and Linux in run 48241520661 (147),
+  attempt 1, pull_request. WAL PR #30 `fdcb32bbe74d2063159cf82ade93c70db7304168` passed both in run
+  48242599906 (148), attempt 1. The latter Windows job passed the physical A4 assertion and four fixture checks;
+  A4(a) proof is established for the pinned workload/build, not arbitrary inputs or formal latency. The owner's
+  corrected WAL administrator run at `ea02450` passed 314/0/3, confinement 6, verified source, removed staging and
+  overall 0. Both current-head independent reports end 0 open findings; neither PR has owner merge approval.
+- 2026-12-09 — Owner chose "1. A1 판정 신뢰성 → 큐 안정성 순서로 진행하겠다." (A1 verdict reliability,
+  then watcher queue stability). Work is isolated from PR #29/#30 on a local branch from `edecc6c`. The
+  [A1 repair plan](a1-verdict-plan.md) at `85c04e7` received three adversarial findings: uncovered diagnostics
+  polluted whole-language totals; a failing eligible kind could hide behind a passing whole; publishing before
+  the dependency landed would include unrelated changes. All were resolved in plan `52c7157`; supplemental
+  independent review ended **0 open findings** before implementation. The review confirms enforcement of existing
+  A1 requirements needs no intent/spec/plan amendment. This does not approve the separate queue/settings contracts.
+- 2026-12-09 — Retained A1 regressions at `b1c9ae15ed1c5448bdb02d92db38b7951ac11641`: both real language
+  commands printed the expected precision failure, wrote 11 wrong-resolved plus 11 missed records, yet exited
+  successfully; duplicate IDs were accepted. All three process tests failed for those assertions. A separate
+  regression failed when 11 outside-A1 resolutions changed a perfect 1,000-edge whole to 1,011 / precision 0.9891.
+  The initial generated-fixture preflight had missing Rust crate metadata and an incorrect diagnostic-record count;
+  its source/output/roots remain. Only that new synthetic fixture was corrected, based on actual comparator output.
+  No product rule, golden, corpus pin or gate was changed to obtain a passing result.
+- 2026-12-09 — This commit's A1 implementation returns typed report text and an aggregate of every applicable
+  existing check. Both CLI commands write report/mismatches before a gate error; duplicate IDs fail before work.
+  Uncovered diagnostics remain separately visible and are excluded from whole metrics as the existing covered-site
+  contract requires. Windows ordinary-token `cargo test -p provemap-eval --locked` passes **51 unit + 4 process
+  tests**, including every gate, inclusive boundaries, both whole/kind failure directions, report-only small kinds,
+  empty results/IDs, uncovered diagnostics and both language commands. Successful process fixtures are removed;
+  red/preflight evidence stays under ignored target/tmp. Workspace all-targets Clippy, fmt, licences/sources and
+  product dependency bans pass under attached jobrun commands. Existing dependency warnings remain. No dependency,
+  engine source, CI configuration or approved contract record changed. Pinned corpus comparisons, changed-source
+  administrator whole suite, exact-head implementation review and publication/CI are still pending.
+- 2026-12-09 — Exact A1 source `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` received independent implementation
+  review **0 open findings**. On Windows 11 `10.0.26300.0`, ordinary token, Rust/cargo 1.100.1, attached
+  `jobrun --timeout 900 -- cargo build --release -p provemap-eval --locked -j 4` passed. Executable SHA-256
+  `1401b8276c0dae2033005012b0dc1fb017d4e5bb3fa19f80a7de3d2eace82f1a`. Fresh release `a1-rust` on the same
+  12 development IDs and `a1-typescript` on the same 10 IDs recorded above, with unchanged default goldens/kinds,
+  manifest pins and verified existing trees, both exit 0 and all applicable printed gates hold. Rust: 22,214
+  resolved, displayed precision 1.0000, recall 0.8427, coverage 0.9890. TypeScript: 183,842 resolved, displayed
+  precision 1.0000, recall 0.7907, coverage 0.8925. Both report zero uncovered resolved sites. The new strict verdict
+  agrees with the retained reports; these are correctness comparisons, not formal performance measurements.
+  Rust log SHA-256 `183d46f74b021c6c568c1bd97f06ae6d5c5fb3f1819662a33161a35fcd446268`; TypeScript log
+  `811c8d4673caed4ad267a731026b93d3ca778eb6802c996194531e1c974ed49c`.
+  A fresh administrator snapshot of `4d8c5a6` has 109 source files, 25 directories and independent artifact audit
+  **0 open findings** across Git, ZIP, manifest and disk, including only the expected Cargo.lock checkout
+  normalization. ZIP SHA-256 `f5dbcefdd402114995d852265b650a497502b7ae503fceaf01540cd7c442006c`, manifest
+  `d23f0e31b0b37b96b6c7addc3209979e03ca3d4c8763f181a92585c43e89763d`, unchanged reviewed helper
+  `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`. The owner received the hash-pinned
+  fresh-session execution command; no result exists at this observation. Later changes are documentation only.
+- 2026-12-09 — The owner completed the `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` administrator validation.
+  Directly inspected its context/result/logs: 14 workspace summaries total **320 passed, 0 failed, 3 existing
+  ignored diagnostics**; separate confinement **6 passed**. All four new real-CLI regressions and the uncovered
+  aggregation regression passed. Both commands exit 0, source verification true, cleanup removed/no error,
+  overall 0 at `08:00:30.3600288Z`; the protected stage is absent and no error file exists. The context identifies
+  the exact source and reviewed manifest `d23f0e31...`, elevated token and Windows `10.0.26300.0`.
+  Result SHA-256 `968247e0d9fb60ca0709590f14569297ade6b723a41b037c6fe50425c85c2cdd`, workspace log
+  `7eb34d4b57ab83f442b1215a85bfbc3bc17ce3f0be549299cde73e6e60a9e0d8`, confinement log
+  `ac58f499c5dab653efb8fe4d8cdf5d0dc6570fe93f1c19fa688fa006ba88b1c9`. Later commits change status only.
+  No engine source, configuration, dependency, corpus/golden or test input drift. No further administrator run
+  is requested for these unchanged inputs. Publication still waits for PR #29; no merge approval is inferred.
+- 2026-12-09 — Owner: "둘다 추천대로 진행한다" (proceed with both recommended selections), answering the
+  explicit PR #29 merge and queue revision 13 approval questions. PR #29 approval covers only
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd`; queue approval binds exact proposal
+  `53b76480acd72297fd12eb536143e101ddde95bb` followed by applied-record independent review before code. Neither
+  approves PR #30 or a future A1 PR merge. The quote/date/head are recorded on PR #29 (comment 7545036542).
+  Rechecked protection, current-head CI 147, latest independent review 0 findings, threads and merge impact;
+  PR #29 merged via `--merge --match-head-commit` as `fa82c6ff53abfc028f692799c4b83a8a94508a19`.
+  This branch integrated that main commit; source/config/dependency/test/evaluation inputs remain byte-identical
+  to tested `4d8c5a6`. The main diff now contains only this A1 repair and evidence. No repeated success run is needed.
