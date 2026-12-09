@@ -14,6 +14,7 @@ use wal_observer::Observation;
 
 #[test]
 fn a4a_observes_the_physical_wal_peak() {
+    check_fixture_failure_message();
     let root = fresh_root();
     wal_observer::check_installation_failures();
     wal_observer::check_close_reuse(&fresh_case(&root, "reuse"));
@@ -91,20 +92,54 @@ fn observe<T>(root: &Path, label: &str, run: impl FnOnce(&Path) -> T) -> (Observ
     (proof, value)
 }
 
+fn check_fixture_failure_message() {
+    let error = rusqlite::Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_CANTOPEN_FULLPATH),
+        Some("synthetic-private-path-marker".into()),
+    );
+    assert_eq!(
+        store_support::sqlite_failure(&error),
+        "SQLite CannotOpen (primary 14, extended 782)"
+    );
+    assert_eq!(
+        store_support::sqlite_failure(&rusqlite::Error::InvalidPath(
+            "synthetic-private-path-marker".into()
+        )),
+        "invalid SQLite path"
+    );
+}
+
+#[track_caller]
+fn fixture_sqlite<T>(result: rusqlite::Result<T>, operation: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!(
+            "graph.db: {operation}: {}",
+            store_support::sqlite_failure(&error)
+        ),
+    }
+}
+
 fn open_db(dir: &Path, vfs: usize) -> Connection {
-    let conn = Connection::open(dir.join("graph.db")).expect("open synthetic database");
+    let conn = fixture_sqlite(
+        Connection::open(dir.join("graph.db")),
+        "open synthetic database",
+    );
     wal_observer::check_connection(&conn, vfs);
     conn
 }
 
 fn wal_db(dir: &Path, vfs: usize) -> Connection {
     let conn = open_db(dir, vfs);
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-        .unwrap();
+    let mode: String = fixture_sqlite(
+        conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)),
+        "set WAL mode",
+    );
     assert_eq!(mode, "wal");
-    conn.execute_batch("CREATE TABLE payload(bytes BLOB); INSERT INTO payload VALUES (x'42')")
-        .unwrap();
+    fixture_sqlite(
+        conn.execute_batch("CREATE TABLE payload(bytes BLOB); INSERT INTO payload VALUES (x'42')"),
+        "initialize fixture rows",
+    );
     conn
 }
 
@@ -112,10 +147,11 @@ fn check_size_hint(dir: &Path, vfs: usize) {
     let conn = wal_db(dir, vfs);
     let reader = open_db(dir, vfs);
     assert_eq!(
-        reader
-            .query_row("SELECT count(*) FROM payload", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
+        fixture_sqlite(
+            reader.query_row("SELECT count(*) FROM payload", [], |row| row
+                .get::<_, i64>(0)),
+            "count size-hint fixture rows",
+        ),
         1
     );
 
@@ -159,20 +195,22 @@ fn check_size_hint(dir: &Path, vfs: usize) {
         expected as u64
     };
     drop(reader);
-    let checkpoint: (i64, i64, i64) = conn
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+    let checkpoint: (i64, i64, i64) = fixture_sqlite(
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .unwrap();
+        }),
+        "truncate checkpoint in size-hint fixture",
+    );
     assert_eq!(checkpoint, (0, 0, 0));
     assert_eq!(wal_observer::last_resize(), Some((rounded, 0)));
     assert_eq!(wal_observer::peak(), rounded);
     drop(conn);
 
     let reopened = open_db(dir, vfs);
-    reopened
-        .execute("INSERT INTO payload VALUES (x'43')", [])
-        .unwrap();
+    fixture_sqlite(
+        reopened.execute("INSERT INTO payload VALUES (x'43')", []),
+        "write after reopening size-hint fixture",
+    );
     assert_eq!(
         wal_observer::peak(),
         rounded,
@@ -183,23 +221,26 @@ fn check_size_hint(dir: &Path, vfs: usize) {
 fn long_reader(dir: &Path, vfs: usize) {
     let writer = wal_db(dir, vfs);
     let mut reader = open_db(dir, vfs);
-    let snapshot = reader.transaction().unwrap();
+    let snapshot = fixture_sqlite(reader.transaction(), "open long-reader snapshot");
     let count = || {
-        snapshot
-            .query_row("SELECT count(*) FROM payload", [], |r| r.get::<_, i64>(0))
-            .unwrap()
+        fixture_sqlite(
+            snapshot.query_row("SELECT count(*) FROM payload", [], |r| r.get::<_, i64>(0)),
+            "count long-reader snapshot rows",
+        )
     };
     assert_eq!(count(), 1);
     for _ in 0..64 {
-        writer
-            .execute("INSERT INTO payload VALUES (zeroblob(32768))", [])
-            .unwrap();
+        fixture_sqlite(
+            writer.execute("INSERT INTO payload VALUES (zeroblob(32768))", []),
+            "write during long-reader snapshot",
+        );
     }
-    let (busy, log, checkpointed): (i64, i64, i64) = writer
-        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+    let (busy, log, checkpointed): (i64, i64, i64) = fixture_sqlite(
+        writer.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .unwrap();
+        }),
+        "passive checkpoint during long-reader snapshot",
+    );
     assert_eq!(count(), 1);
     assert_eq!(busy, 0);
     assert!(
@@ -207,17 +248,22 @@ fn long_reader(dir: &Path, vfs: usize) {
         "held read snapshot should leave frames uncheckpointed"
     );
     eprintln!("WAL long-reader diagnostic: {log} log frames, {checkpointed} checkpointed");
-    snapshot.commit().unwrap();
+    fixture_sqlite(snapshot.commit(), "close long-reader snapshot");
 }
 
 fn large_transaction(dir: &Path, vfs: usize) {
     let mut writer = wal_db(dir, vfs);
-    writer.pragma_update(None, "cache_size", -256).unwrap();
+    fixture_sqlite(
+        writer.pragma_update(None, "cache_size", -256),
+        "set diagnostic cache size",
+    );
     let before = wal_observer::peak();
-    let tx = writer.transaction().unwrap();
+    let tx = fixture_sqlite(writer.transaction(), "begin large transaction");
     for _ in 0..128 {
-        tx.execute("INSERT INTO payload VALUES (zeroblob(32768))", [])
-            .unwrap();
+        fixture_sqlite(
+            tx.execute("INSERT INTO payload VALUES (zeroblob(32768))", []),
+            "write large transaction row",
+        );
     }
     let during = wal_observer::peak();
     assert!(
@@ -227,5 +273,5 @@ fn large_transaction(dir: &Path, vfs: usize) {
     eprintln!(
         "WAL large-transaction diagnostic: before {before} bytes, before commit {during} bytes"
     );
-    tx.commit().unwrap();
+    fixture_sqlite(tx.commit(), "commit large transaction");
 }

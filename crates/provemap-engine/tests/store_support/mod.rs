@@ -104,20 +104,67 @@ pub fn resolved(path: &str, span: Span, target: SymbolKey) -> Edge {
     }
 }
 
+pub fn sqlite_failure(error: &rusqlite::Error) -> String {
+    // The raw rusqlite message or InvalidPath can contain the absolute fixture path.
+    match error.sqlite_error() {
+        Some(code) => format!(
+            "SQLite {:?} (primary {}, extended {})",
+            code.code,
+            code.extended_code & 0xff,
+            code.extended_code
+        ),
+        None if matches!(error, rusqlite::Error::InvalidPath(_)) => "invalid SQLite path".into(),
+        None => "SQLite error without a result code".into(),
+    }
+}
+
+fn store_failure(error: &store::StoreError) -> String {
+    match error {
+        store::StoreError::Sqlite(error) => sqlite_failure(error),
+        store::StoreError::Io(error) => match error.raw_os_error() {
+            Some(code) => format!("OS error {code}"),
+            None => format!("I/O error {:?}", error.kind()),
+        },
+        store::StoreError::Invalid(_) => "invalid graph facts or version".into(),
+        store::StoreError::Corrupt(_) => "corrupt database".into(),
+        store::StoreError::Cleanup(_) => "could not confirm write transaction cleanup".into(),
+        store::StoreError::DiscoveryUnavailable => "discovery unavailable".into(),
+        store::StoreError::Maintenance { version, error } => {
+            format!(
+                "checkpoint failed after commit {version}: {}",
+                store_failure(error)
+            )
+        }
+    }
+}
+
+#[track_caller]
+fn fixture_store<T>(result: store::Result<T>, operation: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("graph.db: {operation}: {}", store_failure(&error)),
+    }
+}
+
 pub fn commit_version(w: &mut Writer) -> u64 {
     commit_version_checking(w, |_| {})
 }
 
 fn commit_version_checking(w: &mut Writer, check: impl FnOnce(&Connection)) -> u64 {
-    let v = w.graph_version().unwrap() + 1;
-    let mut tx = w.begin().unwrap();
+    let v = fixture_store(w.graph_version(), "read writer version") + 1;
+    let mut tx = fixture_store(w.begin(), "begin writer transaction");
     check(tx.conn());
     for path in FILES {
-        tx.replace_file(&version_facts(path, v)).unwrap();
-        tx.set_edge(&resolved(path, SITE, key(path, &format!("s{v}_0"), 0)))
-            .unwrap();
+        fixture_store(
+            tx.replace_file(&version_facts(path, v)),
+            "replace version facts",
+        );
+        fixture_store(
+            tx.set_edge(&resolved(path, SITE, key(path, &format!("s{v}_0"), 0))),
+            "set version edge",
+        );
     }
-    let committed = tx.commit().unwrap();
+    let committed = fixture_store(tx.commit(), "commit version");
     assert_eq!(committed, v);
     v
 }
@@ -179,8 +226,9 @@ pub fn facts_version(c: &rusqlite::Connection) -> store::Result<u64> {
 }
 
 pub fn run_a4(d: &Path, check_vfs: impl Fn(&Connection) + Sync) -> u64 {
-    let mut w = Writer::open(d).unwrap().expect("lease");
-    let epoch = w.db_epoch().unwrap();
+    let mut w =
+        fixture_store(Writer::open(d), "open A4 writer").expect("a4/graph.db: writer lease");
+    let epoch = fixture_store(w.db_epoch(), "read database epoch");
     let stop = AtomicBool::new(false);
     let committed = AtomicU64::new(0);
     let (max_wal, results) = std::thread::scope(|scope| {
@@ -196,7 +244,7 @@ pub fn run_a4(d: &Path, check_vfs: impl Fn(&Connection) + Sync) -> u64 {
             .map(|n| {
                 let (stop, committed, epoch, check_vfs) = (&stop, &committed, &epoch, &check_vfs);
                 scope.spawn(move || {
-                    let mut r = Reader::open(d).unwrap();
+                    let mut r = fixture_store(Reader::open(d), "open A4 reader");
                     let (mut answers, mut last, mut waits) = (0u64, 0u64, 0u64);
                     while !stop.load(Ordering::Relaxed) {
                         let query = |conn: &Connection| {
@@ -211,7 +259,10 @@ pub fn run_a4(d: &Path, check_vfs: impl Fn(&Connection) + Sync) -> u64 {
                                 db_epoch: epoch.clone(),
                                 graph_version: committed.load(Ordering::SeqCst) + 2,
                             };
-                            let a = r.read_min(&min, Duration::from_millis(30), query).unwrap();
+                            let a = fixture_store(
+                                r.read_min(&min, Duration::from_millis(30), query),
+                                "read and check minimum version",
+                            );
                             waits += 1;
                             assert_eq!(
                                 a.reached,
@@ -220,7 +271,7 @@ pub fn run_a4(d: &Path, check_vfs: impl Fn(&Connection) + Sync) -> u64 {
                             );
                             a
                         } else {
-                            r.read(query).unwrap()
+                            fixture_store(r.read(query), "read and check graph version")
                         };
                         // the answer's data belongs to the version the answer carries
                         assert_eq!(a.value, a.graph_version, "answer mixes versions");
@@ -247,7 +298,10 @@ pub fn run_a4(d: &Path, check_vfs: impl Fn(&Connection) + Sync) -> u64 {
         let results: Vec<(u64, u64)> = readers.into_iter().map(|t| t.join().unwrap()).collect();
         (max_wal, results)
     });
-    assert_eq!(w.graph_version().unwrap(), 2000);
+    assert_eq!(
+        fixture_store(w.graph_version(), "read final writer version"),
+        2000
+    );
     assert!(max_wal < 256 << 20, "WAL reached {max_wal} bytes");
     for (answers, waits) in &results {
         assert!(
