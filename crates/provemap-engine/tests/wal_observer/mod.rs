@@ -772,8 +772,8 @@ pub fn check_connection(conn: &Connection, expected: usize) {
         )
     };
     assert_eq!(rc, ffi::SQLITE_OK, "connection VFS lookup");
-    assert_eq!(
-        actual as usize, expected,
+    assert!(
+        actual as usize == expected,
         "connection used an unobserved VFS"
     );
 }

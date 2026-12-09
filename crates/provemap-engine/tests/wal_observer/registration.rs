@@ -345,7 +345,7 @@ pub fn check_installation_failures() {
         !(slot == 1 && f as usize == shim as usize)
     });
     assert_eq!(result, Err(InstallFailure::Install));
-    assert_eq!(table, [original as usize; 3]);
+    assert!(table == [original as usize; 3], "callback rollback differs");
 
     let result = install_hooks(&hooks, |name, f| {
         if name == c"second" {
@@ -356,7 +356,10 @@ pub fn check_installation_failures() {
         true
     });
     assert_eq!(result, Err(InstallFailure::Rollback));
-    assert_eq!(table[0], original as usize);
+    assert!(
+        table[0] == original as usize,
+        "saved callback was not restored"
+    );
 
     let mut attempts = Vec::new();
     let result = restore_hooks(&hooks, |name, _| {
