@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | O-5 repairs at `fae3334` have administrator full-suite proof: 309 passed, 0 failed, 3 existing ignored diagnostics, verified source and successful staging cleanup; 0 independent repair findings and fresh A1/A2/mutation evidence. Separate WAL integration `d7c633b` has 0 integration findings; its administrator full suite and Windows CI remain pending. Original `922bb00` result stays 299 passes plus cleanup failure, with its retained staging now removed separately. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| Current step | Administrator suites passed at `fae3334` (309) and WAL `d7c633b` (314), with verified source and successful cleanup. PR #29 Windows CI run 146 failed three synthetic-event tests under an 8.3 TEMP prefix; Linux passed. The exact failure was reproduced locally and the test-only event path corrected without changing assertions, timing or product behavior. New exact-source full suites and CI are required before publication/readiness. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Publish the O-5 current-head checks/review for PR #29 CI using the verified unchanged-source proof. Owner runs the separate `d7c633b` administrator full suite; after its proof, publish the WAL evaluation for Windows CI. Queue/O-8/O-10 remain proposed contracts with key/range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Freeze the reviewed 8.3 test-fixture correction on O-5 and the separate WAL integration, obtain the required exact-source administrator full-suite evidence, then publish new heads for Windows CI. Preserve failed CI run 146 and its local reproduction. Queue/O-8/O-10 remain proposed contracts with key/range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
 
 ## Open items
 
@@ -2814,3 +2814,25 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   status/proposal documentation only; source/config/dependency/test inputs are unchanged from the verified commit.
   The owner received the separate reviewed `d7c633b` validation command. Its A4/full-suite result is not inferred
   from the O-5 pass. PR #29 publication/CI may proceed within repository scope; merge approval is still absent.
+- 2026-12-09 — The owner's separate WAL source `d7c633b2b2e3329abc5a8dd08d504c5e70f0e542` administrator run passes:
+  confinement 6, workspace **314 passed, 0 failed, 3 existing ignored diagnostics**, including all four fixture
+  checks and `a4a_observes_the_physical_wal_peak`. Both exits 0, source verified, cleanup removed/no error, overall 0
+  at `05:38:39.3707260Z`; its protected staging is absent. Result SHA-256
+  `b93c70a630bd8a6eadbc1f1e0e59b9dabc033872609f5b5218a98ccfe5d2871b`, workspace log
+  `bb4369069e11e8b950038dfae3670a82eaf28ee9cce7af825312130c87208c10`, confinement log
+  `d5b921fbfa081fd6528fbc81b0b2b9143a06c4cbdd4d61e53c3157854e109812`. Captured test output proves the physical
+  peak assertion, not a new numeric peak; the 4,218,912-byte value remains bound to `00237aa`. Formal Windows CI
+  acceptance is still pending.
+- 2026-12-09 — PR #29 was published at `be3b8fede76f7a94ad871826a4f6451e4a65e314`, with rewritten implementation
+  description and an exact-head independent report posted verbatim by the owner's account (comment 7541530386).
+  Windows CI run 48237107668, attempt 1 / run number 146, failed Test: three `o5_watch_*` cases expected the second
+  ready graph but got None. Linux passed. The original job log is preserved; no job was rerun to change its verdict.
+  The shared test fixture constructed a synthetic event from raw TEMP, while native notify events use the registered
+  canonical root. An actual 8.3 TEMP alias locally reproduced the exact three failures. Moving that one event path
+  to `watched_root.path()` passes all three under the same alias; product behavior, expectations, deadlines and
+  gates are unchanged. Full affected library tests pass and workspace Clippy/fmt/diff pass. Independent fix review:
+  **0 open code findings**; new whole-suite proof remains required by the existing pre-push procedure.
+  A generated short-TEMP reproduction directory is retained outside the repository: automatic command approval
+  rejected two recursive PowerShell deletion requests with `blocked by policy` and gave no more specific reason.
+  No further removal was attempted. Its source/identity and 51 non-reparse descendants are recorded in ignored
+  local evidence; original CI and reproduction failures stay available. No host setting was changed.
