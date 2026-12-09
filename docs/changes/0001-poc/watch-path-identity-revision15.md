@@ -89,6 +89,16 @@ Control paths have explicit priority:
 - A genuinely absent root .git/HEAD produces the existing HEAD signal and retry obligation. Ordinary unrelated
   stat work cannot advance that retry. When present, its actual canonical leaf must be HEAD before reading it
   as control data. A manual HEAD alias for another entry is not HEAD.
+- For an old HEAD endpoint using an alias for its parent, resolve and validate only the still-present parent
+  prefix before querying the absent leaf: it must be the exact logical root .git directory and, for native
+  input, its checked volume/directory ID must match the record's parent evidence. Check HEAD absence with the
+  typed confined control observation; failure of full-path lookup is not proof. This confirmed control
+  observation selects the distinct HEAD path before generic old-name stat handling. A parent proved to be a
+  different directory is ordinary old work. An unavailable or ambiguous plausible control parent escalates to
+  full recovery with a deferred control check, not to stat-only completion. Such uncertain traffic, including
+  a newly entered full-recovery state, cannot advance an already failed HEAD retry deadline. Never probe HEAD
+  merely because an unrelated old path is short-shaped. Test actual aliased-parent HEAD deletion, an alias for
+  a different entry, an unresolvable parent and unrelated old traffic with a failed-HEAD counter.
 - Apply exact canonical identity to every control-path component, not just the last leaf: .git/info/exclude
   cannot read .git/other/exclude through an info alias. Cover .gitignore and its parents, nested repository
   markers, and all discover.rs Rules/exclude/control-read callers, not just watch.rs. Windows case-only spelling
@@ -99,6 +109,14 @@ Control paths have explicit priority:
   attributes and confinement before byte reads. Existing O-5 refusal/admission semantics still apply.
 - Cache/churn shortcuts require a proof independent of a potentially rebound current name. Preserve actual
   package/ambient and ignore-input refreshes after old names.
+
+Preserve ordinary directory Modify separately from directory Create/To and file content. After control and
+package priorities, a native record explicitly describing a directory modification may keep the existing
+no-child-byte-read behavior only when a metadata-only, safely confined handle verifies the expected directory
+ID, parent, volume and type. It needs no files-table row. Unknown role/type, rebound or refused directory
+evidence cannot borrow this proof and uses conservative handling. Name-only input cannot manufacture native
+directory evidence. An ordinary verified directory metadata test must leave a same-stat canary unchanged;
+directory target/replacement and conflicting-type controls must still recover or hash the affected content.
 
 ## Committed identity map and the actual read
 
@@ -171,9 +189,15 @@ add explicit inventory-consistency checks rather than weakening graph-equality a
 
 Persist the expected native tuple/role with WATCH debt in the same registration transaction. A path-only row
 cannot stand in for verified content coverage. Fixed metadata may be private queue columns or a keyed private
-table; keep one current expected tuple per identity. Conflicting expectations collapse WATCH debt into existing
-full recovery, preserving OTHER work and committed failures. Coalescing must never erase an unverified target.
-A general queue replacement/removal must preserve or subsume outstanding native work under the same rules.
+table; keep one current expected tuple per identity plus a covered-role bitset. The same registration/generation,
+volume, file ID, parent ID and verified file type are compatible evidence: Content plus File Create/To merges
+roles rather than causing full recovery. One verified byte read covers their content obligation; only that read
+plus committed membership reconciliation covers the target obligation. Preserve uncovered roles through BUSY,
+registration, independent quick commits and the final cut. Old-only stat work cannot cancel content/target debt.
+Different ID/parent/scope/type, independently unknown content or unverifiable expectations collapse WATCH debt
+into full recovery, preserving OTHER work and failures. No last-event-wins replacement of an unverified target.
+Test compatible coalesced and separated Create/To+Modify, including BUSY and the unchanged canary, alongside
+contradictory ID/parent controls. General queue replacement/removal must preserve or subsume these obligations.
 
 Attempt completion carries explicit coverage: actual verified content reads, verified target reads plus
 membership work, old-only stat work, or a successful full recovery. An undiscovered WATCH path does not count as
@@ -270,11 +294,20 @@ Before code, independently review the exact approved applied records. Then retai
     identity policy applies. Separately test true watch-registration failure and the existing polling fallback.
 
 Existing Windows timing, commit-cut, recovery, origin/quota and failed-HEAD fixtures, not only alias/canary cases,
-need explicit producer provenance. Review all event send sites in tests/watch.rs, tests/watch_queue.rs,
-src/watch.rs test modules and the direct queue/attempt fixtures in src/index.rs. Where an assertion concerns
-ordinary verified native work (including item.toy and healthy.toy), use genuine native capture or a private
+need explicit producer provenance. Search every event_channel/EventSender/send site across all workspace source
+and tests, not a closed filename list. This includes tests/failure.rs, tests/watch.rs, tests/watch_queue.rs,
+src/watch.rs test modules and direct queue/attempt fixtures in src/index.rs. Explicitly preserve
+o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline: the 1,500 ms injected BUSY, 1,200 ms sweep, deliberately
+unreported waiting.toy creation and 550 ms catch-up assertion remain unchanged. The a.toy event must take the
+verified ordinary producer route; do not replace the fixture with a live watcher that reports its deliberately
+omitted event. Also cover failure.rs unrelated Any traffic during a periodic HEAD retry and its exact counters.
+Where an assertion concerns ordinary verified native work (including a.toy, item.toy and healthy.toy), use a private
 test-only provider with actual fixture-handle identities and explicitly modelled event-time roles. Keep complete
 rename batches, every original timing/cut/canary/health assertion, mutation and independent-full comparison.
+Put producer-sensitive fixtures in a crate-private test module if necessary: Rust integration targets do not
+compile the library with cfg(test). Do not add a public provenance bypass, conditional-away Windows cases or
+ignored tests. Preserve stable case IDs/coverage when a fixture moves test targets. Separate real native
+integration and conservative name-only BUSY/deadline cases must retain the existing no-postponement contracts.
 No production/public switch may bless name-only input as native. Test-only provider records must be labelled
 simulated, and a separate real native integration must prove the production transport and guard path.
 Preserve original RED source/inputs; a changed producer input is permitted by this exact amendment only when
