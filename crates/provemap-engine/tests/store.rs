@@ -1065,3 +1065,120 @@ fn queue_v3_sqlite_busy_does_not_authorize_an_interrupted_reset() {
     drop(conn);
     assert_eq!(std::fs::read(d.join("graph.db")).unwrap(), original);
 }
+
+#[test]
+fn conflicting_or_nocase_components_cannot_authorize_reset() {
+    for (case, schema) in [
+        ("nocase", "CREATE TABLE meta (key TEXT, value TEXT COLLATE NOCASE);
+                    INSERT INTO meta VALUES ('components', 'SCHEMA=3');"),
+        ("duplicate", "CREATE TABLE meta (key TEXT, value TEXT);
+                       INSERT INTO meta VALUES ('components', 'schema=3'), ('components', 'schema=2');"),
+        ("collated_key", "CREATE TABLE meta (key TEXT COLLATE NOCASE, value TEXT);
+                         INSERT INTO meta VALUES ('COMPONENTS', 'schema=3');"),
+    ] {
+        for reset in [false, true] {
+            let d = dir(&format!("format_components_{case}_{reset}"));
+            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            let db = d.join("graph.db");
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(schema).unwrap();
+            drop(conn);
+            let original = std::fs::read(&db).unwrap();
+            if reset {
+                std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+            }
+            incompatible(Reader::open(&d));
+            incompatible(Writer::open(&d));
+            assert!(std::fs::read(db).unwrap() == original, "{case}");
+            if reset {
+                assert_eq!(std::fs::read(d.join("graph.db.reset")).unwrap(), b"keep");
+            }
+        }
+    }
+}
+
+fn sqlite_artifacts(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    [
+        "graph.db",
+        "graph.db-wal",
+        "graph.db-shm",
+        "graph.db.reset",
+        "store-format",
+    ]
+    .into_iter()
+    .filter_map(|name| match std::fs::read(dir.join(name)) {
+        Ok(bytes) => Some((name.to_string(), bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{name}: {error}"),
+    })
+    .collect()
+}
+
+#[test]
+fn wal_store_admission_rejects_readable_foreign_components_without_mutation() {
+    let mut issues = Vec::new();
+    for writer in [false, true] {
+        for reset in [false, true] {
+            let d = dir(&format!("format_foreign_closed_wal_{writer}_{reset}"));
+            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+                                INSERT INTO meta VALUES ('components', 'schema=2');",
+            )
+            .unwrap();
+            drop(conn);
+            assert!(!d.join("graph.db-wal").exists());
+            assert!(!d.join("graph.db-shm").exists());
+            if reset {
+                std::fs::write(d.join("graph.db.reset"), b"keep").unwrap();
+            }
+            let before = sqlite_artifacts(&d);
+            let error = if writer {
+                Writer::open(&d).err()
+            } else {
+                Reader::open(&d).err()
+            };
+            if !matches!(error, Some(store::StoreError::Incompatible(_)))
+                || sqlite_artifacts(&d) != before
+            {
+                issues.push((writer, reset, error));
+            }
+        }
+    }
+    assert!(
+        issues.is_empty(),
+        "artifact or incompatibility changed: {issues:?}"
+    );
+}
+
+#[test]
+fn crashed_pre_meta_pair_is_inspected_without_reconstructing_original_artifacts() {
+    let d = dir("format_crashed_paired_wal");
+    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    let src = d.join("generated.db");
+    let conn = rusqlite::Connection::open(src).unwrap();
+    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(
+            d.join(format!("generated.db{suffix}")),
+            d.join(format!("graph.db{suffix}")),
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let before = sqlite_artifacts(&d);
+    assert_eq!(before.len(), 4);
+    assert!(matches!(
+        Reader::open(&d),
+        Err(store::StoreError::NotInitialized)
+    ));
+    assert!(
+        sqlite_artifacts(&d) == before,
+        "reader changed the crashed store"
+    );
+    let writer = Writer::open(&d).unwrap().unwrap();
+    assert_eq!(writer.graph_version().unwrap(), 0);
+}

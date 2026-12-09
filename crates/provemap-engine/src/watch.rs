@@ -22,6 +22,21 @@ use std::time::{Duration, Instant};
 /// How often the loop looks at its stop flag while it waits.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
+fn loss_retry_at(now: Instant, next_sweep: Instant, sweep_every: Duration) -> Instant {
+    if next_sweep > now {
+        next_sweep
+    } else {
+        now + sweep_every
+    }
+}
+
+fn finish_sweep(deadline: &mut Instant, interval: Duration, periodic: bool, recovery: bool) {
+    let finished = Instant::now();
+    if periodic || (recovery && *deadline <= finished) {
+        *deadline = finished + interval;
+    }
+}
+
 /// The debounce and sweep timing of §4.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
@@ -317,6 +332,7 @@ impl Directory {
 struct Watches {
     identities: BTreeMap<PathBuf, DirectoryId>,
     retiring: BTreeSet<PathBuf>,
+    root_identity: Option<DirectoryId>,
     started: bool,
 }
 
@@ -351,6 +367,8 @@ impl Watches {
         }
         let registered = watcher.watched_paths().unwrap_or_default();
         let mut previous = std::mem::take(&mut self.identities);
+        let root_was_watched = previous.contains_key(root);
+        let previous_root = self.root_identity.take();
         let mut ancestors = root.ancestors().collect::<Vec<_>>();
         let mut checked = Vec::with_capacity(ancestors.len());
         while let Some(path) = ancestors.pop() {
@@ -386,7 +404,11 @@ impl Watches {
             if path == root {
                 coverage.root_available = true;
                 coverage.poll_root = status == Registration::Unavailable;
-                coverage.root_replaced = self.started && status == Registration::Installed;
+                coverage.root_replaced = self.started
+                    && (previous_root != Some(dir.id)
+                        || status == Registration::Installed
+                        || (root_was_watched && coverage.poll_root));
+                self.root_identity = Some(dir.id);
                 coverage.packages_current &= status == Registration::Kept;
             } else {
                 coverage.packages_current &= status == Registration::Kept;
@@ -520,7 +542,11 @@ fn run_with<E: Extractor>(
                     }
                     Err(error) if error.is_busy() => {
                         ix.writer().confirm_cleanup()?;
-                        blocked_until = Some(next_sweep.max(now + timing.sweep_every));
+                        blocked_until = Some(loss_retry_at(
+                            Instant::now(),
+                            next_sweep,
+                            timing.sweep_every,
+                        ));
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -528,9 +554,6 @@ fn run_with<E: Extractor>(
             }
             let periodic = now >= next_sweep;
             if immediate || periodic || pending.due(timing).is_some_and(|due| now >= due) {
-                if periodic {
-                    next_sweep = now + timing.sweep_every;
-                }
                 let coverage = resync();
                 packages_current &= coverage.packages_current;
                 if !recovering
@@ -552,6 +575,7 @@ fn run_with<E: Extractor>(
                         Err(error) if error.is_busy() => ix.writer().confirm_cleanup()?,
                         result => result?,
                     }
+                    finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
                     continue;
                 }
                 awaiting_root = false;
@@ -565,6 +589,7 @@ fn run_with<E: Extractor>(
                     }
                     Err(error) if error.is_busy() => {
                         ix.writer().confirm_cleanup()?;
+                        finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
                         blocked_until = Some(next_sweep);
                         continue;
                     }
@@ -593,6 +618,7 @@ fn run_with<E: Extractor>(
                     },
                     &mut || std::mem::replace(&mut packages_current, true),
                 );
+                finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
                 rules = Some(Rules::for_watch(&root));
                 match result {
                     Ok(report) => {
@@ -650,6 +676,233 @@ mod tests {
     use crate::store::{Reader, Writer, completion};
     use crate::typescript::TypeScript;
     use notify::{Event, EventKind};
+
+    #[test]
+    fn busy_health_write_does_not_postpone_the_established_periodic_retry() {
+        let start = Instant::now();
+        let sweep_every = Duration::from_secs(10);
+        let due = start + sweep_every;
+        assert_eq!(
+            loss_retry_at(start + Duration::from_secs(9), due, sweep_every),
+            due
+        );
+        // A BUSY at startup or once the due time has passed needs a fresh deadline to avoid retrying in a loop.
+        assert_eq!(loss_retry_at(start, start, sweep_every), due);
+        assert_eq!(loss_retry_at(due, due, sweep_every), due + sweep_every);
+    }
+
+    #[test]
+    fn a_slow_incomplete_recovery_yields_to_the_accepted_event_before_its_periodic_retry() {
+        use crate::index::{Extraction, ExtractionError, SiteRow};
+        use crate::model::Edge;
+        use crate::toy::Toy;
+        use rusqlite::Connection;
+        use std::sync::{Arc, Mutex, mpsc};
+
+        struct SlowFailure {
+            started: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl Extractor for SlowFailure {
+            fn language(&self, path: &str) -> Option<&'static str> {
+                Toy.language(path)
+            }
+
+            fn extract(&self, _: &str, _: &str, _: &str) -> Extraction {
+                let _ = self.started.send(());
+                let _ = self
+                    .resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                Err(ExtractionError::Timeout)
+            }
+
+            fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+                Toy.resolve(conn, site)
+            }
+        }
+
+        let base =
+            std::env::temp_dir().join(format!("provemap-slow-recovery-{}", std::process::id()));
+        let (root, data) = (base.join("root"), base.join("data"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("slow.toy"), "def queued\n").unwrap();
+        let root = Root::new(&root).unwrap();
+        let (started, observed) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let (send, events) = event_channel();
+        let timing = Timing {
+            quick: Duration::ZERO,
+            sweep_every: Duration::from_millis(200),
+            ..Timing::default()
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let mut ix = Indexer::new(
+            root.clone(),
+            Writer::open(&data).unwrap().unwrap(),
+            SlowFailure {
+                started,
+                resume: Mutex::new(release),
+            },
+        );
+        let worker = std::thread::spawn(move || run(&mut ix, events, &timing, &worker_stop));
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        send.send(Ok(
+            Event::new(EventKind::Any).add_path(root.path().join("slow.toy"))
+        ))
+        .unwrap();
+        std::thread::sleep(timing.sweep_every + Duration::from_millis(50));
+        resume.send(()).unwrap();
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let tagged_as_watch = Reader::open(&data)
+            .unwrap()
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT (origins & 1) != 0 FROM queue WHERE path = 'slow.toy'",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?)
+            })
+            .unwrap()
+            .value;
+        stop.store(true, Ordering::Relaxed);
+        drop(resume);
+        worker.join().unwrap().unwrap();
+        assert!(
+            tagged_as_watch,
+            "the periodic retry ran before an already queued event was classified"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn loss_after_the_real_recovery_sample_is_transferred_on_the_next_pass() {
+        use crate::index::{AFTER_WATCH_CUT, Extraction, SiteRow};
+        use crate::model::Edge;
+        use crate::toy::Toy;
+        use rusqlite::Connection;
+        use std::sync::{Arc, Mutex, mpsc};
+
+        type Pause = Box<dyn FnOnce() + Send>;
+        struct TestToy {
+            after_first_sample: Mutex<Option<Pause>>,
+            second_recovery: Mutex<Option<Pause>>,
+        }
+        impl Extractor for TestToy {
+            fn language(&self, path: &str) -> Option<&'static str> {
+                Toy.language(path)
+            }
+
+            fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+                Toy.extract(language, path, text)
+            }
+
+            fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+                if let Some(action) = self.after_first_sample.lock().unwrap().take() {
+                    assert!(AFTER_WATCH_CUT.replace(Some(action)).is_none());
+                } else if let Some(action) = self.second_recovery.lock().unwrap().take() {
+                    action();
+                }
+                Toy.resolve(conn, site)
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!("provemap-real-cut-{}", std::process::id()));
+        let (root, data) = (base.join("root"), base.join("data"));
+        std::fs::create_dir_all(&root).unwrap();
+        for (path, content) in [
+            ("first.toy", "def old\n"),
+            ("late.toy", "def old\n"),
+            ("user.toy", "use old\n"),
+        ] {
+            std::fs::write(root.join(path), content).unwrap();
+        }
+        let root = Root::new(&root).unwrap();
+        let writer = Writer::open(&data).unwrap().unwrap();
+        let mut original = Indexer::new(root.clone(), writer, Toy);
+        original.sweep().unwrap();
+        drop(original);
+        let mut reader = Reader::open(&data).unwrap();
+        let baseline = reader.read(store::dump).unwrap();
+        let rewrite = |name: &str, contents: &str| {
+            let path = root.path().join(name);
+            let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+            std::fs::write(&path, contents).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        rewrite("first.toy", "def new\n");
+        let (send, events) = event_channel();
+        let (at_cut, sampled) = mpsc::channel();
+        let (resume_commit, commit) = mpsc::channel();
+        let (in_second, second) = mpsc::channel();
+        let (resume_second, recover) = mpsc::channel::<()>();
+        let (ready, started) = mpsc::channel();
+        let (resume_ready, consume) = mpsc::channel();
+        let mut ix = Indexer::new(
+            root.clone(),
+            Writer::open(&data).unwrap().unwrap(),
+            TestToy {
+                after_first_sample: Mutex::new(Some(Box::new(move || {
+                    send.send(Err(notify::Error::generic("loss after sample")))
+                        .unwrap();
+                    let _ = at_cut.send(());
+                    let _ = commit.recv_timeout(Duration::from_secs(6));
+                }))),
+                second_recovery: Mutex::new(Some(Box::new(move || {
+                    let _ = in_second.send(());
+                    let _ = recover.recv_timeout(Duration::from_secs(6));
+                }))),
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker = std::thread::spawn(move || {
+            run_ready(&mut ix, events, &Timing::default(), &worker_stop, || {
+                let _ = ready.send(());
+                let _ = consume.recv_timeout(Duration::from_secs(6));
+            })
+        });
+        sampled.recv_timeout(Duration::from_secs(5)).unwrap();
+        rewrite("late.toy", "def end\n");
+        assert_eq!(reader.read(store::dump).unwrap(), baseline);
+        resume_commit.send(()).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first = reader
+            .read(|conn| Ok((completion(conn)?, store::dump(conn)?)))
+            .unwrap();
+        assert_eq!(first.value.0.index_state(), "ready");
+        assert!(
+            first
+                .value
+                .1
+                .contains("symbol\t\"late.toy\"\t\"toy_def\"\t\"old\"")
+        );
+        resume_ready.send(()).unwrap();
+        let next_attempt = second.recv_timeout(Duration::from_secs(5));
+        let recovering = reader.read(completion).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        drop(resume_second);
+        worker.join().unwrap().unwrap();
+        next_attempt.unwrap();
+        assert_eq!(recovering.graph_version, first.graph_version);
+        assert!(recovering.value.discovery_pending);
+        let final_dump = reader.read(store::dump).unwrap();
+        assert!(
+            final_dump
+                .value
+                .contains("symbol\t\"late.toy\"\t\"toy_def\"\t\"end\"")
+        );
+        drop(reader);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn consumer_reserves_normalization_for_the_entire_rename_or_discards_its_watch_debt() {
@@ -792,6 +1045,137 @@ mod tests {
                     .map(|(path, mode)| notify::WatchedPath::new(path.clone(), *mode))
                     .collect())
             }
+        }
+
+        #[test]
+        fn falling_back_after_root_replacement_records_a_coverage_change_once() {
+            let base = std::env::temp_dir().join(format!(
+                "provemap-watch-failed-replacement-{}",
+                std::process::id()
+            ));
+            let root = base.join("root");
+            std::fs::create_dir_all(&root).unwrap();
+            let root = Root::new(&root).unwrap();
+            let mut watches = Watches::default();
+            let mut backend = WatchBackend {
+                active: ActiveWatches::default(),
+                reject_once: None,
+                reject_unwatch: None,
+            };
+            let initial = watches.resync(&mut backend, root.path(), Directory::probe);
+            assert!(initial.root_available && !initial.poll_root && !initial.root_replaced);
+            std::fs::rename(root.path(), base.join("moved")).unwrap();
+            std::fs::create_dir(root.path()).unwrap();
+            backend.reject_once = Some(root.path().to_path_buf());
+            let replaced = watches.resync(&mut backend, root.path(), Directory::probe);
+            backend.reject_once = Some(root.path().to_path_buf());
+            let stable_polling = watches.resync(&mut backend, root.path(), Directory::probe);
+            assert!(replaced.root_available && replaced.poll_root && replaced.root_replaced);
+            assert!(
+                stable_polling.root_available
+                    && stable_polling.poll_root
+                    && !stable_polling.root_replaced
+            );
+            std::fs::remove_dir_all(base).unwrap();
+        }
+
+        #[test]
+        fn ordinary_events_recover_failed_replacement_registration_then_use_stable_polling() {
+            use std::sync::mpsc;
+            let base = std::env::temp_dir()
+                .join(format!("provemap-watch-poll-root-{}", std::process::id()));
+            let (directory, next, data) = (base.join("root"), base.join("next"), base.join("data"));
+            for (path, contents) in [(&directory, "def old\n"), (&next, "def new\n")] {
+                std::fs::create_dir_all(path).unwrap();
+                std::fs::write(path.join("same.toy"), contents).unwrap();
+            }
+            let original_time = std::fs::metadata(directory.join("same.toy"))
+                .unwrap()
+                .modified()
+                .unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(next.join("same.toy"))
+                .unwrap()
+                .set_modified(original_time)
+                .unwrap();
+            let root = Root::new(&directory).unwrap();
+            let writer = Writer::open(&data).unwrap().unwrap();
+            let mut ix = Indexer::new(root.clone(), writer, crate::toy::Toy);
+            let (send, events) = event_channel();
+            let (ready, started) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let polling = Arc::new(AtomicBool::new(false));
+            let worker_polling = polling.clone();
+            let watched_root = root.clone();
+            let thread = std::thread::spawn(move || {
+                let mut watches = Watches::default();
+                let mut backend = WatchBackend {
+                    active: ActiveWatches::default(),
+                    reject_once: None,
+                    reject_unwatch: None,
+                };
+                run_with(
+                    &mut ix,
+                    events,
+                    &Timing {
+                        quick: Duration::ZERO,
+                        sweep_every: Duration::from_secs(60),
+                        ..Timing::default()
+                    },
+                    &worker_stop,
+                    &mut || {
+                        if worker_polling.load(Ordering::Relaxed) {
+                            backend.reject_once = Some(watched_root.path().to_path_buf());
+                        }
+                        watches.resync(&mut backend, watched_root.path(), Directory::probe)
+                    },
+                    || ready.send(()).unwrap(),
+                )
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            polling.store(true, Ordering::Relaxed);
+            std::fs::rename(&directory, base.join("moved")).unwrap();
+            std::fs::rename(&next, &directory).unwrap();
+            let path = root.path().join("hint.toy");
+            std::fs::write(&path, "def hint\n").unwrap();
+            send.send(Ok(Event::new(EventKind::Any).add_path(path.clone())))
+                .unwrap();
+            let mut reader = Reader::open(&data).unwrap();
+            let wait_for_file = |reader: &mut Reader, symbol: &str| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let answer = reader
+                        .read(|conn| Ok((completion(conn)?, store::dump(conn)?)))
+                        .unwrap();
+                    if answer.value.0.index_state() == "ready"
+                        && answer.value.1.contains(&format!("\"{symbol}\""))
+                    {
+                        break answer.value.1;
+                    }
+                    assert!(Instant::now() < deadline, "{symbol} was never published");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let recovered = wait_for_file(&mut reader, "hint");
+            std::fs::write(directory.join("same.toy"), "def end\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(directory.join("same.toy"))
+                .unwrap()
+                .set_modified(original_time)
+                .unwrap();
+            std::fs::write(&path, "def hint2\n").unwrap();
+            send.send(Ok(Event::new(EventKind::Any).add_path(path)))
+                .unwrap();
+            let edited = wait_for_file(&mut reader, "hint2");
+            stop.store(true, Ordering::Relaxed);
+            thread.join().unwrap().unwrap();
+            assert!(recovered.contains("symbol\t\"same.toy\"\t\"toy_def\"\t\"new\""));
+            assert!(edited.contains("symbol\t\"same.toy\"\t\"toy_def\"\t\"new\""));
+            drop(reader);
+            std::fs::remove_dir_all(base).unwrap();
         }
 
         #[test]

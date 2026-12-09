@@ -255,6 +255,7 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, ".git/HEAD", "original\n");
     put(&root, "same.toy", "def old\n");
+    put(&root, "healthy.toy", "def seed_0\n");
     indexer(&root, &data).sweep().unwrap();
     let root_handle = Root::new(&root).unwrap();
     rewrite_keeping_stats(&root.join("same.toy"), "def new\n");
@@ -295,15 +296,19 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
 
     drop(head);
     rewrite_keeping_stats(&root.join("same.toy"), "def end\n");
-    put(&root, "healthy.toy", "def healthy\n");
-    file_event(&send, &root_handle.path().join("healthy.toy"));
-    wait(|| {
-        reader
-            .read(store::dump)
-            .unwrap()
-            .value
-            .contains("\"healthy\"")
-    });
+    for n in 1..=3 {
+        let seed = format!("seed_{n}");
+        rewrite_keeping_stats(&root.join("healthy.toy"), &format!("def {seed}\n"));
+        file_event(&send, &root_handle.path().join("healthy.toy"));
+        wait(|| {
+            reader
+                .read(store::dump)
+                .unwrap()
+                .value
+                .contains(&format!("\"{seed}\""))
+        });
+        assert!(reader.read(completion).unwrap().value.discovery_pending);
+    }
     let ordinary = reader
         .read(|c| Ok((completion(c)?, store::dump(c)?)))
         .unwrap()
@@ -317,11 +322,86 @@ fn forced_hash_while_head_is_unavailable_does_not_trigger_early_head_retry() {
     );
 
     mark_loss(&send); // Cannot advance the existing failed-HEAD retry.
-    assert!(started.recv_timeout(Duration::from_millis(250)).is_err());
-    gated(&mut reader, &root_handle);
-    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let active = Arc::new(AtomicBool::new(true));
+    let traffic_active = active.clone();
+    let traffic_path = root_handle.path().join("healthy.toy");
+    let traffic_send = send.clone();
+    let traffic = std::thread::spawn(move || {
+        while traffic_active.load(Ordering::Relaxed) {
+            file_event(&traffic_send, &traffic_path);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    let early = started.recv_timeout(Duration::from_millis(250));
+    let health = reader.read(completion);
+    let early_retry = early.is_ok();
+    let caught_up = early.or_else(|_| started.recv_timeout(Duration::from_secs(5)));
+    active.store(false, Ordering::Relaxed);
+    traffic.join().unwrap();
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap().unwrap();
+    assert!(!early_retry);
+    assert!(health.unwrap().value.discovery_pending);
+    caught_up.unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn busy_loss_after_startup_waits_for_the_already_scheduled_sweep() {
+    let base = tmp("v3_busy_running_health");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "one.toy", "def one\n");
+    let mut ix = indexer(&root, &data);
+    let tx = ix.writer().begin().unwrap();
+    tx.conn().busy_timeout(Duration::ZERO).unwrap();
+    tx.commit().unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let period = Duration::from_millis(1400);
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                sweep_every: period,
+                ..Timing::default()
+            },
+            &worker_stop,
+            || ready.send(Instant::now()).unwrap(),
+        )
+    });
+    let start = started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let previous = reader.read(store::dump).unwrap();
+    let inject_at = start + Duration::from_millis(630);
+    std::thread::sleep(inject_at.saturating_duration_since(Instant::now()));
+    let lock = Connection::open(data.join("graph.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rewrite_keeping_stats(&root.join("one.toy"), "def two\n");
+    mark_loss(&send);
+    // Hold the write lock through the consumer's stop-poll interval.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(reader.read(store::dump).unwrap(), previous);
+    lock.execute_batch("ROLLBACK").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(reader.read(store::dump).unwrap(), previous);
+    let upper = start + period + Duration::from_millis(390);
+    let mut reconciled = false;
+    while Instant::now() < upper {
+        let observed = reader
+            .read(|conn| Ok((completion(conn)?, store::dump(conn)?)))
+            .unwrap();
+        if observed.value.0.index_state() == "ready" && observed.value.1.contains("\"two\"") {
+            reconciled = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert!(reconciled, "BUSY moved the already scheduled sweep");
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
 
@@ -560,4 +640,60 @@ fn locked_source_keeps_partial_recovery_and_ordinary_healthy_facts_pending() {
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap().unwrap();
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn freshness_gates_only_the_requested_queued_path_with_matching_bytes() {
+    let base = tmp("v3_fresh_requested_queue");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let path = "Ä/한글.toy";
+    let unrelated = "다른.toy";
+    put(&root, path, "def current\n");
+    put(&root, unrelated, "def other\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let root_handle = ix.root().clone();
+    let mut reader = Reader::open(&data).unwrap();
+    let snapshot = reader.read(completion).unwrap();
+    let min = MinVersion {
+        db_epoch: snapshot.db_epoch,
+        graph_version: snapshot.graph_version,
+    };
+    let requested = [if cfg!(windows) {
+        "ä/한글.TOY".into()
+    } else {
+        path.into()
+    }];
+    let mut read = || {
+        read_fresh(
+            &mut reader,
+            &root_handle,
+            &requested,
+            Some(&min),
+            Duration::ZERO,
+            |_| Ok(()),
+        )
+        .unwrap()
+    };
+
+    ix.writer().set_queue(&[unrelated.into()]).unwrap();
+    let (answer, fresh) = read();
+    assert_eq!(answer.reached, Some(true));
+    assert!(fresh.pending.is_empty());
+    assert_eq!(fresh.completion.queued_count, 1);
+
+    ix.writer()
+        .set_queue(&[unrelated.into(), requested[0].clone()])
+        .unwrap();
+    let (answer, fresh) = read();
+    assert_eq!(answer.reached, Some(false));
+    assert_eq!(fresh.pending, [path]);
+    assert_eq!(fresh.completion.queued_count, 2);
+    assert_eq!(answer.graph_version, min.graph_version);
+
+    ix.update(&requested).unwrap();
+    let (answer, fresh) = read();
+    assert_eq!(answer.reached, Some(true));
+    assert!(fresh.pending.is_empty());
+    assert_eq!(fresh.completion.queued_count, 1);
 }

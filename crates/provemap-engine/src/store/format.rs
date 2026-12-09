@@ -1,5 +1,5 @@
 use super::{Result, StoreError, components_text, db_path, new_epoch};
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -139,16 +139,32 @@ pub(super) fn publish(dir: &Path) -> Result<()> {
 
 /// Validates readable components before quick-check or reset. A database with no schema can be initialized.
 pub(super) fn initialized(conn: &Connection) -> Result<bool> {
+    if !conn.is_autocommit() {
+        return initialized_in_snapshot(conn);
+    }
+    let snapshot = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
+    let initialized = initialized_in_snapshot(&snapshot)?;
+    snapshot.commit()?;
+    Ok(initialized)
+}
+
+fn initialized_in_snapshot(conn: &Connection) -> Result<bool> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'meta')",
         [],
         |row| row.get(0),
     )?;
+    #[cfg(test)]
+    tests::after_schema_read();
     if exists {
         let components = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'components' AND typeof(value) = 'text' AND value = ?1)",
+            "SELECT count(*), coalesce(sum(
+                 typeof(key) = 'text' AND CAST(key AS BLOB) = CAST('components' AS BLOB)
+                 AND typeof(value) = 'text' AND CAST(value AS BLOB) = CAST(?1 AS BLOB)
+             ), 0)
+             FROM meta WHERE CAST(lower(CAST(key AS TEXT)) AS BLOB) = CAST('components' AS BLOB)",
             [components_text()],
-            |row| row.get::<_, bool>(0),
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         );
         if matches!(&components, Err(error) if error.sqlite_error_code() == Some(ErrorCode::Unknown))
         {
@@ -161,8 +177,7 @@ pub(super) fn initialized(conn: &Connection) -> Result<bool> {
                 return Err(incompatible("database meta table has no component fields"));
             }
         }
-        let matches = components?;
-        if !matches {
+        if components? != (1, 1) {
             return Err(incompatible(
                 "database components disagree with the format label",
             ));
@@ -173,4 +188,46 @@ pub(super) fn initialized(conn: &Connection) -> Result<bool> {
         return Err(incompatible("database schema has no component metadata"));
     }
     Ok(exists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static AFTER_SCHEMA: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn after_schema_read() {
+        if let Some(after_schema) = AFTER_SCHEMA.take() {
+            after_schema();
+        }
+    }
+
+    #[test]
+    fn schema_initializing_mid_probe_does_not_look_incompatible() {
+        let base = std::env::temp_dir().join(format!("provemap-schema-snapshot-{}", new_epoch()));
+        fs::create_dir_all(&base).unwrap();
+        let writer = Connection::open(db_path(&base)).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let reader =
+            Connection::open_with_flags(db_path(&base), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        AFTER_SCHEMA.set(Some(Box::new(move || {
+            writer
+                .execute_batch("BEGIN IMMEDIATE; CREATE TABLE meta (key TEXT PRIMARY KEY, value);")
+                .unwrap();
+            writer
+                .execute(
+                    "INSERT INTO meta VALUES ('components', ?1)",
+                    [components_text()],
+                )
+                .unwrap();
+            writer.execute_batch("COMMIT").unwrap();
+        })));
+        assert!(!initialized(&reader).unwrap());
+        assert!(initialized(&reader).unwrap());
+        drop(reader);
+        fs::remove_dir_all(base).unwrap();
+    }
 }

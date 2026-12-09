@@ -17,6 +17,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const REPOSITORY: &str = "repository";
 const HEAD_PATH: &str = ".git/HEAD";
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static AFTER_WATCH_CUT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const {
+        std::cell::Cell::new(None)
+    };
+}
+
 #[derive(Default)]
 pub(crate) struct AttemptOptions<'a> {
     pub sweep: bool,
@@ -844,7 +851,7 @@ impl<E: Extractor> Indexer<E> {
             let identity = path_identity(&entry.rel);
             let indexed = stored.get(&entry.rel);
             let failed = failed.contains(&identity);
-            let queued = self.writer.queue_origins(&identity)? != 0;
+            let origins = self.writer.queue_origins(&identity)?;
             seen.insert(identity);
             let same = |size: u64, mtime_ns: i64| size == entry.size && mtime_ns == entry.mtime_ns;
             let unchanged = indexed.is_some_and(|s| {
@@ -855,7 +862,7 @@ impl<E: Extractor> Indexer<E> {
                 same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
             });
             let independent = hash_every || failed || !(unchanged || last_read.is_some());
-            if !independent && !queued {
+            if !independent && origins == 0 {
                 if !unchanged && let Some(r) = last_read {
                     if r.hash.is_none() {
                         attempt
@@ -869,37 +876,36 @@ impl<E: Extractor> Indexer<E> {
             if independent {
                 other.push(entry.rel.clone());
             }
-            scheduled.push(entry.rel.clone());
+            let watch_only = !independent && origins == queue::WATCH;
+            scheduled.push((entry.rel.as_str(), watch_only));
         }
-        let present = scheduled.len();
         // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
         for rel in stored.keys().filter(|r| !seen.contains(&path_identity(r))) {
-            scheduled.push(rel.clone());
             other.push(rel.clone());
             attempt.changes.insert(rel.clone(), None);
         }
         self.writer.register(&other)?;
         let mut linked = Vec::new();
-        for entry in &scheduled[..present] {
-            linked.extend(self.consider(&mut rules, entry, stored, &mut attempt, true)?);
+        let mut payload = Payload::default();
+        for &(path, watch_only) in &scheduled {
+            let additional = if watch_only {
+                self.consider_watch(&mut rules, path, stored, &mut attempt, &mut payload)?
+            } else {
+                self.consider(&mut rules, path, stored, &mut attempt, true)?
+            };
+            linked.extend(additional);
         }
         self.writer.register(&linked)?;
         for rel in &linked {
-            self.consider(&mut rules, rel, stored, &mut attempt, true)?;
+            // The walk and the filesystem's link names use the on-disk spelling.
+            if scheduled
+                .binary_search_by_key(&rel.as_str(), |&(path, _)| path)
+                .is_err()
+            {
+                self.consider(&mut rules, rel, stored, &mut attempt, true)?;
+            }
         }
         self.extract_reads(stored, &mut attempt)?;
-        // Nested repositories hide what tsc may still find, as skipped directories do.
-        let probed: Vec<_> = attempt
-            .skipped
-            .iter()
-            .cloned()
-            .chain(
-                hidden
-                    .iter()
-                    .filter(|(_, h)| *h == Hidden::Repository)
-                    .map(|(r, _)| (r.clone(), REPOSITORY.to_string())),
-            )
-            .collect();
         let mut dirs = hidden;
         let known: BTreeSet<&str> = dirs.iter().map(|(d, _)| d.as_str()).collect();
         let late: Vec<_> = attempt
@@ -974,7 +980,17 @@ impl<E: Extractor> Indexer<E> {
                 packages
             }
         };
-        let inputs = self.walk_inputs(None, &probed, Some(&packages), rules.exclude_text())?;
+        // Nested repositories hide what tsc may still find, as skipped directories do.
+        let probed = attempt
+            .skipped
+            .iter()
+            .map(|(path, why)| (path.as_str(), why.as_str()))
+            .chain(
+                dirs.iter()
+                    .filter(|(_, kind)| *kind == Hidden::Repository)
+                    .map(|(path, _)| (path.as_str(), REPOSITORY)),
+            );
+        let inputs = self.walk_inputs(None, probed, Some(&packages), rules.exclude_text())?;
         Ok((attempt, inputs, (dirs, packages)))
     }
     /// The walk's own inputs to resolution (architecture §3) as the JSON text of `meta` `walk_inputs`: the skipped
@@ -984,10 +1000,10 @@ impl<E: Extractor> Indexer<E> {
     /// cannot be read or is past 64 KiB, absent when none applies). `scope`: the paths an update re-examined, the
     /// others keeping their state; `None` for a sweep, which also re-reads `.git/info/exclude` (whose change is a
     /// sweep).
-    fn walk_inputs(
+    fn walk_inputs<'a>(
         &self,
         scope: Option<(&BTreeSet<String>, bool)>,
-        skipped: &[(String, String)],
+        skipped: impl Iterator<Item = (&'a str, &'a str)>,
         packages: Option<&Packages>,
         exclude_text: Option<Option<&str>>,
     ) -> store::Result<String> {
@@ -1020,9 +1036,8 @@ impl<E: Extractor> Indexer<E> {
         }
         paths.extend(
             skipped
-                .iter()
                 .filter(|(p, why)| {
-                    why != "unsupported_encoding"
+                    *why != "unsupported_encoding"
                         && check_rel(p).is_ok()
                         && (self.extractor.walk_input(p)
                             || [
@@ -1030,9 +1045,9 @@ impl<E: Extractor> Indexer<E> {
                                 Refusal::Placeholder.as_str(),
                                 REPOSITORY,
                             ]
-                            .contains(&why.as_str()))
+                            .contains(why))
                 })
-                .map(|(p, _)| p.clone()),
+                .map(|(p, _)| p.to_owned()),
         );
         // a path under a directory the walk did not enter adds nothing: an update lists such paths, a sweep only the
         // directory (each path folded once; its parent directories looked up)
@@ -1186,19 +1201,14 @@ impl<E: Extractor> Indexer<E> {
         }
         if watch {
             let mut payload = Payload::default();
-            let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
             self.writer.visit_watch(|rel| {
-                if !payload.reserve_probe(rel.as_bytes(), root_bytes) {
-                    return Err(StoreError::WatchPayload);
-                }
-                let previous = attempt.skipped.len();
-                linked.extend(self.consider(&mut rules, rel, stored, &mut attempt, false)?);
-                for (path, _) in &mut attempt.skipped[previous..] {
-                    *path = std::mem::take(path).into_boxed_str().into_string();
-                    if !payload.add(1, path.capacity()) {
-                        return Err(StoreError::WatchPayload);
-                    }
-                }
+                linked.extend(self.consider_watch(
+                    &mut rules,
+                    rel,
+                    stored,
+                    &mut attempt,
+                    &mut payload,
+                )?);
                 Ok(())
             })?;
         }
@@ -1209,9 +1219,35 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         self.extract_reads(stored, &mut attempt)?;
-        let inputs =
-            self.walk_inputs(Some((&attempt.paths, watch)), &attempt.skipped, None, None)?;
+        let skipped = attempt
+            .skipped
+            .iter()
+            .map(|(path, why)| (path.as_str(), why.as_str()));
+        let inputs = self.walk_inputs(Some((&attempt.paths, watch)), skipped, None, None)?;
         Ok((attempt, inputs))
+    }
+
+    fn consider_watch(
+        &self,
+        rules: &mut Rules<'_>,
+        rel: &str,
+        stored: &BTreeMap<String, StoredFile>,
+        attempt: &mut Attempt,
+        payload: &mut Payload,
+    ) -> store::Result<Vec<String>> {
+        let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
+        if !payload.reserve_probe(rel.as_bytes(), root_bytes) {
+            return Err(StoreError::WatchPayload);
+        }
+        let previous = attempt.skipped.len();
+        let linked = self.consider(rules, rel, stored, attempt, false)?;
+        for (path, _) in &mut attempt.skipped[previous..] {
+            *path = std::mem::take(path).into_boxed_str().into_string();
+            if !payload.add(1, path.capacity()) {
+                return Err(StoreError::WatchPayload);
+            }
+        }
+        Ok(linked)
     }
 
     fn consider(
@@ -1282,7 +1318,9 @@ impl<E: Extractor> Indexer<E> {
                             .skipped
                             .push((f.rel.clone(), "unsupported_encoding".into()));
                     }
-                    attempt.stats.insert(f.rel, stat);
+                    if remember_path || s.size != stat.size || s.mtime_ns != stat.mtime_ns {
+                        attempt.stats.insert(f.rel, stat);
+                    }
                     return Ok(linked);
                 }
                 attempt.stats.remove(&f.rel);
@@ -1482,6 +1520,10 @@ impl<E: Extractor> Indexer<E> {
             {
                 queue::set_recovery(conn, false)?;
                 report.discovery_pending = new.discovery_pending;
+            }
+            #[cfg(test)]
+            if watch && let Some(after_sample) = AFTER_WATCH_CUT.take() {
+                after_sample();
             }
             Ok(())
         };
@@ -1732,13 +1774,14 @@ mod watch_origins {
     use crate::store::{Reader, completion, queued_paths};
     use crate::toy::Toy;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime};
 
     struct LockingToy {
         db: std::path::PathBuf,
         armed: AtomicBool,
         lock: Mutex<Option<Connection>>,
+        seed_reads: AtomicUsize,
     }
 
     impl Extractor for LockingToy {
@@ -1747,6 +1790,9 @@ mod watch_origins {
         }
 
         fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+            if path.ends_with("/seed-0000.toy") || path.ends_with("/seed-0001.toy") {
+                self.seed_reads.fetch_add(1, Ordering::Relaxed);
+            }
             if path == "trigger.toy" && self.armed.swap(false, Ordering::Relaxed) {
                 let conn = Connection::open(&self.db).unwrap();
                 conn.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -1758,6 +1804,80 @@ mod watch_origins {
         fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
             Toy.resolve(conn, site)
         }
+    }
+
+    #[test]
+    fn promoted_sweep_does_not_keep_duplicate_payload_for_large_unchanged_watch_waves() {
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("provemap-large-watch-wave-{id}"));
+        let (root, data) = (base.join("root"), base.join("data"));
+        let prefix = std::iter::repeat_n("a".repeat(170), 6)
+            .collect::<Vec<_>>()
+            .join("/");
+        std::fs::create_dir_all(root.join(&prefix)).unwrap();
+        std::fs::write(root.join("trigger.toy"), "def old_trigger\n").unwrap();
+        let paths: BTreeSet<_> = (0..3000)
+            .map(|n| format!("{prefix}/seed-{n:04}.toy"))
+            .collect();
+        for path in &paths {
+            std::fs::write(root.join(path), "def steady\n").unwrap();
+        }
+        let first = root.join(format!("{prefix}/seed-0000.toy"));
+        let second = root.join(format!("{prefix}/seed-0001.toy"));
+        std::fs::remove_file(&second).unwrap();
+        std::fs::hard_link(&first, &second).unwrap();
+        let mut writer = Writer::open(&data).unwrap().unwrap();
+        let tx = writer.begin().unwrap();
+        tx.conn().busy_timeout(Duration::ZERO).unwrap();
+        tx.finish().unwrap();
+        let mut ix = Indexer::new(
+            Root::new(&root).unwrap(),
+            writer,
+            LockingToy {
+                db: data.join("graph.db"),
+                armed: AtomicBool::new(false),
+                lock: Mutex::new(None),
+                seed_reads: AtomicUsize::new(0),
+            },
+        );
+        ix.sweep().unwrap();
+        ix.extractor.seed_reads.store(0, Ordering::Relaxed);
+        assert!(ix.writer.register_watch(&paths).unwrap());
+        let bytes = paths.iter().map(String::len).sum::<usize>();
+        assert!(paths.len() <= queue::MAX_PATHS && 2 * paths.len() > queue::MAX_PATHS);
+        assert!(bytes <= queue::MAX_BYTES && 2 * bytes > queue::MAX_BYTES);
+        drop(paths);
+
+        let original_time = std::fs::metadata(&first).unwrap().modified().unwrap();
+        std::fs::write(&first, "def edited\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&first)
+            .unwrap()
+            .set_modified(original_time)
+            .unwrap();
+        std::fs::write(root.join("trigger.toy"), "def changed_trigger\n").unwrap();
+        let old = ix.writer.progress().unwrap();
+        let stored = ix.writer.files().unwrap();
+        ix.extractor.armed.store(true, Ordering::Relaxed);
+        let (attempt, _, _) = ix.sweep_with(false, &old, &stored, false).unwrap();
+        let blocked = matches!(ix.writer.begin(), Err(error) if error.is_busy());
+        drop(ix.extractor.lock.lock().unwrap().take().unwrap());
+        assert!(blocked);
+        let retained = attempt.paths.iter().filter(|p| p.starts_with(&prefix));
+        let count = retained.clone().count();
+        let payload = retained.map(String::capacity).sum::<usize>();
+        assert_eq!(
+            (count, payload),
+            (0, 0),
+            "watch-only paths were copied into the full-walk attempt"
+        );
+        assert_eq!(ix.extractor.seed_reads.load(Ordering::Relaxed), 2);
+        drop(ix);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
@@ -1786,6 +1906,7 @@ mod watch_origins {
                 db: data.join("graph.db"),
                 armed: AtomicBool::new(false),
                 lock: Mutex::new(None),
+                seed_reads: AtomicUsize::new(0),
             },
         );
         ix.sweep().unwrap();
