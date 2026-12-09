@@ -5,6 +5,9 @@
 mod store_support;
 mod wal_observer;
 
+use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,15 +17,18 @@ use wal_observer::Observation;
 
 #[test]
 fn a4a_observes_the_physical_wal_peak() {
+    with_fixture(run_observation);
+}
+
+fn run_observation(root: &Path) {
     check_fixture_failure_message();
-    let root = fresh_root();
     wal_observer::check_installation_failures();
-    wal_observer::check_close_reuse(&fresh_case(&root, "reuse"));
-    wal_observer::check_call_failures(&fresh_case(&root, "errors"));
+    wal_observer::check_close_reuse(&fresh_case(root, "reuse"));
+    wal_observer::check_call_failures(&fresh_case(root, "errors"));
 
     let installation = wal_observer::Installation::install();
     let vfs = installation.address();
-    let (hint, ()) = observe(&root, "size-hint", |dir| check_size_hint(dir, vfs));
+    let (hint, ()) = observe(root, "size-hint", |dir| check_size_hint(dir, vfs));
     assert_eq!(
         hint.file_peaks().len(),
         2,
@@ -36,14 +42,12 @@ fn a4a_observes_the_physical_wal_peak() {
     assert_eq!(hint.peak(), hint.file_peaks()[0]);
 
     // This closure is the original A4 workload and consistency assertions.
-    let (a4, commit_sample) = observe(&root, "a4", |dir| {
+    let (a4, commit_sample) = observe(root, "a4", |dir| {
         store_support::run_a4(dir, |conn| wal_observer::check_connection(conn, vfs))
     });
 
-    let _ = observe(&root, "long-reader", |dir| long_reader(dir, vfs));
-    let _ = observe(&root, "large-transaction", |dir| {
-        large_transaction(dir, vfs)
-    });
+    let _ = observe(root, "long-reader", |dir| long_reader(dir, vfs));
+    let _ = observe(root, "large-transaction", |dir| large_transaction(dir, vfs));
     installation.finish();
 
     assert_eq!(a4.counts().main_opens, 5, "one writer and four readers");
@@ -58,28 +62,100 @@ fn a4a_observes_the_physical_wal_peak() {
     );
 }
 
+fn with_fixture(run: impl FnOnce(&Path)) {
+    let root = fresh_root();
+    run(&root);
+    fs::remove_dir_all(&root).unwrap_or_else(|error| {
+        let name = root.file_name().unwrap().to_string_lossy();
+        panic!("remove WAL fixture {name}: {error}");
+    });
+}
+
+#[test]
+fn wal_fixture_removes_each_successful_run() {
+    for _ in 0..2 {
+        let mut root = PathBuf::new();
+        with_fixture(|dir| {
+            root = dir.to_path_buf();
+            let case = fresh_case(dir, "success");
+            fs::write(case.join("graph.db"), b"synthetic fixture").unwrap();
+        });
+        assert!(
+            !root.try_exists().unwrap(),
+            "completed WAL fixture root was retained"
+        );
+    }
+}
+
+#[test]
+fn wal_fixture_retains_failed_run() {
+    let mut root = PathBuf::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        with_fixture(|dir| {
+            root = dir.to_path_buf();
+            fs::write(dir.join("graph.db"), b"synthetic fixture").unwrap();
+            panic!("synthetic observation failure");
+        });
+    }));
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"synthetic observation failure")
+    );
+    assert_eq!(
+        fs::read(root.join("graph.db")).unwrap(),
+        b"synthetic fixture"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn wal_fixture_reports_cleanup_failure() {
+    let mut root = PathBuf::new();
+    let mut open_file = None;
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        with_fixture(|dir| {
+            root = dir.to_path_buf();
+            open_file = Some(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .share_mode(0)
+                    .open(dir.join("graph.db"))
+                    .unwrap(),
+            );
+        });
+    }));
+    let error = result.unwrap_err();
+    let message = error.downcast_ref::<String>().unwrap();
+    let name = root.file_name().unwrap().to_string_lossy();
+    assert!(message.starts_with(&format!("remove WAL fixture {name}:")));
+    drop(open_file);
+    assert!(root.join("graph.db").try_exists().unwrap());
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn fresh_root() -> PathBuf {
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("WAL-관찰");
-    std::fs::create_dir_all(&base).expect("create WAL fixture parent");
+    fs::create_dir_all(&base).expect("create WAL fixture parent");
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let root = base.join(format!("{}-{nanos}", std::process::id()));
-    std::fs::create_dir(&root).expect("create fresh WAL fixture root");
+    fs::create_dir(&root).expect("create fresh WAL fixture root");
     root
 }
 
 fn fresh_case(root: &Path, label: &str) -> PathBuf {
     let dir = root.join(label);
-    std::fs::create_dir(&dir).expect("create fresh WAL fixture");
+    fs::create_dir(&dir).expect("create fresh WAL fixture");
     dir
 }
 
 fn observe<T>(root: &Path, label: &str, run: impl FnOnce(&Path) -> T) -> (Observation, T) {
     let dir = fresh_case(root, label);
     wal_observer::start(&dir);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&dir)));
+    let result = catch_unwind(AssertUnwindSafe(|| run(&dir)));
     let proof = wal_observer::finish();
     eprintln!(
         "WAL {label}/graph.db-wal: peak {} bytes, file peaks {:?}, {:?}",
