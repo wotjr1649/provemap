@@ -2619,14 +2619,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   history or inventing retries; check normal graph consumers' completion; synchronize actual promoted sweeps;
   refresh scans across newly established/unavailable watch coverage. Ordinary BUSY cannot postpone the armed
   periodic deadline. Each reproduced failure and its inputs/output remain in ignored `.scratch/o5-*.log` files.
-  The two intentional partial/fault readers use explicit raw dumps; normal corpus gates remain checked.
+  Intentional incomplete-state assertions and timeout diagnostics use explicit raw dumps; normal corpus gates remain checked.
 - 2026-12-09 — Windows 11 Pro `10.0.26300.9974` x64, rustc/cargo 1.100.1, ordinary token:
   - At `98cf0791e7469e733c103bf61e3038b3398de936`,
     `jobrun --timeout 300 -- cargo test -p provemap-engine -p provemap-eval --locked --lib --bins
     --test differential --test failure --test watch --test index --test rust --test typescript --test store`:
     exit 0, **288 passed**, 3 deliberately separate diagnostics ignored (one new callback-cost diagnostic, two
-    existing watcher timing diagnostics). The 22 failure tests include combined faults and actual rollback,
-    checkpoint-busy and maintenance cases. The confinement component-syntax and Windows short-name tests also pass
+    existing watcher timing diagnostics). The 22 failure tests include combined faults and BUSY rollback.
+    Library tests also cover rollback cleanup, checkpoint busy and fatal post-publication maintenance.
+    The confinement component-syntax and Windows short-name tests also pass
     individually; the short-name fixture explicitly asserts its intentional building state and requested freshness.
   - At `922bb00`, only watcher production/tests changed from `98cf079`. The affected
     `jobrun --timeout 240 -- cargo test -p provemap-engine --locked --lib --test watch` passes **33 tests**
