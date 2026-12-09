@@ -34,7 +34,7 @@ alongside development without blocking subsequent work; see status.md for the ap
 | P3 | `eval/corpora.toml` and fetcher; Rust extractor and binder; SCIP-to-golden converter; Rust goldens. Edit-fan-out and commit time for a definition named `new` recorded in status. | A1 on the development part and A2 for Rust; A5. |
 | P4 | TypeScript/TSX extractor, `oxc_resolver` over the index, binder; LSP-to-golden converter; TypeScript goldens. | A1 on the development part and A2 for TypeScript. |
 | P4s | *(D-027, after P4c, before P4d)* TypeScript full-index speed: changes to indexing and storage that leave the graph unchanged. Storage size may grow (D-027). Within the existing design (architecture §10: parsing on worker threads) and dependencies; a new direct dependency is an owner question. | The speed comparison below passes at the head that ends the step; the graph equality below holds at every pull request of the step. |
-| P4r | *(D-029, after P4s)* Rust full-index speed: the speed comparison below on the Rust development corpora at the head of `main` when the step starts. If it fails, changes to indexing and storage that leave the graph unchanged, as in P4s (within the existing design and dependencies; a new direct dependency is an owner question), and a session at the step's final head. The preliminary freshness comparison below runs alongside development (report only; its harness is a `provemap-eval` command). Its completion is not a prerequisite for O-9, O-5, O-8/O-10 or P4d; their other prerequisites and checks still apply. | The speed comparison passes on the Rust corpora at the head that ends the step, and, if the step changed code, on the TypeScript corpora at that head too; P4s's graph equality, against the commit P4r started from, holds at every pull request of the step that changes code. Preliminary freshness coverage and every completed, failed or incomplete batch are recorded separately; pending coverage does not block subsequent development or count as completed evidence. |
+| P4r | *(D-029, after P4s; its Rust speed comparison precedes O-9's measurements and P4d)* Rust full-index speed: the speed comparison below on the Rust development corpora at the head of `main` when the step starts. If it fails, changes to indexing and storage that leave the graph unchanged, as in P4s (within the existing design and dependencies; a new direct dependency is an owner question), and a session at the step's final head. The preliminary freshness comparison below runs alongside development (report only; its harness is a `provemap-eval` command). Its completion is not a prerequisite for O-9, O-5, O-8/O-10 or P4d; their other prerequisites and checks, including O-8 before P4d, still apply. | The speed comparison passes on the Rust corpora at the head that ends the step, and, if the step changed code, on the TypeScript corpora at that head too; P4s's graph equality, against the commit P4r started from, holds at every pull request of the step that changes code. Preliminary freshness coverage and every completed, failed or incomplete batch are recorded separately; pending coverage does not block subsequent development or count as completed evidence. |
 | P5 | T-SQL extractor and binder, `tree-check` dynamic SQL; the .NET catalog runner; T-SQL goldens. | A1 on the development part and A6; A2 for T-SQL; the speed comparison on the T-SQL development corpora (D-029). |
 | P6 | TypeScript → T-SQL edges; labelled set committed and reviewed before the extractor code. | A7. |
 | P7 | Markdown extractor, slugger, document rules 1–3, `drift`; labelled sets, drift sets and the GitHub-rendered heading golden committed and reviewed before the extractor code. | A8; A2 for Markdown; the speed comparison on the Markdown development corpora (D-029). |
@@ -180,18 +180,24 @@ alongside development without blocking subsequent work; see status.md for the ap
   preliminary and fails the session at P9. Another tool's failed changes are left out of its median; a corpus and kind
   where a compared tool reflected none has no verdict, so the session does not pass and the owner decides what follows.
   A failure caused by the harness, the wrapper or the copies voids the session, which is recorded as void; after a void
-  session, one more may run at the same commit.
+  session at P9, one more may run at the same commit. Preliminary retries instead follow "Preliminary execution"
+  below, including after an infrastructure failure.
 - **Preliminary execution.** The owner chose concurrent development on 2026-12-09, replacing the earlier overnight,
   otherwise-idle condition for the preliminary comparison only. Freeze the measured commit, release executables,
   tool installations and corpus inputs, outside development work trees. Reuse the existing harness, 10 cycles per
   corpus, all development corpora and change kinds, both default and minimum-wait settings, and one measured tool at
-  a time. Corpus batches may be split across working periods; use the original corpus order to rotate the first tool
-  of each batch. Record the batch manifest, command lines, hashes, platform, start/end host load and known overlapping
+  a time. A coverage unit is one corpus, setting and tool, with 10 cycles of all five changes. Freeze the full corpus
+  order and each corpus's rotated tool order before launch. Mark a unit started in the manifest before starting it;
+  keep every per-change row and the unit's completed, failed, void or interrupted state. Batches may split across
+  working periods, continuing only unstarted units in that order. Since the harness resets rotation per invocation,
+  use one-corpus invocations with `--tools` set to that corpus's remaining planned tools in order. Record the batch
+  manifest, command lines, hashes, platform, start/end host load and known overlapping
   work. Workload records explain uncertainty; they do not correct timings or make the comparison controlled. Prioritize
   development: stop the measurement if it interferes, preserve its partial evidence and cleanup record, and continue
-  unstarted inputs in a new directory. Do not repeat completed or failed inputs to obtain a better ratio, merge unlike
-  conditions into a formal verdict, or call pending coverage complete. An interrupted input remains incomplete; a retry
-  needs an explicit owner decision. Report failures and timeouts as observed, without attributing them to load without
+  unstarted units in a new directory. Do not repeat completed or failed units to obtain a better ratio, merge unlike
+  conditions into a formal verdict, or call pending coverage complete. An interrupted unit remains incomplete; retrying
+  any started unit, including a failed or void one, needs an explicit owner decision. Report failures and timeouts as
+  observed, without attributing them to load without
   evidence. No idle-host requirement, performance-ratio gate or completion dependency applies to this preliminary
   measurement. D-028's environment, static review, snapshots, process/port observation and cleanup still apply.
 - **Session (P9).** One session per measured commit: the wrapper's cleared environment and memory sampling, without its
