@@ -4,15 +4,15 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build in progress (P4) |
+| Stage | Design in progress (P4; watcher path identity) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Applied revision-14 records and integration passed independent review before S1 code. Final source e068e54 has source/evidence review with 0 open findings, fixed development A1 45/45 and A2/mutation passes. Its owner-run administrator workspace suite passed 376/0/3, separate confinement 6, source/completion verification and cleanup; independent completed-proof audit found 0 issues. This handoff is documentation only. Scoped queue PR publication/current-head CI remain next; formal timing is open. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Source e068e54 administrator validation (376/0/3, separate confinement 6), fixed A1 45/45 and A2/mutation remain source-bound successes. Queue PR #32 head 5292e8f passed Windows/Linux CI 154 before an automatic Windows alias finding. Two corrections 04729a8 and 9e7bb23 have native RED/GREEN proofs, but the latest independent source review leaves an ordinary short-name deletion/full-hash regression open. Source edits are on hold after two failed corrections; revision-15 path-identity design is proposed for review and owner selection. No queue merge is approved; formal timing remains open. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Applied-record and baseline reviews passed before code. The later PR #30 merge has its own approval; no host change is approved. |
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Finish exact-head handoff/merge-impact review, refresh main and scan the scoped diff/history, then publish the queue PR for required current-head CI using the validated unchanged program/test inputs. Preserve failures and inputs rather than retrying for green. After CI and the latest independent report name that head, its protected merge needs a new explicit owner approval naming the PR and head. No host changes, held-out/oracle execution or formal timing. |
+| Next action | Independently review watch-path-identity-revision15.md, compare its role-aware stat reconciliation and alternatives, and request the owner's exact-proposal decision before applying approved-record changes or resuming source edits. Preserve all source/failure/evidence bindings. After approval, independently review the applied records before implementation, then run the required frozen final-source administrator and fixed development/current-head CI gates. PR #32 merge still needs separate approval naming its then-current head. Other development continues; no host change or held-out/oracle execution is authorized. |
 
 ## Open items
 
@@ -3186,3 +3186,43 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   tests, dependencies, configuration, corpora and approved normative inputs remain identical. Reuse the actual
   source-bound success rather than repeating a successful full run. Required current-head CI and a future queue
   PR's separate owner merge approval remain open. No unrelated failed/retained scratch input was removed.
+
+- 2026-12-09 — Queue PR #32 was opened at `5292e8fee68677cc5580bbd18da6c966b54d26fc` with the exact-head
+  independent report [0 open findings](https://github.com/wotjr1649/provemap/pull/32#issuecomment-7549311145).
+  [CI 154, attempt 1](https://github.com/wotjr1649/provemap/actions/runs/48290363789), pull_request/ci.yml,
+  passed required Windows ci and Linux. Windows checked out merge f763e56 of that head and main 51e5c10,
+  passed 376/0/3 including physical WAL 5, and passed pinned A2/mutation and dependency/source checks. Windows
+  log SHA-256 `fb6a788055e5f17927836415e433a221c80ec3d841b8deddb4ff39cca3ae7ee4`. Main protection required
+  ci for administrators. Those successful checks preceded the new alias finding; they do not prove its absence.
+  After marking ready, automatic review reported short-alias WATCH identity missing in a promoted stat sweep.
+  The [inline finding](https://github.com/wotjr1649/provemap/pull/32#discussion_r4855932300) reopened Build;
+  the PR body records the hold. No owner approval to merge PR #32 exists.
+- 2026-12-09 — Correction 04729a8 preserves two native RED runs on unchanged 5292 and an unchanged refined GREEN
+  regression. The initial fixture incorrectly required an unnamed same-stat descendant to be hashed from a
+  directory-only event; the refined fixture explicitly names the child through its parent's actual alias, retains
+  the original failure, and also fails before the fix. Both original native spellings and copied pre-action hashes
+  are retained. Final lib 53/1 ignored, fmt/Clippy pass; same-runtime integration 98/2 ignored, eval 55 and
+  native short-name confinement 1 pass. A new positive budget control first used an ingress-impossible single
+  nearly 4 MiB path; that failure is retained, with its replacement using 3,952 bounded paths and unchanged limits.
+  Ordinary-token full workspace at 04729a8 exits 101: 373 pass, 4 existing confinement symlink failures, 3 existing
+  ignored. All four report OS 1314; log SHA-256
+  `228ab6820b2766ff196e1765a37fae3016d9d1a0387b4567baeca5405fd2e9a5`.
+- 2026-12-09 — Independent 04729a8 review found a no-tilde alias gap and unnecessary long literal-tilde deletion
+  recovery. Correction `9e7bb23d6f4a9fb1640bcce31b2b234ddb6045e3` retains native REDs on 047 and the same
+  new assertions GREEN: SetFileShortNameW assigns real SHORT.TOY under the ordinary token, and an unreported
+  same-stat canary detects the prior unwanted full hash during a long-name rename. No privilege is enabled.
+  Final lib 53/1 ignored, fmt/Clippy pass; same-runtime integration 100/2 ignored (including watch_queue 13,
+  physical WAL 5 and synthetic differential/mutation), eval 55 and native short-name confinement 1 pass.
+  An inherited invalid 9-character short-name fixture MISSING~1.TOY failed the unresolved-name control; the
+  preserved failure and patch justify using valid MISSING.TOY with the same assertion and runtime. Independent
+  evidence review has 0 open findings and distinguishes a current structural-gate read from full require_ready.
+  Release eval build at 9e7 exits 0, but no new fixed corpus command or formal gate was run with that executable.
+- 2026-12-09 — Independent source review of 9e7 leaves ordinary short-shaped deletion unresolved: src/foo.rs or
+  a.toy can be missing for a normal removal but selects loss/full hashing. That remaining scenario is statically
+  traced, not newly executed natively. After two failed production corrections, source edits stop and the task
+  returns to Design. [Proposed revision 15](watch-path-identity-revision15.md) compares role-aware stat
+  reconciliation, explicit full-recovery permission and a larger native-identity design. It is not approved and
+  changes no existing approved record yet. New-source administrator, fixed development and current-head CI gates
+  remain open; previous e068/5292 successes retain their original source binding. No new administrator snapshot
+  or command is issued while this source finding remains open. Task-owned command sessions and process trees
+  have ended; unrelated retained failure inputs are preserved. Other development continues.
