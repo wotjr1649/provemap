@@ -7,12 +7,12 @@ Working handoff. Update it whenever work stops.
 | Stage | Design in progress (P4; watcher path identity) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Source e068e54 administrator validation (376/0/3, separate confinement 6), fixed A1 45/45 and A2/mutation remain source-bound successes. Queue PR #32 head 5292e8f passed Windows/Linux CI 154 before an automatic Windows alias finding. Two corrections 04729a8 and 9e7bb23 have native RED/GREEN proofs but retain an ordinary deletion/full-hash regression. Source edits are on hold. Independent review of revision-15 candidate d2126c0 is HOLD with three design findings: event-time alias identity, stat-debt publication and namespace/HEAD order. The owner chooses a replacement design direction; this held draft is not offered for implementation approval. No queue merge is approved; formal timing remains open. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads; prior administrator/A1/A2/CI successes remain source-bound. The owner selected event-time file-ID feasibility/design. The independently reviewed ordinary-token NTFS probe now passes five native cases, with independent completed-proof audit 0; the earlier error-87 run remains retained. A replacement revision-15 proposal specifies native transport, committed path/ID provenance, expected native debt, stat-health publication and schema-4 isolation. It is not approved and awaits exact-input independent design review. Production source remains 9e7bb23 with its recorded holds; other development continues. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Applied-record and baseline reviews passed before code. The later PR #30 merge has its own approval; no host change is approved. |
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Request a direction choice between event-time identity feasibility, broader conservative name-only content recovery, or deferring queue delivery while other development continues. Replace the held revision-15 candidate only after that choice; independently review the concrete replacement and obtain exact owner approval before approved-record changes and source work. Keep existing gates and all failures. Later final-source administrator, fixed development and current-head CI remain required; PR #32 merge needs separate approval naming its then-current head. No host or held-out/oracle change is authorized. |
+| Next action | Independently review the exact replacement revision-15 proposal against all prior findings, unchanged proof assertions, ownership and read/publication cuts. Address findings before a separate design-readiness assessment and exact owner approval. Applied-record review must precede production implementation; source-bound administrator, fixed development and current-head CI gates follow final source review. The selected feasibility direction authorizes no backend/dependency/schema implementation or host change, and PR #32 merge still requires its separate exact-head approval. |
 
 ## Open items
 
@@ -3226,3 +3226,38 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   remain open; previous e068/5292 successes retain their original source binding. No new administrator snapshot
   or command is issued while this source finding remains open. Task-owned command sessions and process trees
   have ended; unrelated retained failure inputs are preserved. Other development continues.
+
+- 2026-12-09 — The owner selected direction 1, event-time file-ID feasibility and design, with the exact words
+  "추천대로 진행하겠다." ("Proceed as recommended."). The selected UI described analysis of existing dependencies
+  and Windows APIs, identity transport/lifetime/support/recovery design and independent review before deciding
+  implementation scope. This is not approval of held candidate d2126c0, a backend/schema/dependency change or
+  PR #32's merge. Other development continues.
+- 2026-12-09 — Static feasibility audits establish that pinned Notify 9.0.0 discards raw FileId/ParentFileId;
+  tracker and user_data cannot reconstruct them. File IDs can be reused after deletion, and creation time is
+  mutable. A same-handle match is current evidence, not global historical identity. A proposed committed-path
+  inventory guard needs pre-classification checking, role-specific targets and explicit queue/read cut proofs.
+  The new revision-15 draft records those conditions and a proposed separate stat reason plus format isolation;
+  these production interfaces are unapproved and no production code was changed.
+- 2026-12-09 — A development-only native probe was independently reviewed before execution. Its first frozen
+  native run exits 1 at SetFileInformationByHandle rename with error 87; only same-stat modify completed.
+  Context SHA-256 fe0dc9a8453d43c94281be9d7194e725608ab56a56ef965d11486cb5c5b8ec6b,
+  result 4a930fafe24aa8c4f055efa4acc24362718e58e91fecc543d366eed6483281d6 and three raw inputs remain retained.
+  Its cancellation 995 was failure cleanup, not the dedicated cancel case. A read-only API design audit then
+  approved the documented NULL-root/absolute-owned-target call shape; source and raw assertions were retained.
+- 2026-12-09 — Independently reviewed probe C# SHA-256
+  1cddbb1d35121e4d3d80fe15bc11cf5b2a55cdbddf65abb1b31a445f65cb58a4, wrapper
+  8eb365b59c319471ae8f53b79583ecb6723131db2d88485526bb8101655a384f and README
+  ab4e2d2d50abd67e903194331021d994dac08709288e4ace14ea1235576cee34 ran once, attached through jobrun timeout
+  120, with a fresh non-elevated pwsh. Windows 10.0.26300/PowerShell 7.6.10, local NTFS, 13:15:30.8164164Z to
+  13:15:31.4601682Z, exits 0. Same-stat modify, rename, alias rebind with A/B pins, delete with A pin and dedicated
+  pending cancellation all complete. Independent raw decoding verifies five native batches/six records and
+  seven binary artifacts including valid/truncated parser controls; twenty observed handle identities agree.
+  Dedicated cancel observes 996/pending, cancel success, 995/completed. Five capture resources release, zero
+  pending captures remain retained; all task-owned process trees end. Fixture retention is deliberate.
+  Result SHA-256 3304ec81c037a46d7f71099577e95e5d6d623c97d0dcdeeb35eef448334529f7,
+  context 12f3db81756ed788d5699d40fd761522e352c20efc4212a5f0382d21ae19a550,
+  execution log e08645c936eb75334fa353809d4465d5b11c220b6381d84cefe73db54937becd;
+  independent completed-proof audit ccf63539e418ed4914f209aece78959bb888911ae52a140a78b7d9de5912b7fa has
+  0 open evidence findings. Normal-token owned fixtures assume no concurrent adversarial filesystem mutation.
+  This proves the local native capability and A/B separation while pinned, not ID reuse safety, production
+  backend behavior, all-workload WAL, timing, whole-process leaks or final-source acceptance gates.

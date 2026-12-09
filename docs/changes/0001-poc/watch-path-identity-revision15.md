@@ -1,181 +1,249 @@
-# Windows watcher path identity — proposed revision 15
+# Windows watcher identity and reconciliation — proposed revision 15
 
-Status: **HOLD — three open independent design findings; this draft is not offered for approval or implementation**.
-The review names exact candidate `d2126c0b9ce15d872238f07a380be66c799ac196`. It follows the two failed production
-corrections `04729a8191476928188078c13d2fd0d21e2d6e15` and
-`9e7bb23d6f4a9fb1640bcce31b2b234ddb6045e3`. Existing revisions 13 and 14 remain binding. The candidate clauses
-below are retained as the reviewed negative design evidence; selecting a next design direction does not approve
-them, a backend implementation, a dependency change or PR #32's merge.
+Status: proposed replacement; not owner-approved; independent review pending. Production implementation remains
+on hold. This replaces the held candidate d2126c0 and its recorded three findings; those inputs and both failed
+production corrections remain in Git and retained evidence. The owner's "추천대로 진행하겠다." selects the
+recommended file-ID feasibility/design direction only, as recorded in status.md. It approves no backend, schema,
+dependency or PR merge. Revisions 13 and 14 remain binding until this exact amendment is approved and applied.
 
-## Independent review and the next decision
+## Evidence and scope
 
-1. **P1, event-time identity:** a reported same-stat modification through SHORT.TOY can belong to long file A,
-   while the spelling resolves to B by consumption time. A survives with its long name and stale facts. Even a
-   new literal file named SHORT.TOY can reuse the old alias. Resolving the current target and stat-walking do not
-   cover that reported content. Current path names, stored canonical names and coincident old-role events alone
-   cannot prove general stability. This is not an excluded unreported-change case.
-2. **P2, outstanding stat work:** specify the exact publication/snapshot gate through pre-COMMIT BUSY, unrelated
-   successful work, partial package/discovery ScanIoError, no-version COMMIT and post-COMMIT maintenance failure.
-   An empty WATCH registration cannot carry an unknown-membership obligation. The existing discovery marker
-   forces hashing and cannot silently become a stat-only marker.
-3. **P2, role/namespace order:** preserve genuine missing .git/HEAD signals, ignore proven irrelevant churn, and
-   distinguish entry existence from safe access. A refused leaf can exist; an old-name branch cannot override
-   HEAD or confinement rules.
+The locked versions are notify 9.0.0, notify-types 2.3.1 and windows-sys 0.61.2. Static inspection shows that
+Notify's extended-information option defaults off, its decoder discards FileId/ParentFileId, tracker is an
+operation cookie and user_data is a registration tag. No public adapter can recover the lost per-event IDs.
+Do not overload either attribute with a different meaning or silently edit the package cache.
 
-The review is static; no new native counterexample, formal gate or performance result is claimed for these three
-design findings. None is resolved by this documentation update. Source implementation remains on hold.
+A development-only ordinary-token native probe is separate from production source. Its first native run failed
+with error 87 at the relative-root rename call; only the same-stat modify completed. Exact failed inputs and raw
+bytes remain retained. The independently reviewed replacement call uses NULL RootDirectory and an absolute
+owned destination, with all identity assertions and no-replacement semantics retained. The resulting capability
+evidence is recorded in status.md. It establishes only the tested local NTFS record/handle correspondence and
+A/B distinction while the reference handles remain alive, not historical ID reuse safety or a production gate.
 
-The owner now chooses a direction for a replacement design:
+Primary references:
+- https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesexw
+- https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_extended_information
+- https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info
+- https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/d4bc551b-7aaf-4b4f-ba0e-3a75e7c528f0
+- https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfiletime
 
-- **Recommended feasibility work:** retain event-time identity from Windows extended notifications through
-  admission, then specify identity lifetime/reuse, root/path safety and unsupported-source fallback together
-  with the stat-work publication gate and namespace order. The existing pinned Notify parses extended records
-  but does not retain FileId/ParentFileId. First inspect reuse options and write bounded local proof criteria;
-  no backend/dependency/schema change is approved by choosing this design work.
-- **Name-only alternative:** explicitly route content whose event-time identity cannot be justified to existing
-  recovery, including ordinary 8.3-shaped names that currently resolve to their own spelling. Old-only work can
-  still use stat/package reconciliation. This is smaller in code but can make common saves perform full hashes;
-  the actual cost and unchanged formal gates must decide feasibility. It needs a replacement exact amendment.
-- **Defer this queue delivery:** retain the source/design holds and continue independent development. Do not
-  merge the known-defective queue branch or reclassify old proofs as final-source success.
+## Exact amendments to apply together after approval
 
-Windows [extended notifications](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_extended_information)
-include FileId and ParentFileId. Their presence is a design input, not an established safe identity protocol:
-support, lifetime/reuse, access, links and fallback require proof. A replacement proposal needs independent review
-and exact owner approval before approved records change or source work resumes.
+1. intent.md and spec.md: preserve native event provenance through path admission, actual byte reading and
+   transactional completion. A present-day name or equal ID alone is not historical identity. Ordinary verified
+   file removal/rename must retain its applicable stat/target path without silently forcing every file's bytes.
+   Unknown content identity retains conservative recovery and all existing correctness and performance gates.
+2. plan.md: implement the backend, provenance/debt, reader and compatibility interfaces and proof tasks below
+   only after exact approval and independent applied-record review. Preserve all earlier failures and failed
+   design assumptions. Run final-source administrator/confinement, fixed development A1, A2/mutation and required
+   current-head Windows CI after independent final source review.
+3. architecture.md section 14 and watch-queue-contract.md: adopt the role/provenance, publication, namespace,
+   resource and format clauses below. No other owning-record clauses change. This is the complete proposed
+   boundary; it is not permission to relax any acceptance threshold or to begin an unreviewed dependency fork.
 
-## Held candidate retained below
+## Transport and supported evidence
 
-## Problem and scope
+Use a private Windows native adapter over the already pinned windows-sys APIs. Reuse Watches' checked root and
+ancestor registration, root-replacement detection and package polling policy. Preserve its watch/unwatch
+integration; introduce no second competing producer for the same root. Keep Notify for its existing types and
+other platforms. No new package, version, registry source, upstream publication or global configuration is part
+of this proposal. If direct API modules need explicit workspace windows-sys feature flags, add only those
+existing-package flags and record them; no version or lockfile resolution change is authorized.
 
-An event's short spelling can differ from the long spelling stored in the graph. A promoted stat sweep then fails
-to find its WATCH obligation and can skip same-size/same-mtime content. Native regressions reproduced that problem
-with generated tilde aliases and an NTFS `SHORT.TOY` alias without a tilde. The first correction missed the latter;
-the second resolves it but treats ordinary missing `src/foo.rs` as unidentified alias loss and requests full hashing.
-The remaining ordinary-deletion finding is established by static call tracing, not a new native execution.
+The adapter must dynamically resolve the extended API, verify local NTFS and bind every record to the checked
+registration's full volume serial, root identity and generation. Record file ID, parent ID and endpoint role
+before path conversion or discarding. Preserve unsigned 64-bit bit patterns in fixed 8-byte encodings. NTFS's
+documented zero-extended 128-bit representation may be checked on that verified filesystem; never generically
+truncate FILE_ID_INFO or equate a 32-bit and 64-bit volume serial. Parent identity is evidence of the reported
+parent, not a root-confinement proof. Never open a path by ID or follow a reparse point to find an old object.
 
-The new boundary preserves event roles and separates removed membership from unidentified content. It reuses
-confined path queries, bounded ingress, ordinary stat/package reconciliation and the existing loss protocol.
-There is no new dependency, settings loader, schema, persistent file-ID map or host configuration change.
+Missing API, non-NTFS, invalid record, unsupported capability, zero-byte completion and ERROR_NOTIFY_ENUM_DIR
+must be explicit outcomes. Retain the existing polling/coverage fallback. Unidentified name-only content that
+could be an alias uses conservative full recovery; do not claim native guarantees or native timings there.
+Public EventSender::send retains its signature but supplies no native attestation. A synthetic caller, cookie or
+user_data cannot opt into trusted identity. Record the tested capability venue in development evidence.
 
-Neither a committed `files.path` nor the current result of `disk_rel` proves which long file emitted an old
-notification: short names may be reused. Do not introduce a database-name lookup as an identity proof or copy the
-whole graph into watcher-owned memory. A queue row is also not an identity witness.
+Native IO completion, cancellation and buffer lifetime must be proved before replacing the Windows producer.
+Keep each OVERLAPPED, event, buffer and directory handle alive until completion is established. Stop must cancel
+and drain all owned reads, join owned threads and release registrations; never return successful teardown while
+retaining pending native resources. A failed drain is a typed backend failure, preserves pending health and
+prevents silent in-process restart that would accumulate handles. No detached worker or long-lived service is
+introduced. Reprove root replacement, retiring watch failures, ancestor polling, loss and stop behavior.
 
-Microsoft documents that 8.3 names need not contain a tilde, that short names can be assigned explicitly, and that
-directory notifications do not guarantee which name form is returned:
+## Roles and namespace order
 
-- [File naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
-- [SetFileShortNameW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setfileshortnamew)
-- [FILE_NOTIFY_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-file_notify_information)
+A compact batch preserves each endpoint's role. Remove(File), Remove(Folder) and Remove(Any) are old endpoints.
+One-path From is old; exact two-path Both marks only index 0 old and index 1 target. Native FileAttributes and
+the checked current handle distinguish file and directory targets. Malformed pairs, Any and unspecified
+content/name events supply no removal proof. Preserve all endpoints in an atomic bounded batch.
 
-The pinned local sources are `notify` 9.0.0 and `notify-types` 2.3.1. Their Windows backend emits `Remove(Any)`
-when the removed entry's type is unknown and emits rename `From`/`To` separately. `RenameMode::Both` documents
-the order `(from, to)`. The existing ingress discards these distinctions, retaining only `modified`.
+Only independently proven lexical irrelevant namespaces may be dropped before provenance handling. A current
+canonical name, ignore rule or extension cannot hide a reported content event whose stored identity belongs to
+another admitted path. Resolve and verify that evidence before ordinary ignore/package classification.
+The raw name need not contain a tilde; an alias may later become a literal short-shaped filename.
 
-## Proposed clauses for the owning records
+Control paths have explicit priority:
+- A genuinely absent root .git/HEAD produces the existing HEAD signal and retry obligation. Ordinary unrelated
+  stat work cannot advance that retry. When present, its actual canonical leaf must be HEAD before reading it
+  as control data. A manual HEAD alias for another entry is not HEAD.
+- Apply the same exact control-name discipline to .git/info/exclude and nested repository markers. Add the
+  existing short_name refusal spelling to the confined control-read outcome if a distinct refusal is needed.
+- Reparse points, placeholders and inaccessible ancestors/leaves are not absence or safe readability. Verify
+  attributes and confinement before byte reads. Existing O-5 refusal/admission semantics still apply.
+- Cache/churn shortcuts require a proof independent of a potentially rebound current name. Preserve actual
+  package/ambient and ignore-input refreshes after old names.
 
-Apply the following amendments together only after exact-proposal owner approval. No other clauses change.
+## Committed identity map and the actual read
 
-1. **intent.md and spec.md:** Windows event handling must preserve the distinction between an explicitly removed
-   or renamed-away entry and content or target observations. Missing old names can require stat reconciliation
-   without implying lost content events. Alias uncertainty must neither publish stale content as reconciled nor
-   silently turn ordinary removal traffic into a forced all-tree hash.
-2. **plan.md:** implement the role, resolution, scheduling and proof boundary below after independent review of the
-   applied records. Keep the two correction attempts and all failures. No third patch against their assumptions
-   proceeds before that review. Run the unchanged final-source administrator suite/confinement, fixed development
-   A1, A2/mutation and current-head Windows CI after independent source review.
-3. **architecture.md section 14 and watch-queue-contract.md:** adopt the following event-role and reconciliation
-   rules. All existing origin, ownership, admission, health, loss-cut, retry and threshold rules remain in force.
+Introduce a private native_ids table in the new cache format: one row per files.path, with path as a foreign
+key cascading on removal, full volume serial and NTFS file ID as fixed blobs, and an index on (volume, file_id).
+It is provenance of the last committed logical path, not a historical global object identifier. Query at most
+two matching paths to detect ambiguity without collecting a graph-sized list. Live link count greater than one
+is conservatively ambiguous until the existing hard-link rules cover every affected name.
 
-## Event roles and resolution
+A mapped content fast path requires all of:
+- trusted current registration scope/generation and a valid native content record;
+- a safely confined current canonical candidate;
+- the actual handle used for reading bytes has the expected volume/file ID; capture native identity before and
+  after that read, with canonical/root checks, rather than looking up the pathname again;
+- the committed identity index maps that ID to exactly the same canonical logical path, and that path has
+  usable committed provenance. Missing, multiple, null, differently mapped or unverifiable identity is not proof.
 
-Retain a constant-size role discriminator or endpoint mask in each compact batch. It owns no additional paths.
-All entries of `Remove(File)`, `Remove(Folder)` and `Remove(Any)` are old endpoints. A single-path `Rename(From)`
-is an old endpoint. In an exactly two-path `Rename(Both)`, index 0 is old and index 1 is a target. A malformed
-pair or unspecified rename direction supplies no old-endpoint proof. `Any`, creation, content/metadata change,
-rename `To` and unspecified events must not acquire removal semantics by inference. Preserve every path in the
-original bounded batch; do not split a rename or discard a non-old member because another member is old.
+Resolve a sole mapped canonical path before consulting a potentially rebound raw name. If that path's actual
+handle validates against the event, it is the candidate; a current alias pointing to an ignored B cannot hide
+mapped A. Any use of raw/canonical classification must follow this check, never precede it.
 
-For a current non-old path, resolve possible 8.3 components with the existing confined path primitives before
-classification and WATCH registration. Candidate detection cannot depend on a tilde or ASCII-only casing. Reserve
-the maximum expanded result, component probes, folds and simultaneously retained names before allocation. A long
-suffix that cannot be an alias retains the existing ordinary handling when its parent is safely known. A live,
-resolved content target is always reread, including in a stat sweep. An unidentified content/target path uses the
-existing loss obligation; another removal signal must never cancel that obligation.
+Maintain a private committed native_map_valid bit. It is true only after a covering native full read witnesses
+every healthy admitted files row. Any fact replacement without a valid same-handle witness or any inconsistent
+inventory invalidates it in the same transaction. A stat prefilter cannot restore it. In an attested native
+session, invalid provenance requests full recovery before relying on an absent mapping or dropping a content
+event. Name-only/unsupported modes never claim that the bit attests their inputs.
 
-For an old endpoint whose spelling could refer to a short name, select ordinary stat reconciliation of membership
-and refresh the existing hidden/ambient/package walk inputs. Do not claim its historical target from a stored name.
-This applies without requiring a database witness. If a current target can safely be resolved, also retain its
-canonical WATCH reread so name reuse cannot hide current bytes. A typed `Root::exists == Ok(false)` establishes
-absence only; `disk_rel == None`, I/O, placeholders and reparse refusal do not establish absence. Preserve their
-existing discovery/refusal treatment and never follow a refused target. A missing old name is not registered as a
-confirmed canonical WATCH row. Missing non-aliasable names can use the existing unambiguous path handling.
+When that complete map has no row for the event ID, a current same-handle match with one live link can take
+ordinary admission/package classification and named read plus stat membership as an unindexed current target.
+It cannot hide a healthy admitted source, whose committed ID would have been present. An actual current ID
+mismatch, unknown capability, incomplete map, hard link or unavailable parent cannot use this branch. Prove it
+with unindexed/ignored artifact traffic and alias reassignment controls; preserve conservative recovery until
+the conditions are established. An ignored-file optimization must never fabricate a successful graph read.
 
-The stat walk finds disappeared old entries and new renamed entries; unchanged-stat unrelated files retain their
-prefilter. Removing only a short alias while its long file remains does not delete the long file's facts. Any
-independent content event with unresolved identity still forces the normal loss recovery. No linearizability
-with unreported content changes is added.
+Mismatch or uncertainty requests full recovery before any new ready publication. Equal ID reused at the same
+logical path does not claim it is the old object: verified current bytes replace the facts of that same path.
+Reused ID at a different path conflicts with the committed path and fails the guard. Preserve this distinction
+in the reuse and replacement tests; no guarantee may depend on mutable creation time or statistical rarity.
 
-## Scheduling, failure and ownership
+A verified native FILE Create/To endpoint has a separate branch: reread its current target through the verified
+handle and cover membership in stat reconciliation, even if its ID maps to an old path. This permits an ordinary
+file rename without full hashing of unrelated files. The target branch must also cover same-name replacement,
+the old name's current occupant, hard links and role order; it cannot bypass an independently unknown content
+event. Directory Create/To initially requires conservative full reconciliation because a same-stat child may
+have been replaced without a child event. Do not pretend a files-only ID map proves directory descendants.
 
-Reuse the existing ordinary sweep/package scheduling category for ambiguous old endpoints. Its existing quiet
-debounce can therefore be 300 ms instead of the quick 50 ms applicable to a small direct-file batch; the 1,000 ms
-maximum delay and eight-path threshold values are unchanged. A stat walk and package refresh can inspect the
-whole graph's inputs. This is a deliberate classification and cost change, not a formal speed result. Preserve
-the existing periodic/stop deadlines and do not probe failed HEAD early or force hashing merely because an old
-endpoint was observed. Unrelated accepted content still follows its own normal debounce and retry rules.
+Old endpoints require stat/package membership reconciliation without claiming an old alias target. If a new
+current occupant can safely be observed, include its canonical reread as current observation, not as the old
+object. Remove stale membership using the covering walk. Do not register an unverified old alias as a confirmed
+canonical WATCH path. Separate content/target uncertainty still dominates with full recovery.
 
-The implementation must retain the stat/package obligation through BUSY, failed publication and any in-memory
-handoff until a covering stat attempt commits. Do not clear it when taking a pending batch or when registration
-fails. Coalesce it as fixed-size work, with no unbounded list or second copy of event names. If the existing sweep
-retry mechanism cannot prove this, add the smallest private in-memory obligation and discharge it only after a
-successful covering attempt; startup's existing persisted recovery barrier covers process loss. Do not introduce
-a persistent marker that accidentally enables forced all-tree hashing. New content loss keeps its separate
-persisted health and final-cut semantics. A failure must not publish a new ready result claiming this stat work
-completed.
+Store only identities captured with bytes that support committed facts. replace_file without such a witness
+invalidates any previous row and map validity; remove_file deletes it. Commit witnessed identity with facts, including an
+identity-only metadata COMMIT when hash and graph version do not change. Never refresh provenance from a stat
+prefilter alone, leave rollback-mutated cache state active, or restore an old identity after a failed parse/read.
+Physical provenance is excluded from canonical semantic dumps because independent copies have different IDs;
+add explicit inventory-consistency checks rather than weakening graph-equality assertions.
 
-Keep producer/handoff reservations, 256 batches, 16 paths/16 KiB per batch, combined consumer 4,096 entries/4 MiB,
-and durable WATCH 4,096 rows/4 MiB unchanged. Charge any normalization and optional current-target names before
-owning them. Do not convert a WATCH-only reread into OTHER merely because it occurs in a stat sweep. Do not create
-an alias cache, collected full queue, new settings option or registry dependency for this change.
+## Queue debt, publication and readers
 
-## Implementation interfaces and proof
+Persist the expected native tuple/role with WATCH debt in the same registration transaction. A path-only row
+cannot stand in for verified content coverage. Fixed metadata may be private queue columns or a keyed private
+table; keep one current expected tuple per identity. Conflicting expectations collapse WATCH debt into existing
+full recovery, preserving OTHER work and committed failures. Coalescing must never erase an unverified target.
+A general queue replacement/removal must preserve or subsume outstanding native work under the same rules.
 
-The affected production surface is `watch/ingress.rs` (compact roles), `watch.rs` (resolution/classification,
-fixed-size stat debt and scheduling) and its existing budget helper. Reuse `Root` and the store's ordinary stat,
-package, WATCH origin and transaction APIs. Any required indexer completion signal must report whether the owed
-stat work actually committed; do not infer success from an empty error alone. Do not change storage admission,
-compatibility versions, dependency/workflow configuration or resolver invalidation contracts.
+Attempt completion carries explicit coverage: actual verified content reads, verified target reads plus
+membership work, old-only stat work, or a successful full recovery. An undiscovered WATCH path does not count as
+verified just because the attempt was a stat sweep. clear_work must not delete native content debt that never
+reached the same-handle guard. A covering full hash can subsume historical expected tuples only under its
+unchanged known-admission, failed-input, parse and HEAD completion rules. Sample producer loss at the final cut
+as before; stat completion cannot clear full recovery. Accepted post-cut FIFO events retain the existing
+snapshot/debounce visibility contract and must be handled by the next attempt.
 
-Before fixing code, reproduce ordinary `a.toy` and `src/foo.rs` removal/rename on 9e7bb23 using real removal and
-rename roles, with an unreported same-stat canary and a deferred HEAD control. Keep the failed inputs, source and
-logs. Preserve all three prior native alias regressions unchanged, then add the following assertions:
+Add an independent private unversioned watch_stat_pending marker in meta. It is not the admission discovery
+reason or full-recovery reason. Transfer stat health and named WATCH/native debt before any new graph
+publication, even for an empty named batch. BUSY preserves local obligation and holds publication until that
+transfer commits; older reader snapshots remain possible under the existing pre-persistence visibility window.
+After persistence, unrelated verified quick edits may commit while stat health stays pending.
 
-- generated and explicitly assigned no-tilde aliases; live content and same-stat bytes equal an independent full
-  build when the reported changes are reconciled;
-- old file/directory endpoints, `Remove(Any)`, `From`, exact paired `Both`, `To`, unknown/malformed roles and short
-  name reuse; removing an alias alone keeps a surviving long entry; actual rename/removal drops old membership;
-- ordinary old-only work leaves an unrelated same-stat canary unread and does not advance a failed HEAD retry;
-  independently unresolved content in the same batch still causes recovery and independent-full equality;
-- hidden package/ambient/ignore inputs are refreshed after old names; irrelevant namespaces and refusal/absence
-  distinctions remain covered;
-- first/last/max debounce, periodic and stop deadlines, BUSY before registration and after stat work, failed commit
-  and successful covering commit retain/discharge the fixed-size obligation correctly;
-- roles do not weaken exact ingress bounds, complete-rename atomicity, consumer copies or durable origin quotas.
+A designated stat_reconcile attempt must complete known discovery and fresh hidden/ambient/package readings.
+Any transient discovery/package ScanIoError retains stat health. Independent ordinary file parse/read failures
+remain in the existing O-5 per-path state; they need not repeat already proved membership, but they must not be
+represented as full require_ready. Clear only the covered stat reason in the same graph/metadata COMMIT,
+including no-version completion. Pre-COMMIT BUSY/error keeps it; a post-COMMIT maintenance error does not
+resurrect cleared work. Report a committed outcome/coverage explicitly, not by guessing from an empty error.
 
-No existing assertion, formal latency threshold, A1/A2 criterion, seed budget, corpus pin, physical-WAL workload,
-strict 256 MiB limit or required Windows CI venue is changed. Reuse only proofs with unchanged inputs. Run the
-frozen final-source administrator suite/confinement and fixed development/full gates required by revision 14.
+Retry unfinished stat work on the existing independent periodic deadline. It does not cause all-tree hashing
+or an early failed-HEAD probe. Genuine new HEAD/control work remains distinct. Reuse ordinary sweep/package
+debounce for ambiguous old work: this can use the existing 300 ms rather than a small direct batch's 50 ms.
+The 1,000 ms maximum delay, eight-path threshold, 10 s sweep and 100 ms stop polling values do not change.
+State this classification and metadata-traversal cost; no formal speed improvement is asserted.
 
-## Alternatives considered in the held candidate
+Completion, Report, current_health/current structural reads, read_min and read_fresh must read effective
+admission OR stat OR full health in the same SQLite snapshot as their facts/version. Effective health means
+building, current input_pending and minimum/fresh reached=false. read_min's direct recovery query must include
+stat health too. Named queue count remains exact and zero does not erase unknown-scope stat work. Generic
+historical snapshots keep their existing meaning. Evaluation require_ready and every status/graph consumer
+must use the shared health assessment without loading the entire queue.
 
-1. **Held candidate:** a role-aware stat boundary keeps forced content hashing and ordinary removal
-   distinct, with additional metadata/package traversal and the existing sweep debounce cost for ambiguous old
-   names. Implement only after the applied-record review.
-2. **Broader contract change:** allow unidentified ordinary 8.3-shaped removals to trigger full recovery, explicitly
-   accepting the marker, full-hash and scheduling costs. That needs a different exact amendment and review; 9e7bb23
-   is not silently accepted under this proposal. Existing performance and correctness gates would still apply.
-3. **Larger platform redesign:** preserve event-time file identity through a native Windows event interface and a
-   reviewed identity-lifetime/store design. Persisting IDs alone does not solve an API that drops them. This adds
-   scope, compatibility and lifecycle proof and is not authorized by this proposal.
+## Bounds and compatibility
+
+Keep 256 retained batches, 16 paths/16 KiB of encoded path payload per batch, combined consumer 4,096 entries/
+4 MiB and durable WATCH 4,096 path rows/4 MiB unchanged. Fixed native metadata is separately bounded to at most
+64 bytes per endpoint and 64 bytes per retained batch: at the ingress limits this is at most 272 KiB, not an
+unbounded side channel. Charge native tuples, normalization, folds and concurrent copies against consumer
+ownership before allocation. Preserve the original path-only exact-bound controls and add identity-bearing
+bounds; headers do not authorize larger path payloads or extra retained batches. Durable native metadata has
+one fixed tuple per watch-tagged row and is removed with that origin. No whole-graph watcher-owned cache is added.
+The native_ids SQL index is graph-proportional persisted provenance, with its real storage/WAL cost measured.
+
+Select compatibility component schema=4 and a separate cache directory/format label. Preserve schema-2 and
+schema-3 stores and reject explicit old directories before SQLite/init/reset. No migration, old-data deletion or
+same-directory fallback. The five-artifact revision-14 admission/preservation and current-corruption recovery
+rules now apply to matching schema-4 data; retain old failures and add pre-SQLite refusal for both old formats.
+This isolation is mandatory because an older reader cannot interpret the new stat marker and identity debt.
+No settings identity change or other O-8/O-10 work is included.
+
+## Implementation and unchanged proof gates
+
+Affected production paths: watch.rs, watch/ingress.rs, the existing budget helper and a private Windows adapter;
+confine.rs for same-handle provenance/control-name reads; index.rs for identity deltas and covering outcomes;
+store.rs and private store modules for schema/admission, bounded identity/debt and same-snapshot health;
+fresh.rs and existing evaluation/status consumers. Existing package features may need direct declaration as
+above; dependency versions and resolution remain fixed. Update architecture and the five owning records together.
+
+Before code, independently review the exact approved applied records. Then retain failure-first regressions:
+1. Live A's SHORT.TOY is reassigned to B, including ignored B and literal SHORT.TOY, before consumption. Reported
+   same-stat A must be recovered; present-day ignore or current spelling cannot drop it.
+2. Model ID reuse at a different path, at the same path, hard links, missing/null/rollback inventory, same hash
+   with changed identity, and replaced source at the old name. Native tests cover observable A/B separation;
+   do not present a simulated historical reuse as a native collision.
+3. Verified file Remove/From/Both/To and same-name replacement preserve the unrelated same-stat canary and HEAD
+   deadline; native directory To covers same-stat descendants. Unknown roles/content use safe recovery.
+4. Persisted native debt survives BUSY, path disappearance, promoted stat scans and partial reads; unverified
+   content never clears by walk completion. Verify all origin transitions, set_queue and quota collapse.
+5. Stat transfer BUSY, unrelated commit, partial package scan, no-version covering COMMIT, post-COMMIT error,
+   new final-cut loss and restart are checked through structural, minimum and freshness readers in one snapshot.
+6. Missing genuine HEAD, HEAD alias for another file, excluded churn, ignore/package inputs and refused/IO/
+   placeholder paths preserve explicit precedence and never read a refused control target.
+7. Native malformed buffers, overflow, capability failure, watch-root replacement, ancestor polling, cancellation
+   and teardown retain the existing proof and bound checks. No success with unfinished owned IO/thread/handle.
+8. Schema-2/3 byte-preserving refusal and schema-4 init/reset/corruption with held readers retain admission proof.
+
+Existing native alias/canary fixtures may acquire genuine identity-bearing producer inputs to test the new
+provenance interface. Retain all substantive assertions, mutations, independent-full comparisons and original
+REDs; do not merely label public name-only events trusted. Keep a separate name-only conservative-fallback
+regression. Any changed fixture input must be named and reviewed under this exact amendment. Formal precision,
+latency, A1/A2, seed budgets, corpus pins, physical-WAL workload/readers/versions, strict 256 MiB limit, Windows CI
+venue and all original capacity assertions remain unchanged. A slower or larger implementation revises its
+design, not those gates. Frozen final-source administrator and fixed development/current-head gates remain due.
+
+No source implementation, backend installation, upstream action, host setting change or PR merge follows from
+this draft alone. Owner approval must name the exact reviewed proposal, followed by independent applied-record
+review. PR #32 still needs its separate then-current-head merge approval.
