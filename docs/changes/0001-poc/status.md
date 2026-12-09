@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | O-5 revision 12 approved at proposal `3d197c1`; approval recorded and independent re-review at `ea17e1e` completed with 0 open findings. Implementation started with four failing Windows regressions before product edits. O-9 baseline observations completed on three inputs, 30 saves reflected (report only). Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
+| Current step | O-5 implementation at `922bb00` independently reviewed with 0 open findings; focused Windows checks and unchanged-path A1/A2 evidence recorded below. The administrator-dependent local full suite remains pending. Exact WAL observation design approved at `d5e85ee`, post-approval record audit at `8c95ad4` 0 open; separate test-only evaluation implementation follows the reviewed O-5 store work. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Implement and review approved O-5 revision 12 with current gates intact. The owner selected separate manual administrator validation and has no separate measurement hardware (windows-gate-readiness.md); baseline script prepared and statically reviewed, execution proof pending. No permanent host-setting change. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
+| Next action | Owner runs the reviewed fixed-`922bb00` administrator validation helper; agent remains ordinary and continues the separately approved WAL evaluation work. Local full-suite and formal gate results remain open, no permanent host-setting change or PR #29 merge approved. O-8/O-10 and P4d keep their prerequisites; other development continues. |
 
 ## Open items
 
@@ -2606,3 +2606,63 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   change after O-5's store work and review, preserving current tests, the 256 MiB criterion and Windows CI venue.
   It approves no PR merge or host-setting change. Record labels change only; a post-approval independent record
   audit precedes implementation. No observer is implemented or measured yet.
+- 2026-12-09 — WAL post-approval record audit at `8c95ad403d85e8d00276c28e3993520bdbe68a7f`, against the
+  exact approved design `d5e85eeb26a0cffcfff4398c9a5db810a17eb032`: **0 open findings**. Only the approval labels
+  and scope/history changed; the design body and assertions match. This enables the separate evaluation work after
+  O-5's store implementation and review, not a PR merge or host-setting change.
+- 2026-12-09 — O-5 implementation commits `823e6c8`, `1a4fd7b`, `98cf079`, `922bb00`. Independent implementation
+  review at `823e6c8`: 5 findings; their reported cases were resolved at `1a4fd7b`, whose review found 2 combined-fault
+  gaps. Those were resolved at `98cf079`; its review found one coverage-restoration gap, resolved at
+  `922bb004db26dd4e591630829271bc1f6bf02107` and independently re-reviewed with **0 open findings**.
+  Corrections retain old facts across a locked case-only rename; preserve hash obligations across discovery/BUSY
+  and restart; keep permanent encoding skips out of new scan roots; distinguish HEAD refusal without erasing
+  history or inventing retries; check normal graph consumers' completion; synchronize actual promoted sweeps;
+  refresh scans across newly established/unavailable watch coverage. Ordinary BUSY cannot postpone the armed
+  periodic deadline. Each reproduced failure and its inputs/output remain in ignored `.scratch/o5-*.log` files.
+  The two intentional partial/fault readers use explicit raw dumps; normal corpus gates remain checked.
+- 2026-12-09 — Windows 11 Pro `10.0.26300.9974` x64, rustc/cargo 1.100.1, ordinary token:
+  - At `98cf0791e7469e733c103bf61e3038b3398de936`,
+    `jobrun --timeout 300 -- cargo test -p provemap-engine -p provemap-eval --locked --lib --bins
+    --test differential --test failure --test watch --test index --test rust --test typescript --test store`:
+    exit 0, **288 passed**, 3 deliberately separate diagnostics ignored (one new callback-cost diagnostic, two
+    existing watcher timing diagnostics). The 22 failure tests include combined faults and actual rollback,
+    checkpoint-busy and maintenance cases. The confinement component-syntax and Windows short-name tests also pass
+    individually; the short-name fixture explicitly asserts its intentional building state and requested freshness.
+  - At `922bb00`, only watcher production/tests changed from `98cf079`. The affected
+    `jobrun --timeout 240 -- cargo test -p provemap-engine --locked --lib --test watch` passes **33 tests**
+    (23 library, 10 watcher), with the same 3 separate diagnostics ignored. Locked workspace all-targets check and
+    Clippy `-D warnings`, formatting and diff checks pass. No dependency, corpus, threshold, held-out or oracle change.
+    The unchanged direct index/store/extractor/evaluation paths reuse the `98cf079` correctness evidence below;
+    their corpus timings and counts remain explicitly bound to that parent, not measured again as `922bb00`.
+  - Release evaluation executable built with --locked at `98cf079`, SHA-256
+    `0028301c80dc72e58cb61988f4d75fe26e119fc3cc4a290e9c8b3deafc04f1c7`. Each following command used
+    `jobrun --timeout 420 -- <that executable>`, exit 0, defaults `eval/corpora.toml`, `eval/goldens`,
+    `eval/kinds.toml` and the verified development corpus cache; no held-out input:
+    `a1-rust` on all 12 listed Rust development corpora (b-trees through signals2), and `a1-typescript` on all 10
+    listed TypeScript development corpora (jotai through h3). Rust: 22,214 resolved, precision 1.0000, recall 0.8427,
+    coverage 0.9890; TypeScript: 183,842 resolved, precision 1.0000, recall 0.7907, coverage 0.8925; zero uncovered
+    resolved in both. All existing per-kind/whole-language gates hold. Exact command lists and output remain in
+    `.scratch/o5-98cf-a1-*.log` and the handoff evidence.
+    `differential-rust rust-crawdad --seeds 50 --jobs 4`: seeds 0–49, **566 operations**, every dump equal to an
+    independent full build. `differential-rust rust-crawdad --mutation --seeds 100 --jobs 4`: all 6 disabled rules
+    detected at seeds 0, 0, 28, 3, 4, 0. Earlier-head runs and failures remain separate evidence, not discarded retries.
+    License/source checks and product dependency bans pass with the same dependency inputs and existing warnings.
+  - Exactly one declared callback diagnostic at `823e6c879e37a6ac9438525897153a5607fac0ad`:
+    `jobrun --timeout 240 -- cargo test -p provemap-engine --release --locked --lib
+    index::tests::parse_callback_cost -- --exact --ignored --nocapture`, exit 0. Source and deterministic input
+    generation are that commit's index.rs test: fixed strings repeated 2,048 times, 21 alternating pairs per grammar.
+    Median parser times without/with callback (ns): Rust 61,440 bytes, 41,657,400 / 46,549,400;
+    TypeScript 81,920 bytes, 61,737,800 / 63,027,000; TSX 92,160 bytes, 86,976,200 / 93,539,500.
+    No launch-time separate input/source hash was recorded. Ordinary development was allowed; these are diagnostic
+    observations, not formal latency/speed verdicts, and were not rerun to improve their ratios.
+- 2026-12-09 — Fixed-source administrator validation input prepared from `922bb00`, independently audited without
+  execution: 105 source files/24 directories match the Git tree, with only Cargo.lock's Windows CRLF normalization.
+  ZIP SHA-256 `33b15c43ed61bfaa2c6ab2b0f740bbea95ad6f93ce4cc4b75852324cc45756ac`, manifest
+  `eb9215ea263f87aa662112e424085d9ae3ce40ce34d0a1af80836c781e982750`, helper
+  `8074e69b7f54c1b039940277af43686dd1f5bf06ba387754b7a979a7b668fa55`. The helper differs from the reviewed
+  baseline only in its two manifest hash literals; it still checks exact source inventory, uses new protected
+  task-owned staging and locked jobrun tests, preserves exits/logs and cleans only its own staging. Installed
+  approved toolchain/cache trust remains; this is input provenance, not host isolation. The owner received the new
+  hash-checked in-memory command. No helper execution/result is yet observed, and no old or current local full-suite
+  pass is claimed. The earlier `823e6c8` preparation is explicitly marked superseded and was not run. All agent-owned
+  implementation processes exited; no O-5 jobrun or task-path process remained at handoff.
