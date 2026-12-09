@@ -33,8 +33,13 @@ to the pinned source, compiled options and runtime VFS, rather than silently ass
 | Forwarding VFS with wrapped file objects | Explicit WAL-open flags and file lifetimes; portable structure. | Many forwarding methods, alignment/lifetime obligations, and proof that parent callbacks cannot hide an internal grow/shrink. |
 | Pinned Windows VFS system-call observation | Observe the actual EOF-changing Win32 calls, including internal size hints, without replacing product storage. | Windows-specific unsafe callbacks and process-wide SQLite call-table changes; needs a dedicated test process and exact restoration. It does not instrument another process. |
 
-Prefer a small Windows-only, dedicated integration-test process if its source audit proves complete call coverage;
-use the forwarding VFS route only if that proof needs it. Reuse installed `rusqlite::ffi` and `windows-sys`; add no
+Prefer a small Windows-only, dedicated integration-test process with syscall observation and a thin `xOpen` role
+marker, if its source audit proves complete call coverage. Keep the parent's file object and methods unchanged;
+the marker calls the original `xOpen`, reads `SQLITE_OPEN_WAL` and obtains the native handle through the parent's
+`SQLITE_FCNTL_WIN32_GET_HANDLE` after successful open. The pinned WAL-open path creates/opens without intermediate
+WAL writes or truncation; verify that assumption in the source audit and record initial EOF before returning to
+SQLite. Preserve parent VFS arguments/context, and restore any private default-VFS registration at teardown.
+Use a full forwarding-file wrapper only if the coverage proof needs it. Reuse installed `rusqlite::ffi` and `windows-sys`; add no
 dependency or product configuration. A failure to establish coverage leaves the gate open, rather than falling
 back to sampled certification.
 
@@ -46,16 +51,28 @@ back to sampled certification.
    concurrent. No performance claim derives from this instrumented run.
 2. **Bound the coverage claim.** Before opening the writer, verify SQLite source id, runtime VFS and required
    callbacks. Record relevant compiled options and the audited source checksum. Enumerate all physical EOF-changing
-   paths for WALs in that build, including create/truncate/delete/reopen and mapped/overlapped alternatives. The
-   observer must reject unsupported paths/builds. Do not infer completeness solely from a nonzero callback count.
-3. **Measure EOF, not frames or allocation.** Match the test's actual WAL by canonical path and stable volume/file
+   paths for WALs in that build: `WriteFile` including retries/partial writes; `SetEndOfFile` including rounded
+   `SIZE_HINT` growth; and `CreateFileW`, `CloseHandle`, `DeleteFileW` for lifecycle. Audit WAL mapping separately from
+   SHM mapping, and detect/reject WAL `CreateFileMappingW` unless its size behavior is explicitly covered. The normal
+   WAL handle is synchronous even though writes pass a non-null `OVERLAPPED` for offsets: unsupported asynchronous
+   behavior means `FILE_FLAG_OVERLAPPED` or `FALSE` with `ERROR_IO_PENDING`, not pointer presence. The observer must
+   reject unsupported paths/builds. Do not infer completeness solely from a nonzero callback count.
+3. **Measure EOF, not frames or allocation.** Match the role-marked actual WAL by canonical path and stable volume/file
    identity, and distinguish handle reuse. Capture initial EOF and retain the high-water mark across handles and
    resets. Observe before and after every audited size-changing operation, before a following shrink/deletion can
-   mask a peak. Unknown handles/writers, incomplete lifecycle, unexpected size-query errors or pending asynchronous
+   mask a peak. Read final EOF before closing a tracked handle, conditionally retire its exact generation only after
+   successful `CloseHandle`, and retain its identity/path/peak for subsequent path-only deletion. Concurrent close
+   and reopen must not retire a newer reused handle. Keep no duplicate WAL handle open, which could prevent deletion
+   under the pinned sharing flags. Unknown handles/writers, incomplete lifecycle, unexpected size-query errors or pending asynchronous
    completion make the result unverified. The test owns one fresh data directory and one writer; this proof does
    not cover unrelated processes or arbitrary future VFS versions.
 4. **Preserve operation behavior.** Forward each original call exactly once with unchanged arguments and return its
-   exact result. Preserve incoming and resulting Win32 last-error values around observer queries. Never impose a
+   exact result. Use exact typed `extern "system"` WINAPI signatures for each original and shim; SQLite's generic C
+   function pointer is registration erasure only. Save each named original with `xGetSystemCall`, install while no
+   SQLite connection/thread is active, undo a partial installation, and restore named saved pointers after join and
+   close. Re-read pointers with `xGetSystemCall` to confirm restoration; never reset all calls to defaults. Preserve
+   incoming last-error before any observation, restore it just before forwarding, capture last-error immediately
+   after the call, then restore it after observation and before returning. Never impose a
    cap, truncate, delay with sleeps or change checkpoint policy. Observer memory/time overhead is disclosed. Callback
    code has no ordinary Rust unwind across the FFI boundary; pointer ABI, lifetime and concurrent counter updates
    require independent review. Restore exact original callbacks after all connections and worker threads close,
@@ -69,9 +86,12 @@ back to sampled certification.
 
 - A generated grow-then-shrink sequence must retain the transient peak after shrink/delete and reopen.
 - Separate handles of the same WAL must share one high-water record; handle reuse for a different file must not.
-- A size hint/chunk-growth case must exercise the pinned VFS's rounded physical EOF, not a logical-frame estimate.
+- A size hint/chunk-growth case must exercise the active WAL, using checked `SQLITE_FCNTL_JOURNAL_POINTER` and its
+  file object's `xFileControl`; `sqlite3_file_control` on `main` alone targets the main DB. Assert a rounded physical
+  EOF event from the WAL, not a logical-frame estimate or final sample only.
 - A simulated observer-query error, unsupported call/build and incomplete lifecycle must reject certification while
-  leaving original I/O return/error behavior intact.
+  leaving original I/O return/error behavior intact. Include original success/failure and observer-query failure
+  last-error cases, partial install/restore verification, and concurrent close/reopen reuse.
 - Run the unchanged consistency stress and the observed form; a separate long-reader/large-transaction diagnostic
   exposes checkpoint starvation or intra-transaction growth without changing the approved stress workload.
 - Review unsafe boundaries and the source-to-callback coverage argument before running. Then validate locally and in
