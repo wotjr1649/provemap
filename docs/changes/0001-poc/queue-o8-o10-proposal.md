@@ -112,6 +112,8 @@ the repository cannot become trusted merely through an environment override. No 
 
 This is the identified baseline inventory, not a claim that every inline limit has been enumerated. The approved
 schema requires a completed source/caller inventory and concrete allowed ranges for every operational key.
+The [source-backed companion inventory](settings-limit-inventory.md) records the proposed keys, current units and
+caller coupling, including distinct byte thresholds, declaration sentinels and project-reference limits.
 
 | Group | Implemented baseline / source |
 |---|---|
