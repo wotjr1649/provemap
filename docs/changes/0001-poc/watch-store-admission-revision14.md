@@ -133,9 +133,10 @@ an immutable unlocked view. The label remains format provenance, not authenticat
   physical observer assertions; the exact source needs current required Windows CI.
 - Keep exact-value, key-collation and duplicate-component negatives (including NOCASE and RTRIM), initialization
   interleaving, SQLite BUSY, unavailable files and current typed corruption outcomes. A hot rollback journal must
-  not be recovered by an RW preflight before compatibility is known. Main-absent Readers, refused/unverifiable
-  Writers and all invalid-provenance rows keep strict no-create/byte-preservation assertions. Separately verify
-  the admitted Writer initialization and matching-labelled interrupted-reset exceptions from paragraph 2.
+  not be recovered by an RW preflight before compatibility is known. Main-absent Readers and any refusal reached
+  by the pre-SQLite guards in paragraphs 1-2 keep strict no-create/byte-preservation assertions. The paragraph-4
+  coordination exception still applies to refusals after guarded admission begins. Separately verify the admitted
+  Writer initialization and matching-labelled interrupted-reset exceptions from paragraph 2.
 - Verify failure close cannot checkpoint, truncate or delete existing persistent WAL data. Restore ordinary
   checkpoint behavior only after successful admission. Record any extra existing-writer open and startup work as
   implementation cost; no latency, all-workload WAL cap or universal resource/leak result follows from these tests.
