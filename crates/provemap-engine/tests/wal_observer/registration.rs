@@ -115,7 +115,7 @@ impl Installation {
     }
 
     fn try_install() -> Result<Self, InstallFailure> {
-        // SAFETY: this dedicated binary has one test and no SQLite connection yet.
+        // SAFETY: only one test in this binary uses SQLite, and it has no connection yet.
         unsafe {
             if ffi::sqlite3_initialize() != ffi::SQLITE_OK {
                 return Err(InstallFailure::Coverage);

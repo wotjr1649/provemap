@@ -10,6 +10,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ffi};
@@ -134,14 +135,29 @@ fn wal_fixture_reports_cleanup_failure() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn wal_fixture_roots_are_distinct_at_the_same_time() {
+    let first = fresh_root_at(0);
+    let second = fresh_root_at(0);
+    assert_ne!(first, second);
+    fs::remove_dir(first).unwrap();
+    fs::remove_dir(second).unwrap();
+}
+
 fn fresh_root() -> PathBuf {
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("WAL-관찰");
-    fs::create_dir_all(&base).expect("create WAL fixture parent");
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = base.join(format!("{}-{nanos}", std::process::id()));
+    fresh_root_at(nanos)
+}
+
+fn fresh_root_at(nanos: u128) -> PathBuf {
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("WAL-관찰");
+    fs::create_dir_all(&base).expect("create WAL fixture parent");
+    let sequence = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+    let root = base.join(format!("{}-{nanos}-{sequence}", std::process::id()));
     fs::create_dir(&root).expect("create fresh WAL fixture root");
     root
 }
