@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Owner selected A1 verdict reliability followed by watcher queue stability. The isolated A1 repair passes 51 evaluator unit tests and 4 real-CLI regressions after retained failing reproductions. Full Windows validation and pinned development comparisons remain to be completed. PR #29 `edecc6c` and separate WAL PR #30 `fdcb32b` passed their current-head Windows/Linux CI and independent reviews; both await owner merge approval. Preliminary measurements do not block development. |
+| Current step | Owner selected A1 verdict reliability followed by watcher queue stability. A1 source `4d8c5a6` passes 51 unit tests, 4 real-CLI regressions and all applicable gates on 12 Rust/10 TypeScript pinned development corpora. Exact-head source and administrator-archive reviews have 0 open findings. The changed-source administrator whole suite remains pending. PR #29 `edecc6c` and separate WAL PR #30 `fdcb32b` passed current-head Windows/Linux CI and reviews; both await owner merge approval. Preliminary measurements do not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Complete A1 pinned development comparisons, exact-head independent review and the required administrator whole-suite proof. Keep the repair local until PR #29 lands, then publish an A1-only main-targeted PR. Queue/O-8/O-10 exact contracts and ranges require approval before implementation; design continues. Formal timing remains open. No host-setting change or PR merge is approved by the work-order selection. |
+| Next action | Read the owner's new `4d8c5a6` administrator whole-suite result when available; do not repeat successful prior runs. Keep the repair local until PR #29 lands, then refresh main and publish an A1-only PR with current-head review and CI. The independent queue-only amendment review continues separately; new queue/O-8/O-10 contracts require approval before implementation. Formal timing remains open. No host-setting change or PR merge is approved by the work-order selection. |
 
 ## Open items
 
@@ -2884,3 +2884,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   product dependency bans pass under attached jobrun commands. Existing dependency warnings remain. No dependency,
   engine source, CI configuration or approved contract record changed. Pinned corpus comparisons, changed-source
   administrator whole suite, exact-head implementation review and publication/CI are still pending.
+- 2026-12-09 — Exact A1 source `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` received independent implementation
+  review **0 open findings**. On Windows 11 `10.0.26300.0`, ordinary token, Rust/cargo 1.100.1, attached
+  `jobrun --timeout 900 -- cargo build --release -p provemap-eval --locked -j 4` passed. Executable SHA-256
+  `1401b8276c0dae2033005012b0dc1fb017d4e5bb3fa19f80a7de3d2eace82f1a`. Fresh release `a1-rust` on the same
+  12 development IDs and `a1-typescript` on the same 10 IDs recorded above, with unchanged default goldens/kinds,
+  manifest pins and verified existing trees, both exit 0 and all applicable printed gates hold. Rust: 22,214
+  resolved, displayed precision 1.0000, recall 0.8427, coverage 0.9890. TypeScript: 183,842 resolved, displayed
+  precision 1.0000, recall 0.7907, coverage 0.8925. Both report zero uncovered resolved sites. The new strict verdict
+  agrees with the retained reports; these are correctness comparisons, not formal performance measurements.
+  Rust log SHA-256 `183d46f74b021c6c568c1bd97f06ae6d5c5fb3f1819662a33161a35fcd446268`; TypeScript log
+  `811c8d4673caed4ad267a731026b93d3ca778eb6802c996194531e1c974ed49c`.
+  A fresh administrator snapshot of `4d8c5a6` has 109 source files, 25 directories and independent artifact audit
+  **0 open findings** across Git, ZIP, manifest and disk, including only the expected Cargo.lock checkout
+  normalization. ZIP SHA-256 `f5dbcefdd402114995d852265b650a497502b7ae503fceaf01540cd7c442006c`, manifest
+  `d23f0e31b0b37b96b6c7addc3209979e03ca3d4c8763f181a92585c43e89763d`, unchanged reviewed helper
+  `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`. The owner received the hash-pinned
+  fresh-session execution command; no result exists at this observation. Later changes are documentation only.
