@@ -99,6 +99,15 @@ Control paths have explicit priority:
   a newly entered full-recovery state, cannot advance an already failed HEAD retry deadline. Never probe HEAD
   merely because an unrelated old path is short-shaped. Test actual aliased-parent HEAD deletion, an alias for
   a different entry, an unresolvable parent and unrelated old traffic with a failed-HEAD counter.
+- The parent proof above is not available from names alone. For a name-only old control candidate with an
+  alias-capable parent spelling, a successful present-day parent lookup proves neither prior control identity
+  nor prior irrelevance. Route it through ambiguous-control full recovery/deferred checking even when its
+  current alias now points to an ordinary directory. Never use that lookup to emit an immediate HEAD retry or
+  to dismiss a genuine old control event. This covers both .git-alias-to-other and other-alias-to-.git rebinding,
+  with an already failed HEAD deadline kept intact. A literal, non-aliasable control-parent spelling may keep
+  the existing lexical control path and strict typed observation; native evidence must independently validate
+  scope and parent identity before taking its stronger branch. Apply the same rule to other control-parent
+  chains, and test both rebindings with genuine and unrelated old endpoints.
 - Apply exact canonical identity to every control-path component, not just the last leaf: .git/info/exclude
   cannot read .git/other/exclude through an info alias. Cover .gitignore and its parents, nested repository
   markers, and all discover.rs Rules/exclude/control-read callers, not just watch.rs. Windows case-only spelling
