@@ -251,12 +251,17 @@ fn ratio(a: u64, b: u64) -> String {
 /// The A1 table: each group, then the language as a whole (labelled `whole`; Rust method calls count in precision
 /// only), with the gates that apply and whether they hold. A kind is gated when `gated` lists it (every kind when
 /// `gated` is `None`) and it has at least 1,000 `resolved` edges.
+pub struct Report {
+    pub text: String,
+    pub passed: bool,
+}
+
 pub fn report(
     groups: &BTreeMap<String, Counts>,
     recall_floor: f64,
     whole_name: &str,
     gated: Option<&[&str]>,
-) -> String {
+) -> Report {
     let is_gated = |name: &str| name != UNCOVERED && gated.is_none_or(|g| g.contains(&name));
     let mut out = String::new();
     let _ = writeln!(
@@ -275,8 +280,10 @@ pub fn report(
     let mut whole = Counts::default();
     let mut rows: Vec<(String, Counts)> =
         groups.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    for (_, c) in &rows {
-        whole.add(c);
+    for (name, c) in &rows {
+        if name != UNCOVERED {
+            whole.add(c);
+        }
     }
     // method calls stay out of the whole language's recall and coverage
     if let Some(m) = groups.get("calls (method)") {
@@ -286,6 +293,7 @@ pub fn report(
     }
     rows.push((whole_name.into(), whole));
     let mut verdicts = vec![];
+    let mut passed = true;
     for (name, c) in &rows {
         let _ = writeln!(
             out,
@@ -323,6 +331,7 @@ pub fn report(
                 ),
             ];
             for (gate, ok) in checks {
+                passed &= ok;
                 verdicts.push(format!(
                     "{name}: {gate}: {}",
                     if ok { "holds" } else { "FAILS" }
@@ -343,7 +352,7 @@ pub fn report(
     for v in verdicts {
         let _ = writeln!(out, "{v}");
     }
-    out
+    Report { text: out, passed }
 }
 
 #[cfg(test)]
@@ -420,6 +429,7 @@ mod tests {
         assert_eq!(groups[UNCOVERED].resolved, 1);
         assert!(
             report(&groups, 0.5, "rust (whole)", Some(RUST_GATED))
+                .text
                 .contains("uncovered sites (outside A1): 1")
         );
     }
@@ -430,6 +440,38 @@ mod tests {
         assert!(wilson_lower(190, 190) < 0.981 && wilson_lower(190, 190) > 0.979);
         assert!(wilson_lower(1000, 1000) > 0.996);
         assert!((wilson_lower(50, 100) - 0.4038).abs() < 1e-3);
+    }
+
+    #[test]
+    fn uncovered_diagnostics_do_not_change_whole_language_metrics() {
+        let mut groups = BTreeMap::from([(
+            "calls".into(),
+            Counts {
+                resolved: 1000,
+                correct: 1000,
+                oracle: 1000,
+                recalled: 1000,
+                covered: 1000,
+                ..Default::default()
+            },
+        )]);
+        let before = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
+        groups.insert(
+            UNCOVERED.into(),
+            Counts {
+                resolved: 11,
+                ..Default::default()
+            },
+        );
+        let after = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
+        assert_eq!(
+            before.text.lines().find(|l| l.starts_with("rust (whole)")),
+            after.text.lines().find(|l| l.starts_with("rust (whole)")),
+            "sites outside A1 changed its metrics"
+        );
+        assert!(after.text.contains("uncovered sites (outside A1): 11"));
+        assert!(!after.text.contains("FAILS"));
+        assert!(before.passed && after.passed);
     }
 
     #[test]
@@ -456,9 +498,172 @@ mod tests {
             },
         );
         let r = report(&groups, 0.5, "rust (whole)", Some(RUST_GATED));
-        let whole = r.lines().find(|l| l.starts_with("rust (whole)")).unwrap();
+        let whole = r
+            .text
+            .lines()
+            .find(|l| l.starts_with("rust (whole)"))
+            .unwrap();
         let cols: Vec<&str> = whole.split_whitespace().collect();
         // group name is two words: resolved, precision, wilson, oracle, recall
         assert_eq!((cols[2], cols[5], cols[6]), ("3", "4", "0.5000"));
+    }
+
+    fn perfect(n: u64) -> Counts {
+        Counts {
+            resolved: n,
+            correct: n,
+            oracle: n,
+            recalled: n,
+            covered: n,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_applicable_gate_contributes_to_the_verdict() {
+        let mut precision = perfect(1000);
+        precision.correct = 989;
+        let mut recall = perfect(1000);
+        recall.oracle = 2001;
+        recall.covered = 2001;
+        recall.candidates = 1001;
+        recall.candidate_targets = 1001;
+        let mut coverage = perfect(1000);
+        coverage.oracle = 2000;
+        coverage.covered = 1699;
+        coverage.candidates = 699;
+        coverage.candidate_targets = 699;
+        let mut candidates = perfect(1000);
+        candidates.candidates = 1;
+        candidates.candidate_targets = 4;
+        for (counts, failed) in [
+            (precision, "precision >= 0.99"),
+            (perfect(100), "wilson >= 0.98"),
+            (recall, "recall >= floor"),
+            (coverage, "coverage >= 0.85"),
+            (candidates, "mean candidates <= 3"),
+        ] {
+            let r = report(
+                &BTreeMap::from([("references".into(), counts)]),
+                0.5,
+                "rust (whole)",
+                Some(RUST_GATED),
+            );
+            assert!(!r.passed, "failed gate was ignored: {failed}");
+            assert_eq!(
+                r.text
+                    .lines()
+                    .filter(|l| l.ends_with("FAILS"))
+                    .collect::<Vec<_>>(),
+                [format!("rust (whole): {failed}: FAILS")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_kind_cannot_hide_in_a_passing_whole_language() {
+        let mut calls = perfect(1000);
+        calls.correct = 989;
+        let r = report(
+            &BTreeMap::from([("calls".into(), calls), ("imports".into(), perfect(1000))]),
+            0.5,
+            "rust (whole)",
+            Some(RUST_GATED),
+        );
+        assert!(r.text.contains("calls: precision >= 0.99: FAILS"));
+        assert!(
+            !r.text
+                .lines()
+                .any(|l| l.starts_with("rust (whole):") && l.ends_with("FAILS"))
+        );
+        assert!(!r.passed);
+    }
+
+    #[test]
+    fn a_failed_whole_language_cannot_hide_behind_passing_kinds() {
+        let mut references = perfect(1000);
+        references.correct = 0;
+        let r = report(
+            &BTreeMap::from([
+                ("calls".into(), perfect(1000)),
+                ("references".into(), references),
+            ]),
+            0.5,
+            "rust (whole)",
+            Some(RUST_GATED),
+        );
+        assert!(
+            !r.text
+                .lines()
+                .any(|l| l.starts_with("calls:") && l.ends_with("FAILS"))
+        );
+        assert!(r.text.contains("rust (whole): precision >= 0.99: FAILS"));
+        assert!(!r.passed);
+    }
+
+    #[test]
+    fn below_threshold_kinds_remain_report_only() {
+        let mut imports = perfect(1);
+        imports.correct = 0;
+        let r = report(
+            &BTreeMap::from([("calls".into(), perfect(1000)), ("imports".into(), imports)]),
+            0.5,
+            "rust (whole)",
+            Some(RUST_GATED),
+        );
+        assert!(
+            r.text
+                .contains("imports: reported only (1 resolved edges, fewer than 1,000)")
+        );
+        assert!(r.passed);
+    }
+
+    #[test]
+    fn empty_or_only_uncovered_results_cannot_pass() {
+        for groups in [
+            BTreeMap::new(),
+            BTreeMap::from([(
+                UNCOVERED.into(),
+                Counts {
+                    resolved: 1000,
+                    ..Default::default()
+                },
+            )]),
+        ] {
+            for (floor, whole, gated) in [
+                (0.5, "rust (whole)", Some(RUST_GATED)),
+                (0.6, "typescript (whole)", None),
+            ] {
+                assert!(!report(&groups, floor, whole, gated).passed);
+            }
+        }
+    }
+
+    #[test]
+    fn inclusive_gate_boundaries_are_preserved() {
+        for (floor, whole, gated, oracle, covered, candidates) in [
+            (0.5, "rust (whole)", Some(RUST_GATED), 19800, 16830, 6930),
+            (0.6, "typescript (whole)", None, 16500, 14025, 4125),
+        ] {
+            let counts = Counts {
+                resolved: 10000,
+                correct: 9900,
+                oracle,
+                recalled: 9900,
+                covered,
+                candidates,
+                candidate_targets: candidates * 3,
+                ..Default::default()
+            };
+            assert!(
+                report(
+                    &BTreeMap::from([("calls".into(), counts)]),
+                    floor,
+                    whole,
+                    gated
+                )
+                .passed
+            );
+        }
     }
 }
