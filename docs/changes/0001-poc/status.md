@@ -3165,4 +3165,5 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   its hash-pinned fresh administrator pwsh command under the previously chosen manual validation route. At this
   observation no validation-run directory/context/result exists. The agent did not elevate, alter host settings
   or execute the administrator helper. This handoff update is documentation only; the frozen program/test inputs
-  remain e068e54. Required full Windows/confinement and later current-head CI still precede the scoped queue PR.
+  remain e068e54. Required full Windows/confinement still precedes scoped PR publication; current-head CI must
+  then pass before merge.
