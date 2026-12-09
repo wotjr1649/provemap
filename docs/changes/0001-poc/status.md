@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | O-5 implementation at `922bb00` independently reviewed with 0 open findings; focused Windows checks and unchanged-path A1/A2 evidence recorded below. The administrator-dependent local full suite remains pending. Exact WAL observation design approved at `d5e85ee`, post-approval record audit at `8c95ad4` 0 open; separate test-only evaluation implementation follows the reviewed O-5 store work. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
+| Current step | O-5 implementation at `922bb00` independently reviewed with 0 open findings; administrator-dependent local full suite pending. The approved separate WAL observer at `00237aa` passed two independent pre-run reviews and its first local instrumented run; evidence audit 0 open. A4 Windows CI acceptance and formal latency remain open. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Owner runs the reviewed fixed-`922bb00` administrator validation helper; agent remains ordinary and continues the separately approved WAL evaluation work. Local full-suite and formal gate results remain open, no permanent host-setting change or PR #29 merge approved. O-8/O-10 and P4d keep their prerequisites; other development continues. |
+| Next action | Owner runs the reviewed fixed-`922bb00` administrator validation helper; agent remains ordinary. Keep the reviewed O-5 and separate WAL changes ready for current-head repository checks/Windows CI, with local full-suite proof still pending. No PR merge or permanent host-setting change approved. O-8/O-10 and P4d keep their prerequisites; other development continues. |
 
 ## Open items
 
@@ -2667,3 +2667,51 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   hash-checked in-memory command. No helper execution/result is yet observed, and no old or current local full-suite
   pass is claimed. The earlier `823e6c8` preparation is explicitly marked superseded and was not run. All agent-owned
   implementation processes exited; no O-5 jobrun or task-path process remained at handoff.
+- 2026-12-09 — Separate WAL evaluation branch based on the reviewed O-5 work. First static implementation
+  `16829a8`: five engine test files only, preserving the original A4(a) assertions in a shared fixture and adding a
+  dedicated single-test Windows process. Two independent pre-run audits covered native ABI/lifetimes/call coverage
+  and assertion preservation. Findings addressed before any execution: an absent/unmarked-handle rejection
+  self-check; qualitative time/memory overhead disclosure; code-only/test-relative failure reporting rather than
+  absolute paths; fixed messages rather than raw process addresses. Corrections at `d35849d`, `a6aa5ec`, `00237aa`.
+  Both final pre-run reports name `00237aa97a51f7955a897776e5eec9370eab3a1c` and end **0 open findings**.
+  No dependency, Cargo feature, product source, CI, instruction, host setting or acceptance threshold changed.
+- 2026-12-09 — First local WAL execution, source `00237aa`, Windows 11 Pro `10.0.26300` x64, Core Ultra 9 285H,
+  16 logical processors, rustc 1.100.1 (`20ddd0171`), cargo 1.100.1 (`3acc79c0c`), ordinary token. Ordinary
+  development was allowed; no formal timing session ran. Both commands used `jobrun --timeout 600 --`:
+  `cargo test -p provemap-engine --locked --test store -- --nocapture` (exit 0, 16 passed), followed by
+  `cargo test -p provemap-engine --locked --test wal_observation -- --exact
+  a4a_observes_the_physical_wal_peak --nocapture --test-threads=1` (exit 0, one owning test passed). No observer
+  callback, self-check or measurement ran before the two static reviews, and neither command was repeated.
+  - Pinned SQLite 3.54.1 source id and compile options matched the audited bundled source (SHA-256
+    `0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52`), parent VFS `win32` v3. The test checks
+    the actual connection VFS, WAL roles and native identities, physical EOF, lifecycle completeness and exact
+    callback/default-VFS restoration. The original workload remains 2,000 committed versions, four concurrent
+    readers, all snapshot/epoch/version/reached/checksum checks and the strict `< 256 MiB` limit.
+  - Instrumented A4 peak: **4,218,912 bytes (about 4.02 MiB)**. Reader answers/min-version waits:
+    `(2561,257)`, `(2562,257)`, `(2543,255)`, `(2564,257)`; all original minimums held. Five main/WAL opens,
+    five role marks and closes, one deletion, 60,068 native writes and 120,156 EOF observations. Query, I/O,
+    unknown-handle, unsupported-operation and lifecycle errors were all zero. Three absent-file checks are the
+    expected before-create, after-delete and final absence states, not zero-valued I/O errors. The same run's
+    post-commit sample equals its physical high-water mark; the separate uninstrumented run sampled 4,202,432 bytes.
+  - Separate generated cases, never substituted for A4: rounded size hint/grow/shrink/delete/reopen peak 131,072
+    bytes, subsequent file peak 4,152; held-reader peak 2,682,152 bytes, 651 log frames with only 3 checkpointed;
+    large-transaction peak 4,305,432 bytes, growing from 12,392 to 4,082,952 before COMMIT. Each case completed its
+    own clean lifecycle with all five error counters zero. Synthetic error/unknown/handle-reuse/install/restore
+    self-checks passed in the same owning test and do not reset or truncate the real A4 measurement to force a pass.
+  - Observer executable SHA-256 `8abcebd7d13553951550c61bc9333e813265d180c6e1928be9f97f8d9359c3ff`;
+    raw observer log `65e2e4b607053071614056368ae059a88c96a2be5bce4c4eb1b0edd4aa8ff5fd`, store log
+    `3d3c1ce5c994e894df2bec2e9d030e4884b1b37348533de7559e86d09072a3d6`. Exact context, commands, exits,
+    platform, raw lines and derived rows remain in ignored `.scratch/wal-observation-run-2026-12-09`.
+    An initial aggregation regex omitted numeric `a4`; its scope-count assertion failed before JSON was written.
+    It was corrected and the same retained logs were parsed again; no measurement reran.
+  - Independent post-run evidence audit: **0 open findings**. The reviewer verified both log hashes, observer
+    binary hash, all four rows/MiB conversions, readers and error counts. Per case, samples equal
+    `2*(writes+resizes)+4*WAL_handles`, and absence checks equal `2*deletes+1`, matching the audited call paths.
+    The observer serializes hooked size operations and adds EOF/identity queries and bookkeeping allocations;
+    instrumented timings do not establish A3 or a speed comparison. This is local size/correctness evidence for
+    this workload and build, not an all-input product cap proof or A4 acceptance; the required Windows CI run
+    remains pending. The local administrator-dependent full suite and formal performance sessions remain open.
+  - `11a99fe` integrates only the parent's corrected status wording, without changing the tested source. Locked
+    workspace all-targets Clippy passes with existing manifest warnings; affected test no-run, focused Clippy,
+    formatting and diff checks passed. Dependency checks reuse the unchanged pins' recorded proof. No agent-owned
+    process remains from these runs; the selected manual administrator helper has no observed execution result yet.
