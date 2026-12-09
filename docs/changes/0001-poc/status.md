@@ -10,7 +10,7 @@ Working handoff. Update it whenever work stops.
 | Current step | O-5 revision 12 approved at proposal `3d197c1`; approval recorded and independent re-review at `ea17e1e` completed with 0 open findings. Implementation started with four failing Windows regressions before product edits. O-9 baseline observations completed on three inputs, 30 saves reflected (report only). Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Implement and review approved O-5 revision 12 with current gates intact. The Windows local-validation/formal-gate proposal is in windows-gate-readiness.md; environment choices remain pending, with no host-setting changes. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
+| Next action | Implement and review approved O-5 revision 12 with current gates intact. The owner selected separate manual administrator validation and has no separate measurement hardware (windows-gate-readiness.md); baseline script prepared and statically reviewed, execution proof pending. No permanent host-setting change. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
 
 ## Open items
 
@@ -2563,3 +2563,24 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   post-commit WAL sampling gap and proposes independently reviewed full-write-path observation, plus phase-cost
   attribution before P4d changes. No environment choice, new measurement venue, observer implementation, dependency,
   host-setting change or gate result is approved or claimed by this investigation. O-5 implementation continues.
+- 2026-12-09 — Windows/formal-gate proposal independent review at `9dcd87d`: 2 open findings, resolved at
+  `cd82849e29d684b0ef392310c2a365bc915560e0`, re-reviewed with **0 open findings**: bind observed numbers to their
+  original commits/input evidence and preserve A3's development-machine/A4's Windows-CI venues. The private
+  administrator validation helper additionally received static review and corrections for exact source inventory,
+  fresh protected staging, selected/pinned tools, precise native exits and task-owned cleanup. Final helper SHA-256
+  `01e2a5a1b04773673bff415b36367f15e738090325d264f240328c344c25bc0d`: parser 0 errors, independent review
+  **0 open findings**; runtime permissions and test results remain unverified. It copies verified bytes into a new
+  protected temporary directory, changes only that directory's permissions, runs jobrun-wrapped locked tests and
+  cleans only its own stage. No existing ACL, policy, service, Developer Mode or agent elevation change.
+- 2026-12-09 — The owner selected in this session:
+  "별도 관리자 PowerShell에서 검증만 실행 (추천): 에이전트는 일반 권한으로 유지합니다. 고정된 소스와 검토한 jobrun/cargo test 명령을 준비한 뒤 사용자가 관리자 터미널에서 실행합니다. 영구 설정은 바꾸지 않습니다."
+  (test-only manual administrator PowerShell; coding agent stays ordinary; no persistent setting change), and
+  "현재 별도 장비가 없다: O-5·성능 개선·WAL 정확 계측을 먼저 진행하고 정식 시간 측정 환경은 준비 과제로 남깁니다. 바쁜 개발 PC의 참고 수치를 정식 통과로 바꾸지 않습니다."
+  (no separate machine; continue O-5, performance work and exact WAL observation preparation; formal timing remains
+  open). The frozen baseline is `ea17e1e`: 102 archived files, ZIP SHA-256
+  `6b7661261f0af42e057e3ac09f26a5ae524dacd3a4c2a82fac06bea35abc4cd7`, manifest SHA-256
+  `57613ccb6883d650b02fca2e0c560aa606ad1eb845acc0d2e3f62e6cf244ab91`. The archive lockfile uses Windows CRLF;
+  Git normalization matches the committed blob. The owner received the hash-checked, in-memory helper command.
+  Expected commands are `jobrun --timeout 600 -- <pinned cargo> test -p provemap-engine --locked --test confine`, then
+  only on success `jobrun --timeout 3600 -- <pinned cargo> test --workspace --locked`. No test has yet been observed
+  from this helper; no retry or local pass is claimed. A baseline pass will not substitute for the final O-5 head.

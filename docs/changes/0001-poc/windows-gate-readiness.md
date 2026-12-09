@@ -1,6 +1,9 @@
 # Windows local validation and formal gate readiness
 
-Status: **proposal**, 2026-12-09. This investigation accompanies approved O-5 revision 12; it changes no approved
+Status: **investigation and proposal**, 2026-12-09. The owner selected local privileges A and comparison host B
+in this session: separate manual administrator test execution, no separate hardware, and continued development
+with formal timing still open. Remaining instrumentation/venue proposals are not approved record amendments.
+This investigation accompanies approved O-5 revision 12; it changes no approved
 record, host setting, test expectation, measurement venue or acceptance threshold. The owner requested web research
 and proposals to resolve the four local privilege failures and prepare formal performance and WAL evidence together.
 
@@ -41,10 +44,10 @@ That is a candidate to measure, not a proven explanation of these times. O-5 kee
 
 | Choice | Proposed action | Trade-off and verification |
 |---|---|---|
-| Local privileges A, recommended | Use a separate administrator PowerShell for the fixed-source test run; keep the coding agent unelevated. | No persistent policy change. The owner starts the elevated terminal. A passing elevated run proves that source under that token; it does not make later unelevated symlink creation work. Repeat the full suite at the implementation head after review. |
+| Local privileges A, selected | Use a separate administrator PowerShell for the fixed-source test run; keep the coding agent unelevated. | No persistent policy change. The owner starts the elevated terminal. A passing elevated run proves that source under that token; it does not make later unelevated symlink creation work. Repeat the full suite at the implementation head after review. |
 | Local privileges B | The owner enables Developer Mode, then the agent verifies the unchanged tests under its ordinary token. | Convenient for repeated Windows development, but a persistent machine-wide developer feature requiring administrator access. Review the setting's deployment/security effects; do not turn on Device Portal or Device Discovery as part of this task. |
 | Comparison host A | An existing physical Windows 11 x64 NTFS machine is available while development continues on the current machine. | Prepare it as a dedicated full-index/freshness-comparison host, with frozen sources/binaries/inputs and recorded machine class/scanning state. A3 remains on the current development machine unless the owner explicitly approves a revision of its venue records, followed by independent review. A4 remains a CI gate. No purchase, runner installation or remote transfer is implied. |
-| Comparison host B | No separate machine is available: continue implementation, diagnostic timings and WAL proof preparation on this machine. | Formal timing remains open until the existing venue has an owner-agreed idle window, or an explicit venue revision is approved and reviewed. A busy-machine ratio cannot become a formal verdict through affinity, priority changes or arithmetic corrections. Development continues. |
+| Comparison host B, selected | No separate machine is available: continue implementation, diagnostic timings and WAL proof preparation on this machine. | Formal timing remains open until the existing venue has an owner-agreed idle window, or an explicit venue revision is approved and reviewed. A busy-machine ratio cannot become a formal verdict through affinity, priority changes or arithmetic corrections. Development continues. |
 
 Microsoft documents [Developer Mode](https://learn.microsoft.com/en-us/windows/advanced-settings/developer-mode)
 under System > Advanced > For developers on Windows 11 25H2 and later, and requires administrator access. Its
