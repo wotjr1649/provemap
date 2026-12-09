@@ -3300,3 +3300,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   budget row, proof item 6). The approved proposal file stays byte-for-byte frozen. Independent applied-record review
   (Codex, per the owner's role split) must report 0 open findings before any revision-15 code. No source, dependency,
   host or gate change.
+- 2026-12-10 — Independent applied-record review of revision 15 at `e34f7d802379a4ccbf0db1de28076d9333862300`
+  (Codex, read-only, base `9c37b78`): PASS, **0 open findings**. The proposal blob and SHA-256 are unchanged; only the
+  five owning records and one status Log entry changed. This is not source acceptance, a test result or a merge
+  approval. Revision-15 code may now start under the applied records' failure-first and gate requirements.
