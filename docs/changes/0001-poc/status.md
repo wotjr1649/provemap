@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Owner selected two tracks on 2026-12-10 (Log). Track 1: reproduce 9e7's residual alias-rebinding defect natively on main `51e5c10` and on 9e7; only if main also fails, refresh PR #32 to that level and request its gates and exact-head merge approval. Track 2: apply the five revision-15 records together and obtain independent applied-record review before any revision-15 code. Parallel, report only: headlessui latency diagnosis, O-8/O-10 inventory refresh as a proposal, resume of unstarted preliminary units. |
+| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: failure-first regressions 1-11 (plan amendment step 1) on `poc/watch-path-identity`, then stages 2-6. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
 
 ## Open items
 
@@ -3304,3 +3304,18 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   (Codex, read-only, base `9c37b78`): PASS, **0 open findings**. The proposal blob and SHA-256 are unchanged; only the
   five owning records and one status Log entry changed. This is not source acceptance, a test result or a merge
   approval. Revision-15 code may now start under the applied records' failure-first and gate requirements.
+
+- 2026-12-10 — Track 1 outcome: stop. Probes reviewed before running by Codex (alias-rebinding v4 SHA-256 `155d1f42…570c8c`,
+  removal canary v2 `99fe2d8a…db54151`; 0 open findings each) ran once per source, sequentially, through public consumer
+  shims with Coverage::INTACT on main `51e5c10`, PR #32 `5292e8f` and fix `9e7bb23` (Rust 1.100.1, debug, local
+  Windows 11, drive C: with 8.3 names; logs and failing fixtures retained outside the repository). Native alias
+  rebinding, final READY graph vs independent full build: control StableTildeAlias equal/STALE/equal; AliasMoved and
+  LiteralTakesAlias equal on all three; ExistingTakesAlias and IgnoredTakesAlias equal/STALE/equal; ParentAliasMoves
+  STALE/STALE/equal. Simulated ordinary removal with an unreported same-stat canary: main and PR #32 left the canary
+  untouched for a.toy, src/foo.toy and a long-name control; 9e7 reread it for both 8.3-shaped names (whole-tree recovery
+  hash) and not for the control. Independent evidence review (Codex): matrices and the removal-based stop supported, 1
+  open interpretation finding — successful rebinding results hold only for the recorded sequences, possibly assisted by
+  recovery or alternate names; they do not show the held alias race fixed, nor ParentAliasMoves fixed by identity.
+  9e7's ordinary-removal recovery is a work regression against main, not a pre-existing defect, so under the owner's
+  two-track rule PR #32 is not refreshed to 9e7; work continues as the revision-15 single track. ParentAliasMoves
+  staleness is a pre-existing main defect, which revision-15 regression 1-3 work must cover.
