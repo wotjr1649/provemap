@@ -2584,3 +2584,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   Expected commands are `jobrun --timeout 600 -- <pinned cargo> test -p provemap-engine --locked --test confine`, then
   only on success `jobrun --timeout 3600 -- <pinned cargo> test --workspace --locked`. No test has yet been observed
   from this helper; no retry or local pass is claimed. A baseline pass will not substitute for the final O-5 head.
+- 2026-12-09 — A server restart interrupted the first O-5 worker. Its task-owned crates changes were preserved;
+  no jobrun command or task-path process remained on recovery. The empty `.scratch/o5-compile.log` is retained as
+  interrupted preparation, not a passed check. A replacement sole worker resumed those edits. The first resumed
+  `jobrun --timeout 240 -- cargo check --workspace --locked --all-targets` failed on a Rayon closure capturing the
+  non-Sync indexer; narrowing the capture to the extractor fixed the cause and the next check passed. The four
+  original fault regressions then passed unchanged in `.scratch/o5-resume-fault-1.log`. These are intermediate
+  mutable-source results, not final-head verification; the full fault matrix, existing gates and review remain open.
+- 2026-12-09 — The [WAL observation design](wal-observation-design.md) received independent static review at
+  `8d67b1e`: 3 findings, resolved at `d5e85eeb26a0cffcfff4398c9a5db810a17eb032` and re-reviewed with **0 open
+  findings**. The design now specifies the pinned Windows syscall paths and synchronous OVERLAPPED distinction,
+  SQLite WAL role/native-handle identity and generation-safe close/delete observation, exact Win32 ABI/error
+  preservation and named callback restoration, plus an active-WAL chunk-growth fixture. Source id and checksum
+  were independently confirmed. No observer is implemented or measured. The owner received a UI choice for this
+  exact follow-on design; implementation approval is pending. O-5 continues under its existing approval.
