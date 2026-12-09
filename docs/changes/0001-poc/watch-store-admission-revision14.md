@@ -48,13 +48,27 @@ rusqlite's checked `DbConfig` interface and the normal O-5 recovery protocol; ad
 ## Admission boundary
 
 1. Before SQLite is opened, keep revision 13's bounded exact `store-format` label check and typed filesystem checks
-   for `graph.db`, `graph.db-wal`, `graph.db-shm` and `graph.db.reset`. Missing-label legacy artifacts, a malformed,
+   for `graph.db`, `graph.db-wal`, `graph.db-shm` and `graph.db.reset`, and include `graph.db-journal` in the same
+   artifact guard. Missing-label legacy artifacts (including a rollback journal alone), a malformed,
    oversized or different label, an unexpected artifact type, or inaccessible/indeterminate provenance still refuse
    before SQLite. Preserve their existing names and bytes; create no label or sidecar. Unrelated files are untouched.
 2. If the main DB is absent, a Reader still creates no DB or sidecar and reports the existing not-initialized or
-   reset-in-progress outcome. Writer creation/resumption still requires the confirmed-pristine or matching-labelled
-   interrupted-initialization/reset state from revision 13 and its writer lease. Sidecar-only legacy state is never
-   reclassified as pristine. This amendment adds no permission to manufacture a main DB after an inspection error.
+   reset-in-progress outcome. Writer creation/resumption requires the confirmed-pristine or matching-labelled
+   interrupted-initialization/reset state and its writer lease, with these explicit preservation guards:
+   - A missing or zero-byte main DB with an existing rollback-journal artifact is unverifiable: refuse before any
+     SQLite open/create, preserve all artifacts and do not create a missing main or label, even with a reset marker.
+   - A zero-byte main DB with any existing WAL artifact is unverifiable: both Reader and Writer refuse before
+     SQLite, preserve all artifacts and do not initialize/reset, even with a reset marker. SQLite's first query can
+     delete that WAL independently of read-only and checkpoint-on-close settings, so a later comparison is insufficient.
+   - A missing main DB plus an existing WAL and no reset marker is likewise unverifiable; never create a zero-byte
+     main beside it. A Writer may resume the existing O-5 reset only with matching valid label, an existing reset
+     marker, confirmed absent main and absent rollback journal. That explicitly admitted reset may remove its stale
+     WAL/SHM under the lease; it is distinct from a pre-admission Reader probe and adds no new reset authority.
+   - A matching-label zero-byte main without WAL/journal, or absent main without WAL/journal/reset, retains the
+     interrupted-init path. SHM alone contains no persistent state. A missing-label sidecar/journal-only layout
+     remains incompatible under paragraph 1.
+   Use a typed unavailable/incompatible outcome for these unverifiable layouts, never `Corrupt` or another result
+   that authorizes an automatic reset. This adds no permission to manufacture a main after an inspection error.
 3. Only a confirmed matching label with an existing regular main DB permits an admission connection. Open the main
    DB read-only with no main-file-create flag. Before any schema/metadata query, set and check the existing
    `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` option. During this admission phase the application performs no write,
@@ -73,9 +87,12 @@ rusqlite's checked `DbConfig` interface and the normal O-5 recovery protocol; ad
    A genuinely empty/pre-meta schema yields `NotInitialized` for Reader and permits the existing Writer init path.
    No two-snapshot mixture is treated as a third incompatible state during concurrent initialization.
 6. Writer holds its normal lease. For an existing main DB it first uses the guarded read-only metadata admission,
-   then closes that probe before the admitted normal RW/init/reset path. Confirmed pristine creation needs no
+   then explicitly checks probe close/cleanup before the admitted normal RW/init/reset path. Cleanup failure takes
+   precedence over a corruption result and cannot authorize reset. Reopen an admitted existing DB without CREATE;
+   if it disappeared, return unavailable. Only confirmed initialization or the explicitly admitted O-5 reset
+   replacement can create a main DB. Confirmed pristine creation needs no
    unnecessary probe. A Reader may use its one admitted connection; after successful normal admission, restore its
-   normal checkpoint-on-close setting before returning it. Refused or pre-meta connections retain the protective
+   normal checkpoint-on-close setting as the last fallible setup before returning it. Refused or pre-meta connections retain the protective
    setting through close. Check configuration/transaction cleanup errors and return them without assuming admission.
 7. Matching-labelled typed startup corruption retains the existing O-5 rebuild/new-epoch and held-reader protocol.
    Runtime corruption stops the writer. BUSY, permission, transient I/O or a read-only rollback-required outcome
@@ -100,6 +117,12 @@ an immutable unlocked view. The label remains format provenance, not authenticat
 - Test closed WAL-mode foreign metadata without sidecars, existing populated WAL with no SHM, and paired crashed
   pre-meta WAL/SHM. Verify actual applicable WAL metadata rather than only main-file bytes. Include foreign metadata
   plus reset; both Reader and Writer must refuse without changing persistent contents or consuming the marker.
+- Put matching components in the checkpointed main and conflicting components only in committed WAL frames; a
+  main-only/immutable metadata check must fail this negative control. Include zero-byte main plus populated WAL
+  with/without reset and main-absent WAL without reset; assert no SQLite open, original names/bytes and no new main.
+  Separately assert the existing admitted missing-main reset continuation. Include journal-only legacy and
+  matching-labelled zero/missing-main rollback journals, marker/no-marker: no new main/label, no journal deletion.
+  Preserve the matching-labelled empty-main/no-WAL/no-journal initialization success.
 - Exercise valid reader/writer coexistence in both opening orders and current corruption with held readers. No
   retained readonly SHM mapping may disable a subsequent writer. Preserve the original ordinary A4 stress and
   physical observer assertions; the exact source needs current required Windows CI.
