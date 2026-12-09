@@ -772,7 +772,7 @@ limits and trust boundaries remain.
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
 
-## 14. Watcher queue stability amendment (approved revision 13)
+## 14. Watcher queue stability amendment (approved revision 13, admission revision 14)
 
 The owner approved proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (0001-poc status.md),
 including the intent/spec/plan amendments and the complete
@@ -798,3 +798,16 @@ to §§4/5/8/10/13. This is the approved target; code follows independent post-a
 No runtime settings loader, new dependency, host change, oracle or held-out execution is included. Existing
 precision/latency/WAL thresholds, seeds, corpus pins and confinement remain unchanged; these payload limits do not
 claim a whole-process memory cap. O-8/O-10's remaining version components/settings identity remain separate work.
+
+The owner approved admission revision-14 proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09
+(0001-poc status.md). Its complete [admission boundary and proof](changes/0001-poc/watch-store-admission-revision14.md)
+and the revised queue admission table supersede only this section's admission preservation/guard/proof wording.
+Independently review all applied records before S1 code. The pre-SQLite guard includes `graph.db-journal` as the
+fifth artifact. Missing/invalid provenance, forbidden zero/absent-main WAL/journal layouts and inaccessible probing
+cannot authorize SQLite creation/reset. The explicitly admitted matching-label missing-main O-5 reset continuation
+remains separate. A matching-labelled existing regular main may undergo coherent read-only metadata admission
+with checked no-checkpoint-on-close; protect existing main/WAL contents, label and reset marker while allowing
+only ordinary SQLite coordination sidecar creation/SHM management. Readable component conflicts/ambiguity refuse
+before init/reset. Check probe close before RW/reset, prioritize cleanup failures, and never CREATE a vanished
+admitted existing main. Restore normal Reader close behavior only after successful admission. Other queue,
+O-5 recovery, schema-2 isolation and formal acceptance rules remain unchanged.

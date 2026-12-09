@@ -126,3 +126,12 @@ A2/A4/A10. Independent post-approval review precedes implementation.
   durable overflow, BUSY, same-stat edits, HEAD refusal/I/O, ordinary/recovery commit cuts, reader gates and restart.
   Retain existing A1 thresholds, corpus/golden pins, A2 seeds/mutations, A4 consistency/WAL and Windows confinement.
   No oracle or held-out run is authorized; long-run resource diagnostics remain report-only.
+
+## Store admission amendment — approved revision 14
+
+The owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09 (status.md). The complete
+admission boundary, typed outcomes, persistent-content protection, limited SQLite coordination exception and
+verification clauses of [watch-store-admission-revision14.md](watch-store-admission-revision14.md), reflected in
+the [queue admission table](watch-queue-contract.md), are normative A2/A4/A10 criteria. Apply them with the matching
+intent/plan/architecture amendments and independently review the applied records before S1 code. Every other
+revision-13 resource/origin/recovery/freshness/visibility clause, existing gate and CI venue remains unchanged.

@@ -93,3 +93,13 @@ measurements continue; formal gates and their venues remain unchanged. The new w
 is an explicit exception to R3's ordinary per-request reached behavior: minimum-only and freshness requests cannot
 report reached while that obligation is set. Other O-5 per-path semantics remain unchanged. This is a queue-only
 amendment; O-8/O-10's remaining settings ranges and identity work do not block it or become implicitly approved.
+
+## Store admission amendment — approved revision 14
+
+The owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` on 2026-12-09 (status.md), including
+the intent/spec/plan/architecture/queue-contract amendments in
+[watch-store-admission-revision14.md](watch-store-admission-revision14.md). Independent review of the applied records
+precedes S1 implementation. Preserve existing main-DB/WAL contents and the immutable label before compatibility
+admission. Only after matching provenance and an existing regular main pass the pre-SQLite guards may SQLite
+manage coordination sidecars during read-only admission. This narrowly replaces revision 13's pre-meta no-write
+promise and strengthens journal-inclusive legacy/orphan preservation guards. Other work and formal gates remain.

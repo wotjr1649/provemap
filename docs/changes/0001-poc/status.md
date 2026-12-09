@@ -7,11 +7,12 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | PR #29 merged as fa82c6f. The separately verified A1 repair is incorporated as the queue implementation baseline. Queue revision 13 records at 585e7ab passed independent post-approval review with 0 open findings; the exact approved contract is unchanged. No queue code has begun. A1 PR publication/CI proceeds separately; PR #30 remains unapproved. Other development continues. |
+| Current step | PR #29, A1 PR #31 and WAL PR #30 merged at owner-approved heads. Partial queue source b888897 independently resolves W1-W4/S2/S3/E1-E4, with 27 store passes and 2 retained S1 failures. The owner approved exact revision-14 proposal 3a0384c and its design READY. The intent/spec/plan/architecture/queue admission records are applied here and await independent post-approval review before S1 implementation. Other development continues; no full queue gate pass is claimed. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Actual record application requires independent post-approval review before code. No PR #30 merge or host change approved. |
+| Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record independent review precedes S1 code. No queue-PR merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Verify this baseline integration preserves the applied approved records, then implement the ordered queue regressions/store/watch/readers and retain existing gates. Publish the separately reviewed A1 PR for current-head CI and later owner merge approval. PR #30 and future protected merges remain separate decisions; no host changes or formal timing. |
+| Next action | Independently verify these applied revision-14 records, integrate them and merged WAL baseline with partial queue source b888897, review integration, then implement/verify S1 under the approved boundary. Obtain exact-source review before a frozen v3 administrator snapshot, full suite/corpus gates and PR CI. Any queue-PR protected merge needs its own current-head owner approval. No host changes or formal timing. |
 
 ## Open items
 
@@ -2668,6 +2669,54 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   hash-checked in-memory command. No helper execution/result is yet observed, and no old or current local full-suite
   pass is claimed. The earlier `823e6c8` preparation is explicitly marked superseded and was not run. All agent-owned
   implementation processes exited; no O-5 jobrun or task-path process remained at handoff.
+- 2026-12-09 — Separate WAL evaluation branch based on the reviewed O-5 work. First static implementation
+  `16829a8`: five engine test files only, preserving the original A4(a) assertions in a shared fixture and adding a
+  dedicated single-test Windows process. Two independent pre-run audits covered native ABI/lifetimes/call coverage
+  and assertion preservation. Findings addressed before any execution: an absent/unmarked-handle rejection
+  self-check; qualitative time/memory overhead disclosure; code-only/test-relative failure reporting rather than
+  absolute paths; fixed messages rather than raw process addresses. Corrections at `d35849d`, `a6aa5ec`, `00237aa`.
+  Both final pre-run reports name `00237aa97a51f7955a897776e5eec9370eab3a1c` and end **0 open findings**.
+  No dependency, Cargo feature, product source, CI, instruction, host setting or acceptance threshold changed.
+- 2026-12-09 — First local WAL execution, source `00237aa`, Windows 11 Pro `10.0.26300` x64, Core Ultra 9 285H,
+  16 logical processors, rustc 1.100.1 (`20ddd0171`), cargo 1.100.1 (`3acc79c0c`), ordinary token. Ordinary
+  development was allowed; no formal timing session ran. Both commands used `jobrun --timeout 600 --`:
+  `cargo test -p provemap-engine --locked --test store -- --nocapture` (exit 0, 16 passed), followed by
+  `cargo test -p provemap-engine --locked --test wal_observation -- --exact
+  a4a_observes_the_physical_wal_peak --nocapture --test-threads=1` (exit 0, one owning test passed). No observer
+  callback, self-check or measurement ran before the two static reviews, and neither command was repeated.
+  - Pinned SQLite 3.54.1 source id and compile options matched the audited bundled source (SHA-256
+    `0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52`), parent VFS `win32` v3. The test checks
+    the actual connection VFS, WAL roles and native identities, physical EOF, lifecycle completeness and exact
+    callback/default-VFS restoration. The original workload remains 2,000 committed versions, four concurrent
+    readers, all snapshot/epoch/version/reached/checksum checks and the strict `< 256 MiB` limit.
+  - Instrumented A4 peak: **4,218,912 bytes (about 4.02 MiB)**. Reader answers/min-version waits:
+    `(2561,257)`, `(2562,257)`, `(2543,255)`, `(2564,257)`; all original minimums held. Five main/WAL opens,
+    five role marks and closes, one deletion, 60,068 native writes and 120,156 EOF observations. Query, I/O,
+    unknown-handle, unsupported-operation and lifecycle errors were all zero. Three absent-file checks are the
+    expected before-create, after-delete and final absence states, not zero-valued I/O errors. The same run's
+    post-commit sample equals its physical high-water mark; the separate uninstrumented run sampled 4,202,432 bytes.
+  - Separate generated cases, never substituted for A4: rounded size hint/grow/shrink/delete/reopen peak 131,072
+    bytes, subsequent file peak 4,152; held-reader peak 2,682,152 bytes, 651 log frames with only 3 checkpointed;
+    large-transaction peak 4,305,432 bytes, growing from 12,392 to 4,082,952 before COMMIT. Each case completed its
+    own clean lifecycle with all five error counters zero. Synthetic error/unknown/handle-reuse/install/restore
+    self-checks passed in the same owning test and do not reset or truncate the real A4 measurement to force a pass.
+  - Observer executable SHA-256 `8abcebd7d13553951550c61bc9333e813265d180c6e1928be9f97f8d9359c3ff`;
+    raw observer log `65e2e4b607053071614056368ae059a88c96a2be5bce4c4eb1b0edd4aa8ff5fd`, store log
+    `3d3c1ce5c994e894df2bec2e9d030e4884b1b37348533de7559e86d09072a3d6`. Exact context, commands, exits,
+    platform, raw lines and derived rows remain in ignored `.scratch/wal-observation-run-2026-12-09`.
+    An initial aggregation regex omitted numeric `a4`; its scope-count assertion failed before JSON was written.
+    It was corrected and the same retained logs were parsed again; no measurement reran.
+  - Independent post-run evidence audit: **0 open findings**. The reviewer verified both log hashes, observer
+    binary hash, all four rows/MiB conversions, readers and error counts. Per case, samples equal
+    `2*(writes+resizes)+4*WAL_handles`, and absence checks equal `2*deletes+1`, matching the audited call paths.
+    The observer serializes hooked size operations and adds EOF/identity queries and bookkeeping allocations;
+    instrumented timings do not establish A3 or a speed comparison. This is local size/correctness evidence for
+    this workload and build, not an all-input product cap proof or A4 acceptance; the required Windows CI run
+    remains pending. The local administrator-dependent full suite and formal performance sessions remain open.
+  - `11a99fe` integrates only the parent's corrected status wording, without changing the tested source. Locked
+    workspace all-targets Clippy passes with existing manifest warnings; affected test no-run, focused Clippy,
+    formatting and diff checks passed. Dependency checks reuse the unchanged pins' recorded proof. No agent-owned
+    process remains from these runs; the selected manual administrator helper has no observed execution result yet.
 - 2026-12-09 — The owner supplied the result of the fixed-`922bb00` manual administrator validation. Readback of
   `validation-run/context.json` confirms commit `922bb004db26dd4e591630829271bc1f6bf02107`, elevated token,
   Windows `10.0.26300.0`, manifest `eb9215ea263f87aa662112e424085d9ae3ce40ce34d0a1af80836c781e982750`,
@@ -2891,6 +2940,24 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   This commit applies the approved record clauses and changes only approval/status metadata in the full contract;
   its budgets, origin policy, read visibility and store-admission state matrix are unchanged. Post-approval review
   remains pending and no queue implementation has run. Stage is not done; owner acceptance remains necessary.
+- 2026-12-09 — Owner-run corrected WAL source `ea024505ed539cdea1155732d7903cd1e414365e` passes the full
+  administrator validation: confinement **6 passed**, workspace **314 passed, 0 failed, 3 existing ignored
+  diagnostics**, including the physical WAL assertion and all four fixture-lifecycle checks. Both commands exit 0,
+  source verification true, cleanup removed/no error, overall 0 at `06:11:00.9385910Z`; its protected stage is absent.
+  Result SHA-256 `b641eda9345a157574d1ca787ff72a6bd3c8be8f1b3242f833125349f41c664c`, workspace log
+  `80c466b7ce7b792578ba18c52757412ddf11396a4fb5c52de54e92854a816b1f`, confinement log
+  `a54de782b222b48201496e39c58e3e92eca022afb055155f158ff6b8fcad884f`. Rust/cargo 1.100.1, Windows
+  10.0.26300.0, source manifest `3f37798b654e8be6b638d20e61347602b96ad571bfcd0d61d5526ce265299814`.
+  Subsequent integration of `edecc6c` brings only reviewed status/proposal documentation; source, test,
+  configuration and dependency inputs remain identical. Captured passing output does not expose a new numeric
+  peak. The first 4,218,912-byte result stays bound to `00237aa`; formal A4 requires this change's Windows CI.
+  PR #29 head `edecc6c13181020c04cbbb3f9a00004c6df033fd` is published with verbatim independent review
+  (comment 7542232531); Windows CI run 48241520661 (number 147) is in progress, Linux passed when observed.
+  Neither PR has owner merge approval. No host setting or agent privilege changed.
+  At the documentation integration, workspace all-targets Clippy, fmt, licences/sources and product dependency
+  bans passed under attached `jobrun` processes. Existing manifest-unused-dependency, unmatched-licence and
+  duplicate-crate warnings remain; no dependency was added or changed. The exact administrator whole-suite
+  proof above covers identical program/test inputs rather than repeating a successful run.
 - 2026-12-09 — Subsequent verification, without changing either pending PR head: O-5 PR #29
   `edecc6c13181020c04cbbb3f9a00004c6df033fd` passed required Windows `ci` and Linux in run 48241520661 (147),
   attempt 1, pull_request. WAL PR #30 `fdcb32bbe74d2063159cf82ade93c70db7304168` passed both in run
@@ -2959,3 +3026,96 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   PR #29 merged via `--merge --match-head-commit` as `fa82c6ff53abfc028f692799c4b83a8a94508a19`.
   This branch integrated that main commit; source/config/dependency/test/evaluation inputs remain byte-identical
   to tested `4d8c5a6`. The main diff now contains only this A1 repair and evidence. No repeated success run is needed.
+
+- 2026-12-09 — Owner: "PR #31의 현재 head c0cf91b의 merge commit 병합을 승인한다 (추천)" (approve a
+  merge-commit merge of PR #31 at current head c0cf91b), answering the question naming full head
+  `c0cf91bfe48ce200d9737b0df526498c4cba0efa`. Protection, current-head Windows/Linux CI 150
+  (run 48262077356, attempt 1, pull_request), independent 0-open-finding review and threads were rechecked.
+  Quote/date/full head are in PR comment 7545742026; conditional merge completed as
+  `e5f6b477633a1ca6cc22b5e7c6fa5135d6be519a`. Queue record history now includes that main merge without
+  program/test drift. No PR #30 or queue-PR merge approval is inferred.
+- 2026-12-09 — Approved queue records at `585e7ab` and combined baseline
+  `fa752a39d428026e9cfb57a501f8b81adb7ee4c8` each passed independent review with 0 open findings before code.
+  Initial source `f6990710153d5755dfe8870baf4453e68e0ef0a4` passed the retained Windows engine slice
+  (124 passed, 3 existing ignored), evaluator 55, final stricter store slice 25, Clippy and deny. Its original
+  startup fixture could recreate the directory; corrected archived-BASE fixture, not that original, is the valid
+  stale-hash negative control. Resource samples belong to an earlier candidate and establish no memory/leak gate.
+  A reported fmt result lacks retained invocation in the designated evidence and remains unproven pending capture.
+  Three independent read-only reviews identified 7 source findings: postponed BUSY deadline, lost root-registration
+  coverage, long-recovery FIFO starvation, doubled watch-only path copies in a promoted stat sweep, SQLite
+  admission side effects, nonexact/ambiguous component matching, and metadata admission across two snapshots.
+  Required proof also needs requested queued freshness, actual post-cut loss transfer and unlocked/continuous-input
+  retry timing. Bounded regressions/corrections continue; no readiness or full administrator/corpus/CI pass is claimed.
+- 2026-12-09 — Side-effect-free admission remains S1 / NEEDS_DECISION. Static pinned-source audit rejects a simple
+  `readonly_shm=1`/no-checkpoint combination: Windows can create sidecars, same-process SHM mappings are shared,
+  and a retained readonly mapping may block a later writer. Separate probes or immutable presence checks alone
+  do not close the lifetime/concurrency gaps. The approved pre-meta Reader 'without writing' clause remains binding.
+  The owner was asked to select a design direction: prepare an explicit minimal revision allowing normal SQLite
+  sidecar housekeeping while preserving existing DB/WAL contents and prohibiting pre-admission init/reset, or
+  retain strict no-write and design/audit a separate VFS boundary. No answer or exact revision approval is assumed.
+  S1 regressions remain ordinary failing tests until resolved; other corrections continue independently.
+- 2026-12-09 — The separate WAL PR #30 integrates merged main as
+  `f40e9ecc5e49171281b377eba8b6b7f0152bde81`. Only status conflicted; observer/stress input bytes match prior
+  `fdcb32b`, inherited A1 matches main. Independent integration review has 0 open findings (comment 7546485654),
+  Windows all-target Clippy/fmt and scoped private-pattern scan pass. CI 152 (run 48270542679, attempt 1,
+  pull_request) is in progress. Prior CI 148/admin proof remains attached to its original source; no new combined
+  administrator suite is claimed. PR #30 remains unapproved for merge.
+- 2026-12-09 — The next task-local administrator helper v3 retains staging whenever validation fails or does not
+  complete, even when source verification ran before a later exception. AST-extracted cleanup predicate checks
+  retained the v2/c733 negative controls and pass all 8 cases at helper SHA-256
+  `2f846eabf6bf4324e9c74de19347205f0704908c3d199f168b468c0a52a54f7d`; native helper bytes are unchanged.
+  Independent static review has 0 open findings. No full v3 helper body or native administrator run has executed.
+  No old successful artifact was replaced, no blocked cleanup retried, and no host setting or privilege changed.
+- 2026-12-09 — Owner selected "SQLite 표준 동작에 맞춘 최소 개정안 준비 (추천)" (prepare the minimal amendment
+  aligned with SQLite's standard behavior), explicitly choosing design/review preparation that preserves existing
+  DB/WAL contents and label, forbids pre-admission init/reset and permits SQLite SHM bookkeeping/needed sidecars.
+  The question explicitly reserves exact-commit approval and applied-record independent review before implementation.
+  Proposed [revision 14](watch-store-admission-revision14.md) supplies the intended intent/spec/plan/architecture/
+  contract amendments, coherent read-only admission and old/new preservation assertions. Revision 13 remains unchanged.
+  Partial correction `46461e5e8a118b1706f5436a197b339fd31fd4a0` resolves reviewed watcher source W1-W4 and snapshot
+  S3. Follow-up review still finds the S2 RTRIM-key conflict and an E3 after-loss continuous-input timing proof gap;
+  both are in a final bounded correction. S1's two ordinary failure tests remain tracked and RED, not ignored or removed.
+- 2026-12-09 — Final bounded partial source `b888897c5f56351288a625c056c3d13cee70bd67` resolves the RTRIM
+  component-key conflict and the after-loss continuous-input retry proof. Independent source follow-up confirms
+  W1-W4, S2/S3 and E1-E4, with S1 still explicitly open. The full store target ran once: 27 passed and exactly
+  the 2 unchanged ordinary S1 tests failed, 0 ignored. Focused engine 108 passed (3 existing ignored), final
+  watch_queue 10 and evaluator 55 passed, as did exact-source fmt/Clippy; dependency checks reuse unchanged inputs.
+  Source is not ready for administrator/full/corpus/PR gates until S1 is resolved under an approved contract.
+  Revision-14 design audit found first-query WAL deletion for zero/absent main and rollback-journal-only pristine
+  misclassification. The proposal now refuses those layouts before SQLite, preserves the explicitly admitted O-5
+  reset continuation, adds the fifth artifact and tests, and checks probe close before RW/reset. Its final wording
+  also reconciles the canonical admission table/proof updates and Reader/refused-Writer versus admitted-Writer cases.
+- 2026-12-09 — Owner: "PR #31의 현재 head c0cf91b의 merge commit 병합을 승인한다 (추천)" (approve the
+  merge-commit merge of PR #31 at current head c0cf91b), in response to the question naming full head
+  `c0cf91bfe48ce200d9737b0df526498c4cba0efa`. Refreshed head/base/protection, Windows and Linux CI 150
+  (run 48262077356, attempt 1, pull_request), exact-head independent review with 0 open findings and threads;
+  quote/date/full head recorded in PR comment 7545742026. Conditional merge completed as
+  `e5f6b477633a1ca6cc22b5e7c6fa5135d6be519a`. This does not approve PR #30 or the queue PR.
+  This separate WAL branch merges that main history: only this status file conflicted, and both histories are
+  retained. The WAL observer/support/stress files are unchanged from `fdcb32b`; A1 program/test/architecture inputs
+  are inherited unchanged from reviewed `c0cf91b`. Existing source-bound administrator successes are retained,
+  not presented as a newly executed combined whole suite. The new combined head requires independent integration
+  review and named-head CI; CI 148 remains attached to the earlier WAL head. No success was rerun to change a verdict.
+
+- 2026-12-09 — Owner: "둘다 추천대로 진행한다." (proceed with both recommended selections), answering the two
+  current UI choices: approve exact admission revision-14 proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae`
+  for record application/independent review then S1 implementation, and approve PR #30 merge commit at exact head
+  `f40e9ecc5e49171281b377eba8b6b7f0152bde81`. This binds the separate independent design READY to that exact
+  proposal, with two independent exact-head design reviews at 0 open findings. It is distinct from the earlier
+  PR #29/revision-13 two-selection approval. Proposal SHA-256 before approval metadata changes:
+  `4cfeaab0eae631d0d02ef02a65fd68b4cbc6e3aa732b8c0302b2f31170aef904`.
+  Rechecked PR #30 head/main, required Windows ci and Linux CI 152 (run 48270542679, attempt 1, pull_request /
+  .github/workflows/ci.yml), latest independent report 0 open findings, no threads, enforced administrator protection
+  and merge tree equal to reviewed head. Quote/date/full head recorded in PR comment 7547775415, then conditional
+  merge completed as `51e5c109c6d4d1a12970de01b98523560cb925fb`. Windows checkout
+  `912151dce05d8649980ea7a8f6c51549a2fd6b5b` records 325 passed, 0 failed, 3 existing ignored, including physical A4
+  and four fixture checks; the A2/mutation steps also passed. CI log SHA-256
+  `02b9fb7c5a1bfefa7ad35dc89dca16e2daf7e583ec048eb69e695413d84360ba`. Numeric prior peaks retain old attribution.
+  This records approval and merge, not a new combined local administrator run or universal WAL/performance claim.
+- 2026-12-09 — This records branch integrated merged WAL main; only status conflicted, both parents' historical
+  entries were retained, and observer/evaluator inputs match main. Applied approved revision 14 to intent/spec/plan,
+  architecture section 14 and the queue contract, including the fifth journal artifact, orphan-layout refusals,
+  admitted O-5 reset exception and guarded-RO sidecar boundary. Only title/approval metadata changed in the complete
+  amendment; its approved normative body is unchanged. Independent applied-record review is pending; S1 code has
+  not started. Existing ordinary S1 failures remain in partial source b888897. Queue-PR merge, host changes, held-out
+  execution and formal timing receive no authorization from these selections. Stage remains in progress.
