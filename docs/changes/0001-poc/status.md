@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Corrected WAL integration `ea02450` passed the administrator workspace suite (314/0/3), confinement, source verification and cleanup. Corrected O-5 source `740abf7` passed 309/0/3 and is published in PR #29 at `edecc6c`; CI run 147 is in progress. Failed run 146 and its 8.3 TEMP reproduction remain preserved; only the synthetic event path changed. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
+| Current step | PR #29 merged as `fa82c6f` and A1 PR #31 merged as `e5f6b47` after exact-head owner approvals. This WAL branch integrates that main history, preserving the observer and its workload; only status conflicted. Prior WAL CI 148 and administrator 314/0/3 remain attributed to their original inputs. The refreshed combined head still needs independent review and current-head CI before a separate PR #30 merge decision. Approved queue revision 13 implementation continues on its own branch. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Complete current-head checks and independent review, then publish this separate WAL evaluation PR into main, dependent on PR #29. Obtain its required Windows CI result before claiming formal A4 acceptance. Preserve failed CI run 146 and archived reproduction inputs. Queue/O-8/O-10 and the companion key inventory remain proposals with range/trust choices pending. Formal timing remains open; no host-setting change or PR merge approved. Other development continues. |
+| Next action | Independently verify the main/WAL integration, preserve prior failure and success evidence, scan the scoped diff/history, and push the refreshed PR #30 head for required CI. Obtain the owner's explicit PR #30/current-head merge approval only after its review and CI pass. Queue implementation/review proceeds separately; no formal timing or host changes. |
 
 ## Open items
 
@@ -2919,3 +2919,82 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   bans passed under attached `jobrun` processes. Existing manifest-unused-dependency, unmatched-licence and
   duplicate-crate warnings remain; no dependency was added or changed. The exact administrator whole-suite
   proof above covers identical program/test inputs rather than repeating a successful run.
+- 2026-12-09 — Subsequent verification, without changing either pending PR head: O-5 PR #29
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd` passed required Windows `ci` and Linux in run 48241520661 (147),
+  attempt 1, pull_request. WAL PR #30 `fdcb32bbe74d2063159cf82ade93c70db7304168` passed both in run
+  48242599906 (148), attempt 1. The latter Windows job passed the physical A4 assertion and four fixture checks;
+  A4(a) proof is established for the pinned workload/build, not arbitrary inputs or formal latency. The owner's
+  corrected WAL administrator run at `ea02450` passed 314/0/3, confinement 6, verified source, removed staging and
+  overall 0. Both current-head independent reports end 0 open findings; neither PR has owner merge approval.
+- 2026-12-09 — Owner chose "1. A1 판정 신뢰성 → 큐 안정성 순서로 진행하겠다." (A1 verdict reliability,
+  then watcher queue stability). Work is isolated from PR #29/#30 on a local branch from `edecc6c`. The
+  [A1 repair plan](a1-verdict-plan.md) at `85c04e7` received three adversarial findings: uncovered diagnostics
+  polluted whole-language totals; a failing eligible kind could hide behind a passing whole; publishing before
+  the dependency landed would include unrelated changes. All were resolved in plan `52c7157`; supplemental
+  independent review ended **0 open findings** before implementation. The review confirms enforcement of existing
+  A1 requirements needs no intent/spec/plan amendment. This does not approve the separate queue/settings contracts.
+- 2026-12-09 — Retained A1 regressions at `b1c9ae15ed1c5448bdb02d92db38b7951ac11641`: both real language
+  commands printed the expected precision failure, wrote 11 wrong-resolved plus 11 missed records, yet exited
+  successfully; duplicate IDs were accepted. All three process tests failed for those assertions. A separate
+  regression failed when 11 outside-A1 resolutions changed a perfect 1,000-edge whole to 1,011 / precision 0.9891.
+  The initial generated-fixture preflight had missing Rust crate metadata and an incorrect diagnostic-record count;
+  its source/output/roots remain. Only that new synthetic fixture was corrected, based on actual comparator output.
+  No product rule, golden, corpus pin or gate was changed to obtain a passing result.
+- 2026-12-09 — This commit's A1 implementation returns typed report text and an aggregate of every applicable
+  existing check. Both CLI commands write report/mismatches before a gate error; duplicate IDs fail before work.
+  Uncovered diagnostics remain separately visible and are excluded from whole metrics as the existing covered-site
+  contract requires. Windows ordinary-token `cargo test -p provemap-eval --locked` passes **51 unit + 4 process
+  tests**, including every gate, inclusive boundaries, both whole/kind failure directions, report-only small kinds,
+  empty results/IDs, uncovered diagnostics and both language commands. Successful process fixtures are removed;
+  red/preflight evidence stays under ignored target/tmp. Workspace all-targets Clippy, fmt, licences/sources and
+  product dependency bans pass under attached jobrun commands. Existing dependency warnings remain. No dependency,
+  engine source, CI configuration or approved contract record changed. Pinned corpus comparisons, changed-source
+  administrator whole suite, exact-head implementation review and publication/CI are still pending.
+- 2026-12-09 — Exact A1 source `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` received independent implementation
+  review **0 open findings**. On Windows 11 `10.0.26300.0`, ordinary token, Rust/cargo 1.100.1, attached
+  `jobrun --timeout 900 -- cargo build --release -p provemap-eval --locked -j 4` passed. Executable SHA-256
+  `1401b8276c0dae2033005012b0dc1fb017d4e5bb3fa19f80a7de3d2eace82f1a`. Fresh release `a1-rust` on the same
+  12 development IDs and `a1-typescript` on the same 10 IDs recorded above, with unchanged default goldens/kinds,
+  manifest pins and verified existing trees, both exit 0 and all applicable printed gates hold. Rust: 22,214
+  resolved, displayed precision 1.0000, recall 0.8427, coverage 0.9890. TypeScript: 183,842 resolved, displayed
+  precision 1.0000, recall 0.7907, coverage 0.8925. Both report zero uncovered resolved sites. The new strict verdict
+  agrees with the retained reports; these are correctness comparisons, not formal performance measurements.
+  Rust log SHA-256 `183d46f74b021c6c568c1bd97f06ae6d5c5fb3f1819662a33161a35fcd446268`; TypeScript log
+  `811c8d4673caed4ad267a731026b93d3ca778eb6802c996194531e1c974ed49c`.
+  A fresh administrator snapshot of `4d8c5a6` has 109 source files, 25 directories and independent artifact audit
+  **0 open findings** across Git, ZIP, manifest and disk, including only the expected Cargo.lock checkout
+  normalization. ZIP SHA-256 `f5dbcefdd402114995d852265b650a497502b7ae503fceaf01540cd7c442006c`, manifest
+  `d23f0e31b0b37b96b6c7addc3209979e03ca3d4c8763f181a92585c43e89763d`, unchanged reviewed helper
+  `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`. The owner received the hash-pinned
+  fresh-session execution command; no result exists at this observation. Later changes are documentation only.
+- 2026-12-09 — The owner completed the `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` administrator validation.
+  Directly inspected its context/result/logs: 14 workspace summaries total **320 passed, 0 failed, 3 existing
+  ignored diagnostics**; separate confinement **6 passed**. All four new real-CLI regressions and the uncovered
+  aggregation regression passed. Both commands exit 0, source verification true, cleanup removed/no error,
+  overall 0 at `08:00:30.3600288Z`; the protected stage is absent and no error file exists. The context identifies
+  the exact source and reviewed manifest `d23f0e31...`, elevated token and Windows `10.0.26300.0`.
+  Result SHA-256 `968247e0d9fb60ca0709590f14569297ade6b723a41b037c6fe50425c85c2cdd`, workspace log
+  `7eb34d4b57ab83f442b1215a85bfbc3bc17ce3f0be549299cde73e6e60a9e0d8`, confinement log
+  `ac58f499c5dab653efb8fe4d8cdf5d0dc6570fe93f1c19fa688fa006ba88b1c9`. Later commits change status only.
+  No engine source, configuration, dependency, corpus/golden or test input drift. No further administrator run
+  is requested for these unchanged inputs. Publication still waits for PR #29; no merge approval is inferred.
+- 2026-12-09 — Owner: "둘다 추천대로 진행한다" (proceed with both recommended selections), answering the
+  explicit PR #29 merge and queue revision 13 approval questions. PR #29 approval covers only
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd`; queue approval binds exact proposal
+  `53b76480acd72297fd12eb536143e101ddde95bb` followed by applied-record independent review before code. Neither
+  approves PR #30 or a future A1 PR merge. The quote/date/head are recorded on PR #29 (comment 7545036542).
+  Rechecked protection, current-head CI 147, latest independent review 0 findings, threads and merge impact;
+  PR #29 merged via `--merge --match-head-commit` as `fa82c6ff53abfc028f692799c4b83a8a94508a19`.
+  This branch integrated that main commit; source/config/dependency/test/evaluation inputs remain byte-identical
+  to tested `4d8c5a6`. The main diff now contains only this A1 repair and evidence. No repeated success run is needed.
+- 2026-12-09 — Owner: "PR #31의 현재 head c0cf91b의 merge commit 병합을 승인한다 (추천)" (approve the
+  merge-commit merge of PR #31 at current head c0cf91b), in response to the question naming full head
+  `c0cf91bfe48ce200d9737b0df526498c4cba0efa`. Refreshed head/base/protection, Windows and Linux CI 150
+  (run 48262077356, attempt 1, pull_request), exact-head independent review with 0 open findings and threads;
+  quote/date/full head recorded in PR comment 7545742026. Conditional merge completed as
+  `e5f6b477633a1ca6cc22b5e7c6fa5135d6be519a`. This does not approve PR #30 or the queue PR.
+  This separate WAL branch merges that main history: only this status file conflicted, and both histories are
+  retained. The WAL observer/support/stress files are unchanged from `fdcb32b`; A1 program/test/architecture inputs
+  are inherited unchanged from reviewed `c0cf91b`. Existing source-bound administrator successes are retained,
+  not presented as a newly executed combined whole suite. The new combined head requires independent integration
+  review and named-head CI; CI 148 remains attached to the earlier WAL head. No success was rerun to change a verdict.

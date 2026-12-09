@@ -624,6 +624,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Invalidator mutation test:** with any one invalidation rule disabled, at least one seed of the differential test
   must fail; otherwise the operations do not exercise that rule.
 - **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
+  Development A1 commands return nonzero when any applicable quality gate fails, after printing the report and
+  writing requested mismatch output. Duplicate corpus IDs are rejected before evaluation. The separately reported
+  uncovered-site diagnostic is outside all A1 metrics, including the whole-language aggregate.
 
 ## 12. Not in the proof of concept
 
