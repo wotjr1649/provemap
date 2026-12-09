@@ -9,6 +9,106 @@ use provemap_engine::toy::Toy;
 use provemap_engine::typescript::TypeScript;
 use std::path::{Path, PathBuf};
 
+/// A fresh fixture directory under %TEMP%, whose volume must keep 8.3 short names for revision-15 fixtures.
+pub fn temp_fixture(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("provemap-r15-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The final component of the 8.3 short form of `path`, or its long name when it has none.
+#[cfg(windows)]
+pub fn short_name(path: &Path) -> String {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: wide is NUL-terminated and buf holds buf.len() writable u16s.
+    let len = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
+            wide.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    } as usize;
+    assert!(
+        len > 0 && len < buf.len(),
+        "GetShortPathNameW({path:?}): {}",
+        std::io::Error::last_os_error()
+    );
+    let short = PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+    short.file_name().unwrap().to_str().unwrap().to_string()
+}
+
+/// Sets the 8.3 short name of an owned fixture file or directory, or removes it when `name` is empty, through a
+/// handle opened with DELETE access and FILE_FLAG_BACKUP_SEMANTICS; then checks the alias state the call left.
+#[cfg(windows)]
+pub fn set_short_name(path: &Path, name: &str) {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, SetFileShortNameW,
+    };
+
+    let handle = std::fs::File::options()
+        .access_mode(DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the owned fixture handle is open and wide is NUL-terminated.
+    let result = unsafe { SetFileShortNameW(handle.as_raw_handle(), wide.as_ptr()) };
+    assert_ne!(
+        result,
+        0,
+        "SetFileShortNameW({path:?}, {name:?}): {}",
+        std::io::Error::last_os_error()
+    );
+    drop(handle);
+    let long = path.file_name().unwrap().to_str().unwrap();
+    let expected = if name.is_empty() { long } else { name };
+    let observed = short_name(path);
+    assert!(
+        observed.eq_ignore_ascii_case(expected),
+        "{path:?} has short name {observed:?}, expected {expected:?}"
+    );
+}
+
+/// The volume serial number and 128-bit file ID (FileIdInfo) of an owned fixture file or directory.
+#[cfg(windows)]
+pub fn file_id(path: &Path) -> (u64, [u8; 16]) {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let handle = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let mut info = std::mem::MaybeUninit::<FILE_ID_INFO>::zeroed();
+    // SAFETY: the handle is open and info is writable for size_of::<FILE_ID_INFO>() bytes.
+    let result = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileIdInfo,
+            info.as_mut_ptr().cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    assert_ne!(
+        result,
+        0,
+        "GetFileInformationByHandleEx({path:?}): {}",
+        std::io::Error::last_os_error()
+    );
+    // SAFETY: the call succeeded and filled the structure.
+    let info = unsafe { info.assume_init() };
+    (info.VolumeSerialNumber, info.FileId.Identifier)
+}
+
 /// A fresh directory under the target tmp dir, with a non-ASCII component.
 pub fn tmp(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

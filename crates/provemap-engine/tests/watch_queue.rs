@@ -227,33 +227,14 @@ fn short_name_test_watcher(
 #[cfg(windows)]
 #[test]
 fn custom_short_name_without_tilde_is_reconciled_in_a_stat_sweep() {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_BACKUP_SEMANTICS, SetFileShortNameW,
-    };
-
     let base = std::env::temp_dir().join(format!("provemap-custom-short-{}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     let (root, data) = (base.join("root"), base.join("data"));
     let name = "longfilename_alias.toy";
     put(&root, name, "def oldfile\n");
     put(&root, ".gitignore", "unused-directory/\n");
-    let handle = std::fs::File::options()
-        .access_mode(DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(root.join(name))
-        .unwrap();
     let short = "SHORT.TOY";
-    let wide: Vec<u16> = short.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: the owned fixture handle is open and wide is NUL-terminated.
-    let result = unsafe { SetFileShortNameW(handle.as_raw_handle(), wide.as_ptr()) };
-    assert_ne!(
-        result,
-        0,
-        "SetFileShortNameW: {}",
-        std::io::Error::last_os_error()
-    );
-    drop(handle);
+    common::set_short_name(&root.join(name), short);
     let root_handle = Root::new(&root).unwrap();
     let alias = root_handle.path().join(short);
     assert_eq!(std::fs::read_to_string(&alias).unwrap(), "def oldfile\n");
