@@ -309,10 +309,6 @@ fn run_with<E: Extractor>(
             Ok(_) => {}
             Err(e) if e.is_busy() => {
                 deferred.extend(paths);
-                let now = Instant::now();
-                if now >= next_sweep {
-                    next_sweep = now + timing.sweep_every;
-                }
             }
             Err(e) => return Err(e),
         }

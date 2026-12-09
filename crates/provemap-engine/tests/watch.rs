@@ -3,11 +3,14 @@
 
 mod common;
 
-use common::{dump, full_dump, indexer, put, raw_dump, tmp, ts_full_dump, ts_indexer};
+use common::{
+    dump, full_dump, indexer, put, raw_dump, rewrite_keeping_stats, tmp, ts_full_dump, ts_indexer,
+};
 use provemap_engine::confine::Root;
 use provemap_engine::discover::Rules;
-use provemap_engine::store::{self, Reader, StoreError};
+use provemap_engine::store::{self, Completion, Reader, StoreError};
 use provemap_engine::watch::{Pending, Signal, Timing, classify, run, watch};
+use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,14 +120,45 @@ fn spawn(
     (stop, std::thread::spawn(move || f(&s)))
 }
 
-/// Waits until the index dump equals \`want\`; returns how long that took.
+fn ready_after_work(mut completion: Completion) -> store::Result<bool> {
+    let scheduled = !completion.queued.is_empty();
+    completion.queued.clear();
+    completion.require_ready()?;
+    Ok(!scheduled)
+}
+
+fn reflected_hashes(conn: &Connection, paths: &[String], hashes: &[String]) -> store::Result<bool> {
+    assert_eq!(paths.len(), hashes.len());
+    if !ready_after_work(store::completion(conn)?)? {
+        return Ok(false);
+    }
+    let mut query = conn.prepare_cached("SELECT hash FROM files WHERE path = ?1")?;
+    for (path, hash) in paths.iter().zip(hashes) {
+        let found: Option<String> = query.query_row([path], |r| r.get(0)).optional()?;
+        if found.as_ref() != Some(hash) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Waits until the index dump equals `want`; returns how long that took.
 fn wait_for(data: &Path, want: &str, limit: Duration) -> Duration {
+    wait_for_graph(data, want, limit, ready_after_work)
+}
+
+fn wait_for_graph(
+    data: &Path,
+    want: &str,
+    limit: Duration,
+    ready: impl Fn(Completion) -> store::Result<bool>,
+) -> Duration {
     let t0 = Instant::now();
     loop {
         if let Ok(mut reader) = Reader::open(data) {
             let current = reader
                 .read(|conn| {
-                    if store::completion(conn)?.index_state() == "ready" {
+                    if ready(store::completion(conn)?)? {
                         Ok(Some(store::dump(conn)?))
                     } else {
                         Ok(None)
@@ -147,12 +181,37 @@ fn wait_for(data: &Path, want: &str, limit: Duration) -> Duration {
 
 fn wait_built(data: &Path) {
     let t0 = Instant::now();
-    while !Reader::open(data)
-        .is_ok_and(|mut r| r.read(|_| Ok(())).is_ok_and(|a| a.graph_version > 0))
-    {
+    loop {
+        if let Ok(mut reader) = Reader::open(data)
+            && let Ok(answer) = reader.read(store::completion)
+            && (answer.graph_version > 0 || answer.value.discovery_pending)
+            && ready_after_work(answer.value).unwrap()
+        {
+            return;
+        }
         assert!(t0.elapsed() < Duration::from_secs(20), "no startup build");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn save_samples_require_completed_graph_health_and_wait_for_scheduled_work() {
+    let base = tmp("watch_ready_sample");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let paths = ["a.toy".into()];
+    let hashes = [provemap_engine::index::hash(b"def x\n")];
+    let mut reader = Reader::open(&data).unwrap();
+    let read = |conn: &Connection| reflected_hashes(conn, &paths, &hashes);
+    assert!(reader.read(read).unwrap().value);
+    ix.writer().set_queue(&paths).unwrap();
+    assert!(!reader.read(read).unwrap().value);
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_meta("discovery_pending", "true").unwrap();
+    tx.commit().unwrap();
+    assert!(reader.read(read).is_err());
 }
 
 #[test]
@@ -320,6 +379,7 @@ fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
     let head = Reader::open(&data)
         .unwrap()
         .read(|c| {
+            store::completion(c)?.require_ready()?;
             Ok(
                 c.query_row("SELECT value FROM meta WHERE key = 'head'", [], |r| {
                     r.get::<_, String>(0)
@@ -346,18 +406,6 @@ fn overflow_head_changes_and_the_periodic_sweep_catch_missed_events() {
     eprintln!("periodic sweep: {took:?}");
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
-}
-
-/// Sets a file's content while keeping its size and modification time, so only a sweep that hashes every file sees it.
-fn rewrite_keeping_stats(path: &Path, text: &str) {
-    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
-    std::fs::write(path, text).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(mtime)
-        .unwrap();
 }
 
 /// A HEAD that changed while provemap was stopped is a HEAD change (review 1 of PR #7).
@@ -431,7 +479,9 @@ fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
     std::thread::sleep(Duration::from_millis(1500));
     drop(lock);
     let want = full_dump(&root, &base.join("full"));
-    wait_for(&data, &want, Duration::from_secs(4));
+    wait_for_graph(&data, &want, Duration::from_secs(4), |completion| {
+        Ok(completion.index_state() == "ready")
+    });
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
 }
@@ -439,6 +489,7 @@ fn a_failed_rehash_is_retried_by_the_periodic_sweep() {
 /// The toy extractor, writing `.git/HEAD` once while a sweep extracts: a checkout that ends during a rehash.
 struct CheckoutDuringRehash {
     head: std::path::PathBuf,
+    head_after: Vec<u8>,
     done: std::sync::atomic::AtomicBool,
 }
 
@@ -453,7 +504,7 @@ impl provemap_engine::index::Extractor for CheckoutDuringRehash {
         text: &str,
     ) -> provemap_engine::index::Extraction {
         if !self.done.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            std::fs::write(&self.head, "ref: refs/heads/b\n").unwrap();
+            std::fs::write(&self.head, &self.head_after).unwrap();
         }
         provemap_engine::toy::Toy.extract(language, path, text)
     }
@@ -479,6 +530,7 @@ fn a_head_that_changes_during_a_rehash_still_owes_one() {
         .unwrap();
     let extractor = CheckoutDuringRehash {
         head: root.join(".git/HEAD"),
+        head_after: b"ref: refs/heads/b\n".to_vec(),
         done: false.into(),
     };
     let mut ix = provemap_engine::index::Indexer::new(Root::new(&root).unwrap(), writer, extractor);
@@ -499,6 +551,36 @@ fn a_head_that_changes_during_a_rehash_still_owes_one() {
         ix.writer().head().unwrap().as_deref(),
         Some("ref: refs/heads/b")
     );
+}
+
+#[test]
+fn a_head_refused_during_a_rehash_still_owes_one_until_a_complete_recovery() {
+    use provemap_engine::confine::{MAX_FILE, ReadError, Refusal};
+    use provemap_engine::index::Indexer;
+    use provemap_engine::store::{RehashOwed, Writer};
+
+    let base = tmp("watch_head_refused_during");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "old\n");
+    put(&root, "a.toy", "def x\n");
+    let writer = Writer::open(&data).unwrap().unwrap();
+    let extractor = CheckoutDuringRehash {
+        head: root.join(".git/HEAD"),
+        head_after: vec![b'x'; MAX_FILE as usize + 1],
+        done: false.into(),
+    };
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, extractor);
+    let report = ix.rehash().unwrap();
+    assert_eq!(report.rehash_owed, Some(RehashOwed::Unavailable));
+    assert_eq!(report.skipped, [(".git/HEAD".into(), "too_large".into())]);
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+    assert!(matches!(
+        ix.head(),
+        Err(ReadError::Refused(Refusal::TooLarge))
+    ));
+    assert!(ix.sweep().unwrap().rehash_owed.is_none());
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
 
 /// Save-to-commit latency with the toy extractor on a 5,000-file synthetic tree (plan step P2's spike; above 500 ms
@@ -553,17 +635,13 @@ fn latency_spike_5000_files() {
             }
             let saved = Instant::now();
             loop {
-                let have = reader
+                let reflected = reader
                     .read(|c| {
-                        Ok(
-                            c.query_row("SELECT hash FROM files WHERE path = ?1", [&p], |r| {
-                                r.get::<_, String>(0)
-                            })?,
-                        )
+                        reflected_hashes(c, std::slice::from_ref(&p), std::slice::from_ref(&want))
                     })
                     .unwrap()
                     .value;
-                if have == want {
+                if reflected {
                     break;
                 }
                 assert!(
@@ -693,11 +771,10 @@ fn save_patterns() {
         .watch(&root, notify::RecursiveMode::Recursive)
         .unwrap();
     let mut reader = Reader::open(&data).unwrap();
-    let mut read = |sql: &str, p: &str| -> Option<String> {
-        reader
-            .read(|c| Ok(c.query_row(sql, [p], |r| r.get::<_, String>(0)).ok()))
-            .unwrap()
-            .value
+    let version = |reader: &mut Reader| {
+        let answer = reader.read(store::completion).unwrap();
+        answer.value.require_ready().unwrap();
+        answer.graph_version
     };
     let patterns: [(&str, Save); 6] = [
         ("in-place", in_place),
@@ -714,16 +791,7 @@ fn save_patterns() {
             (vec![], vec![], vec![], vec![], vec![]);
         for _ in 0..SAVES {
             n += 1;
-            let version = |read: &mut dyn FnMut(&str, &str) -> Option<String>| -> u64 {
-                read(
-                    "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
-                    "graph_version",
-                )
-                .unwrap()
-                .parse()
-                .unwrap()
-            };
-            let v0 = version(&mut read);
+            let v0 = version(&mut reader);
             while rx.try_recv().is_ok() {}
             let start = Instant::now();
             let files = save(&root, n);
@@ -732,10 +800,10 @@ fn save_patterns() {
                 .iter()
                 .map(|f| provemap_engine::index::hash(&std::fs::read(root.join(f)).unwrap()))
                 .collect();
-            while files
-                .iter()
-                .zip(&want)
-                .any(|(f, w)| read("SELECT hash FROM files WHERE path = ?1", f).as_ref() != Some(w))
+            while !reader
+                .read(|c| reflected_hashes(c, &files, &want))
+                .unwrap()
+                .value
             {
                 assert!(
                     saved.elapsed() < Duration::from_secs(10),
@@ -761,7 +829,7 @@ fn save_patterns() {
             gaps.push(gap);
             spans.push(*times.last().unwrap() - start.min(first));
             counts.push(times.len());
-            versions.push(version(&mut read) - v0);
+            versions.push(version(&mut reader) - v0);
         }
         for v in [&mut lat, &mut gaps, &mut spans] {
             v.sort();

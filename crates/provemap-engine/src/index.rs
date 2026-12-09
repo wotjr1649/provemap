@@ -527,11 +527,11 @@ impl<E: Extractor> Indexer<E> {
     /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
     // shortcut: a worktree's `.git` file (`gitdir:`) is not followed, so its HEAD is None; follow it under the
     // git-metadata rules of §3 when worktrees are indexed.
-    pub fn head(&self) -> std::io::Result<Option<String>> {
+    pub fn head(&self) -> Result<Option<String>, ReadError> {
         match self.root.read(".git/HEAD") {
             Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
-            Err(ReadError::Refused(_)) => Ok(None),
-            Err(ReadError::Io(e)) => Err(e),
+            Err(ReadError::Refused(Refusal::Missing)) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -615,39 +615,47 @@ impl<E: Extractor> Indexer<E> {
         self.writer.register(&rels, false)?;
         queued.extend(rels.iter().cloned());
         let recorded = self.writer.head()?;
-        let mut rehash = None;
-        match self.head() {
-            Err(_) => new.rehash_owed = Some(RehashOwed::Unavailable),
-            Ok(head) => {
-                let target = RehashOwed::Target(head.clone());
-                let debt = head != recorded || old.rehash_owed.is_some();
-                let relevant = rels.iter().any(|path| {
-                    let id = path_identity(path);
-                    id == path_identity(".git/HEAD")
-                        || old
-                            .failed_inputs
-                            .keys()
-                            .any(|failed| path_identity(failed) == id)
-                });
-                if force_hash
-                    || (debt
-                        && (retry_head || relevant || old.rehash_owed.as_ref() != Some(&target)))
-                {
-                    new.rehash_owed = Some(target);
-                    rehash = Some(head);
-                }
+        let start_head = self.head();
+        // Discovery may have prevented a new HEAD observation from being published with the graph.
+        let must_hash = force_hash || old.discovery_pending;
+        let target = match &start_head {
+            Ok(head) => (must_hash || *head != recorded || old.rehash_owed.is_some())
+                .then(|| RehashOwed::Target(head.clone())),
+            Err(ReadError::Refused(reason)) => {
+                skipped.push((".git/HEAD".into(), reason.as_str().into()));
+                (must_hash || old.rehash_owed.is_some()).then_some(RehashOwed::Unavailable)
             }
-        }
+            Err(ReadError::Io(_)) => {
+                new.rehash_owed = Some(RehashOwed::Unavailable);
+                None
+            }
+        };
+        let rehash = target.is_some_and(|target| {
+            let relevant = rels.iter().any(|path| {
+                let id = path_identity(path);
+                id == path_identity(".git/HEAD")
+                    || old
+                        .failed_inputs
+                        .keys()
+                        .any(|failed| path_identity(failed) == id)
+            });
+            let due =
+                must_hash || retry_head || relevant || old.rehash_owed.as_ref() != Some(&target);
+            if due {
+                new.rehash_owed = Some(target);
+            }
+            due
+        });
         let rules_sweep = self.needs_sweep(&rels, &stored)?;
-        let sweep = sweep || rehash.is_some() || old.discovery_pending || rules_sweep;
+        let sweep = sweep || rehash || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
-            let retry_scans = (retry_head || rehash.is_some())
+            let retry_scans = (retry_head || rehash)
                 && old
                     .failed_inputs
                     .values()
                     .any(|f| *f == InputFailure::ScanIoError);
             let (attempt, inputs, packages) =
-                self.sweep_with(rehash.is_some(), &old, &stored, &queued, retry_scans)?;
+                self.sweep_with(rehash, &old, &stored, &queued, retry_scans)?;
             (attempt, inputs, Some(packages), true)
         } else {
             let (attempt, inputs) = self.update_with(&rels, &stored, &old)?;
@@ -678,16 +686,22 @@ impl<E: Extractor> Indexer<E> {
         if full {
             new.discovery_pending = false;
         }
-        let head = match rehash {
-            Some(start) if new.failed_inputs.is_empty() => {
-                new.rehash_owed = match self.head() {
-                    Ok(now) if now == start => None,
-                    Ok(now) => Some(RehashOwed::Target(now)),
-                    Err(_) => Some(RehashOwed::Unavailable),
-                };
-                Some(start)
+        let head = if rehash && new.failed_inputs.is_empty() {
+            let end_head = self.head();
+            if let Err(ReadError::Refused(reason)) = &end_head {
+                skipped.push((".git/HEAD".into(), reason.as_str().into()));
             }
-            _ => None,
+            new.rehash_owed = match (&start_head, end_head) {
+                (Ok(start), Ok(end)) if *start == end => None,
+                (Err(ReadError::Refused(start)), Err(ReadError::Refused(end))) if *start == end => {
+                    None
+                }
+                (_, Ok(end)) => Some(RehashOwed::Target(end)),
+                _ => Some(RehashOwed::Unavailable),
+            };
+            start_head.ok()
+        } else {
+            None
         };
         let failed_paths: BTreeSet<_> = new
             .failed_inputs
@@ -742,10 +756,12 @@ impl<E: Extractor> Indexer<E> {
         let mut seen = BTreeSet::new();
         let mut scheduled = Vec::new();
         for entry in &entries {
-            seen.insert(entry.rel.as_str());
+            let identity = path_identity(&entry.rel);
             let indexed = stored.get(&entry.rel);
+            let retry = active.contains(&identity);
+            seen.insert(identity);
             let same = |size: u64, mtime_ns: i64| size == entry.size && mtime_ns == entry.mtime_ns;
-            if !hash_every && !active.contains(&path_identity(&entry.rel)) {
+            if !hash_every && !retry {
                 if indexed.is_some_and(|s| {
                     InputFailure::from_parse_status(&s.parse_status).is_none()
                         && same(s.size, s.mtime_ns)
@@ -766,16 +782,16 @@ impl<E: Extractor> Indexer<E> {
             }
             scheduled.push(entry.rel.clone());
         }
-        for rel in stored.keys().filter(|r| !seen.contains(r.as_str())) {
+        let present = scheduled.len();
+        // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
+        for rel in stored.keys().filter(|r| !seen.contains(&path_identity(r))) {
             scheduled.push(rel.clone());
             attempt.changes.insert(rel.clone(), None);
         }
         self.writer.register(&scheduled, false)?;
         let mut linked = Vec::new();
-        for entry in &scheduled {
-            if seen.contains(entry.as_str()) {
-                linked.extend(self.consider(&mut rules, entry, stored, &mut attempt)?);
-            }
+        for entry in &scheduled[..present] {
+            linked.extend(self.consider(&mut rules, entry, stored, &mut attempt)?);
         }
         self.writer.register(&linked, false)?;
         for rel in &linked {
@@ -804,6 +820,7 @@ impl<E: Extractor> Indexer<E> {
                     && ![
                         Refusal::ReparsePoint.as_str(),
                         Refusal::Placeholder.as_str(),
+                        "unsupported_encoding",
                     ]
                     .contains(&why.as_str())
                     && !known.contains(p.as_str())
@@ -911,7 +928,8 @@ impl<E: Extractor> Indexer<E> {
             skipped
                 .iter()
                 .filter(|(p, why)| {
-                    check_rel(p).is_ok()
+                    why != "unsupported_encoding"
+                        && check_rel(p).is_ok()
                         && (self.extractor.walk_input(p)
                             || [
                                 Refusal::ReparsePoint.as_str(),

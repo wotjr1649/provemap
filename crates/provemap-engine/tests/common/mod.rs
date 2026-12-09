@@ -25,6 +25,18 @@ pub fn put(root: &Path, rel: &str, bytes: impl AsRef<[u8]>) {
     std::fs::write(p, bytes).unwrap();
 }
 
+/// Sets a file's content while keeping its size and modification time, so only a sweep that hashes every file sees it.
+pub fn rewrite_keeping_stats(path: &Path, text: &str) {
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+}
+
 pub fn indexer(root: &Path, data: &Path) -> Indexer<Toy> {
     indexer_with(root, data, Toy)
 }

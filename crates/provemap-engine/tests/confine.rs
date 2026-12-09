@@ -277,7 +277,7 @@ mod windows {
         assert_eq!(read(&r, &short_name), Ok("longfilename_alias.toy".into()));
         let mut ix = indexer(&root, &data);
         ix.update(std::slice::from_ref(&short_name)).unwrap();
-        let d = common::dump(&data);
+        let d = common::raw_dump(&data);
         assert!(
             d.contains("\"longfilename_alias.toy\"") && !d.contains(&short_name),
             "{d}"
@@ -293,6 +293,7 @@ mod windows {
         )
         .unwrap();
         assert_eq!((a.reached, f.pending.len()), (Some(true), 0));
+        assert_eq!(f.completion.index_state(), "building");
         drop((ix, reader));
         let _ = std::fs::remove_dir_all(&base);
     }

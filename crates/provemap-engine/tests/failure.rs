@@ -108,6 +108,47 @@ fn o5_unreadable_inputs_isolate_healthy_changes() {
 
 #[cfg(windows)]
 #[test]
+fn o5_unreadable_case_only_rename_retains_the_previous_spelling_until_recovery() {
+    use common::{ts_full_dump, ts_indexer};
+
+    let base = tmp("o5_unreadable_case_rename");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from './a';\nf();\n");
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let hash = ix.writer().files().unwrap()["a.ts"].hash.clone();
+    for (prior, current, sweep) in [("a.ts", "A.ts", true), ("A.ts", "a.ts", false)] {
+        let holding_name = root.join("renaming.ts");
+        std::fs::rename(root.join(prior), &holding_name).unwrap();
+        std::fs::rename(holding_name, root.join(current)).unwrap();
+        let held = lock(&root.join(current));
+        let report = if sweep {
+            ix.sweep()
+        } else {
+            ix.update(&[current.into()])
+        }
+        .unwrap();
+        assert_eq!(report.failed_inputs[current], InputFailure::IoError);
+        let files = ix.writer().files().unwrap();
+        assert_eq!(files[prior].hash, hash);
+        assert!(!files.contains_key(current));
+        assert!(raw_dump(&data).contains(&format!("symbol\t\"{prior}\"\t\"function\"\t\"f\"")));
+        assert_eq!(completion(&data).index_state(), "building");
+        assert_withdrawn(&data);
+        drop(held);
+        ix.sweep().unwrap();
+        assert!(ix.writer().files().unwrap().contains_key(current));
+        assert!(!ix.writer().files().unwrap().contains_key(prior));
+        assert_eq!(
+            complete_dump(&data),
+            ts_full_dump(&root, &base.join("full"))
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn o5_locked_rules_hold_later_publication() {
     let base = tmp("o5_rules");
     let (root, data) = (base.join("root"), base.join("data"));
@@ -176,6 +217,7 @@ fn o5_fresh_unreadable_is_pending_even_without_a_file_row() {
 struct Faults {
     extraction: Arc<AtomicBool>,
     resolve_busy: Arc<AtomicBool>,
+    pause_on_busy: std::time::Duration,
     resets: Arc<AtomicUsize>,
 }
 
@@ -204,7 +246,8 @@ impl Extractor for Faults {
 
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         let edge = Toy.resolve(conn, site)?;
-        if self.resolve_busy.load(Ordering::Relaxed) {
+        if self.resolve_busy.swap(false, Ordering::Relaxed) {
+            std::thread::sleep(self.pause_on_busy);
             return Err(busy());
         }
         Ok(edge)
@@ -542,6 +585,114 @@ fn o5_head_debt_allows_consecutive_unrelated_edits_without_rehashing() {
 
 #[cfg(windows)]
 #[test]
+fn o5_discovery_recovery_rehashes_even_when_the_recorded_head_matches_again() {
+    for (case, head_unavailable) in [
+        ("o5_admit_head_changed", false),
+        ("o5_admit_head_locked", true),
+    ] {
+        let base = tmp(case);
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, ".git/HEAD", "old\n");
+        put(&root, ".gitignore", "");
+        put(&root, "a.toy", "def x\n");
+        put(&root, "b.toy", "use x\n");
+        let mut ix = indexer(&root, &data);
+        ix.sweep().unwrap();
+        let before = complete_dump(&data);
+
+        let rules = lock(&root.join(".gitignore"));
+        let head = if head_unavailable {
+            Some(lock(&root.join(".git/HEAD")))
+        } else {
+            put(&root, ".git/HEAD", "new\n");
+            None
+        };
+        common::rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+        let report = ix.update(&[".git/HEAD".into()]).unwrap();
+        assert!(report.discovery_pending);
+        assert!(report.version.is_none());
+        assert_eq!(raw_dump(&data), before);
+        assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+        drop((ix, rules, head));
+        put(&root, ".git/HEAD", "old\n");
+
+        let mut ix = reopen(&root, &data, Toy);
+        assert!(completion(&data).discovery_pending);
+        assert!(ix.sweep().unwrap().changed.contains(&"a.toy".into()));
+        assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+        assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn o5_permanently_refused_head_is_skipped_without_erasing_history_or_owing_retries() {
+    let base = tmp("o5_refused_head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let head = root.join(".git").join("HEAD");
+    let make_oversized = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&head)
+            .unwrap()
+            .set_len(provemap_engine::confine::MAX_FILE + 1)
+            .unwrap();
+    };
+    put(&root, ".git/HEAD", "old\n");
+    put(&root, "a.toy", "def x\nuse x\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let before = complete_dump(&data);
+
+    make_oversized();
+    let refused = ix.sweep().unwrap();
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+    assert_eq!(refused.skipped, [(".git/HEAD".into(), "too_large".into())]);
+    assert!(refused.rehash_owed.is_none() && refused.version.is_none());
+    assert_eq!(complete_dump(&data), before);
+
+    put(&root, ".git/HEAD", "old\n");
+    let held = lock(&head);
+    assert_eq!(
+        ix.sweep().unwrap().rehash_owed,
+        Some(RehashOwed::Unavailable)
+    );
+    common::rewrite_keeping_stats(&root.join("a.toy"), "def y\nuse y\n");
+    drop(held);
+    make_oversized();
+
+    let recovered = ix.sweep().unwrap();
+    assert_eq!(recovered.skipped, refused.skipped);
+    assert!(recovered.rehash_owed.is_none());
+    assert_eq!(recovered.changed, ["a.toy"]);
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+    assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
+
+    common::rewrite_keeping_stats(&root.join("a.toy"), "def z\nuse z\n");
+    assert_eq!(ix.rehash().unwrap().changed, ["a.toy"]);
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+
+    let target = base.join("outside");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::remove_file(&head).unwrap();
+    let command = std::process::Command::new("cmd.exe")
+        .args(["/c", "mklink", "/J"])
+        .arg(&head)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(command.status.success(), "mklink /J failed: {command:?}");
+    let refused_link = ix.sweep().unwrap();
+    assert_eq!(
+        refused_link.skipped,
+        [(".git/HEAD".into(), "reparse_point".into())]
+    );
+    assert!(refused_link.rehash_owed.is_none() && refused_link.version.is_none());
+    assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
+}
+
+#[cfg(windows)]
+#[test]
 fn o5_fresh_latches_unavailable_before_a_same_snapshot_recovery() {
     use provemap_engine::fresh::read_fresh;
     use std::time::{Duration, Instant};
@@ -662,6 +813,43 @@ fn o5_typescript_proof_gate_includes_json_javascript_and_path_only_inputs() {
             );
         }
     }
+}
+
+#[test]
+fn o5_unsupported_encoding_skip_does_not_create_scan_inputs_or_versions() {
+    use common::ts_indexer;
+
+    let base = tmp("o5_unsupported_scan");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from './a';\nf();\n");
+    let path = "latin1.d.ts";
+    put(&root, path, b"// Caf\xe9\n");
+    let mut ix = ts_indexer(&root, &data);
+    let built = ix.sweep().unwrap();
+    assert_eq!(
+        built.skipped,
+        [(path.into(), "unsupported_encoding".into())]
+    );
+    assert_eq!(
+        ix.writer().files().unwrap()[path].parse_status,
+        "unsupported_encoding"
+    );
+    let inputs = ix.writer().meta("walk_inputs").unwrap().unwrap();
+    assert!(
+        !inputs.contains(path),
+        "the permanent file outcome created a scan input: {inputs}"
+    );
+    let graph = complete_dump(&data);
+
+    assert!(ix.sweep().unwrap().version.is_none());
+    let unchanged = ix.update(&[path.into()]).unwrap();
+    assert_eq!(
+        unchanged.skipped,
+        [(path.into(), "unsupported_encoding".into())]
+    );
+    assert!(unchanged.version.is_none());
+    assert_eq!(complete_dump(&data), graph);
 }
 
 #[cfg(windows)]
@@ -824,5 +1012,72 @@ fn o5_watch_defers_busy_work_until_the_periodic_deadline() {
     assert_eq!(first, 1);
     assert_eq!(queued, ["a.toy"]);
     assert!(still_unpublished);
+    assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
+}
+
+#[test]
+fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
+    use notify::{Event, EventKind};
+    use provemap_engine::watch::{Timing, run};
+    use std::time::{Duration, Instant};
+
+    let base = tmp("o5_watch_busy_deadline");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\nuse x\n");
+    let faults = Faults {
+        pause_on_busy: Duration::from_millis(1_500),
+        ..Faults::default()
+    };
+    let mut ix = reopen(&root, &data, faults.clone());
+    let (send, events) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let timing = Timing {
+        quick: Duration::ZERO,
+        sweep_every: Duration::from_millis(1_200),
+        ..Timing::default()
+    };
+    let worker = std::thread::spawn(move || run(&mut ix, &events, &timing, &worker_stop));
+    let startup = Instant::now();
+    while !completion(&data).full_sweep_seen && startup.elapsed() < Duration::from_secs(4) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    put(&root, "waiting.toy", "def missed_event\n");
+    put(&root, "a.toy", "def y\nuse y\n");
+    faults.resolve_busy.store(true, Ordering::Relaxed);
+    send.send(Ok(Event::new(EventKind::Any).add_path(root.join("a.toy"))))
+        .unwrap();
+    let event = Instant::now();
+    while faults.resets.load(Ordering::Relaxed) == 0 && event.elapsed() < Duration::from_secs(4) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let rolled_back = faults.resets.load(Ordering::Relaxed) == 1;
+    let after_busy = Instant::now();
+    let mut caught_up = false;
+    while after_busy.elapsed() < Duration::from_millis(550) {
+        caught_up = Reader::open(&data)
+            .unwrap()
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = 'waiting.toy')",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+            .value;
+        if caught_up {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+    assert!(rolled_back);
+    assert!(
+        caught_up,
+        "the elapsed periodic deadline was moved after ordinary BUSY"
+    );
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }
