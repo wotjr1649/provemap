@@ -1,6 +1,8 @@
 # WAL observation implementation investigation
 
-Status: **design proposal**, 2026-12-09. Follows the owner's selected readiness route: continue O-5 and exact WAL
+Status: **owner-approved design**, 2026-12-09, exact proposal `d5e85eeb26a0cffcfff4398c9a5db810a17eb032`
+(approval quoted in status.md). Implementation follows O-5 completion/review and the post-approval record audit.
+Follows the owner's selected readiness route: continue O-5 and exact WAL
 observation preparation on the current machine; leave formal timing open. This is a separate evaluation change
 after O-5's store interface settles. It does not change A4's workload, `< 256 MiB` limit or Windows-CI acceptance
 venue, and implements no product backpressure, transaction splitting or checkpoint tuning.

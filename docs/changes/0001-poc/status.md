@@ -2598,3 +2598,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   preservation and named callback restoration, plus an active-WAL chunk-growth fixture. Source id and checksum
   were independently confirmed. No observer is implemented or measured. The owner received a UI choice for this
   exact follow-on design; implementation approval is pending. O-5 continues under its existing approval.
+- 2026-12-09 — The owner approved the exact WAL observation design at
+  `d5e85eeb26a0cffcfff4398c9a5db810a17eb032` in the UI question naming that commit, selecting:
+  "정확 WAL 관찰 설계를 승인하고 후속 구현 (추천): 기존 의존성과 테스트 전용 관찰기를 사용합니다. 실제 파일 크기 변경·핸들 수명·오류를 검증하고, 누락이 있으면 통과 처리하지 않습니다. O-5와 다른 개발을 계속합니다."
+  (approve exact WAL observation design for follow-on implementation, using existing dependencies and test-only
+  observation, rejecting missing coverage). The question explicitly places implementation in a separate evaluation
+  change after O-5's store work and review, preserving current tests, the 256 MiB criterion and Windows CI venue.
+  It approves no PR merge or host-setting change. Record labels change only; a post-approval independent record
+  audit precedes implementation. No observer is implemented or measured yet.
