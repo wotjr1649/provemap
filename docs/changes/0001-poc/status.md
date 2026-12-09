@@ -7,9 +7,9 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log) |
-| Current step | P4r — the Rust speed comparison session at `607ee58`, the head of `main` when the step started, passed on all 12 corpora (Log); P4r has changed no `provemap-engine` code so far. The freshness harness and its probe runs are done (Log). Next in P4r: the preliminary freshness session (report only). |
+| Current step | P4r's Rust speed comparison passed at `607ee58` on all 12 development corpora; the freshness harness merged in PR #26 (`65707e3`) and its probes are recorded. The preliminary freshness comparison is report only and proceeds alongside development under revision 11; pending coverage is tracked separately. O-5 design can proceed while measurements are pending. |
 | Last commit | see `git log` |
-| Next action | This pull request (the freshness harness): review, then the owner's merge approval. Then P4r's preliminary freshness session, overnight on the development corpora with the machine otherwise idle (report only). Then O-9's measurements at `8235403`; then O-5 with failure isolation; then O-8 together with O-10 (user settings); then P4d (TypeScript A2 and invalidation rules). |
+| Next action | Review revision 11, run frozen-commit preliminary freshness batches alongside development, and start O-5 design without waiting for their completion. O-9's observations remain tied to `8235403` and precede any storage redesign; O-5 implementation, O-8/O-10 design and P4d retain their own design approvals, checks and prerequisites. P9's formal comparison conditions need a separate decision before that stage if they would interrupt development. |
 
 ## Open items
 
@@ -2372,3 +2372,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   test now runs on Windows only, where the harness runs, and both jobs pass at `755c285` (run 47959330319).
 - 2026-12-08 — PR #26 reviews 5 and 6 (heads `0c9611f` and `755c285`, posted on the pull request): review 5, 0 open;
   review 6, 1 open, resolved in the next commit: the `linux` failures recorded at every head since `c458169` (1).
+- 2026-12-09 — Owner-approved plan revision 11. In this session the owner selected:
+  "1. 예비 측정 병행 + 개발 즉시 재개으로 진행하겠다." (proceed with preliminary measurement alongside development
+  and resume development immediately). This approves the proposed operating policy: freeze the measured commit,
+  binaries and inputs; reuse the full preliminary corpus/scenario coverage in development-first batches; preserve
+  failures, interruptions and pending coverage; treat concurrent-load timings as report only; remove this report's
+  completion dependency on O-9, O-5, O-8/O-10 and P4d. It supersedes only the preliminary comparison's otherwise-idle,
+  overnight execution condition and sequencing. The already-recorded speed sessions, correctness gates, D-028 safety
+  conditions, O-9's evidence-before-storage-redesign requirement and P9's formal verdict are unchanged. The owner
+  accepts no completed implementation or PR merge through this selection. `intent.md` and `spec.md` are unchanged.
+  Independent review of the revision and the first frozen-commit batch are next; O-5 design proceeds alongside them.
