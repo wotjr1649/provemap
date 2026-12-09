@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | O-5 implementation at `922bb00` independently reviewed with 0 open findings; focused Windows checks and unchanged-path A1/A2 evidence recorded below. The administrator-dependent local full suite remains pending. Exact WAL observation design approved at `d5e85ee`, post-approval record audit at `8c95ad4` 0 open; separate test-only evaluation implementation follows the reviewed O-5 store work. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
+| Current step | O-5 repairs at `fae3334` have 59 focused Windows passes and 0 independent review findings; fresh development A1/A2/mutation evidence is recorded below. Separate WAL integration at `d7c633b` has 0 integration findings and four fixture-regression passes from its parent. The new source archives are ready for administrator full suites; Windows CI is still pending. Original `922bb00` administrator result remains 299 passes plus cleanup failure. Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Owner runs the reviewed fixed-`922bb00` administrator validation helper; agent remains ordinary and continues the separately approved WAL evaluation work. Local full-suite and formal gate results remain open, no permanent host-setting change or PR #29 merge approved. O-8/O-10 and P4d keep their prerequisites; other development continues. |
+| Next action | Owner runs corrected Inspect helper (new hash below), then reviewed exact-source validation for `fae3334` and `d7c633b` in separate fresh administrator sessions. Inspect alone does not delete; original staging remains until its concrete record is reviewed. After required full-suite evidence, publish current-head review/checks for Windows CI. Queue/O-8/O-10 remain proposed contracts with key/range/trust choices pending. Formal gates remain open; no host-setting change or PR merge approved. Other development continues. |
 
 ## Open items
 
@@ -2667,3 +2667,130 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   hash-checked in-memory command. No helper execution/result is yet observed, and no old or current local full-suite
   pass is claimed. The earlier `823e6c8` preparation is explicitly marked superseded and was not run. All agent-owned
   implementation processes exited; no O-5 jobrun or task-path process remained at handoff.
+- 2026-12-09 — The owner supplied the result of the fixed-`922bb00` manual administrator validation. Readback of
+  `validation-run/context.json` confirms commit `922bb004db26dd4e591630829271bc1f6bf02107`, elevated token,
+  Windows `10.0.26300.0`, manifest `eb9215ea263f87aa662112e424085d9ae3ce40ce34d0a1af80836c781e982750`,
+  rustc 1.100.1 and cargo 1.100.1. The unchanged helper hash matches the reviewed artifact. The run lasted from
+  `04:17:39Z` to `04:21:39Z`. The separate confinement command passed all 6 tests, including the 4 that previously
+  failed with OS 1314 under the ordinary token. The workspace log contains 13 successful summaries totaling
+  **299 passed, 0 failed, 3 existing ignored diagnostics**; it reaches the final doctest summary. No `error.txt`
+  exists. The script reached cleanup after both commands and its post-run source-hash checks, so the nonzero
+  overall result does not represent a test failure.
+  - `Remove-Item -LiteralPath ... -Recurse -Force` failed on the intentional `confine_discover/root/nul` fixture.
+    `tests/confine.rs` creates reserved-name fixtures using a verbatim Windows path. The helper's cleanup catch
+    changes a successful exit to 1 and records retained staging. Keep that overall failure and the original logs;
+    do not rewrite the result or repeat the passed tests to obtain a different status. Cleanup remains unresolved.
+  - SHA-256: confinement log `f6003d66d72ed58abdac904073570015fb7775998550441f275541e41e47fb21`;
+    workspace log `6ba9f0a43772f379329cea492096e19750d17305824be3714d2383b199341dad`.
+    No test, helper or host configuration changed during this read-only diagnosis; retained elevated staging
+    was not deleted. The agent remains ordinary. This establishes the selected administrator test venue for O-5,
+    not ordinary-token symlink capability, the subsequent WAL source's full suite, Windows CI acceptance or
+    formal performance. No PR merge approval is inferred.
+- 2026-12-09 — At the owner's request, performed a read-only defect/resource/coverage audit and primary-source
+  research before proposing the next work package. Engine source: `922bb00` at parent head `a1df0bc`; separate WAL
+  head `f453eeb`, tested source `00237aa`. Two independent reviewers audited engine and WAL paths; the lead checked
+  the cited source, retained logs and fixture inventory. No regression, stress, formal timing or hook run occurred.
+  - Watch coverage: `watch.rs:222` retains ancestor package watches by path alone. The pinned notify 9.0.0 Windows
+    backend terminates watches on directory deletion/fatal errors. A same-path replacement before resync can leave
+    the old path recorded as watched, so later inner changes have no events and `index.rs:860` may reuse the cached
+    package scan. Root recursive coverage also has no re-registration after termination. Add same-path replacement
+    and terminated-watch regressions, then restore coverage and refresh scans under the existing correctness contract.
+  - Reader lifetime: `store.rs:1059` starts a raw transaction and calls the query before manual end/rollback. If a
+    caller catches a query panic and retains the Reader, the active transaction survives, subsequent BEGIN fails and
+    its snapshot may hold back WAL checkpoints. Add panic/catch/reuse/checkpoint regression and unwind-safe cleanup.
+  - Resource bound: `watch.rs:189` uses an unbounded channel; synchronous attempts at `watch.rs:321` do not drain it.
+    Bursty events during slow indexing can accumulate without a capacity limit. This is a confirmed unbounded path,
+    not a measured persistent allocation leak. Design nonblocking bounded ingress and sticky recovery of lost work
+    before implementation; preserve package, HEAD and graph-equality guarantees.
+  - WAL fixture: `tests/wal_observation.rs:18,47-76` makes a unique root but has no successful-run deletion. The retained
+    first successful local fixture contains 4 databases and one empty lock, 6,492,160 bytes total. Proposed fix: remove
+    only the current successful root after connections close, callbacks restore and final assertions pass; preserve
+    failed fixtures and retained logs. Test cleanup with small generated fixtures, not stress retries for green.
+  - Administrator cleanup: the exact old staging root still exists and is not a reparse point, but its contents cannot
+    be enumerated by the ordinary agent (access denied). Directory size and full contents remain unknown. `jobrun --list`
+    reports no runs for the project or staging path; ordinary-token process visibility is not a universal handle audit.
+    Prepare a separately reviewed cleanup-only action with exact target/ownership/process checks and reparse-safe
+    verbatim-path removal. Preserve the old overall exit 1 and append separate test/source/cleanup statuses.
+  - Coverage/publication: refreshed PR #29 is still draft at proposal `3d197c1`; local implementation and WAL source
+    have no current-head CI result. Existing Windows workflow discovers the WAL test; acceptance needs its actual run.
+    The CLI main is still empty, as planned for P8; MCP/lease integration and formal A3/P9 remain future work. No new
+    persistent memory, native handle or process leak was established in the checked paths; long-run trends were not
+    measured. Prior passing tests/reviews remain historical evidence, not closure of these new audit findings.
+    Research supports bounded channel handling, reparse-safe extended-path deletion, native memory/handle counters,
+    and retaining the distinction between SQLite journal_size_limit and a physical peak. Owner selection is pending;
+    no code, dependencies, host settings, elevated staging or remote resources were changed by this audit.
+- 2026-12-09 — The owner selected: "1. 정확성·정리 보완 + CI·설계 병행" (accuracy and cleanup repairs with CI and
+  design in parallel), following the audit and UI options in this session. This authorizes the bounded repair package,
+  not a PR merge, host-setting change or implementation of unseen queue/O-8/O-10 contract amendments.
+  An independent pre-build scope review checked ignored `.scratch/o5-repair-scope.json` against the approved records.
+  Its concrete additions are incorporated: checkpoint immediately after caught Reader panic before reconnection;
+  autocommit confirmation and connection disposal on failed cleanup; same-path replacement with an old directory
+  handle alive, terminated root/ancestor watch coverage and forced hashing after root coverage loss; exact protected
+  staging provenance/identity/ACL checks and reparse-safe deletion with old evidence unchanged. Engine and WAL
+  implementers have disjoint scopes/worktrees. The agent remains ordinary; the administrator cleanup action is
+  prepared for independent review and later manual owner execution only. New contracts remain proposals.
+- 2026-12-09 — Repair implementation and independent review: Reader regressions first failed for a caught query
+  panic retaining a WAL snapshot and for unconfirmed rollback. Transaction RAII followed by autocommit verification
+  now disposes an unconfirmed connection; the checkpoint assertion runs before the next Reader call. Watcher
+  regressions first failed for live same-path root/package replacement, second inner edits, backend termination and
+  failed ancestor registration. Reconciliation now compares native directory identity and actual backend coverage,
+  retaining hash/package recovery through BUSY. A subsequent review rejected metadata-only share-delete fallback;
+  after mini design review, two new red regressions proved descendant probing below an unpinnable ancestor and
+  falsely successful retirement. Pin failure now stops descendant registration and failed retirement stays pending.
+  The final focused Windows run passes **59 tests**, with 3 existing ignored diagnostics; engine Clippy, workspace
+  Clippy, fmt, diff, licences/sources and product dependency bans pass. Source blobs: store `a36240c`, watch
+  `1aa5bd7`, watch integration tests `184d377`; raw red/green commands/results remain in ignored repair-engine logs.
+  Independent source review: **0 open findings in the approved registration/Reader repair scope**. This is not a
+  claim of a broader classifier/scanner filesystem-race redesign, a bounded queue or a changed-source full suite.
+- 2026-12-09 — Isolated WAL fixture repair at `fbc9b790194e2f1845e5434092494438143b3c23`: successful runs remove only
+  their own root after connections/readers close, callback/VFS restoration and final assertions. Failures retain
+  evidence; cleanup errors fail. A reviewer found parallel timestamp-only root collisions; a deterministic
+  equal-clock regression failed with Windows 183, then passed with a process-local atomic suffix. Four focused
+  fixture tests, focused Clippy/fmt/diff pass; independent exact-head review **0 open findings**. The original
+  6,492,160-byte fixture and both red reproductions remain. No owning A4 stress rerun yet.
+- 2026-12-09 — Ignored administrator helpers were independently reviewed for native ABI/handles and separately for
+  PowerShell/provenance: both **0 open static findings** at cleanup SHA-256
+  `22fe23834c3b13568b7e0ca8bbeb0e86c2183c9b08159612977bcc25a13bd6d3`, validation
+  `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`, fixture
+  `52bef02019fb4f32be07135eaf4d812e3bd467e47d46ed36521526963309e750`. No execution preceded those reviews.
+  The first ordinary-token fixture execution passes reserved/trailing/Unicode/read-only forms, outside-junction
+  sentinel, live/unknown/replaced-root refusal, changed-content revision, process guards and late-entry failure.
+  UNC symlink creation reports OS privilege precondition; it is still pending administrator execution, not a pass.
+  The owner received a read-once hash-pinned **Inspect only** command; actual stage ACL/identity and removal are
+  not yet observed. The old source snapshot, helper, result 1 and test logs stay unchanged. New validation records
+  separate test exits, source verification and cleanup. No host settings or permissions were changed.
+- 2026-12-09 — The [queue and O-8/O-10 proposal](queue-o8-o10-proposal.md) received independent proposal review.
+  Four issues were corrected: sticky recovery-health/read visibility, persisted queued debt, supported ancestor
+  polling fallback, and exact trusted A1 cohorts/kinds/provenance. Review has **0 open proposal findings**; this
+  does not approve implementation. Final key/range/trust choices and an exact approved-record revision remain
+  necessary. No queue capacity, settings, identity format, A1 thresholds or workflow was changed.
+- 2026-12-09 — Committed the reviewed engine repairs and architecture clarification at
+  `fae3334ec742b071f815fcc62b1723dded957094`; exact-head independent report ends **0 open findings**. Rebuilt the
+  release evaluator with `cargo build --release -p provemap-eval --locked` under `jobrun --timeout 600` (exit 0),
+  executable SHA-256 `b3743d11daf395868c6368bc9ee7c5d3c10f94426ab061f820c14cc7f6433af8`. On the same ordinary-token
+  Windows 11 x64 host and Rust/cargo 1.100.1, these `jobrun --timeout 420` commands exit 0, using existing pinned,
+  verified development corpora/default goldens/kinds and no held-out inputs:
+  - `a1-rust` on all 12 development IDs: 22,214 resolved; displayed precision 1.0000, recall 0.8427, coverage 0.9890.
+    `a1-typescript` on all 10 development IDs: 183,842 resolved; displayed precision 1.0000, recall 0.7907,
+    coverage 0.8925. All applicable printed gates hold; uncovered resolved sites are 0. Reporter exit alone was not
+    treated as a verdict. The exact corpus lists are the same as the recorded `98cf079` commands above.
+  - `differential-rust rust-crawdad --seeds 50 --jobs 4`: seeds 0..50, 566 operations, every dump equal to full.
+    `differential-rust rust-crawdad --mutation --seeds 100 --jobs 4`: all six disabled rules detected, at seeds
+    0, 0, 28, 3, 4, 0. Logs retain commands/source/executable provenance under ignored repair-fae3334 files.
+    These correctness runs allowed concurrent development and are not formal performance measurements.
+- 2026-12-09 — Merged the reviewed engine repair into the isolated WAL branch and corrected one diagnostic word
+  so Reader rollback errors are not described as writer-only. Integration head
+  `d7c633b2b2e3329abc5a8dd08d504c5e70f0e542` has independent **0 open findings**. Frozen administrator archives
+  bind O-5 `fae3334` (105 files) and WAL `d7c633b` (109 files) to their Git trees, ZIPs and per-file SHA-256
+  manifests. Independent artifact audit: **0 open findings**; helper bytes equal the reviewed `d8a0e14...` file.
+  Both are unexecuted. The earlier `8d426ad` archive is superseded, preserved and never run. Current full-suite and
+  A4/Windows CI claims remain open; the first numeric WAL result remains bound to `00237aa`.
+- 2026-12-09 — The owner's first new Inspect call failed before directory pins, record creation or stage access:
+  an omitted optional `[Guid]` was null rather than Empty and incorrectly selected the earlier-record refusal.
+  Preserved the exact failed helper (SHA-256 `22fe2383...`) and reproduced its default-mode failure using only the
+  parsed real parameter declaration and two mode guards, without executing the helper body. Initializing the Guid
+  to Empty fixes the defect; all 8 valid/invalid Inspect/Remove argument cases pass. Supplemental independent
+  review: **0 open findings**. New cleanup helper SHA-256
+  `24b1d70b4932beaa430e37bf8f74f4619a9057c4992b86532d8987b40564999c`; shared native code, validation helper and
+  source archives are unchanged. The owner received the corrected hash-read-once Inspect command for a fresh
+  NoProfile session. Actual administrator inspection, removal and new full validation are still pending.
