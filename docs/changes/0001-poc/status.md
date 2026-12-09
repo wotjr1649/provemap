@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | Owner selected A1 verdict reliability followed by watcher queue stability. A1 source `4d8c5a6` passes 51 unit tests, 4 real-CLI regressions and all applicable gates on 12 Rust/10 TypeScript pinned development corpora. Exact-head source and administrator-archive reviews have 0 open findings. The changed-source administrator whole suite remains pending. PR #29 `edecc6c` and separate WAL PR #30 `fdcb32b` passed current-head Windows/Linux CI and reviews; both await owner merge approval. Preliminary measurements do not block development. |
+| Current step | A1 source `4d8c5a6` passes the administrator whole suite (320 passed, 0 failed, 3 existing ignored), confinement 6, verified source and cleanup, as well as 55 evaluator tests and all applicable gates on 12 Rust/10 TypeScript pinned development corpora. Source/artifact reviews have 0 open findings. Publication waits for owner-approved PR #29 merge so this repair has a scoped main diff. The separate queue-only contract is reviewed but not approved or implemented. PR #30 remains a separate merge decision. Preliminary measurements do not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Read the owner's new `4d8c5a6` administrator whole-suite result when available; do not repeat successful prior runs. Keep the repair local until PR #29 lands, then refresh main and publish an A1-only PR with current-head review and CI. The independent queue-only amendment review continues separately; new queue/O-8/O-10 contracts require approval before implementation. Formal timing remains open. No host-setting change or PR merge is approved by the work-order selection. |
+| Next action | Obtain owner approval for PR #29's unchanged head, then refresh main, preserve source-bound proof and publish the reviewed A1-only PR for current-head CI. No repeat administrator command is needed unless program/test inputs change. Present the exact independently reviewed queue-only amendment for owner approval, then record/apply it and independently re-review before queue implementation. Formal timing and O-8/O-10 full settings remain separate work. No host-setting change or PR merge is approved by the work-order selection. |
 
 ## Open items
 
@@ -2901,3 +2901,14 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   `d23f0e31b0b37b96b6c7addc3209979e03ca3d4c8763f181a92585c43e89763d`, unchanged reviewed helper
   `d8a0e1411712c9c54adb71947e96f54cb78b2e340f9d6b0c0858defd8a6611dd`. The owner received the hash-pinned
   fresh-session execution command; no result exists at this observation. Later changes are documentation only.
+- 2026-12-09 — The owner completed the `4d8c5a62da7e6b6ff6a5332e2962133def9d3cea` administrator validation.
+  Directly inspected its context/result/logs: 14 workspace summaries total **320 passed, 0 failed, 3 existing
+  ignored diagnostics**; separate confinement **6 passed**. All four new real-CLI regressions and the uncovered
+  aggregation regression passed. Both commands exit 0, source verification true, cleanup removed/no error,
+  overall 0 at `08:00:30.3600288Z`; the protected stage is absent and no error file exists. The context identifies
+  the exact source and reviewed manifest `d23f0e31...`, elevated token and Windows `10.0.26300.0`.
+  Result SHA-256 `968247e0d9fb60ca0709590f14569297ade6b723a41b037c6fe50425c85c2cdd`, workspace log
+  `7eb34d4b57ab83f442b1215a85bfbc3bc17ce3f0be549299cde73e6e60a9e0d8`, confinement log
+  `ac58f499c5dab653efb8fe4d8cdf5d0dc6570fe93f1c19fa688fa006ba88b1c9`. Later commits change status only.
+  No engine source, configuration, dependency, corpus/golden or test input drift. No further administrator run
+  is requested for these unchanged inputs. Publication still waits for PR #29; no merge approval is inferred.
