@@ -23,20 +23,31 @@ Windows confinement and strict A4 assertions. No oracle, held-out run or formal 
 
 **architecture.md §§4/5/8/10/13:** Adopt the interfaces and observable rules below. Store compatibility becomes schema
 component **3**, selecting a separate engine-id directory and initial full build; do not migrate, reset or delete a
-schema-2 directory. This isolates old readers that cannot recognize the new recovery state. O-8's extractor/resolver
+schema-2 directory. `Writer::open` and `Reader::open` also validate the recorded compatibility component before
+initialization, readiness or corruption/reset handling on an explicit existing directory. An incompatible or
+unverifiable nonempty store returns a typed incompatibility outcome without modifying it; a new empty store may
+initialize normally. Do not treat missing new state in an old store as a false marker. This isolates old readers
+that cannot recognize the new recovery state. O-8's extractor/resolver
 identity and O-10's graph-setting identity remain separate work.
 
 ## Ownership and budgets
 
 | Resource | Proposed default and exact coverage |
 |---|---|
-| Ingress | 256 compact batches, at most 16 paths and 16 KiB encoded native path payload per batch; at most 4 MiB queued path payload. |
+| Ingress | 256 retained compact batches, at most 16 paths and 16 KiB backing encoded path payload per batch; at most 4 MiB retained payload. Count reservation before copying, producer-held batches, queue slots and the consumer handoff together; dequeue alone does not release a reservation. |
 | Consumer | 4,096 owned path entries and 4 MiB encoded path payload combined across pending, deferred, active and temporary copies; transfers do not create an uncharged second copy. |
-| Durable watcher debt | At most 4,096 watcher-only rows and 4 MiB UTF-8 normalized relative path payload, checked transactionally. This is a separate disk-debt bound with the same defaults, not an extra unbounded in-memory load. |
+| Durable watcher debt | At most 4,096 watch-tagged rows and 4 MiB UTF-8 normalized relative path payload, including rows tagged both watch and other, checked transactionally. This is a separate disk-debt bound with the same defaults, not an extra unbounded in-memory load. |
 
-Payload storage must shed spare capacity before retention; count entries as well as bytes. Fixed objects, allocator
-rounding, the OS/Notify backend's incoming allocation, root/registration state, graph facts, full-walk work and
-failed-input diagnostics are outside these payload limits. Make no whole-process peak claim from these numbers.
+Payload storage must shed spare capacity before retention; count entries as well as bytes. Charge the retained
+representation's backing encoded bytes (including WTF-8 where applicable), never an estimated Windows UTF-16
+length. Reserve consumer capacity before normalization or copying; all owned path scratch/copies count. On consumer
+exhaustion, reject the whole batch, set the loss obligation and release/subsume pending/deferred watcher-only
+memory into recovery. Preserve other-origin work and failures. Recovery requires no allocation of the discarded
+individual path set, so a full consumer budget cannot prevent progress. Keep ingress reservations until each
+handoff transfers into charged consumer storage or is dropped; release reservations on errors/disconnection too.
+Fixed objects, allocator rounding, the OS/Notify backend's incoming allocation, root/registration state,
+classification-rule text caches, graph facts, full-walk work and failed-input diagnostics are outside these payload
+limits; path-bearing transient classification buffers still count. Make no whole-process peak claim from these numbers.
 No batch is partly admitted: an oversized multi-path event, including a rename, becomes one loss obligation.
 Use the existing standard library bounded transport with nonblocking producer admission; no new dependency.
 
@@ -46,12 +57,14 @@ Use the existing standard library bounded transport with nonblocking producer ad
   watcher paths enter as watch work; direct library callers, synthetic HEAD work, full-walk work and dependency/
   hard-link expansion enter as other work. Carry origin through registration: do not reclassify a watch seed as
   other merely because an attempt is retried. Actual graph-derived expansion remains graph-proportional work.
-- Before watch admission would exceed its quota, atomically persist `watch_recovery_pending = true` and collapse
-  watcher-only debt. Remove only the watch bit from overlapping rows; preserve their other bit, all other work and
+- Before watch admission would exceed its quota, including adding a watch bit to an existing other row, atomically
+  persist `watch_recovery_pending = true` and collapse watcher debt. Remove only the watch bit from overlapping rows;
+  delete a row only when no other bit remains. Preserve all other work and
   committed `failed_inputs`. Reject the excess batch as individual work because the recovery obligation subsumes it.
   A BUSY or failed transaction changes neither debt nor health. Keep the in-memory obligation and retry.
-- Public `set_queue` retains its explicit replace-all semantics and marks its input other; it cannot clear recovery
-  health. Normal registration preserves existing origin bits. Transactional completion removes only work covered by
+- Public `set_queue` retains its explicit replace-all semantics and marks its input other. If replacement removes
+  any uncompleted watch obligation, it atomically sets recovery health even if the marker was previously false;
+  it never clears that health. Normal registration preserves existing origin bits. Transactional completion removes only work covered by
   that attempt; queued work or loss observed after its recovery cut must survive.
 - Add bounded watcher loading, streamed/pagewise general iteration, queue-existence and requested-path membership
   queries. Normal index/completion/freshness paths must not collect the entire union to inspect watcher debt.
@@ -59,34 +72,59 @@ Use the existing standard library bounded transport with nonblocking producer ad
 - Keep full queued-path diagnostics available as an explicit diagnostic operation, separate from bounded normal
   summary/membership operations. Never silently truncate a full diagnostic list or hide pending/failure state.
   Update every internal `queued()`, `completion()` and freshness caller, including repeated loads inside an attempt.
+  When general completion removes an other bit and leaves a watch bit, the remaining row is still quota-charged;
+  origin changes cannot bypass the quota. A completed reconciliation may remove both origins only when both were
+  included in that attempt's cut.
 
 ## Recovery state and read visibility
 
 - Add private unversioned persisted `watch_recovery_pending`, distinct from admission `discovery_pending`.
   `Completion`, `Report`, normal reader status and freshness expose effective discovery health as the OR of the
   two reasons; the new reason cannot be cleared by an ordinary known-admission sweep. Read graph and effective
-  health in the same SQLite transaction. Effective health means `building` and `reached = false`.
+  health in the same SQLite transaction. Recovery means `building`. `Reader::read_min` explicitly returns
+  `reached = false` while the recovery marker is set even when epoch/version match, reading that marker in its final
+  query transaction. `read_fresh` applies the same recovery gate. Outside recovery, existing minimum-version and
+  O-5 per-path semantics are unchanged. Raw `Reader::read` remains a committed-snapshot primitive, not a promise of
+  current filesystem state. Normal structural consumers must read effective health with their facts and either
+  refuse a current answer or mark it historical/pending; they cannot bypass the gate through a minimum-only read.
+- Normal completion summaries count only named queued work and return an explicit unknown-scope health flag after
+  collapse; zero named paths then does not mean no pending work. Normal pending lists are bounded requested-path
+  membership results, not a truncated complete list. Full diagnostics remain explicit and exact. Apply the summary
+  gate to A1's index-read path and every normal status/structural/freshness consumer without collecting all rows.
 - On overflow, oversize, backend error or rescan, the producer sets an out-of-band sticky atomic loss latch even
   when the channel is full. The consumer transfers it to its own in-flight obligation before recovery. Persist
   recovery health before ordinary publication; BUSY while doing so holds publication and retains the obligation.
 - Recovery re-establishes safe root watch coverage or the already-supported polling fallback, refreshes package
-  state, probes HEAD and hashes the entire admitted tree, independent of HEAD or file size/mtime equality.
+  state and hashes the entire admitted tree, independent of HEAD or file size/mtime equality. Forced file hashing
+  is a separate input to the recovery attempt, not conditional on a successful HEAD probe. HEAD outcomes are known
+  present, known absent, stable permanent refusal, or transient I/O. Known absence is settled. The same policy-valid
+  permanent refusal at start/end is skipped with its reason, preserves recorded HEAD history, and may settle debt
+  as O-5 already specifies. No refused target is followed. A transient I/O outcome retains existing HEAD retry debt.
   Missing/refused roots retain historical facts and pending health, never an empty successful replacement.
 - Use a separate recovery attempt. Retain the conservative gate until a known-admission full hash commits with
-  known HEAD, no `failed_inputs`, no retryable parse and no `rehash_owed`. Partial attempts may commit healthy facts
+  a settled HEAD outcome, no `failed_inputs`, no retryable parse and no `rehash_owed`. Partial attempts may commit healthy facts
   and their O-5 failures while retaining recovery health. An unchanged graph may complete without inventing a
   graph version. A post-COMMIT maintenance error remains committed, as O-5 already requires.
 - Retry incomplete/BUSY recovery on the existing periodic deadline. Ordinary traffic neither postpones that
-  deadline nor repeatedly probes failed HEAD early. Check debounce, stop and periodic deadlines between bounded
+  deadline nor repeatedly probes failed HEAD early; newly consumed loss also cannot advance an already scheduled
+  failed-HEAD retry. A normal file edit may publish safe O-5 facts while retaining health/debt, without probing HEAD
+  early or silently promoting the edit into another full hash. Check debounce, stop and periodic deadlines between bounded
   drains. Preserve 50/300/1,000 ms debounce, eight quick paths, 10 s sweep and 100 ms stop polling.
-- After graph work, sample newly observed producer loss before deciding whether the recovery commit may clear its
-  own marker. A new loss keeps the marker and another recovery obligation; accepted FIFO events remain for the
-  next attempt. Do not blindly clear the producer latch on success.
+- Every attempt that may publish ready, ordinary or recovery, samples producer loss at the final commit cut after
+  graph work. Newly observed loss atomically sets/retains the marker with that graph publication; if the write is
+  BUSY, do not publish ready and retain in-flight debt. A successful recovery clears only its consumed obligation
+  when no new loss was observed. Do not blindly clear the producer latch on success.
+- Accepted FIFO events that arrive after a file was hashed remain for the next attempt under the existing ordinary
+  debounce contract. Ready means committed reconciliation, not linearizability with every accepted event. Recovery
+  does not wait for the FIFO to become permanently empty under continuous traffic. Test the accepted event's next
+  publication separately and retain the normal per-request filesystem observations for freshness.
 - This is snapshot visibility: a loss after the final sample, or before its health write commits, may coexist with
   an older named ready snapshot in another process. Existing read transactions may finish their old snapshot.
   No atomic cross-process zero-window guarantee is claimed. A later consumer transfer persists the new obligation.
 - Starting/restarting or taking over a watcher first persists recovery health and completes the forced full hash
-  before that local server serves cached ready data. This covers a crash before the producer latch was persisted.
+  before that local server serves cached ready data. The startup interface exposes a readiness barrier to that
+  caller; a future server must await it. This does not turn low-level raw reads into a server admission protocol.
+  This covers a crash before the producer latch was persisted.
   Startup cost is measured separately; it does not relax a formal performance gate.
 
 ## Required proof
@@ -96,15 +134,19 @@ approval bound to this proposal commit. Then record that approval, apply the cla
 the approved records before code. During implementation require:
 
 1. Exact-bound and first-over-bound production ingress tests, huge single events, complete renames, combined
-   pending/deferred/active copies, disjoint persisted batches, overlapping origins and preserved other work/failures.
+   pending/deferred/active copies and normalization, producer reservations through handoff, retained encoding/spare
+   capacity, consumer saturation, disjoint persisted batches, overlapping origins/transitions, replace-all setting
+   a previously false marker, and preserved other work/failures.
 2. Loss with unchanged HEAD and same-stat bytes; dropped HEAD, ignore and package edits; live root replacement;
-   supported ancestor polling fallback; forced hashing even while HEAD is unavailable without prematurely clearing
+   supported ancestor polling fallback; settled absence and permanent HEAD refusal; forced hashing even while HEAD is unavailable without prematurely clearing
    health. Recovery equality uses an independent full build, never the same cached resolver state.
 3. BUSY before health persistence and after registration, ordinary sweep while recovery is owed, partial failures,
-   newly produced loss during recovery and at the final commit cut, and retry deadlines under continuous traffic.
-   Observe readers at each barrier in the same-snapshot protocol.
+   newly produced loss during ordinary/recovery work and at both final commit cuts, accepted FIFO events after
+   hashing, and retry deadlines under continuous traffic. Observe min-only, freshness and structural readers and
+   unknown-scope pending counts at each barrier in the same-snapshot protocol.
 4. Restart before latch persistence, after marker persistence and after graph commit; startup cached reads gated;
-   schema-2/schema-3 directories isolated and old data retained. Test stop/disconnect and successful teardown.
+   schema-2/schema-3 directories isolated, explicit old-directory opens refused before init/reset/ready, and old data
+   hashes retained. Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
 
