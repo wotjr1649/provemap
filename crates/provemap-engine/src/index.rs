@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
+const HEAD_PATH: &str = ".git/HEAD";
 
 #[derive(Debug)]
 pub enum ExtractionError {
@@ -516,19 +517,19 @@ impl<E: Extractor> Indexer<E> {
     /// A full stat sweep: files whose size or modification time differ from the index, or from the read that last found
     /// a file unchanged or binary, are read and hashed; files no longer discovered are removed. On an empty graph this is the full build.
     pub fn sweep(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, false)
+        self.run_attempt(&[], true, true, false, &mut || true)
     }
 
     /// A sweep that hashes every file, as after a git `HEAD` change (architecture §3 step 2).
     pub fn rehash(&mut self) -> store::Result<Report> {
-        self.run_attempt(&[], true, true, true)
+        self.run_attempt(&[], true, true, true, &mut || true)
     }
 
     /// The git `HEAD` of the root's repository as `.git/HEAD` holds it, stored with each version (§4).
     // shortcut: a worktree's `.git` file (`gitdir:`) is not followed, so its HEAD is None; follow it under the
     // git-metadata rules of §3 when worktrees are indexed.
     pub fn head(&self) -> Result<Option<String>, ReadError> {
-        match self.root.read(".git/HEAD") {
+        match self.root.read(HEAD_PATH) {
             Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
             Err(ReadError::Refused(Refusal::Missing)) => Ok(None),
             Err(error) => Err(error),
@@ -548,8 +549,9 @@ impl<E: Extractor> Indexer<E> {
         sweep: bool,
         retry_head: bool,
         force_hash: bool,
+        resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
-        let result = self.attempt(paths, sweep, retry_head, force_hash);
+        let result = self.attempt(paths, sweep, retry_head, force_hash, resync);
         let mut report = match result {
             Ok(report) => report,
             Err(error) => {
@@ -583,6 +585,7 @@ impl<E: Extractor> Indexer<E> {
         sweep: bool,
         retry_head: bool,
         force_hash: bool,
+        resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
         if self.discovery_observed {
             self.discovery_pending()?;
@@ -591,6 +594,8 @@ impl<E: Extractor> Indexer<E> {
         let mut new = old.clone();
         let stored = self.writer.files()?;
         let mut queued = self.writer.queued()?;
+        let head_id = path_identity(HEAD_PATH);
+        let head_scheduled = queued.iter().any(|path| path_identity(path) == head_id);
         let known: BTreeMap<String, &str> = queued
             .iter()
             .chain(stored.keys())
@@ -612,17 +617,20 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         let rels: Vec<String> = rels.into_iter().collect();
-        self.writer.register(&rels, false)?;
-        queued.extend(rels.iter().cloned());
+        let mut work = rels.clone();
+        work.push(HEAD_PATH.into());
+        self.writer.register(&work, false)?;
+        queued.extend(work);
         let recorded = self.writer.head()?;
         let start_head = self.head();
-        // Discovery may have prevented a new HEAD observation from being published with the graph.
-        let must_hash = force_hash || old.discovery_pending;
+        // Unfinished discovery or scheduled HEAD work may hold an observation that never reached publication.
+        let must_hash =
+            force_hash || old.discovery_pending || head_scheduled && old.rehash_owed.is_none();
         let target = match &start_head {
             Ok(head) => (must_hash || *head != recorded || old.rehash_owed.is_some())
                 .then(|| RehashOwed::Target(head.clone())),
             Err(ReadError::Refused(reason)) => {
-                skipped.push((".git/HEAD".into(), reason.as_str().into()));
+                skipped.push((HEAD_PATH.into(), reason.as_str().into()));
                 (must_hash || old.rehash_owed.is_some()).then_some(RehashOwed::Unavailable)
             }
             Err(ReadError::Io(_)) => {
@@ -633,7 +641,7 @@ impl<E: Extractor> Indexer<E> {
         let rehash = target.is_some_and(|target| {
             let relevant = rels.iter().any(|path| {
                 let id = path_identity(path);
-                id == path_identity(".git/HEAD")
+                id == head_id
                     || old
                         .failed_inputs
                         .keys()
@@ -649,6 +657,9 @@ impl<E: Extractor> Indexer<E> {
         let rules_sweep = self.needs_sweep(&rels, &stored)?;
         let sweep = sweep || rehash || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
+            if !resync() {
+                self.packages_changed();
+            }
             let retry_scans = (retry_head || rehash)
                 && old
                     .failed_inputs
@@ -664,6 +675,7 @@ impl<E: Extractor> Indexer<E> {
                 .iter()
                 .any(|(p, why)| why != "unsupported_encoding" && ambient_source(p))
             {
+                resync();
                 self.packages_changed();
                 let (attempt, inputs, packages) =
                     self.sweep_with(false, &old, &stored, &queued, true)?;
@@ -689,7 +701,7 @@ impl<E: Extractor> Indexer<E> {
         let head = if rehash && new.failed_inputs.is_empty() {
             let end_head = self.head();
             if let Err(ReadError::Refused(reason)) = &end_head {
-                skipped.push((".git/HEAD".into(), reason.as_str().into()));
+                skipped.push((HEAD_PATH.into(), reason.as_str().into()));
             }
             new.rehash_owed = match (&start_head, end_head) {
                 (Ok(start), Ok(end)) if *start == end => None,
@@ -716,7 +728,7 @@ impl<E: Extractor> Indexer<E> {
             .into_iter()
             .filter(|path| {
                 let id = path_identity(path);
-                (full || attempted.contains(&id)) && !failed_paths.contains(&id)
+                id == head_id || (full || attempted.contains(&id)) && !failed_paths.contains(&id)
             })
             .collect();
         let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
@@ -976,7 +988,7 @@ impl<E: Extractor> Indexer<E> {
     /// Re-reads the paths a watcher named (absolute, or relative to the root). A directory, a path with indexed files
     /// below it, or an ignore file turns into a sweep.
     pub fn update(&mut self, paths: &[String]) -> store::Result<Report> {
-        self.run_attempt(paths, false, false, false)
+        self.run_attempt(paths, false, false, false, &mut || true)
     }
 
     fn needs_sweep(

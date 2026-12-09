@@ -338,7 +338,7 @@ fn o5_queue_survives_restart_and_busy_rollback_without_claiming_failure() {
     );
     assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
     assert_eq!(ix.writer().graph_version().unwrap(), initial);
-    assert_eq!(completion(&data).queued, paths);
+    assert_eq!(completion(&data).queued, [".git/HEAD", "a.toy"]);
     assert_eq!(raw_dump(&data), old);
 
     faults.resolve_busy.store(false, Ordering::Relaxed);
@@ -415,7 +415,7 @@ fn o5_typescript_world_rebinds_after_rollback_at_the_same_total_changes() {
     ));
     let (site, stamp) = attempted.lock().unwrap().take().unwrap();
     assert_eq!(raw_dump(&data), before);
-    assert_eq!(completion(&data).queued, ["tsconfig.json"]);
+    assert_eq!(completion(&data).queued, [".git/HEAD", "tsconfig.json"]);
     {
         let probe = ix.writer().begin().unwrap();
         assert_eq!(probe.conn().total_changes(), stamp);
@@ -622,6 +622,95 @@ fn o5_discovery_recovery_rehashes_even_when_the_recorded_head_matches_again() {
         assert_eq!(ix.writer().head().unwrap().as_deref(), Some("old"));
         assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn o5_head_observed_before_a_busy_commit_owes_hashing_after_restart() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    struct TakeWriter<'a> {
+        data: &'a Path,
+        block: &'a AtomicBool,
+        held: &'a Mutex<Option<Connection>>,
+    }
+
+    impl Extractor for TakeWriter<'_> {
+        fn language(&self, path: &str) -> Option<&'static str> {
+            Toy.language(path)
+        }
+
+        fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+            if path == "healthy.toy" && self.block.swap(false, Ordering::Relaxed) {
+                let conn = db(self.data);
+                let queued: bool = conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM queue WHERE path = 'healthy.toy')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(queued);
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                *self.held.lock().unwrap() = Some(conn);
+            }
+            Toy.extract(language, path, text)
+        }
+
+        fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+            Toy.resolve(conn, site)
+        }
+    }
+
+    let base = tmp("o5_head_busy_restart");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "old\n");
+    put(&root, "a.toy", "def x\n");
+    put(&root, "healthy.toy", "use x\n");
+    let block = AtomicBool::new(false);
+    let held = Mutex::new(None);
+    let mut ix = reopen(
+        &root,
+        &data,
+        TakeWriter {
+            data: &data,
+            block: &block,
+            held: &held,
+        },
+    );
+    ix.sweep().unwrap();
+    let before = complete_dump(&data);
+    {
+        let tx = ix.writer().begin().unwrap();
+        tx.conn().busy_timeout(Duration::ZERO).unwrap();
+    }
+    let head = lock(&root.join(".git/HEAD"));
+    common::rewrite_keeping_stats(&root.join("a.toy"), "def y\n");
+    put(&root, "healthy.toy", "use y\n");
+    block.store(true, Ordering::Relaxed);
+    let Err(StoreError::Sqlite(error)) = ix.update(&["healthy.toy".into()]) else {
+        panic!("the second SQLite writer did not block publication");
+    };
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+    held.lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    assert_eq!(raw_dump(&data), before);
+    let pending = completion(&data);
+    assert!(pending.rehash_owed.is_none());
+    assert_eq!(pending.queued, [".git/HEAD", "healthy.toy"]);
+    drop((ix, head));
+
+    let mut ix = reopen(&root, &data, Toy);
+    assert!(ix.sweep().unwrap().changed.contains(&"a.toy".into()));
+    assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }
 
 #[cfg(windows)]
@@ -1010,7 +1099,7 @@ fn o5_watch_defers_busy_work_until_the_periodic_deadline() {
     stop.store(true, Ordering::Relaxed);
     worker.join().unwrap().unwrap();
     assert_eq!(first, 1);
-    assert_eq!(queued, ["a.toy"]);
+    assert_eq!(queued, [".git/HEAD", "a.toy"]);
     assert!(still_unpublished);
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }

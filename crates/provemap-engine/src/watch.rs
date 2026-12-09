@@ -295,12 +295,11 @@ fn run_with<E: Extractor>(
             work.paths.append(&mut deferred);
         }
         let sweep = periodic || work.sweep;
-        let watch_missing = (sweep || work.head) && !resync();
-        if work.packages || watch_missing {
+        if work.packages {
             ix.packages_changed();
         }
         let paths = work.paths.into_iter().collect::<Vec<_>>();
-        let result = ix.run_attempt(&paths, sweep, periodic || work.head, false);
+        let result = ix.run_attempt(&paths, sweep, periodic || work.head, false, resync);
         rules = Rules::new(&root);
         if periodic {
             next_sweep = Instant::now() + timing.sweep_every;
@@ -314,4 +313,84 @@ fn run_with<E: Extractor>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Reader, Writer, completion};
+    use crate::typescript::TypeScript;
+
+    #[test]
+    fn o5_watch_resyncs_when_a_missed_head_event_promotes_an_ordinary_edit() {
+        let base = std::env::temp_dir().join(format!("provemap-o5-resync-{}", std::process::id()));
+        let (parent, data) = (base.join("parent"), base.join("data"));
+        let root = parent.join("root");
+        let put = |path: &Path, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let head = root.join(".git/HEAD");
+        let decl = parent.join("node_modules/lib/index.d.ts");
+        put(&head, "old\n");
+        put(&decl, "export {};\ndeclare module 'pm_o5_resync' {}\n");
+        put(
+            &root.join("tsconfig.json"),
+            r#"{"compilerOptions":{"paths":{"pm_o5_resync":["./a.ts"]}}}"#,
+        );
+        put(
+            &root.join("main.ts"),
+            "import { f } from 'pm_o5_resync';\nf();\n",
+        );
+        put(&root.join("a.ts"), "export function f() {}\n");
+        let writer = Writer::open(&data).unwrap().unwrap();
+        let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, TypeScript::default());
+        let (send, events) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker = std::thread::spawn(move || {
+            let timing = Timing {
+                quick: Duration::ZERO,
+                sweep_every: Duration::from_secs(60),
+                ..Timing::default()
+            };
+            run_with(&mut ix, &events, &timing, &worker_stop, &mut || false)
+        });
+        let mut reader = Reader::open(&data).unwrap();
+        let mut resolved_at = |version| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until {
+                let answer = reader.read(|conn| {
+                    if completion(conn)?.index_state() == "ready" {
+                        let count = conn.query_row(
+                            "SELECT count(*) FROM edges WHERE site_path = 'main.ts' AND status = 'resolved'",
+                            [], |row| row.get::<_, i64>(0),
+                        )?;
+                        Ok(Some(count))
+                    } else {
+                        Ok(None)
+                    }
+                }).unwrap();
+                if answer.graph_version >= version {
+                    return answer.value;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        };
+        let before = resolved_at(1);
+        put(&head, "new\n");
+        put(&decl, "declare module 'pm_o5_resync';\n");
+        let unrelated = root.join("healthy.ts");
+        put(&unrelated, "export const next = 1;\n");
+        send.send(Ok(Event::new(EventKind::Any).add_path(unrelated)))
+            .unwrap();
+        let after = resolved_at(2);
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap().unwrap();
+        assert!(before.is_some_and(|count| count > 0));
+        assert_eq!(after, Some(0));
+        drop(reader);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
