@@ -7,10 +7,10 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | O-5 revision 12 was approved by the owner at proposal head `3d197c1`; approval recorded below, post-approval independent re-review precedes implementation. O-9 baseline observations completed on three inputs, 30 saves reflected (report only). Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
+| Current step | O-5 revision 12 approved at proposal `3d197c1`; approval recorded and independent re-review at `ea17e1e` completed with 0 open findings. Implementation started with four failing Windows regressions before product edits. O-9 baseline observations completed on three inputs, 30 saves reflected (report only). Preliminary freshness remains 10 completed / 1 interrupted / 121 unstarted units and does not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
 | Last commit | see `git log` |
-| Next action | Independently re-review the owner-approved O-5 revision-12 package, then implement with failing regressions first and current gates intact. In parallel, propose the requested Windows local-validation and formal performance/WAL verification environment; do not change host settings before that separate decision. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
+| Next action | Implement and review approved O-5 revision 12 with current gates intact. The Windows local-validation/formal-gate proposal is in windows-gate-readiness.md; environment choices remain pending, with no host-setting changes. O-8/O-10 and P4d keep their prerequisites. O-9 is observational, not a hard-limit/formal-latency pass; local Windows full-suite OS 1314 failures remain recorded. |
 
 ## Open items
 
@@ -2547,3 +2547,19 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   contract approval, not approval to merge PR #29 or modify live host settings. The owner additionally requested
   web research and proposals to resolve the four local Windows privilege failures and formal performance/WAL
   verification alongside implementation; those environment choices remain undecided.
+- 2026-12-09 — Post-approval independent audit at `ea17e1ef0d2e3945f58c77ddc51cc3dc1f84bd7a`, against
+  approved proposal `3d197c16a6a50ce8aece670f56b86608c9b59253`: **0 open findings**, implementation may begin.
+  The reviewer confirmed no author conversation/prior review transcript in its context and no normative contract
+  change. A prior same-context review was explicitly excluded from this gate. No merge or host-setting approval.
+  Pre-fix Windows regressions on this unchanged product source, `jobrun -- cargo test -p provemap-engine --locked
+  --test failure`, exited 101 with all four intended failures: mixed healthy/unreadable writer work aborts with
+  OS 32; a new unreadable freshness request aborts with OS 32; a locked ignore file permits publication; an empty
+  first sweep lacks completion metadata. Raw output is retained in ignored `.scratch/o5-before.log`. No original
+  fixture or gate was weakened, and these ordinary-token faults require no symlink privilege.
+- 2026-12-09 — Additional Windows/formal-gate investigation: the local token lacks symlink privilege and Developer
+  Mode is absent/off; the installed Rust 1.100.1 implementation already passes the unprivileged-create flag. The
+  [proposal](windows-gate-readiness.md) compares test-only elevation with Developer Mode, and a dedicated formal
+  Windows venue with continued diagnostic-only work when none exists. It also identifies the existing A4 test's
+  post-commit WAL sampling gap and proposes independently reviewed full-write-path observation, plus phase-cost
+  attribution before P4d changes. No environment choice, new measurement venue, observer implementation, dependency,
+  host-setting change or gate result is approved or claimed by this investigation. O-5 implementation continues.
