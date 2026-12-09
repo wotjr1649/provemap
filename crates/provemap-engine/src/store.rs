@@ -928,6 +928,128 @@ mod tests {
         assert!(matches!(maintenance, StoreError::Maintenance { version, .. } if version == third));
         assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
     }
+
+    /// A ready store with one persisted pending marker written without a new graph version.
+    struct Marked {
+        writer: Writer,
+        reader: Reader,
+        root: crate::confine::Root,
+        min: super::MinVersion,
+        _dir: TestStore,
+    }
+
+    fn revision15_marked(key: &str) -> Marked {
+        let dir = TestStore::new();
+        let root_dir = dir.0.join("root");
+        std::fs::create_dir(&root_dir).unwrap();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta("full_sweep_seen", "true").unwrap();
+        tx.commit().unwrap();
+        let mut reader = Reader::open(&dir.0).unwrap();
+        let ready = reader.read(super::completion).unwrap();
+        assert_eq!(ready.value.index_state(), "ready");
+        let min = super::MinVersion {
+            db_epoch: ready.db_epoch,
+            graph_version: ready.graph_version,
+        };
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta(key, "true").unwrap();
+        tx.finish().unwrap();
+        Marked {
+            writer,
+            reader,
+            root: crate::confine::Root::new(&root_dir).unwrap(),
+            min,
+            _dir: dir,
+        }
+    }
+
+    /// Each reader is checked on what its own final snapshot returned.
+    fn revision15_assert_current_readers_gated(m: &mut Marked) {
+        assert!(matches!(
+            m.reader.read_current(|_, _| Ok(())),
+            Err(StoreError::InputPending(_))
+        ));
+        assert!(matches!(
+            m.reader
+                .read_current_min(&m.min, Duration::ZERO, |_, _| Ok(())),
+            Err(StoreError::InputPending(_))
+        ));
+        let (fresh, _) = crate::fresh::read_fresh(
+            &mut m.reader,
+            &m.root,
+            &[],
+            Some(&m.min),
+            Duration::ZERO,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(fresh.reached, Some(false));
+    }
+
+    #[test]
+    fn revision15_admission_only_pending_keeps_raw_minimum_reached() {
+        let mut m = revision15_marked("discovery_pending");
+        let raw = m
+            .reader
+            .read_min(&m.min, Duration::ZERO, super::completion)
+            .unwrap();
+        assert_eq!(raw.reached, Some(true));
+        assert_eq!(raw.graph_version, m.min.graph_version);
+        assert_eq!(raw.value.index_state(), "building");
+        revision15_assert_current_readers_gated(&mut m);
+        assert_eq!(m.writer.graph_version().unwrap(), m.min.graph_version);
+    }
+
+    #[test]
+    fn revision15_stat_only_pending_makes_raw_minimum_unreached() {
+        let mut m = revision15_marked("watch_stat_pending");
+        let raw = m
+            .reader
+            .read_min(&m.min, Duration::ZERO, super::completion)
+            .unwrap();
+        assert_eq!(raw.reached, Some(false), "{raw:?}");
+        assert_eq!(raw.graph_version, m.min.graph_version);
+        assert_eq!(raw.value.index_state(), "building");
+        assert!(matches!(
+            m.reader
+                .read(super::current_health)
+                .map(|answer| answer.value),
+            Err(StoreError::InputPending(_))
+        ));
+        revision15_assert_current_readers_gated(&mut m);
+        assert_eq!(m.writer.graph_version().unwrap(), m.min.graph_version);
+    }
+
+    #[test]
+    fn revision15_full_pending_makes_raw_minimum_unreached() {
+        let mut m = revision15_marked("watch_recovery_pending");
+        let raw = m
+            .reader
+            .read_min(&m.min, Duration::ZERO, super::completion)
+            .unwrap();
+        assert_eq!(raw.reached, Some(false), "{raw:?}");
+        assert_eq!(raw.graph_version, m.min.graph_version);
+        assert_eq!(raw.value.index_state(), "building");
+        assert!(matches!(
+            m.reader
+                .read(super::current_health)
+                .map(|answer| answer.value),
+            Err(StoreError::InputPending(_))
+        ));
+        revision15_assert_current_readers_gated(&mut m);
+        assert_eq!(m.writer.graph_version().unwrap(), m.min.graph_version);
+    }
+
+    #[test]
+    fn revision15_named_count_zero_does_not_erase_stat_scope() {
+        let mut m = revision15_marked("watch_stat_pending");
+        let health = m.reader.read(super::completion).unwrap();
+        assert_eq!(health.value.queued_count, 0);
+        assert_eq!(health.graph_version, m.min.graph_version);
+        assert_eq!(health.value.index_state(), "building", "{health:?}");
+    }
 }
 
 /// One write transaction: replace facts, set edges, then `commit` bumps `graph_version`.
