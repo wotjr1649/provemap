@@ -1,10 +1,12 @@
-# Watcher queue stability — proposed revision 13
+# Watcher queue stability — approved revision 13
 
-Status: **proposal, not approved for implementation**, 2026-12-09. Engine baseline `edecc6c`; follows the owner's
-selected A1-verdict-then-queue order. This queue-only amendment can be reviewed without settling every O-8/O-10
+Status: **owner-approved contract**, 2026-12-09, exact proposal
+`53b76480acd72297fd12eb536143e101ddde95bb` (owner quote and selection context in status.md). Implementation awaits
+independent post-approval review of the applied records. Engine baseline `edecc6c`; follows the owner's selected
+A1-verdict-then-queue order. This queue-only amendment proceeds without settling every O-8/O-10
 settings range. It introduces no setting loader, repository configuration, dependency or host change. The existing
 combined proposal remains background; the concrete queue clauses below supersede its less precise queue wording
-only after owner approval and independent post-approval review.
+under the owner approval and independent post-approval review.
 
 ## Exact intended amendments
 
@@ -47,7 +49,7 @@ identity and O-10's graph-setting identity remain separate work.
 
 ## Ownership and budgets
 
-| Resource | Proposed default and exact coverage |
+| Resource | Approved default and exact coverage |
 |---|---|
 | Ingress | 256 retained compact batches, at most 16 paths and 16 KiB backing encoded path payload per batch; at most 4 MiB retained payload. Count reservation before copying, producer-held batches, queue slots and the consumer handoff together; dequeue alone does not release a reservation. |
 | Consumer | 4,096 owned path entries and 4 MiB encoded path payload combined across pending, deferred, active and temporary copies; transfers do not create an uncharged second copy. |
@@ -180,5 +182,6 @@ the approved records before code. During implementation require:
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
 
-All capacities and the conservative recovery/visibility policy above are proposed decisions. Owner approval is
-required; this document does not authorize implementation, merging another PR, host changes or held-out use.
+The owner approved the capacities and conservative recovery/visibility policy at the exact proposal named above.
+Implementation begins only after independent post-approval review of the applied records. This approval does not
+authorize merging another PR, host changes or held-out use.

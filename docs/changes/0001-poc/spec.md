@@ -105,3 +105,24 @@ corpora, held-out restrictions and existing trust boundaries remain unchanged.
   continuous-event retry, parser cancellation/unwind and transaction/maintenance outcomes. Preserve current path,
   encoding, placeholder/reparse, deadline, result-budget and no-network checks; do not change host privileges or
   security settings to turn a failing fixture into a pass.
+
+## Watcher queue amendment — approved revision 13
+
+The owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (status.md), together
+with the intent, plan and architecture amendments. The resource, origin, recovery, visibility, store-admission
+matrix and required-proof clauses of [watch-queue-contract.md](watch-queue-contract.md) are normative parts of
+A2/A4/A10. Independent post-approval review precedes implementation.
+
+- Bound retained ingress at 256 compact batches, 16 paths/16 KiB backing payload per batch; count producer and
+  handoff reservations. Bound combined consumer path payload/copies at 4,096 entries/4 MiB, and independently bound
+  durable watch-tagged debt at 4,096 rows/4 MiB including overlaps. These are watcher bounds, not process-memory gates.
+- Preserve origins, other work and failures when collapsing watcher debt into persisted recovery. Known admission,
+  forced full hashing and settled HEAD policy must complete before clearing recovery. Every ready-publication cut
+  incorporates observed loss. Newer accepted FIFO events keep ordinary debounce behavior; cross-process visibility
+  remains explicitly snapshot-based. Reached/status/structural outcomes follow the same-snapshot recovery gate.
+- Preserve schema-2 stores and O-5's current-format startup corruption recovery. Schema component 3 and its
+  immutable format-provenance label obey every state and error distinction in the store-admission matrix.
+- Exercise every required-proof case in that contract, including origin overlap/promoted sweeps, consumer and
+  durable overflow, BUSY, same-stat edits, HEAD refusal/I/O, ordinary/recovery commit cuts, reader gates and restart.
+  Retain existing A1 thresholds, corpus/golden pins, A2 seeds/mutations, A4 consistency/WAL and Windows confinement.
+  No oracle or held-out run is authorized; long-run resource diagnostics remain report-only.

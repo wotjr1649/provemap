@@ -80,3 +80,16 @@ All other requirements remain unchanged.
 - **R8:** Preserve confinement and permanent refusal behavior; distinguish transient input I/O and cooperative parse
   cancellation from successful empty extraction. Retry only the defined recoverable cases. Native/abort/FFI failures
   remain fatal; no new process isolation, network access, dependency or host setting is introduced.
+
+## Watcher queue amendment — approved revision 13
+
+The owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (status.md), including
+the intent/spec/plan/architecture amendments and [watch-queue-contract.md](watch-queue-contract.md). Independent
+post-approval review of these applied records precedes implementation. Revision 12 otherwise remains in force.
+
+After the bounded A1 verdict repair, bound watcher-owned event/path debt and recover event loss conservatively.
+Incremental facts must still equal an independent full rebuild. Other development and report-only preliminary
+measurements continue; formal gates and their venues remain unchanged. The new watcher-global recovery obligation
+is an explicit exception to R3's ordinary per-request reached behavior: minimum-only and freshness requests cannot
+report reached while that obligation is set. Other O-5 per-path semantics remain unchanged. This is a queue-only
+amendment; O-8/O-10's remaining settings ranges and identity work do not block it or become implicitly approved.

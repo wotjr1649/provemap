@@ -7,10 +7,11 @@ Working handoff. Update it whenever work stops.
 | Stage | Build in progress (P4) |
 | Approval | Owner, 2026-12-03, in chat: "웹검색과 서브에이전트로 적대적 검토, 검수, 리뷰, 평가후 문제 없으면 승인한다." (approve if an adversarial review with web search and subagents finds no problems). Condition met: the final check of revision 6 was CLEAN (no material findings); its six minor wording fixes were applied afterwards and not re-reviewed. |
 | Approved records | intent.md, spec.md, plan.md revision 6 (2026-12-03); decisions D-011 to D-024 accepted. plan.md revision 7 (2026-12-04, toolchain pin 1.100.0 → 1.100.1 only), approved by the owner with the merge of PR #4 (Log). intent.md and plan.md revision 8 (2026-12-06, the CodeGraph comparison runs under D-028 without MXC; nothing else), approved by the owner with the merge of PR #15 (Log). plan.md revision 9 (2026-12-06, step P4s and the speed comparison for D-027; nothing else), approved by the owner with the merge of PR #16 (Log). plan.md revision 10 (2026-12-07, step P4r, the speed comparison for every supported language and the freshness comparison, for D-029; nothing else), approved by the owner with the merge of PR #22 (Log). plan.md revision 11 (2026-12-09, concurrent report-only preliminary measurements and removal of their completion dependency), approved by the owner's operating-policy selection in this session and independently reviewed (Log) |
-| Current step | A1 source `4d8c5a6` on a separate local branch passed the administrator whole suite (320/0/3), confinement 6, source verification and cleanup, 55 evaluator tests and pinned 12 Rust/10 TypeScript comparisons. The queue-only revision 13 proposal at `0de4c91` has independent contract review 0 open findings after its store-admission redesign. No queue implementation or approved-record change has begun. Existing PR #29/#30 heads passed CI/review but remain unmerged and need owner approval. Preliminary measurements do not block development. |
+| Current step | Owner approved PR #29 merge and exact queue revision 13 proposal `53b7648`. PR #29 merged as `fa82c6f`; the verified A1-only repair is being prepared separately. Queue intent/spec/plan/architecture clauses and approval record are applied; independent post-approval re-review is required before implementation. No queue code has begun. PR #30 remains unapproved. Preliminary measurements do not block development. |
 | O-5 approved records | Revision 12: intent/spec/plan amendments, architecture section 13, and o5-design.md, approved by the owner's words in this session at `3d197c1` (Log). No PR #29 merge or host-setting change is approved by that contract approval. Revision 11's concurrent-measurement policy remains in force. |
+| Queue approved records | Revision 13: intent/spec/plan amendments, architecture section 14 and watch-queue-contract.md; owner approved exact proposal `53b76480acd72297fd12eb536143e101ddde95bb` on 2026-12-09 (Log). Actual record application requires independent post-approval review before code. No PR #30 merge or host change approved. |
 | Last commit | see `git log` |
-| Next action | Present the exact queue-only amendment for owner approval of its capacities, origin/recovery/read visibility and format-provenance policy. After approval, record/apply its intent/spec/plan/architecture clauses and obtain independent post-approval review before implementation. Keep the verified separate A1 repair local until owner-approved PR #29 lands. O-8/O-10 full settings ranges and formal timing remain separate pending work. No host changes or PR merge is authorized by the selected work order. |
+| Next action | Independently compare the applied revision-13 records with approved proposal `53b7648`; only after no open finding implement its ordered regression/store/watch/reader work. Publish the separately verified A1 repair against merged main with current-head review and CI. Keep PR #30 and future protected PR merges as separate owner approvals. O-8/O-10 full settings and formal timing remain separate; no host changes. |
 
 ## Open items
 
@@ -2878,3 +2879,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   320/0/3, confinement 6, verified source, cleanup removed/no error and overall 0; protected stage absent. Result
   SHA-256 `968247e0d9fb60ca0709590f14569297ade6b723a41b037c6fe50425c85c2cdd`. No additional administrator
   execution is needed for unchanged A1 inputs. This update changes status only, not the reviewed queue clauses.
+- 2026-12-09 — Owner in this session: "둘다 추천대로 진행한다" (proceed with both recommended selections).
+  The two immediately preceding selections were: (1) merge PR #29 current head
+  `edecc6c13181020c04cbbb3f9a00004c6df033fd` with a merge commit; (2) approve exact queue revision 13 proposal
+  `53b76480acd72297fd12eb536143e101ddde95bb`, record/apply its intent/spec/plan/architecture amendments and obtain
+  independent post-approval review before queue implementation. This is not approval to merge PR #30 or change
+  host settings. The quote/date/head were recorded on PR #29 (comment 7545036542). Immediately rechecked CI run
+  147 Windows/Linux success, current-head review 0 findings, no open threads, enforced required ci protection and
+  merge-tree equality; merged only the approved head with `--merge --match-head-commit`. PR #29 is merged at
+  `fa82c6ff53abfc028f692799c4b83a8a94508a19`. The local queue branch merged that main commit without file changes.
+  This commit applies the approved record clauses and changes only approval/status metadata in the full contract;
+  its budgets, origin policy, read visibility and store-admission state matrix are unchanged. Post-approval review
+  remains pending and no queue implementation has run. Stage is not done; owner acceptance remains necessary.
