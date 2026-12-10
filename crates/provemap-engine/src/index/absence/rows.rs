@@ -362,6 +362,44 @@ fn run_effect(ix: &mut Indexer<Toy>, duty: &Duty, loss: bool) -> crate::store::R
     )
 }
 
+/// Installs a trace on this thread and returns what `run` emitted (review 82-B5: the real I4 emitter).
+fn traced<R>(run: impl FnOnce() -> R) -> (R, Vec<crate::watch::trace::WatchTrace>) {
+    let (send, trace) = std::sync::mpsc::channel();
+    crate::watch::trace::install(crate::watch::trace::Tracer { send, hold: None });
+    let result = run();
+    (result, trace.try_iter().collect())
+}
+
+/// W1 delta, I4 rows: one `AbsenceCovered` naming exactly I, after the COMMIT and before `Written`.
+fn assert_covered_once(events: &[crate::watch::trace::WatchTrace], identity: &str) {
+    use crate::watch::trace::WatchTrace;
+    let covered: Vec<usize> = (0..events.len())
+        .filter(|&i| matches!(events[i], WatchTrace::AbsenceCovered { .. }))
+        .collect();
+    assert_eq!(covered.len(), 1, "one AbsenceCovered: {events:?}");
+    assert!(
+        matches!(&events[covered[0]], WatchTrace::AbsenceCovered { identities } if *identities == [identity.to_string()]),
+        "AbsenceCovered names exactly I: {events:?}"
+    );
+    let written = events
+        .iter()
+        .position(|e| matches!(e, WatchTrace::Written { .. }));
+    assert!(
+        written.is_some_and(|w| covered[0] < w),
+        "AbsenceCovered before Written: {events:?}"
+    );
+}
+
+/// W1 delta, I4 rows: a discarded result emits no `AbsenceCovered`.
+fn assert_not_covered(events: &[crate::watch::trace::WatchTrace], row: &str) {
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, crate::watch::trace::WatchTrace::AbsenceCovered { .. })),
+        "{row}: AbsenceCovered emitted: {events:?}"
+    );
+}
+
 /// (files rows of I's spellings, identity rows of I's spellings, I's debt roles, `keep.toy` facts, stat pending)
 type State = (usize, usize, Option<u8>, bool, bool);
 
@@ -399,7 +437,9 @@ fn a1_x_absent_retires_every_spelling_and_covers_in_one_commit() {
         (2, 2, Some(Role::Content as u8), true, true),
         "fixture"
     );
-    let report = run_effect(&mut ix, &duty, false).unwrap();
+    let (report, events) = traced(|| run_effect(&mut ix, &duty, false));
+    let report = report.unwrap();
+    assert_covered_once(&events, &duty.identity);
     let after = state(&data, &duty.identity);
     println!("report {report:?}; state {after:?}");
     assert_eq!(
@@ -431,7 +471,9 @@ fn a1_x_absent_without_facts_is_a_metadata_only_commit() {
         (0, 0, Some(Role::Content as u8), true, true),
         "fixture"
     );
-    let report = run_effect(&mut ix, &duty, false).unwrap();
+    let (report, events) = traced(|| run_effect(&mut ix, &duty, false));
+    let report = report.unwrap();
+    assert_covered_once(&events, &duty.identity);
     let after = state(&data, &duty.identity);
     println!("report {report:?}; state {after:?}");
     assert_eq!(
@@ -465,7 +507,8 @@ fn assert_untouched(data: &std::path::Path, duty: &Duty, row: &str) {
 #[test]
 fn a1_x_loss_at_the_final_cut_discards_the_effect() {
     let (base, data, mut ix, duty) = effect_fixture("a1-x-loss", true);
-    let result = run_effect(&mut ix, &duty, true);
+    let (result, events) = traced(|| run_effect(&mut ix, &duty, true));
+    assert_not_covered(&events, "loss at the final cut");
     println!("result {result:?}");
     // The sampled loss marks full recovery, whose queue reset subsumes I's debt row (queue::set_recovery).
     let after = state(&data, &duty.identity);
@@ -505,8 +548,9 @@ fn a1_x_busy_discards_the_effect() {
     let (base, data, mut ix, duty) = effect_fixture("a1-x-busy", true);
     let blocker = rusqlite::Connection::open(data.join("graph.db")).unwrap();
     blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let result = run_effect(&mut ix, &duty, false);
+    let (result, events) = traced(|| run_effect(&mut ix, &duty, false));
     blocker.execute_batch("ROLLBACK").unwrap();
+    assert_not_covered(&events, "BUSY");
     drop(blocker);
     println!("result {result:?}");
     assert!(
@@ -522,9 +566,12 @@ fn a1_x_busy_discards_the_effect() {
 fn a1_x_error_before_commit_discards_the_effect() {
     let (base, data, mut ix, duty) = effect_fixture("a1-x-error", true);
     crate::index::AFTER_WATCH_CUT.set(Some(Box::new(|| panic!("injected error before COMMIT"))));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_effect(&mut ix, &duty, false)
-    }));
+    let (result, events) = traced(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_effect(&mut ix, &duty, false)
+        }))
+    });
+    assert_not_covered(&events, "error before COMMIT");
     assert!(
         result.is_err(),
         "the injected error did not stop the attempt"
