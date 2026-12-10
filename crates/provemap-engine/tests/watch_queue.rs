@@ -45,6 +45,34 @@ impl Extractor for PausingToy {
     }
 }
 
+/// Holds the first extraction instead of the first resolution: a failed-HEAD recovery leaves its sites as input_pending
+/// edges without resolving them, but still extracts the files it changed.
+struct ExtractionHold(Hook);
+
+impl Extractor for ExtractionHold {
+    fn language(&self, path: &str) -> Option<&'static str> {
+        Toy.language(path)
+    }
+
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        let hook = self.0.lock().unwrap().take();
+        if let Some((arrived, proceed)) = hook {
+            let _ = arrived.send(());
+            // An expired hold says so before extracting, so an observer can tell it read after the pause ended.
+            if let Err(mpsc::RecvTimeoutError::Timeout) =
+                proceed.recv_timeout(Duration::from_secs(6))
+            {
+                let _ = arrived.send(());
+            }
+        }
+        Toy.extract(language, path, text)
+    }
+
+    fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        Toy.resolve(conn, site)
+    }
+}
+
 fn arm(hook: &Hook) -> (Receiver<()>, Sender<()>) {
     let (arrival, arrived) = mpsc::channel();
     let (proceed, release) = mpsc::channel();
@@ -1243,8 +1271,9 @@ fn conclusive(observed: Observed) -> Observed {
     observed
 }
 
-/// Sends a batch while the first resolution of any attempt is held, and reports what that attempt ran under. The pause
-/// needs a resolution site, so the graph must hold one (each user rewrites a site's file with the same stat).
+/// Sends a batch while the first resolution of any attempt is held (the first extraction under `ExtractionHold`), and
+/// reports what that attempt ran under. The pause needs a resolution site, so the graph must hold one (each user rewrites
+/// a site's file with the same stat).
 #[cfg(windows)]
 fn recovery_during_graph_work(reader: &mut Reader, hook: &Hook, send: impl FnOnce()) -> Observed {
     let sites: i64 = reader
@@ -1809,7 +1838,12 @@ fn failed_head(case: &str, setup: impl FnOnce(&Path)) -> FailedHead {
     setup(&root);
     let root_handle = Root::new(&root).unwrap();
     let hook = Hook::default();
-    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(60));
+    let ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        ExtractionHold(hook.clone()),
+    );
+    let (send, stop, worker) = start_watch(ix, Duration::from_secs(60), true);
     let mut reader = Reader::open(&data).unwrap();
     let held = fail_head(&send, &root_handle, &mut reader);
     drop(held);
