@@ -728,3 +728,130 @@ fn revision15_busy_stat_transfer_is_attempted_gated_and_cleared() {
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn revision15_no_version_covering_commit_clears_stat_health() {
+    let base = temp_fixture("no-version-stat-clear-trace");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, CANARY, OLD_CANARY);
+    let root_handle = Root::new(&root).unwrap();
+    let (watch, startup) = Watch::start(
+        toy_indexer(&root_handle, &data),
+        Duration::from_secs(30),
+        stat_writes,
+        idle,
+    );
+    inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read(|_| Ok(())).unwrap().graph_version;
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    // No sentinel, which would publish a version: the covering commit is acknowledged by the trace.
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &["gone.toy"])))
+        .unwrap();
+    let deadline = Instant::now() + INTERVAL;
+    let mut seen = vec![];
+    let (mut transferred, mut cleared) = (None, None);
+    let outcome = (|| -> Result<(), String> {
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the removal batch",
+            |e| matches!(e, WatchTrace::Absorbed { .. }),
+            &mut |_| {},
+        )?;
+        if let Some(WatchTrace::Absorbed { outcome, .. }) = seen.last()
+            && *outcome != Absorbed::Signals
+        {
+            return Err(format!(
+                "gone.toy was absorbed as {outcome:?}, not consumed as stat work"
+            ));
+        }
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the stat transfer",
+            |e| matches!(e, WatchTrace::StatTransfer { busy: false }) || off_stat_route(e),
+            &mut |e| {
+                if *e == (WatchTrace::StatTransfer { busy: false }) {
+                    transferred = Some(snapshot(&mut reader));
+                }
+            },
+        )?;
+        if seen.last() != Some(&WatchTrace::StatTransfer { busy: false }) {
+            return Err(format!(
+                "no stat transfer was committed; the interval reached {:?}",
+                seen.last()
+            ));
+        }
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the covering commit",
+            |e| matches!(e, WatchTrace::StatCleared { .. }) || off_stat_route(e),
+            &mut |e| {
+                if matches!(e, WatchTrace::StatCleared { .. }) {
+                    cleared = Some(snapshot(&mut reader));
+                }
+            },
+        )?;
+        if seen.last() != Some(&WatchTrace::StatCleared { version: None }) {
+            return Err(format!(
+                "no unversioned covering commit cleared the stat work; the interval reached {:?}",
+                seen.last()
+            ));
+        }
+        Ok(())
+    })();
+    let finished = watch.finish();
+    evidence(
+        &base,
+        &format!(
+            "outcome: {outcome:?}\ntrace: {seen:?}\ntransferred: {transferred:?}\ncleared: {cleared:?}\n"
+        ),
+    );
+    if let Err(failure) = outcome {
+        panic!("{failure}: {seen:?}");
+    }
+    finished.unwrap();
+    let route = recovery_route(&seen);
+    assert!(
+        route.is_empty(),
+        "the stat work took the full-recovery route {route:?}"
+    );
+    let versions: Vec<_> = seen
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                WatchTrace::Written {
+                    version: Some(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert!(versions.is_empty(), "the stat work published {versions:?}");
+    let transferred = transferred.unwrap();
+    assert_eq!(transferred.stat.as_deref(), Some("true"), "{transferred:?}");
+    assert_eq!(transferred.graph_version, baseline, "{transferred:?}");
+    let cleared = cleared.unwrap();
+    assert_eq!(cleared.stat, None, "{cleared:?}");
+    assert_eq!(
+        cleared.graph_version, baseline,
+        "the covering commit published a version:\n{}",
+        cleared.dump
+    );
+    assert_eq!(cleared.completion.index_state(), "ready", "{cleared:?}");
+    assert!(
+        cleared.dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{}",
+        cleared.dump
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
