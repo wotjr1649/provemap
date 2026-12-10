@@ -925,6 +925,21 @@ fn revision15_genuine_lexical_head_signal_keeps_its_retry_across_unrelated_stat_
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The O-5 per-path state of one snapshot: failed inputs, retryable parses by path, and whether any parse is retryable.
+fn o5(reader: &mut Reader) -> (store::FailedInputs, Vec<String>, bool) {
+    reader
+        .read(|conn| {
+            let completion = store::completion(conn)?;
+            Ok((
+                completion.failed_inputs,
+                completion.retryable_parses,
+                store::has_retryable_parse(conn)?,
+            ))
+        })
+        .unwrap()
+        .value
+}
+
 /// Waits that end an interval while recovery may stay pending: nothing pending, lost or blocked.
 fn quiet(event: &WatchTrace) -> bool {
     matches!(
@@ -991,7 +1006,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         .send(Ok(event(modify_data(), &root_handle, &[declaration])))
         .unwrap();
     let mut seen = vec![];
-    let (mut before, mut edit) = (None, None);
+    let (mut before, mut edit, mut held_o5) = (None, None, None);
     let outcome = (|| -> Result<(), String> {
         let failure = watch.interval(|e, p| p.absorbed == 1 && p.written && quiet(e), &mut |_| {});
         let failure =
@@ -1003,17 +1018,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
                 "fixture: the package scan failure was not established: {health:?}"
             ));
         }
-        before = Some(
-            reader
-                .read(|conn| {
-                    Ok((
-                        store::completion(conn)?.failed_inputs,
-                        store::has_retryable_parse(conn)?,
-                    ))
-                })
-                .unwrap()
-                .value,
-        );
+        before = Some(o5(&mut reader));
         std::fs::remove_file(root.join(removed)).unwrap();
         watch
             .send
@@ -1062,6 +1067,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             &mut |_| {
                 if absorbed.get() && edit.is_none() {
                     edit = Some(gates(&mut reader, &root_handle));
+                    held_o5 = Some(o5(&mut reader));
                 }
             },
         );
@@ -1075,7 +1081,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     evidence(
         &base,
         &format!(
-            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\n"
+            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\nO-5 at the edit: {held_o5:?}\n"
         ),
     );
     if let Err(failure) = outcome {
@@ -1083,16 +1089,9 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     }
     finished.unwrap();
     let edit = edit.expect("observer inconclusive: the edit's commit was not held");
-    let (failed_before, retryable_before) = before.unwrap();
-    let after = reader
-        .read(|conn| {
-            Ok((
-                store::completion(conn)?.failed_inputs,
-                store::has_retryable_parse(conn)?,
-            ))
-        })
-        .unwrap()
-        .value;
+    let before = before.unwrap();
+    let held_o5 = held_o5.expect("observer inconclusive: the edit's O-5 state was not read");
+    let after = o5(&mut reader);
     // The stat gate is attributed only when full recovery is not also pending.
     let gate = if edit.snapshot.recovery.as_deref() == Some("true") {
         "stat and full-recovery markers"
@@ -1109,10 +1108,14 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         "{gate}: {edit:?}"
     );
     assert_eq!(
-        edit.snapshot.completion.failed_inputs, failed_before,
+        edit.snapshot.completion.failed_inputs, before.0,
         "{gate}: {edit:?}"
     );
-    assert_eq!(after, (failed_before, retryable_before), "{gate}");
+    assert_eq!(
+        held_o5, before,
+        "O-5 state changed in the edit's commit; {gate}"
+    );
+    assert_eq!(after, before, "O-5 state after the edit; {gate}");
     assert_gated(&edit);
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
