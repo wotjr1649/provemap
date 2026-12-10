@@ -520,6 +520,8 @@ fn a1_k7_twin_over_the_scan_bound() {
 /// within the observation in all three.
 fn k8(case: &str) {
     let (steps, hros): (Steps, Arc<Mutex<Hros>>) = Default::default();
+    let opened: Arc<Mutex<absence::Opened>> = Default::default();
+    let sink = opened.clone();
     let slot: Arc<Mutex<Option<PathBuf>>> = Default::default();
     let root_slot = slot.clone();
     let substitute = case.to_string();
@@ -528,10 +530,16 @@ fn k8(case: &str) {
         &format!("a1-k8-{case}"),
         &[(&format!("{AD}/{QD}/keep-longname.toy"), "def keepbody\n")],
         k_held,
-        installer(&steps, &hros, at, move || {
-            let root = root_slot.lock().unwrap().clone().unwrap();
-            substitute_prefix(&root, &substitute);
-        }),
+        {
+            let install = installer(&steps, &hros, at, move || {
+                let root = root_slot.lock().unwrap().clone().unwrap();
+                substitute_prefix(&root, &substitute);
+            });
+            Box::new(move || {
+                absence::record_opened(sink);
+                install();
+            })
+        },
     );
     *slot.lock().unwrap() = Some(s.root.clone());
     let outside = s.base.join("outside");
@@ -557,28 +565,40 @@ fn k8(case: &str) {
         &mut |_| vec![],
     );
     let recorded = hros.lock().unwrap().clone();
+    let opened = opened.lock().unwrap().clone();
     let hook = match at {
         Some(at) => reached(&steps, at),
         None => !recorded.is_empty(),
     };
     let report = format!(
-        "HROs {recorded:?}\nH {h:?}\noutside {outside_ids:?}\n{}",
+        "HROs {recorded:?}\nopened {opened:?}\nH {h:?}\noutside {outside_ids:?}\n{}",
         run.report
     );
     if hook {
         let leaf = units(L);
         if case == "iii" {
+            // The descent stops at the junction: STATUS_REPARSE_POINT_ENCOUNTERED, or the junction's own object (its ID,
+            // with the reparse attribute and the mount-point tag) opened and refused by the checks (review 87-B3).
+            let junction = file_id_of_junction(&run.root);
             assert!(
                 recorded
                     .iter()
                     .any(|(_, c, status)| *c == units(AD) && *status == REPARSE_ENCOUNTERED)
-                    || recorded
-                        .iter()
-                        .any(|(dir, ..)| *dir == file_id_of_junction(&run.root)),
+                    || opened.iter().any(|(c, id, attributes, tag)| {
+                        *c == units(AD)
+                            && *id == junction
+                            && attributes & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+                            && *tag == 0xA000_0003 // IO_REPARSE_TAG_MOUNT_POINT
+                    }),
                 "the descent did not stop at the junction\n{report}"
             );
             assert!(
-                !recorded.iter().any(|(dir, ..)| outside_ids.contains(dir)),
+                !recorded.iter().any(|(dir, ..)| *dir == junction),
+                "a lookup relative to the junction\n{report}"
+            );
+            assert!(
+                !recorded.iter().any(|(dir, ..)| outside_ids.contains(dir))
+                    && !opened.iter().any(|(_, id, ..)| outside_ids.contains(id)),
                 "an outside directory was opened\n{report}"
             );
         } else {

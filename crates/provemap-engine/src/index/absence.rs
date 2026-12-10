@@ -450,6 +450,11 @@ pub(crate) type Observations = Vec<(String, Observation)>;
 #[cfg(test)]
 pub(crate) type Rechecks = Vec<(bool, [u8; 16])>;
 
+/// Each successful observation open on a thread, before any check of it: the component, the opened object's own file ID,
+/// its attributes and its reparse tag (K8 iii, review 87-B3).
+#[cfg(test)]
+pub(crate) type Opened = Vec<(Vec<u16>, [u8; 16], u32, u32)>;
+
 #[cfg(test)]
 type Sink<T> = std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Vec<T>>>>>;
 
@@ -468,6 +473,12 @@ pub(crate) fn record_rechecks(sink: std::sync::Arc<std::sync::Mutex<Rechecks>>) 
     RECHECKS.set(Some(sink));
 }
 
+/// Records every successful observation open this thread makes into `sink`.
+#[cfg(test)]
+pub(crate) fn record_opened(sink: std::sync::Arc<std::sync::Mutex<Opened>>) {
+    OPENED.set(Some(sink));
+}
+
 /// Records every observation this thread makes into `sink`, which another thread may read.
 #[cfg(test)]
 pub(crate) fn record_observations(sink: std::sync::Arc<std::sync::Mutex<Observations>>) {
@@ -480,6 +491,7 @@ std::thread_local! {
     static HROS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Hros>>>> = const { std::cell::RefCell::new(None) };
     static OBSERVATIONS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Observations>>>> = const { std::cell::RefCell::new(None) };
     static RECHECKS: Sink<(bool, [u8; 16])> = const { std::cell::RefCell::new(None) };
+    static OPENED: Sink<(Vec<u16>, [u8; 16], u32, u32)> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -631,7 +643,16 @@ mod nt {
             return Err(status);
         }
         // SAFETY: a successful NtOpenFile returned a new handle this function now owns.
-        Ok(unsafe { File::from_raw_handle(handle) })
+        let file = unsafe { File::from_raw_handle(handle) };
+        #[cfg(test)]
+        super::sink_push(&super::OPENED, || {
+            let tag: FILE_ATTRIBUTE_TAG_INFO =
+                info(&file, FileAttributeTagInfo).unwrap_or_default();
+            let id =
+                crate::watch::file_id_info(&file).map_or([0; 16], |info| info.FileId.Identifier);
+            (component.to_vec(), id, tag.FileAttributes, tag.ReparseTag)
+        });
+        Ok(file)
     }
 
     fn info<T: Default>(file: &File, class: i32) -> Result<T, Reason> {
