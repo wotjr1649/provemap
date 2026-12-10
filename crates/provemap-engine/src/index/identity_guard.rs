@@ -467,11 +467,17 @@ fn revision15_identity_only_commit_enters_the_checkpoint_protocol() {
     let owed = ix.checkpoint_owed();
     drop(held);
     let (_, version) = stat_marker(&data);
-    let text = format!("{report:?}\nowed {owed:?} version {version}");
+    // The identity half: the committed row of A carries the replacement's identity.
+    let id = endpoint(&root.join(A), Role::Content).id;
+    let mut reader = Reader::open(&data).unwrap();
+    let mapped = reader.read(|conn| crate::store::native::native_paths(conn, id)).unwrap().value;
+    drop(reader);
+    let text = format!("{report:?}\nowed {owed:?} version {version}\nreplacement {id:?} mapped to {mapped:?}");
     drop(ix);
     evidence(&base, &text);
     assert!(report.is_ok(), "{text}");
     assert_eq!(owed, Some(version), "{text}");
+    assert_eq!(mapped, [A], "{text}");
     std::fs::remove_dir_all(base).unwrap();
 }
 
