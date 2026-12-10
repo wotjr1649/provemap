@@ -3811,3 +3811,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     - Claude N2 and N3 are S11 watch items;
     - the NB5, NB6 and E2 pressure behaviour go into architecture.md at S12.
   - A round-4 pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1: A-ACT after the round-4 reviews (review 86: Codex PASS, Claude 0 blocking).
+  - `307a64a` flips `VERIFIED_ABSENCE_ACTIVE` to true and changes nothing else.
+  - The first post-activation lib run (P7 and W1 skipped, to run alone) did not match its predictions. The three V fixtures are RED as expected, and 30 of the other 36 gate-off failures turned GREEN. Six rows failed unexpectedly: P6 promoted, K8 i, ii and iii, N25 and N7. In N7, A1 covered a duty while the parent had a delete-on-close handle open; O4 requires NotAbsent for a delete-pending parent.
+  - Work stopped under the plan's stop rule. P7, W1, the integration targets, S12 and the final workspace run are not done. The evidence and readings are in the stage-4 ledger.
+  - Stage is not done and no approval entry changes.
