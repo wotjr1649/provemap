@@ -3,6 +3,8 @@
 
 pub(crate) mod budget;
 mod ingress;
+#[cfg(windows)]
+mod native;
 #[cfg(all(test, windows))]
 mod revision15_tests;
 #[cfg(test)]
@@ -11,7 +13,7 @@ pub(crate) mod trace;
 use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{AttemptOptions, Extractor, Indexer};
-use crate::store::{self, StoreError};
+use crate::store::{self, BackendCause, StoreError};
 use budget::Payload;
 use ingress::Batch;
 pub use ingress::{EventSender, Events, event_channel};
@@ -231,25 +233,149 @@ pub fn watch_ready<E: Extractor>(
     ready: impl FnOnce(),
 ) -> store::Result<()> {
     let (tx, rx) = event_channel();
-    let watcher = notify::recommended_watcher(move |event| {
-        let _ = tx.send(event);
-    })
-    .map_err(std::io::Error::other)?;
-    watch_with(ix, rx, timing, stop, watcher, ready)
+    let producer = Producer::start(ix.root().path(), tx)?;
+    watch_producer(ix, rx, timing, stop, producer, ready)
 }
 
-fn watch_with<E: Extractor>(
+fn name_only(tx: EventSender) -> notify::Result<notify::RecommendedWatcher> {
+    notify::recommended_watcher(move |event| {
+        let _ = tx.send(event);
+    })
+}
+
+#[cfg(test)]
+fn watch_with<E: Extractor, W: Watcher>(
     ix: &mut Indexer<E>,
     rx: Events,
     timing: &Timing,
     stop: &AtomicBool,
-    mut watcher: impl Watcher,
+    watcher: W,
     ready: impl FnOnce(),
 ) -> store::Result<()> {
-    let root = ix.root().clone();
-    let mut watches = Watches::default();
-    let mut resync = move || watches.resync(&mut watcher, root.path(), Directory::probe);
-    run_with(ix, rx, timing, stop, &mut resync, ready)
+    let producer = Producer::notify(ix.root().path(), watcher);
+    watch_producer(ix, rx, timing, stop, producer, ready)
+}
+
+/// Runs the loop, then always stops the producer. A teardown failure is reported with the loop's own error, after
+/// an attempt to persist the watch loss (§4).
+fn watch_producer<E: Extractor, W: Watcher>(
+    ix: &mut Indexer<E>,
+    rx: Events,
+    timing: &Timing,
+    stop: &AtomicBool,
+    mut producer: Producer<W>,
+    ready: impl FnOnce(),
+) -> store::Result<()> {
+    let result = run_with(ix, rx, timing, stop, &mut producer, ready);
+    match producer.shutdown(Instant::now() + DRAIN) {
+        Ok(()) => result,
+        Err(cause) => {
+            let marker = ix.writer().mark_watch_loss().err();
+            Err(StoreError::WatchBackend(Box::new(
+                store::WatchBackendError::new(cause, result.err(), marker),
+            )))
+        }
+    }
+}
+
+/// The single monotonic deadline a producer's teardown has to prove every owned read drained.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// What the loop needs from the producer feeding its ingress.
+#[allow(dead_code)] // Stage-3 seam: the loop polls these once the native adapter can fail over.
+trait Backend {
+    /// Reconciles the registrations with the directories on disk.
+    fn resync(&mut self) -> Coverage;
+    /// A failure the producer cannot recover from; it stays until a completed handoff. Reading it changes nothing.
+    fn poll_fatal(&self) -> Option<Fatal> {
+        None
+    }
+    /// Replaces a failed producer with the name-only one for the rest of the session.
+    fn handoff(&mut self) -> Result<(), BackendCause> {
+        unreachable!("only a native producer reports a fatal status")
+    }
+}
+
+/// Why a producer asked to be replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Stage-3 seam: reported by the native adapter once it lands.
+enum Fatal {
+    /// A registration or read reported that its volume cannot give identities.
+    Unsupported,
+    /// A read failed with this OS error, or could not be re-armed.
+    Failed(u32),
+}
+
+impl<F: FnMut() -> Coverage> Backend for F {
+    fn resync(&mut self) -> Coverage {
+        self()
+    }
+}
+
+/// The producer of one watch session: notify, or (Windows) the native adapter until it hands off to notify.
+struct Producer<W> {
+    root: PathBuf,
+    watches: Watches,
+    active: Active<W>,
+}
+
+enum Active<W> {
+    Notify(W),
+    #[cfg(windows)]
+    #[allow(dead_code)] // Stage-3 seam: installed once the adapter's lifetime is proven.
+    Native(Box<native::NativeWatcher>, fn(EventSender) -> notify::Result<W>),
+    /// A failed handoff left no producer.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Stopped,
+}
+
+impl<W: Watcher> Producer<W> {
+    fn notify(root: &Path, watcher: W) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            watches: Watches::default(),
+            active: Active::Notify(watcher),
+        }
+    }
+
+    /// Stops the producer. Notify's watcher is dropped; the native adapter proves its reads drained.
+    fn shutdown(&mut self, deadline: Instant) -> Result<(), BackendCause> {
+        match std::mem::replace(&mut self.active, Active::Stopped) {
+            #[cfg(windows)]
+            Active::Native(mut native, replace) => {
+                let result = native.shutdown(deadline);
+                self.active = Active::Native(native, replace);
+                result
+            }
+            _ => {
+                let _ = deadline;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Producer<notify::RecommendedWatcher> {
+    fn start(root: &Path, tx: EventSender) -> io::Result<Self> {
+        Ok(Self::notify(root, name_only(tx).map_err(io::Error::other)?))
+    }
+}
+
+impl<W: Watcher> Backend for Producer<W> {
+    fn resync(&mut self) -> Coverage {
+        match &mut self.active {
+            Active::Notify(watcher) => self.watches.resync(watcher, &self.root, Directory::probe),
+            #[cfg(windows)]
+            Active::Native(native, _) => {
+                self.watches
+                    .resync(native.as_mut(), &self.root, Directory::probe)
+            }
+            Active::Stopped => Coverage {
+                root_available: false,
+                ..Coverage::INTACT
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -356,6 +482,29 @@ enum Registration {
     Unavailable,
 }
 
+/// How `Watches` installs and retires registrations on a producer.
+trait Registrar {
+    /// Installs a registration for the checked directory `dir` at `path`.
+    fn install(&mut self, path: &Path, dir: &Directory, mode: RecursiveMode) -> bool;
+    /// Retires a registration; a registration the producer no longer has counts as retired.
+    fn retire(&mut self, path: &Path) -> bool;
+    fn registered(&self) -> Vec<notify::WatchedPath>;
+}
+
+impl<T: Watcher> Registrar for T {
+    fn install(&mut self, path: &Path, _: &Directory, mode: RecursiveMode) -> bool {
+        self.watch(path, mode).is_ok()
+    }
+
+    fn retire(&mut self, path: &Path) -> bool {
+        retire(self, path)
+    }
+
+    fn registered(&self) -> Vec<notify::WatchedPath> {
+        self.watched_paths().unwrap_or_default()
+    }
+}
+
 fn retire(watcher: &mut impl Watcher, path: &Path) -> bool {
     match watcher.unwatch(path) {
         Ok(()) => true,
@@ -366,7 +515,7 @@ fn retire(watcher: &mut impl Watcher, path: &Path) -> bool {
 impl Watches {
     fn resync(
         &mut self,
-        watcher: &mut impl Watcher,
+        watcher: &mut impl Registrar,
         root: &Path,
         mut probe: impl FnMut(&Path) -> io::Result<Option<Directory>>,
     ) -> Coverage {
@@ -374,11 +523,11 @@ impl Watches {
             root_available: false,
             ..Coverage::INTACT
         };
-        self.retiring.retain(|path| !retire(watcher, path));
+        self.retiring.retain(|path| !watcher.retire(path));
         if !self.retiring.is_empty() {
             return coverage;
         }
-        let registered = watcher.watched_paths().unwrap_or_default();
+        let registered = watcher.registered();
         let mut previous = std::mem::take(&mut self.identities);
         let root_was_watched = previous.contains_key(root);
         let previous_root = self.root_identity.take();
@@ -400,10 +549,10 @@ impl Watches {
                     && live.is_some_and(|entry| entry.recursive_mode == mode)
                 {
                     Registration::Kept
-                } else if (old.is_some() || live.is_some()) && !retire(watcher, path) {
+                } else if (old.is_some() || live.is_some()) && !watcher.retire(path) {
                     self.retiring.insert(path.to_path_buf());
                     Registration::Unavailable
-                } else if watcher.watch(path, mode).is_ok() {
+                } else if watcher.install(path, dir, mode) {
                     Registration::Installed
                 } else {
                     Registration::Unavailable
@@ -438,7 +587,7 @@ impl Watches {
         }
         self.started = true;
         for path in previous.keys() {
-            if !retire(watcher, path) {
+            if !watcher.retire(path) {
                 self.retiring.insert(path.clone());
             }
             coverage.packages_current = false;
@@ -627,7 +776,7 @@ fn run_with<E: Extractor>(
     events: Events,
     timing: &Timing,
     stop: &AtomicBool,
-    resync: &mut dyn FnMut() -> Coverage,
+    backend: &mut dyn Backend,
     ready: impl FnOnce(),
 ) -> store::Result<()> {
     let root = ix.root().clone();
@@ -676,7 +825,7 @@ fn run_with<E: Extractor>(
             }
             let periodic = now >= next_sweep;
             if immediate || periodic || pending.due(timing).is_some_and(|due| now >= due) {
-                let coverage = resync();
+                let coverage = backend.resync();
                 packages_current &= coverage.packages_current;
                 if !recovering
                     && (!coverage.root_available

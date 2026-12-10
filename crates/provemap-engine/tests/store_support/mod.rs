@@ -133,6 +133,7 @@ fn store_failure(error: &store::StoreError) -> String {
         store::StoreError::DiscoveryUnavailable => "discovery unavailable".into(),
         store::StoreError::InputPending(_) => "input pending".into(),
         store::StoreError::WatchPayload => "watcher path payload exhausted".into(),
+        store::StoreError::WatchBackend(_) => "watch backend failed".into(),
         store::StoreError::Maintenance { version, error } => {
             format!(
                 "checkpoint failed after commit {version}: {}",

@@ -1,3 +1,4 @@
+use crate::store::native::{Endpoint, Registration};
 use notify::{Event, EventKind, event::ModifyKind};
 use std::path::Path;
 use std::sync::Arc;
@@ -36,9 +37,20 @@ impl Drop for Reservation {
     }
 }
 
+/// The identity evidence a native producer reports with one batch's paths, endpoint for path.
+#[derive(Debug)]
+#[allow(dead_code)] // Read by the stage-4 consumer (O-12).
+pub(crate) struct NativeBatch {
+    pub registration: Registration,
+    pub endpoints: Box<[Endpoint]>,
+}
+
 pub(super) struct Batch {
     pub paths: Box<[Box<Path>]>,
     pub modified: bool,
+    /// Ignored by the consumer until stage 4 (O-12).
+    #[allow(dead_code)]
+    pub native: Option<Box<NativeBatch>>,
     _reservation: Reservation,
 }
 
@@ -72,6 +84,26 @@ pub fn event_channel() -> (EventSender, Events) {
 impl EventSender {
     /// Drops an entire event on pressure or loss, retaining the reconciliation obligation independently.
     pub fn send(&self, incoming: notify::Result<Event>) -> Result<(), Disconnected> {
+        self.send_with(incoming, None)
+    }
+
+    /// Sends a native producer's record: `send`'s bounds, with its identity evidence attached.
+    #[allow(dead_code)] // Stage-3 seam: the native adapter and S-T send through it.
+    pub(crate) fn send_native(&self, event: Event, native: NativeBatch) -> Result<(), Disconnected> {
+        self.send_with(Ok(event), Some(Box::new(native)))
+    }
+
+    /// Raises the sticky loss without sending anything.
+    #[allow(dead_code)] // Stage-3 seam: the native adapter raises it before a fatal status.
+    pub(crate) fn raise_loss(&self) {
+        self.lost();
+    }
+
+    fn send_with(
+        &self,
+        incoming: notify::Result<Event>,
+        native: Option<Box<NativeBatch>>,
+    ) -> Result<(), Disconnected> {
         if self.ingress.closed.load(Ordering::Acquire) {
             return Err(Disconnected);
         }
@@ -107,6 +139,7 @@ impl EventSender {
                 .map(|path| path.into_boxed_path())
                 .collect(),
             modified,
+            native,
             _reservation: reservation,
         };
         match self.send.try_send(batch) {

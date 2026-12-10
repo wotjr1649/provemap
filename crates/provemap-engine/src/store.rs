@@ -52,7 +52,72 @@ pub enum StoreError {
         version: u64,
         error: Box<StoreError>,
     },
+    #[error(transparent)]
+    WatchBackend(Box<WatchBackendError>),
 }
+
+/// The watch producer could not be stopped or replaced as docs/architecture.md §4 requires. It always has a cause; a
+/// loop error that ended the same session and a failed loss-marker write are kept beside it.
+#[derive(Debug)]
+pub struct WatchBackendError {
+    cause: BackendCause,
+    during: Option<Box<StoreError>>,
+    marker: Option<Box<StoreError>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BackendCause {
+    #[error("{unproven} native watch read(s) were not proven drained before the deadline")]
+    DrainTimeout { unproven: usize },
+    #[error("the name-only replacement watcher could not be constructed: {0}")]
+    ReplacementFailed(std::io::Error),
+    #[error("the watch registration generation counter overflowed")]
+    GenerationOverflow,
+}
+
+impl WatchBackendError {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn new(
+        cause: BackendCause,
+        during: Option<StoreError>,
+        marker: Option<StoreError>,
+    ) -> Self {
+        Self {
+            cause,
+            during: during.map(Box::new),
+            marker: marker.map(Box::new),
+        }
+    }
+
+    pub fn cause(&self) -> &BackendCause {
+        &self.cause
+    }
+
+    /// The loop error that ended the session before teardown failed.
+    pub fn during(&self) -> Option<&StoreError> {
+        self.during.as_deref()
+    }
+
+    /// The loss marker could not be persisted: the obligation stands, nothing claims it was written.
+    pub fn marker(&self) -> Option<&StoreError> {
+        self.marker.as_deref()
+    }
+}
+
+impl std::fmt::Display for WatchBackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "watch backend failed: {}", self.cause)?;
+        if let Some(during) = &self.during {
+            write!(f, "; the loop had failed: {during}")?;
+        }
+        if let Some(marker) = &self.marker {
+            write!(f, "; the watch-loss marker was not written: {marker}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for WatchBackendError {}
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 

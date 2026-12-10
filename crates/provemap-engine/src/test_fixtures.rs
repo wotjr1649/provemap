@@ -95,3 +95,199 @@ pub(crate) fn set_short_name(path: &Path, name: &str) {
         "{path:?} has short name {observed:?}, expected {expected:?}"
     );
 }
+
+/// S-X: one child test, named crate-relative as libtest names it (`watch::native::tests::…`), never with the crate
+/// prefix `module_path!()` carries.
+pub(crate) struct ChildCase {
+    pub name: &'static str,
+    pub id: &'static str,
+}
+
+/// One child run: the parent's binding record, the child's output files and its completion record. Its directory is
+/// removed when the run is dropped by a passing test and kept (`retire_test_dir`) when the test is failing.
+pub(crate) struct ChildRun {
+    pub dir: PathBuf,
+    pub filter: String,
+    pub selector: String,
+    pub nonce: String,
+    pub exit: Option<i32>,
+    pub timed_out: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub evidence: PathBuf,
+}
+
+impl Drop for ChildRun {
+    fn drop(&mut self) {
+        crate::store::retire_test_dir(&self.dir);
+    }
+}
+
+impl std::fmt::Debug for ChildRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "child {} (selector {}, nonce {}): exit {:?}, timed out {}, evidence in {}\n--- stdout\n{}\n--- stderr\n{}",
+            self.filter,
+            self.selector,
+            self.nonce,
+            self.exit,
+            self.timed_out,
+            self.dir.display(),
+            self.stdout,
+            self.stderr
+        )
+    }
+}
+
+/// How long a parent waits for one child before it kills, reaps and fails it.
+const CHILD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A fresh value for one invocation.
+pub(crate) fn nonce() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::hash::RandomState::new().build_hasher();
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    );
+    hasher.write_u32(std::process::id());
+    format!("{:016x}", hasher.finish())
+}
+
+/// The source commit at invocation, as git reports it for this crate's directory.
+pub(crate) fn source() -> String {
+    std::process::Command::new("git")
+        .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map_or_else(
+            || "unknown".into(),
+            |out| String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+        )
+}
+
+/// Runs `case` alone in a new process of this test binary.
+pub(crate) fn run_child(case: &ChildCase) -> ChildRun {
+    let dir = temp_fixture(&format!("child-{}", case.id));
+    let evidence = dir.join("record.txt");
+    spawn_child(case.name, case.name, &dir, &evidence, &nonce())
+}
+
+/// Runs this test binary with `--exact filter`, telling the child entry `selector`. The environment is set on this
+/// command only; output goes to files from the start; the wait is bounded.
+pub(crate) fn spawn_child(
+    filter: &str,
+    selector: &str,
+    dir: &Path,
+    evidence: &Path,
+    nonce: &str,
+) -> ChildRun {
+    let exe = std::env::current_exe().unwrap();
+    let source = source();
+    let args = [filter, "--exact", "--test-threads=1", "--nocapture"];
+    let _ = std::fs::write(
+        dir.join("parent.txt"),
+        format!(
+            "source: {source}\nexecutable: {}\nnonce: {nonce}\nfilter: {filter}\nselector: {selector}\nargs: {args:?}\nevidence: {}\n",
+            exe.display(),
+            evidence.display()
+        ),
+    );
+    let (out, err) = (dir.join("stdout.txt"), dir.join("stderr.txt"));
+    let mut child = {
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args(args)
+            .env("PROVEMAP_TEST_CHILD", selector)
+            .env("PROVEMAP_TEST_NONCE", nonce)
+            .env("PROVEMAP_TEST_EVIDENCE", evidence)
+            .env("PROVEMAP_TEST_SOURCE", &source)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::fs::File::create(&out).unwrap())
+            .stderr(std::fs::File::create(&err).unwrap());
+        command.spawn().unwrap()
+    };
+    let deadline = std::time::Instant::now() + CHILD_WAIT;
+    let (status, timed_out) = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break (Some(status), false);
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break (child.wait().ok(), true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let exit = status.and_then(|status| status.code());
+    let _ = std::fs::write(
+        dir.join("parent-exit.txt"),
+        format!("exit: {exit:?}\ntimed out: {timed_out}\n"),
+    );
+    ChildRun {
+        dir: dir.to_path_buf(),
+        filter: filter.into(),
+        selector: selector.into(),
+        nonce: nonce.into(),
+        exit,
+        timed_out,
+        stdout: std::fs::read_to_string(&out).unwrap_or_default(),
+        stderr: std::fs::read_to_string(&err).unwrap_or_default(),
+        evidence: evidence.to_path_buf(),
+    }
+}
+
+/// Accepts a child run only as proof that `case` ran and passed.
+pub(crate) fn validate(case: &ChildCase, run: &ChildRun) -> Result<(), String> {
+    // Stage-3 seam: the exit status alone, until the validator checks the completion record.
+    let _ = case;
+    if run.exit == Some(0) {
+        Ok(())
+    } else {
+        Err(format!("exit {:?}", run.exit))
+    }
+}
+
+/// The crate-relative form of a `module_path!()`-based name: the crate component and its `::` removed.
+pub(crate) fn crate_relative(full: &str) -> &str {
+    full.split_once("::").map_or(full, |(_, rest)| rest)
+}
+
+/// A child entry's body: it runs only when the parent selected exactly `name`, and writes its completion record as
+/// its last step, after every assertion of `body`.
+pub(crate) fn child_entry(name: &str, full: &str, body: impl FnOnce()) {
+    if std::env::var("PROVEMAP_TEST_CHILD").ok().as_deref() != Some(name) {
+        return;
+    }
+    assert_eq!(crate_relative(full), name, "the declared child name drifted");
+    body();
+    let var = |key| std::env::var(key).unwrap_or_default();
+    std::fs::write(
+        var("PROVEMAP_TEST_EVIDENCE"),
+        format!(
+            "case={name}\nnonce={}\npid={}\nsource={}\n",
+            var("PROVEMAP_TEST_NONCE"),
+            std::process::id(),
+            var("PROVEMAP_TEST_SOURCE")
+        ),
+    )
+    .unwrap();
+}
+
+/// Declares a child entry: an ordinary run of it is a dispatch-only empty pass with no coverage of its own.
+macro_rules! child_test {
+    ($name:ident, $declared:expr, $body:block) => {
+        #[test]
+        fn $name() {
+            $crate::test_fixtures::child_entry(
+                $declared,
+                concat!(module_path!(), "::", stringify!($name)),
+                || $body,
+            );
+        }
+    };
+}
+pub(crate) use child_test;
