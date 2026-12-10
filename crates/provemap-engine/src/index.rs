@@ -470,6 +470,9 @@ pub struct Indexer<E: Extractor> {
     discovery_observed: bool,
     watch_head_observed: bool,
     checkpoint_owed: Option<u64>,
+    /// Directory entries the running attempt's A1 observations examined, against B_SCAN (A1 O3): one count for the whole
+    /// attempt, across a named phase and the sweep it is promoted to (review 82-B2).
+    scanned: usize,
     /// The running attempt's live registration context L_A (A1 E3), set from its options for that attempt only.
     #[allow(dead_code)] // Read from I2.
     live: Option<crate::store::native::Registration>,
@@ -515,8 +518,6 @@ struct Attempt {
     absent: BTreeSet<String>,
     /// What A1's E2 and E3 read with `debt`, in the same read transaction.
     inputs: AbsenceInputs,
-    /// Directory entries this attempt's observations examined, against B_SCAN (A1 O3).
-    scanned: usize,
     /// Eligible duties whose verified read returned exactly `Refused(Missing)` (A1 4.1), observed after the reads.
     missing: Vec<(String, String, absence::Trigger)>,
 }
@@ -622,6 +623,7 @@ impl<E: Extractor> Indexer<E> {
             discovery_observed: false,
             watch_head_observed: false,
             checkpoint_owed: None,
+            scanned: 0,
             live: None,
         }
     }
@@ -786,6 +788,7 @@ impl<E: Extractor> Indexer<E> {
             watch_cut,
         } = options;
         self.live = live;
+        self.scanned = 0;
         if stat_reconcile {
             self.packages_changed();
         }
@@ -1021,7 +1024,7 @@ impl<E: Extractor> Indexer<E> {
     /// others, grouped by expected parent, under the attempt's remaining scan budget; each Absent one takes the Effect
     /// of Absent. An ineligible duty (before any observation) or a result other than Absent is full recovery.
     fn observe_absence(
-        &self,
+        &mut self,
         attempt: &mut Attempt,
         duties: &[(String, String, absence::Trigger)],
         stop: Option<&std::sync::atomic::AtomicBool>,
@@ -1045,13 +1048,13 @@ impl<E: Extractor> Indexer<E> {
             });
         }
         let mut budget = absence::ScanBudget {
-            entries: absence::B_SCAN.saturating_sub(attempt.scanned),
+            entries: absence::B_SCAN.saturating_sub(self.scanned),
             payload: Payload::default(),
         };
         let results = absence::observe_all(&self.root, &observed, &mut budget, &mut || {
             stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
         });
-        attempt.scanned = absence::B_SCAN - budget.entries;
+        self.scanned = absence::B_SCAN - budget.entries;
         let mut all = true;
         for (duty, observation) in observed.iter().zip(results) {
             all &= observation == absence::Observation::Absent;
@@ -1066,7 +1069,7 @@ impl<E: Extractor> Indexer<E> {
 
     /// A1 4.1: observes the duties whose verified read returned exactly Missing, once each.
     fn observe_missing(
-        &self,
+        &mut self,
         attempt: &mut Attempt,
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<()> {
