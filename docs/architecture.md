@@ -169,10 +169,13 @@ test fails, the rule is widened, never the test.
   readable. Only that positive answer, with native admission not poisoned (§14), starts the native adapter; any other
   answer (missing API, another file system, network or unknown drive type, a failed probe) starts the name-only
   `notify` producer as before, and the root stays name-only for the session. Every registration probes its own
-  handle again. A registration whose probe or read later reports an unsupported answer or a read failure raises the
-  ingress loss, then a fatal status: the loop marks the loss (attempted at once, also during a BUSY back-off), then
-  shuts the adapter down and starts the name-only producer on the same ingress with no registrations, which the next
-  reconciliation installs. If the adapter cannot prove its reads drained, or the replacement cannot be built, no
+  handle again. Each of these raises the ingress loss, then a fatal status: a registration's probe or read reporting an
+  unsupported answer, a read failure, a failed re-arm, a generation overflow, a completion-port failure, a retirement
+  whose read is not proven drained by its 2 s deadline, and a worker panic. The loop marks the loss (attempted at once,
+  also during a BUSY back-off), then shuts the adapter down and starts the name-only producer on the same ingress with
+  no registrations, which the next reconciliation installs. A successful handoff then clears the ingress loss latch,
+  which can hold only the joined adapter's own earlier losses, already covered by the marker and the immediate
+  covering recovery. If the adapter cannot prove its reads drained, or the replacement cannot be built, no
   producer runs and `watch` returns `WatchBackend` with the cause, the loop error and the marker error kept apart.
   One producer runs at a time.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
@@ -611,9 +614,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   with its `SAFETY` reason. Each registration owns one boxed request (an `OVERLAPPED` with a null event and a 64 KiB
   DWORD-aligned buffer) and its own overlapped directory handle; the request is reached only through raw pointers
   and is freed or re-armed only after its own completion packet. Teardown stops re-arming, cancels each pending read
-  and waits for its packet until one 2 s monotonic deadline; a read with no packet by then keeps its request, handle
-  and the completion port for the rest of the process (a deliberate leak, at most 64 KiB plus one handle per
-  registration), and native admission is poisoned (§14).
+  and waits for its packet until one 2 s monotonic deadline. Retiring one registration cancels and waits for that read
+  alone, until its own 2 s deadline. A read with no packet by its deadline, or any request a panicked worker left, is
+  kept for the rest of the process (a deliberate leak). Per such read that is its request (the `OVERLAPPED` and the
+  64 KiB buffer), its directory handle and its path. The adapter's completion port is also kept, once per affected
+  adapter. Native admission is poisoned at once (§14), and a retirement that leaked stays failed.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
   `disallowed-types`/`disallowed-methods` forbid `std::net` and `tokio::net`, `deny.toml` bans network client crates
   for them (`reqwest`, `hyper`, `h2`, `ureq`, `attohttpc`, `minreq`, `isahc`, `curl`, `native-tls`, `rustls`,
@@ -861,9 +866,11 @@ is normative for §§4/5/8/10/13 and this section. Independently review all appl
   root ID and generation. Generations advance with checked arithmetic per session (overflow is a fatal status) and
   restart with each session, so a repeated generation never proves persisted debt current. A zero-byte completion or
   `ERROR_NOTIFY_ENUM_DIR` raises the sticky loss and re-arms; a removed watched directory is reported as notify does.
-  Teardown drains within 2 s and joins the worker before reporting success; an unproven drain is
-  `WatchBackend { DrainTimeout }` and poisons native admission for the rest of the process (later watchers start
-  name-only; running ones are untouched; it is never cleared). Until stage 4 the consumer ignores the identity
+  Teardown drains within 2 s and joins the worker before reporting success; an unproven drain (including a panicked
+  worker) is `WatchBackend { DrainTimeout }` and poisons native admission for the rest of the process (later watchers
+  start name-only; running ones are untouched; it is never cleared). A retirement whose read is not proven drained
+  returns failure, so reconciliation keeps that path retiring and installs nothing over it; it poisons admission at
+  once and the session is handed off or ends with `DrainTimeout`. Until stage 4 the consumer ignores the identity
   metadata and treats every batch as name-only.
 - Schema component 4 and a separate cache label replace component 3; explicit schema-2/3 directories are refused
   before SQLite. Path budgets are unchanged; fixed native metadata adds at most 272 KiB at the ingress limits.
