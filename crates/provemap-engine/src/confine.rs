@@ -1413,4 +1413,64 @@ mod revision15_tests {
         );
         std::fs::remove_dir_all(&base).unwrap();
     }
+
+    /// Review 65 C-B4: the byte-read counter (S-R) records every data read where it happens, so a read refused after
+    /// its bytes were read still appears; an empty counter is then evidence that no bytes were read.
+    #[test]
+    fn revision15_byte_read_counter_records_reads_refused_after_the_read() {
+        let mut report = String::new();
+        let mut failures = vec![];
+        for case in ["verified", "control"] {
+            let (base, root) = fixture(&format!("counter-{case}"));
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
+            crate::watch::trace::install_counters(counters.clone());
+            let ran = Rc::new(Cell::new(false));
+            let hook = {
+                let (root, ran) = (root.clone(), ran.clone());
+                Box::new(move || {
+                    ran.set(true);
+                    if case == "verified" {
+                        swap(&root);
+                    } else {
+                        std::fs::rename(root.join(".git/HEAD"), root.join(".git/head-moved-away"))
+                            .unwrap();
+                    }
+                })
+            };
+            let r = Root::new(&root).unwrap();
+            super::AFTER_VERIFIED_READ.set(Some(hook));
+            let (refused, path) = if case == "verified" {
+                let a = native_id(&root.join("a.toy"));
+                let read = r.read_verified("a.toy", &native(a));
+                report += &format!("{case}: {}\n", outcome(&read));
+                (matches!(read, Err(ReadError::Refused(_))), "a.toy")
+            } else {
+                let read = r.read_control(".git/HEAD", 1024);
+                report += &format!("{case}: {:?}\n", read.as_ref().map(|f| &f.rel));
+                (matches!(read, Err(ReadError::Refused(_))), ".git/HEAD")
+            };
+            let _ = super::AFTER_VERIFIED_READ.take();
+            let reads: Vec<String> = counters
+                .reads
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(rel, _, _)| rel.clone())
+                .collect();
+            report += &format!("{case}: hook ran {}, reads {reads:?}\n", ran.get());
+            evidence(&base, &report);
+            drop(r);
+            if !ran.get() || !refused || reads != [path] {
+                failures.push(case);
+            } else {
+                std::fs::remove_dir_all(&base).unwrap();
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "a read refused after its bytes left no counter entry: {failures:?}\n{report}"
+        );
+    }
 }
