@@ -1013,6 +1013,7 @@ fn audit_fence_boundary(dir: &Path) -> Result<String, String> {
             )
         },
     )?;
+    let unfenced = (rows_of(&fresh), rows_of(&pinned));
     sql(pin.execute_batch("COMMIT"))?;
     sql(w.busy_timeout(std::time::Duration::ZERO))?;
     let attempt = std::cell::RefCell::new(None);
@@ -1035,8 +1036,8 @@ fn audit_fence_boundary(dir: &Path) -> Result<String, String> {
     })?;
     Ok(format!(
         "unfenced: the raw prefix holds one more commit than the pin ({} against {}); fenced: the commit attempt failed ({}) and the baseline equals the pin",
-        rows_of(&fresh),
-        rows_of(&pinned),
+        unfenced.0,
+        unfenced.1,
         attempt.unwrap_err()
     ))
 }
