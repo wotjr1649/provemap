@@ -855,3 +855,72 @@ fn revision15_no_version_covering_commit_clears_stat_health() {
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn revision15_genuine_lexical_head_signal_keeps_its_retry_across_unrelated_stat_work() {
+    let base = temp_fixture("lexical-head-retry");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let removed = "unaliased-removed-longname.toy";
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, removed, "def removedlong\n");
+    put(&root, CANARY, OLD_CANARY);
+    let root_handle = Root::new(&root).unwrap();
+    let (watch, startup) = Watch::start(
+        toy_indexer(&root_handle, &data),
+        Duration::from_secs(60),
+        never,
+        idle,
+    );
+    inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
+    let lock = fail_head(&watch, &root_handle, &mut reader);
+    std::fs::remove_file(root.join(removed)).unwrap();
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &[removed])))
+        .unwrap();
+    let unrelated = watch.interval(settled(1), &mut |_| {});
+    let owed = reader.read(store::completion).unwrap().value.rehash_owed;
+    drop(lock);
+    std::fs::remove_file(root.join(".git/HEAD")).unwrap();
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &[".git/HEAD"])))
+        .unwrap();
+    let lexical = watch.interval(settled(1), &mut |_| {});
+    let finished = watch.finish();
+    let cut = snapshot(&mut reader);
+    evidence(
+        &base,
+        &format!(
+            "unrelated: {unrelated:?}\nretry owed after it: {owed:?}\nlexical: {lexical:?}\ncut: {cut:?}\n"
+        ),
+    );
+    let unrelated = inconclusive("the unrelated removal", unrelated);
+    let lexical = inconclusive("the lexical HEAD deletion", lexical);
+    finished.unwrap();
+    let reads: Vec<_> = unrelated
+        .iter()
+        .filter(|e| matches!(e, WatchTrace::HeadObserved { .. }))
+        .collect();
+    assert!(
+        reads.is_empty(),
+        "unrelated stat work read the failing HEAD before its retry was due {reads:?}: {unrelated:?}"
+    );
+    assert_eq!(
+        owed,
+        Some(store::RehashOwed::Unavailable),
+        "unrelated stat work changed the HEAD retry duty"
+    );
+    assert!(
+        lexical.contains(&WatchTrace::HeadObserved {
+            at: trace::HeadRead::Start,
+            outcome: trace::HeadOutcome::Missing,
+        }),
+        "the genuine HEAD deletion was not read: {lexical:?}"
+    );
+    assert_eq!(cut.head, None, "{cut:?}");
+    assert!(!cut.dump.contains("\"removedlong\""), "{}", cut.dump);
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
