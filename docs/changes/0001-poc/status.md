@@ -3892,3 +3892,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Its forced-failure check passed once as predicted (d100-self).
   - The workspace-lib parallel probe and its conditional W1-only control are preregistered and not run; they wait for review.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 101 (HOLD; 2 blocking on the diagnostic): both repairs are in `7df3826`, test diagnostics only.
+  - W1's failure report now picks the failing phase's first WatchPayload/WatchUnverified attempt failure, so an earlier BUSY retry or an earlier phase's refusal cannot take its place, and it keeps the counts.
+  - The native identity diagnostic now reports the values that decided the refusal (link count only where it was evaluated), with no second query. The no-parent case is now tagged.
+  - Both focused self-checks passed once as predicted (d101-self).
+  - The probe and control registrations are updated with the new source and the effective test-thread inputs, and are not run; they wait for review.
+  - Stage is not done and no approval entry changes.
