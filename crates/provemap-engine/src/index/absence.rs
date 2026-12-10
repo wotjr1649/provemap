@@ -664,6 +664,11 @@ mod nt {
             return Err(Reason::ParentMismatch);
         }
         let rel = if prel.is_empty() {
+            // A root-level H is H_0: its final path must still be the root's (review 82-B3).
+            let path = crate::confine::final_path(h).map_err(|_| Reason::ParentMismatch)?;
+            if !root.is_root(&path) {
+                return Err(Reason::ParentMismatch);
+            }
             None
         } else {
             let rel = final_rel(root, h).ok_or(Reason::ParentMismatch)?;

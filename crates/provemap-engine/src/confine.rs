@@ -228,6 +228,17 @@ impl Root {
         parts.iter().fold(self.path.clone(), |p, c| p.join(c))
     }
 
+    /// Whether an absolute path names the root itself, compared component by component under the case fold.
+    pub(crate) fn is_root(&self, abs: &Path) -> bool {
+        local_components(abs).is_ok_and(|comps| {
+            comps.len() == self.folded.len()
+                && comps
+                    .iter()
+                    .zip(&self.folded)
+                    .all(|(a, b)| fold_case(a) == *b)
+        })
+    }
+
     /// The root-relative path of an absolute path, after the syntax rules; refuses paths outside the root.
     pub fn rel_of(&self, abs: &Path) -> Result<String, Refusal> {
         let comps = local_components(abs)?;

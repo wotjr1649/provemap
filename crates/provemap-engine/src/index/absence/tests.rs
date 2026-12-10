@@ -474,3 +474,34 @@ fn a1_o4_refuses_a_root_level_parent_renamed_during_the_observation() {
     );
     crate::store::retire_test_dir(&base);
 }
+
+/// The control for review 82-B3's check: an unchanged root-level H passes O1 and O4 and its gone leaf is Absent.
+#[test]
+fn a1_observe_finds_a_root_level_gone_leaf_absent() {
+    let base = temp_fixture("a1-root-absent");
+    let root_path = base.join("root");
+    std::fs::create_dir_all(&root_path).unwrap();
+    let (root_id, root_file) = ids(&root_path);
+    let path = "gone-longname.toy".to_string();
+    let duty = Duty {
+        registration: crate::store::native::Registration {
+            volume: root_id.volume,
+            root_id: root_file,
+            generation: 0,
+        },
+        identity: crate::index::path_identity(&path),
+        path,
+        spellings: vec![],
+        id: crate::store::native::NativeId {
+            volume: root_id.volume,
+            file_id: [0x5a; 16],
+        },
+        parent_id: root_file,
+    };
+    let root = Root::new(&root_path).unwrap();
+    assert_eq!(
+        observe(&root, &duty, &mut budget(), &mut || false),
+        Observation::Absent
+    );
+    crate::store::retire_test_dir(&base);
+}
