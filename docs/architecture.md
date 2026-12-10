@@ -171,7 +171,9 @@ test fails, the rule is widened, never the test.
   `notify` producer as before, and the root stays name-only for the session. Every registration probes its own
   handle again. Each of these raises the ingress loss, then a fatal status: a registration's probe or read reporting an
   unsupported answer, a read failure, a failed re-arm, a generation overflow, a completion-port failure, a retirement
-  whose read is not proven drained by its 2 s deadline, and a worker panic. The loop marks the loss (attempted at once,
+  whose read is not proven drained by its 2 s deadline, and a worker panic. (An `ERROR_ACCESS_DENIED` read whose
+  directory still exists re-arms without a loss, as notify does, so changes in that gap wait for the periodic sweep;
+  only a failed re-arm there is fatal.) The loop marks the loss (attempted at once,
   also during a BUSY back-off), then shuts the adapter down and starts the name-only producer on the same ingress with
   no registrations, which the next reconciliation installs. A successful handoff then clears the ingress loss latch,
   which can hold only the joined adapter's own earlier losses, already covered by the marker and the immediate
@@ -618,7 +620,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   alone, until its own 2 s deadline. A read with no packet by its deadline, or any request a panicked worker left, is
   kept for the rest of the process (a deliberate leak). Per such read that is its request (the `OVERLAPPED` and the
   64 KiB buffer), its directory handle and its path. The adapter's completion port is also kept, once per affected
-  adapter. Native admission is poisoned at once (§14), and a retirement that leaked stays failed.
+  adapter. Native admission is poisoned (§14): by the retirement itself before it returns, and for a panicked worker
+  or a teardown deadline by the shutdown that finds the unproven requests. A retirement that leaked stays failed.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
   `disallowed-types`/`disallowed-methods` forbid `std::net` and `tokio::net`, `deny.toml` bans network client crates
   for them (`reqwest`, `hyper`, `h2`, `ureq`, `attohttpc`, `minreq`, `isahc`, `curl`, `native-tls`, `rustls`,
@@ -870,7 +873,7 @@ is normative for §§4/5/8/10/13 and this section. Independently review all appl
   worker) is `WatchBackend { DrainTimeout }` and poisons native admission for the rest of the process (later watchers
   start name-only; running ones are untouched; it is never cleared). A retirement whose read is not proven drained
   returns failure, so reconciliation keeps that path retiring and installs nothing over it; it poisons admission at
-  once and the session is handed off or ends with `DrainTimeout`. Until stage 4 the consumer ignores the identity
+  once, and the session then ends with `WatchBackend { DrainTimeout }` (its leak makes the handoff's shutdown fail). Until stage 4 the consumer ignores the identity
   metadata and treats every batch as name-only.
 - Schema component 4 and a separate cache label replace component 3; explicit schema-2/3 directories are refused
   before SQLite. Path budgets are unchanged; fixed native metadata adds at most 272 KiB at the ingress limits.
