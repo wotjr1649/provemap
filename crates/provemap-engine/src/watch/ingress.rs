@@ -92,7 +92,11 @@ impl EventSender {
 
     /// Sends a native producer's record: `send`'s bounds, with its identity evidence attached.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn send_native(&self, event: Event, native: NativeBatch) -> Result<(), Disconnected> {
+    pub(crate) fn send_native(
+        &self,
+        event: Event,
+        native: NativeBatch,
+    ) -> Result<(), Disconnected> {
         self.send_with(Ok(event), Some(Box::new(native)))
     }
 

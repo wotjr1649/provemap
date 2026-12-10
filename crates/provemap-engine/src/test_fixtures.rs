@@ -303,7 +303,9 @@ pub(crate) fn validate(case: &ChildCase, run: &ChildRun) -> Result<(), String> {
         || pid.is_none_or(|pid| pid == std::process::id())
         || field("source") != source
     {
-        return Err(format!("the completion record does not prove this run: {record:?}"));
+        return Err(format!(
+            "the completion record does not prove this run: {record:?}"
+        ));
     }
     if run.filter != case.name || run.selector != case.name {
         return Err(format!(
@@ -325,7 +327,11 @@ pub(crate) fn child_entry(name: &str, full: &str, body: impl FnOnce()) {
     if std::env::var("PROVEMAP_TEST_CHILD").ok().as_deref() != Some(name) {
         return;
     }
-    assert_eq!(crate_relative(full), name, "the declared child name drifted");
+    assert_eq!(
+        crate_relative(full),
+        name,
+        "the declared child name drifted"
+    );
     body();
     let var = |key| std::env::var(key).unwrap_or_default();
     std::fs::write(

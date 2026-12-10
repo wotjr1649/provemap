@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::confine::Root;
-use crate::store::native::Endpoint;
 use crate::index::Indexer;
+use crate::store::native::Endpoint;
 use crate::store::{self, Reader, StoreError, Writer};
 use crate::test_fixtures::{
     ChildCase, child_test, crate_relative, nonce, run_child, spawn_child, temp_fixture, validate,
@@ -38,11 +38,14 @@ use windows_sys::Win32::System::WindowsProgramming::{
 };
 
 const CHILD_PROBE: &str = "watch::native::tests::revision15_child_dispatch_probe";
-const CHILD_TEARDOWN: &str = "watch::native::tests::revision15_child_teardown_failure_reaches_watch";
+const CHILD_TEARDOWN: &str =
+    "watch::native::tests::revision15_child_teardown_failure_reaches_watch";
 const CHILD_BOTH: &str =
     "watch::native::tests::revision15_child_loop_error_and_teardown_failure_keep_both";
-const CHILD_HANDOFF: &str = "watch::native::tests::revision15_child_handoff_refused_when_drain_fails";
-const CHILD_UNWIND: &str = "watch::native::tests::revision15_child_unwind_with_drain_timeout_poisons";
+const CHILD_HANDOFF: &str =
+    "watch::native::tests::revision15_child_handoff_refused_when_drain_fails";
+const CHILD_UNWIND: &str =
+    "watch::native::tests::revision15_child_unwind_with_drain_timeout_poisons";
 
 /// One record as the OS lays it out; `name_len` may disagree with `name` to build malformed input.
 struct Raw {
@@ -128,7 +131,15 @@ fn receive_all(events: &Events) -> Vec<Batch> {
 
 #[test]
 fn revision15_decoder_rejects_malformed_and_truncated_records() {
-    let good = || Raw::new(FILE_ACTION_ADDED, FILE_ATTRIBUTE_ARCHIVE, 5, 6, &wide("a.toy"));
+    let good = || {
+        Raw::new(
+            FILE_ACTION_ADDED,
+            FILE_ATTRIBUTE_ARCHIVE,
+            5,
+            6,
+            &wide("a.toy"),
+        )
+    };
     let two = completion(&[good(), good()]);
     let second = u32::from_le_bytes(two[0..4].try_into().unwrap()) as usize;
     let with = |edit: &dyn Fn(&mut Vec<u8>)| {
@@ -140,23 +151,72 @@ fn revision15_decoder_rejects_malformed_and_truncated_records() {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     };
     let cases: Vec<(&str, Vec<u8>, DecodeError)> = vec![
-        ("prefix shorter than 84 bytes", good().bytes()[..PREFIX - 1].to_vec(), DecodeError::Truncated { at: 0 }),
-        ("second prefix truncated", two[..second + PREFIX - 1].to_vec(), DecodeError::Truncated { at: second }),
-        ("next offset past the end", with(&|b| set(b, 0, two.len() as u32)), DecodeError::PastEnd { at: 0 }),
-        ("next offset looping (wraps in 32 bits)", with(&|b| set(b, 0, 0xFFFF_FFFC)), DecodeError::PastEnd { at: 0 }),
-        ("next offset not DWORD-aligned", with(&|b| set(b, 0, second as u32 - 2)), DecodeError::Misaligned { at: 0 }),
-        ("next record overlapping this prefix", with(&|b| set(b, 0, 4)), DecodeError::Overlap { at: 0 }),
-        ("odd FileNameLength", with(&|b| set(b, 80, 9)), DecodeError::OddName { at: 0 }),
-        ("FileNameLength past the end", with(&|b| set(b, second + 80, 4096)), DecodeError::NameOverrun { at: second }),
-        ("FileNameLength overlapping the next record", with(&|b| set(b, 80, second as u32 - PREFIX as u32 + 4)), DecodeError::Overlap { at: 0 }),
-        ("unknown action", with(&|b| set(b, second + 4, 9)), DecodeError::UnknownAction { at: second, action: 9 }),
-        ("zero action", with(&|b| set(b, 4, 0)), DecodeError::UnknownAction { at: 0, action: 0 }),
+        (
+            "prefix shorter than 84 bytes",
+            good().bytes()[..PREFIX - 1].to_vec(),
+            DecodeError::Truncated { at: 0 },
+        ),
+        (
+            "second prefix truncated",
+            two[..second + PREFIX - 1].to_vec(),
+            DecodeError::Truncated { at: second },
+        ),
+        (
+            "next offset past the end",
+            with(&|b| set(b, 0, two.len() as u32)),
+            DecodeError::PastEnd { at: 0 },
+        ),
+        (
+            "next offset looping (wraps in 32 bits)",
+            with(&|b| set(b, 0, 0xFFFF_FFFC)),
+            DecodeError::PastEnd { at: 0 },
+        ),
+        (
+            "next offset not DWORD-aligned",
+            with(&|b| set(b, 0, second as u32 - 2)),
+            DecodeError::Misaligned { at: 0 },
+        ),
+        (
+            "next record overlapping this prefix",
+            with(&|b| set(b, 0, 4)),
+            DecodeError::Overlap { at: 0 },
+        ),
+        (
+            "odd FileNameLength",
+            with(&|b| set(b, 80, 9)),
+            DecodeError::OddName { at: 0 },
+        ),
+        (
+            "FileNameLength past the end",
+            with(&|b| set(b, second + 80, 4096)),
+            DecodeError::NameOverrun { at: second },
+        ),
+        (
+            "FileNameLength overlapping the next record",
+            with(&|b| set(b, 80, second as u32 - PREFIX as u32 + 4)),
+            DecodeError::Overlap { at: 0 },
+        ),
+        (
+            "unknown action",
+            with(&|b| set(b, second + 4, 9)),
+            DecodeError::UnknownAction {
+                at: second,
+                action: 9,
+            },
+        ),
+        (
+            "zero action",
+            with(&|b| set(b, 4, 0)),
+            DecodeError::UnknownAction { at: 0, action: 0 },
+        ),
     ];
     let mut failures = vec![];
     for (case, bytes, expected) in &cases {
         let decoded = decode(bytes);
         if decoded.as_ref().err() != Some(expected) {
-            failures.push(format!("{case}: expected {expected:?}, decoded {decoded:?}"));
+            failures.push(format!(
+                "{case}: expected {expected:?}, decoded {decoded:?}"
+            ));
         }
         // The whole completion is loss: nothing is delivered, not even a valid first record.
         let (send, events) = event_channel();
@@ -185,7 +245,11 @@ fn revision15_decoder_preserves_ids_roles_and_names() {
                 a if a & FILE_ATTRIBUTE_DIRECTORY != 0 => Kind::Dir,
                 _ => Kind::File,
             };
-            let target = if kind == Kind::Dir { Role::DirTarget } else { Role::FileTarget };
+            let target = if kind == Kind::Dir {
+                Role::DirTarget
+            } else {
+                Role::FileTarget
+            };
             let role = match action {
                 FILE_ACTION_ADDED | FILE_ACTION_RENAMED_NEW_NAME => target,
                 FILE_ACTION_MODIFIED => Role::Content,
@@ -200,8 +264,20 @@ fn revision15_decoder_preserves_ids_roles_and_names() {
         vec![0x61, 0xdfff],
     ];
     for name in &names {
-        records.push(Raw::new(FILE_ACTION_MODIFIED, FILE_ATTRIBUTE_ARCHIVE, 1, !1, name));
-        expected.push((1, FILE_ATTRIBUTE_ARCHIVE, Role::Content, Kind::File, name.clone()));
+        records.push(Raw::new(
+            FILE_ACTION_MODIFIED,
+            FILE_ATTRIBUTE_ARCHIVE,
+            1,
+            !1,
+            name,
+        ));
+        expected.push((
+            1,
+            FILE_ATTRIBUTE_ARCHIVE,
+            Role::Content,
+            Kind::File,
+            name.clone(),
+        ));
     }
     let bytes = completion(&records);
     let decoded = decode(&bytes).unwrap();
@@ -243,8 +319,14 @@ fn revision15_identity_encodings_are_full_width() {
         };
         let mut by_handle = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: the handle is open and `by_handle` is writable storage.
-        assert_ne!(unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut by_handle) }, 0);
-        assert_eq!(by_handle.dwVolumeSerialNumber, info.VolumeSerialNumber as u32);
+        assert_ne!(
+            unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut by_handle) },
+            0
+        );
+        assert_eq!(
+            by_handle.dwVolumeSerialNumber,
+            info.VolumeSerialNumber as u32
+        );
         (u64::from(by_handle.nFileIndexHigh) << 32) | u64::from(by_handle.nFileIndexLow)
     };
     drop(handle);
@@ -256,7 +338,10 @@ fn revision15_identity_encodings_are_full_width() {
     assert_eq!(registration.root_id, [1; 16]);
     assert_eq!(registration.generation, 9);
     assert_ne!(registration.volume, u64::from(volume as u32).to_le_bytes());
-    assert_ne!(registration.volume, (volume ^ 0x0100_0000_0000_0000).to_le_bytes());
+    assert_ne!(
+        registration.volume,
+        (volume ^ 0x0100_0000_0000_0000).to_le_bytes()
+    );
     crate::store::retire_test_dir(&base);
 }
 
@@ -264,8 +349,16 @@ fn revision15_identity_encodings_are_full_width() {
 fn notify_kind(action: u32, attributes: u32) -> EventKind {
     let dir = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     match action {
-        FILE_ACTION_ADDED => EventKind::Create(if dir { CreateKind::Folder } else { CreateKind::File }),
-        FILE_ACTION_REMOVED => EventKind::Remove(if dir { RemoveKind::Folder } else { RemoveKind::File }),
+        FILE_ACTION_ADDED => EventKind::Create(if dir {
+            CreateKind::Folder
+        } else {
+            CreateKind::File
+        }),
+        FILE_ACTION_REMOVED => EventKind::Remove(if dir {
+            RemoveKind::Folder
+        } else {
+            RemoveKind::File
+        }),
         FILE_ACTION_MODIFIED => EventKind::Modify(ModifyKind::Any),
         FILE_ACTION_RENAMED_OLD_NAME => EventKind::Modify(ModifyKind::Name(RenameMode::From)),
         _ => EventKind::Modify(ModifyKind::Name(RenameMode::To)),
@@ -284,7 +377,9 @@ fn revision15_native_batches_match_the_name_only_event_mapping() {
                 records.push(Raw::new(action, attributes, 4, 5, &wide(name)));
                 let trimmed = name.trim_start_matches('\\');
                 notify_send
-                    .send(Ok(Event::new(notify_kind(action, attributes)).add_path(dir.join(trimmed))))
+                    .send(Ok(
+                        Event::new(notify_kind(action, attributes)).add_path(dir.join(trimmed))
+                    ))
                     .unwrap();
                 oracle.push(notify_events.receive(Duration::ZERO).unwrap());
             }
@@ -334,7 +429,9 @@ fn revision15_identity_bearing_bounds() {
     // Positive control at the exact bounds: 16 paths, 16 KiB, 16 endpoints.
     let (event, native) = batch(PATHS, BYTES / PATHS, PATHS);
     send.send_native(event, native).unwrap();
-    let accepted = events.receive(Duration::ZERO).expect("exact bounds accepted");
+    let accepted = events
+        .receive(Duration::ZERO)
+        .expect("exact bounds accepted");
     assert_eq!(accepted.native.as_ref().unwrap().endpoints.len(), PATHS);
     assert!(!events.take_loss());
     drop(accepted);
@@ -348,11 +445,18 @@ fn revision15_identity_bearing_bounds() {
         let (event, native) = batch(paths, len, endpoints);
         send.send_native(event, native).unwrap();
         assert!(events.take_loss(), "{case}: must be loss");
-        assert!(events.receive(Duration::ZERO).is_err(), "{case}: nothing retained");
+        assert!(
+            events.receive(Duration::ZERO).is_err(),
+            "{case}: nothing retained"
+        );
     }
     // Fixed metadata: at most 64 B per endpoint and per batch, so at most 272 KiB at the limits.
     assert!(size_of::<Endpoint>() <= 64, "{}", size_of::<Endpoint>());
-    assert!(size_of::<NativeBatch>() <= 64, "{}", size_of::<NativeBatch>());
+    assert!(
+        size_of::<NativeBatch>() <= 64,
+        "{}",
+        size_of::<NativeBatch>()
+    );
     assert_eq!(BATCHES * (PATHS * 64 + 64), 272 * 1024);
     // The decoder allocates once, for exactly the records it validated; names stay in the buffer.
     let bytes = completion(&[
@@ -362,24 +466,39 @@ fn revision15_identity_bearing_bounds() {
     let decoded = decode(&bytes).unwrap();
     assert_eq!((decoded.len(), decoded.capacity()), (2, 2));
     let range = bytes.as_ptr_range();
-    assert!(decoded.iter().all(|record| range.contains(&record.name.as_ptr())));
+    assert!(
+        decoded
+            .iter()
+            .all(|record| range.contains(&record.name.as_ptr()))
+    );
 }
 
 #[test]
 fn revision15_zero_byte_completion_and_enum_dir_are_loss() {
     assert_eq!(completion_outcome(0, 0), Outcome::Overflow);
-    assert_eq!(completion_outcome(ERROR_NOTIFY_ENUM_DIR, 0), Outcome::Overflow);
-    assert_eq!(completion_outcome(ERROR_NOTIFY_ENUM_DIR, 4096), Outcome::Overflow);
+    assert_eq!(
+        completion_outcome(ERROR_NOTIFY_ENUM_DIR, 0),
+        Outcome::Overflow
+    );
+    assert_eq!(
+        completion_outcome(ERROR_NOTIFY_ENUM_DIR, 4096),
+        Outcome::Overflow
+    );
     assert_eq!(completion_outcome(0, 4096), Outcome::Records);
     // Live: each injected outcome raises the sticky loss and the read is armed again.
     let base = temp_fixture("native-overflow");
     let (send, events) = event_channel();
     let mut watcher = NativeWatcher::start(send, Hooks::default()).expect("native admission");
     let dir = Directory::probe(&base).unwrap().unwrap();
-    watcher.install(&base, &dir, RecursiveMode::Recursive).unwrap();
+    watcher
+        .install(&base, &dir, RecursiveMode::Recursive)
+        .unwrap();
     let injector = watcher.injector();
     for (i, (error, bytes)) in [(0, 0), (ERROR_NOTIFY_ENUM_DIR, 0)].into_iter().enumerate() {
-        assert!(injector.inject(&base, error, bytes), "injection {i} reached a pending read");
+        assert!(
+            injector.inject(&base, error, bytes),
+            "injection {i} reached a pending read"
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while !events.take_loss() {
             assert!(Instant::now() < deadline, "injection {i}: no sticky loss");
@@ -394,38 +513,68 @@ fn revision15_zero_byte_completion_and_enum_dir_are_loss() {
             "injection {i}: the read was not armed again"
         );
     }
-    assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    assert_eq!(
+        watcher
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
     drop(dir);
     crate::store::retire_test_dir(&base);
 }
 
 #[test]
 fn revision15_completion_packets_are_classified() {
-    assert_eq!(classify_completion(false, false, 0, 0, WAIT_TIMEOUT), Packet::Timeout);
+    assert_eq!(
+        classify_completion(false, false, 0, 0, WAIT_TIMEOUT),
+        Packet::Timeout
+    );
     assert_eq!(
         classify_completion(false, false, 0, 0, ERROR_ABANDONED_WAIT_0),
         Packet::PortFailed(ERROR_ABANDONED_WAIT_0)
     );
     assert_eq!(
         classify_completion(false, true, 7, 0, ERROR_OPERATION_ABORTED),
-        Packet::Completed { key: 7, bytes: 0, error: ERROR_OPERATION_ABORTED }
+        Packet::Completed {
+            key: 7,
+            bytes: 0,
+            error: ERROR_OPERATION_ABORTED
+        }
     );
     assert_eq!(
         classify_completion(false, true, 7, 0, ERROR_NOTIFY_ENUM_DIR),
-        Packet::Completed { key: 7, bytes: 0, error: ERROR_NOTIFY_ENUM_DIR }
+        Packet::Completed {
+            key: 7,
+            bytes: 0,
+            error: ERROR_NOTIFY_ENUM_DIR
+        }
     );
     assert_eq!(classify_completion(true, false, WAKE, 0, 0), Packet::Wake);
     assert_eq!(
         classify_completion(true, true, 7, 120, 0),
-        Packet::Completed { key: 7, bytes: 120, error: 0 }
+        Packet::Completed {
+            key: 7,
+            bytes: 120,
+            error: 0
+        }
     );
     // A cancellation request, answered either way, is never the read's completion.
     assert_eq!(cancel_outcome(true, 0), Cancel::Requested);
     assert_eq!(cancel_outcome(false, ERROR_NOT_FOUND), Cancel::NotFound);
-    assert_eq!(cancel_outcome(false, ERROR_ACCESS_DENIED), Cancel::Failed(ERROR_ACCESS_DENIED));
-    assert_eq!(completion_outcome(ERROR_OPERATION_ABORTED, 0), Outcome::Aborted);
+    assert_eq!(
+        cancel_outcome(false, ERROR_ACCESS_DENIED),
+        Cancel::Failed(ERROR_ACCESS_DENIED)
+    );
+    assert_eq!(
+        completion_outcome(ERROR_OPERATION_ABORTED, 0),
+        Outcome::Aborted
+    );
     assert_eq!(completion_outcome(ERROR_ACCESS_DENIED, 0), Outcome::Denied);
-    for code in [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_INVALID_PARAMETER] {
+    for code in [
+        ERROR_INVALID_FUNCTION,
+        ERROR_NOT_SUPPORTED,
+        ERROR_INVALID_PARAMETER,
+    ] {
         assert_eq!(completion_outcome(code, 0), Outcome::Unsupported(code));
     }
     assert_eq!(completion_outcome(64, 0), Outcome::Failed(64));
@@ -451,7 +600,13 @@ fn revision15_capability_requires_a_positive_local_answer() {
     let handle = open_for_identity(&base).unwrap();
     let is = |steps: Steps| probe(&handle, &steps);
     // Missing export first: the inert seam already answers this one.
-    assert!(matches!(is(Steps { api: || None, ..Steps::OS }), Capability::Unsupported(Reason::MissingApi)));
+    assert!(matches!(
+        is(Steps {
+            api: || None,
+            ..Steps::OS
+        }),
+        Capability::Unsupported(Reason::MissingApi)
+    ));
     // Positive control: the real local NTFS fixture.
     let real = is(Steps::OS);
     assert!(matches!(real, Capability::Native(_)), "{real:?}");
@@ -461,34 +616,102 @@ fn revision15_capability_requires_a_positive_local_answer() {
     };
     failures.extend(check(
         "GUID-path query error",
-        is(Steps { volume_path: |_, _| Err(io::Error::from_raw_os_error(1)), ..Steps::OS }),
-        |c| matches!(c, Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))),
+        is(Steps {
+            volume_path: |_, _| Err(io::Error::from_raw_os_error(1)),
+            ..Steps::OS
+        }),
+        |c| {
+            matches!(
+                c,
+                Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))
+            )
+        },
     ));
     failures.extend(check(
         "volume-information failure",
-        is(Steps { file_system: |_| Err(io::Error::from_raw_os_error(5)), ..Steps::OS }),
-        |c| matches!(c, Capability::Unsupported(Reason::ProbeFailed(Step::FileSystem, _))),
+        is(Steps {
+            file_system: |_| Err(io::Error::from_raw_os_error(5)),
+            ..Steps::OS
+        }),
+        |c| {
+            matches!(
+                c,
+                Capability::Unsupported(Reason::ProbeFailed(Step::FileSystem, _))
+            )
+        },
     ));
     for name in ["ReFS", "FAT32", "exFAT", "ntfs"] {
         let steps = match name {
-            "ReFS" => Steps { file_system: |_| Ok("ReFS".into()), ..Steps::OS },
-            "FAT32" => Steps { file_system: |_| Ok("FAT32".into()), ..Steps::OS },
-            "exFAT" => Steps { file_system: |_| Ok("exFAT".into()), ..Steps::OS },
-            _ => Steps { file_system: |_| Ok("ntfs".into()), ..Steps::OS },
+            "ReFS" => Steps {
+                file_system: |_| Ok("ReFS".into()),
+                ..Steps::OS
+            },
+            "FAT32" => Steps {
+                file_system: |_| Ok("FAT32".into()),
+                ..Steps::OS
+            },
+            "exFAT" => Steps {
+                file_system: |_| Ok("exFAT".into()),
+                ..Steps::OS
+            },
+            _ => Steps {
+                file_system: |_| Ok("ntfs".into()),
+                ..Steps::OS
+            },
         };
-        failures.extend(check(name, is(steps), |c| matches!(c, Capability::Unsupported(Reason::NotNtfs(_)))));
+        failures.extend(check(name, is(steps), |c| {
+            matches!(c, Capability::Unsupported(Reason::NotNtfs(_)))
+        }));
     }
     failures.extend(check(
         "FileIdInfo failure",
-        is(Steps { file_id: |_| Err(io::Error::from_raw_os_error(1)), ..Steps::OS }),
-        |c| matches!(c, Capability::Unsupported(Reason::ProbeFailed(Step::FileId, _))),
+        is(Steps {
+            file_id: |_| Err(io::Error::from_raw_os_error(1)),
+            ..Steps::OS
+        }),
+        |c| {
+            matches!(
+                c,
+                Capability::Unsupported(Reason::ProbeFailed(Step::FileId, _))
+            )
+        },
     ));
     let drives: [(u32, Steps); 5] = [
-        (DRIVE_REMOTE, Steps { drive_type: |_| DRIVE_REMOTE, ..Steps::OS }),
-        (DRIVE_CDROM, Steps { drive_type: |_| DRIVE_CDROM, ..Steps::OS }),
-        (DRIVE_RAMDISK, Steps { drive_type: |_| DRIVE_RAMDISK, ..Steps::OS }),
-        (DRIVE_UNKNOWN, Steps { drive_type: |_| DRIVE_UNKNOWN, ..Steps::OS }),
-        (DRIVE_NO_ROOT_DIR, Steps { drive_type: |_| DRIVE_NO_ROOT_DIR, ..Steps::OS }),
+        (
+            DRIVE_REMOTE,
+            Steps {
+                drive_type: |_| DRIVE_REMOTE,
+                ..Steps::OS
+            },
+        ),
+        (
+            DRIVE_CDROM,
+            Steps {
+                drive_type: |_| DRIVE_CDROM,
+                ..Steps::OS
+            },
+        ),
+        (
+            DRIVE_RAMDISK,
+            Steps {
+                drive_type: |_| DRIVE_RAMDISK,
+                ..Steps::OS
+            },
+        ),
+        (
+            DRIVE_UNKNOWN,
+            Steps {
+                drive_type: |_| DRIVE_UNKNOWN,
+                ..Steps::OS
+            },
+        ),
+        (
+            DRIVE_NO_ROOT_DIR,
+            Steps {
+                drive_type: |_| DRIVE_NO_ROOT_DIR,
+                ..Steps::OS
+            },
+        ),
     ];
     for (drive, steps) in drives {
         let got = is(steps);
@@ -497,8 +720,20 @@ fn revision15_capability_requires_a_positive_local_answer() {
         }
     }
     for (drive, steps) in [
-        (DRIVE_FIXED, Steps { drive_type: |_| DRIVE_FIXED, ..Steps::OS }),
-        (DRIVE_REMOVABLE, Steps { drive_type: |_| DRIVE_REMOVABLE, ..Steps::OS }),
+        (
+            DRIVE_FIXED,
+            Steps {
+                drive_type: |_| DRIVE_FIXED,
+                ..Steps::OS
+            },
+        ),
+        (
+            DRIVE_REMOVABLE,
+            Steps {
+                drive_type: |_| DRIVE_REMOVABLE,
+                ..Steps::OS
+            },
+        ),
     ] {
         let got = is(steps);
         if !matches!(got, Capability::Native(_)) {
@@ -511,7 +746,11 @@ fn revision15_capability_requires_a_positive_local_answer() {
     let grown = is(Steps {
         volume_path: |_, buffer| {
             VOLUME_CALLS.lock().unwrap().push(buffer.len());
-            if buffer.len() < 300 { Ok(300) } else { answer(buffer, GUID_ROOT) }
+            if buffer.len() < 300 {
+                Ok(300)
+            } else {
+                answer(buffer, GUID_ROOT)
+            }
         },
         drive_type: |root| {
             DRIVE_ROOTS.lock().unwrap().push(root.to_vec());
@@ -528,17 +767,35 @@ fn revision15_capability_requires_a_positive_local_answer() {
         || calls.last().is_none_or(|&len| len < 300)
         || roots != [expected_root]
     {
-        failures.push(format!("grown GUID path: {grown:?}, buffer sizes {calls:?}, drive roots {roots:?}"));
+        failures.push(format!(
+            "grown GUID path: {grown:?}, buffer sizes {calls:?}, drive roots {roots:?}"
+        ));
     }
     failures.extend(check(
         "GUID path beyond 32768 units",
-        is(Steps { volume_path: |_, _| Ok(40_000), ..Steps::OS }),
-        |c| matches!(c, Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))),
+        is(Steps {
+            volume_path: |_, _| Ok(40_000),
+            ..Steps::OS
+        }),
+        |c| {
+            matches!(
+                c,
+                Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))
+            )
+        },
     ));
     failures.extend(check(
         "not a volume GUID path",
-        is(Steps { volume_path: |_, buffer| answer(buffer, r"\\?\UNC\server\share\"), ..Steps::OS }),
-        |c| matches!(c, Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))),
+        is(Steps {
+            volume_path: |_, buffer| answer(buffer, r"\\?\UNC\server\share\"),
+            ..Steps::OS
+        }),
+        |c| {
+            matches!(
+                c,
+                Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, _))
+            )
+        },
     ));
     drop(handle);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -582,7 +839,9 @@ fn recording(tx: EventSender) -> notify::Result<Recording> {
 
 fn failing(tx: EventSender) -> notify::Result<Recording> {
     drop(tx);
-    Err(notify::Error::generic("injected replacement construction failure"))
+    Err(notify::Error::generic(
+        "injected replacement construction failure",
+    ))
 }
 
 fn installed_under(base: &Path) -> Vec<PathBuf> {
@@ -611,9 +870,15 @@ fn revision15_unsupported_identity_keeps_the_live_name_only_producer() {
     };
     let (tx, _events) = event_channel();
     let mut producer = Producer::start_with(root.path(), tx, refs(), recording).unwrap();
-    assert!(producer.native_stats().is_none(), "an unsupported root must not start the adapter");
+    assert!(
+        producer.native_stats().is_none(),
+        "an unsupported root must not start the adapter"
+    );
     let coverage = crate::watch::Backend::resync(&mut producer);
-    assert!(coverage.root_available && !coverage.poll_root, "the name-only registration succeeded");
+    assert!(
+        coverage.root_available && !coverage.poll_root,
+        "the name-only registration succeeded"
+    );
     drop(producer);
     let session = Session::start(&root, &data, refs(), recording, never, false);
     session.until(Duration::from_secs(20), "startup", idle, &mut |_| {});
@@ -640,10 +905,14 @@ fn revision15_registration_binds_volume_root_and_generation() {
         watcher.install(&a, &dir_b, RecursiveMode::NonRecursive),
         Err(InstallError::Unavailable(_))
     ));
-    let first = watcher.install(&a, &dir_a, RecursiveMode::NonRecursive).unwrap();
+    let first = watcher
+        .install(&a, &dir_a, RecursiveMode::NonRecursive)
+        .unwrap();
     assert_eq!(first.volume, dir_a.id.0.to_le_bytes());
     assert_eq!(first.root_id, dir_a.id.1.to_ne_bytes());
-    let second = watcher.install(&a, &dir_a, RecursiveMode::NonRecursive).unwrap();
+    let second = watcher
+        .install(&a, &dir_a, RecursiveMode::NonRecursive)
+        .unwrap();
     assert_eq!(second.generation, first.generation + 1);
     std::fs::write(a.join("x.toy"), "def x\n").unwrap();
     let batch = events.receive(Duration::from_secs(5)).expect("a record");
@@ -654,9 +923,20 @@ fn revision15_registration_binds_volume_root_and_generation() {
         .filter(|batch| batch.native.as_ref().unwrap().registration != second)
         .map(|batch| batch.native.as_ref().unwrap().registration)
         .collect();
-    assert!(stale.is_empty(), "older-generation records were delivered: {stale:?}");
-    assert!(watcher.stats().stale.load(Ordering::SeqCst) >= 1, "the older read's completion was dropped");
-    assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    assert!(
+        stale.is_empty(),
+        "older-generation records were delivered: {stale:?}"
+    );
+    assert!(
+        watcher.stats().stale.load(Ordering::SeqCst) >= 1,
+        "the older read's completion was dropped"
+    );
+    assert_eq!(
+        watcher
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
     let (send, _events) = event_channel();
     let mut overflowing = NativeWatcher::start(
         send,
@@ -670,7 +950,12 @@ fn revision15_registration_binds_volume_root_and_generation() {
         overflowing.install(&b, &dir_b, RecursiveMode::NonRecursive),
         Err(InstallError::GenerationOverflow)
     ));
-    assert_eq!(overflowing.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    assert_eq!(
+        overflowing
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
     drop((dir_a, dir_b));
     crate::store::retire_test_dir(&base);
 }
@@ -704,7 +989,9 @@ fn revision15_real_adapter_reports_fixture_ids() {
     let (send, events) = event_channel();
     let mut watcher = NativeWatcher::start(send, Hooks::default()).expect("native admission");
     let dir = Directory::probe(&base).unwrap().unwrap();
-    watcher.install(&base, &dir, RecursiveMode::Recursive).unwrap();
+    watcher
+        .install(&base, &dir, RecursiveMode::Recursive)
+        .unwrap();
     let root_id = file_id_info(&open_for_identity(&base).unwrap()).unwrap();
     let (a, b) = (base.join("a.toy"), base.join("b.toy"));
     std::fs::write(&a, "def a\n").unwrap();
@@ -714,7 +1001,11 @@ fn revision15_real_adapter_reports_fixture_ids() {
         assert!(!found.is_empty(), "{what}: no record");
         for (endpoint, _) in found {
             assert_eq!(endpoint.role, role, "{what}");
-            assert_eq!(endpoint.id.volume, id.VolumeSerialNumber.to_le_bytes(), "{what}");
+            assert_eq!(
+                endpoint.id.volume,
+                id.VolumeSerialNumber.to_le_bytes(),
+                "{what}"
+            );
             assert_eq!(endpoint.id.file_id, id.FileId.Identifier, "{what}");
             assert_eq!(endpoint.parent_id, root_id.FileId.Identifier, "{what}");
         }
@@ -729,13 +1020,26 @@ fn revision15_real_adapter_reports_fixture_ids() {
     assert!(modified.iter().all(|(_, modified)| *modified));
     settle(&events);
     std::fs::rename(&a, &b).unwrap();
-    expect(&endpoints_for(&events, &a, 1), Role::Old, "rename (old name)");
-    expect(&endpoints_for(&events, &b, 1), Role::FileTarget, "rename (new name)");
+    expect(
+        &endpoints_for(&events, &a, 1),
+        Role::Old,
+        "rename (old name)",
+    );
+    expect(
+        &endpoints_for(&events, &b, 1),
+        Role::FileTarget,
+        "rename (new name)",
+    );
     drop(pinned);
     settle(&events);
     std::fs::remove_file(&b).unwrap();
     expect(&endpoints_for(&events, &b, 1), Role::Old, "delete");
-    assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    assert_eq!(
+        watcher
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
     drop(dir);
     crate::store::retire_test_dir(&base);
 }
@@ -754,9 +1058,22 @@ fn revision15_cancel_drain_join_before_successful_teardown() {
         let dir = Directory::probe(&path).unwrap().unwrap();
         watcher.install(&path, &dir, mode).unwrap();
     }
-    assert_eq!(stats.pending.load(Ordering::SeqCst), 2, "two outstanding reads");
-    assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
-    assert_eq!(stats.cancels.load(Ordering::SeqCst), 2, "each pending read was cancelled");
+    assert_eq!(
+        stats.pending.load(Ordering::SeqCst),
+        2,
+        "two outstanding reads"
+    );
+    assert_eq!(
+        watcher
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
+    assert_eq!(
+        stats.cancels.load(Ordering::SeqCst),
+        2,
+        "each pending read was cancelled"
+    );
     assert_eq!(
         stats.completions.load(Ordering::SeqCst),
         stats.armed.load(Ordering::SeqCst),
@@ -782,12 +1099,21 @@ fn revision15_unwatch_cancels_only_its_registration() {
     let stats = watcher.stats();
     for path in [&a, &b] {
         let dir = Directory::probe(path).unwrap().unwrap();
-        watcher.install(path, &dir, RecursiveMode::NonRecursive).unwrap();
+        watcher
+            .install(path, &dir, RecursiveMode::NonRecursive)
+            .unwrap();
     }
     watcher.unwatch(&a).unwrap();
-    assert_eq!(stats.pending.load(Ordering::SeqCst), 1, "only A's read was drained");
+    assert_eq!(
+        stats.pending.load(Ordering::SeqCst),
+        1,
+        "only A's read was drained"
+    );
     assert_eq!(stats.completions.load(Ordering::SeqCst), 1);
-    assert!(matches!(watcher.unwatch(&a).unwrap_err().kind, notify::ErrorKind::WatchNotFound));
+    assert!(matches!(
+        watcher.unwatch(&a).unwrap_err().kind,
+        notify::ErrorKind::WatchNotFound
+    ));
     assert!(matches!(
         watcher.unwatch(&base.join("never")).unwrap_err().kind,
         notify::ErrorKind::WatchNotFound
@@ -803,10 +1129,23 @@ fn revision15_unwatch_cancels_only_its_registration() {
         }
     }
     std::thread::sleep(Duration::from_millis(200));
-    seen.extend(receive_all(&events).into_iter().flat_map(|b| b.paths.into_vec()).map(|p| p.into_path_buf()));
+    seen.extend(
+        receive_all(&events)
+            .into_iter()
+            .flat_map(|b| b.paths.into_vec())
+            .map(|p| p.into_path_buf()),
+    );
     assert!(seen.contains(&path), "B kept delivering: {seen:?}");
-    assert!(!seen.iter().any(|p| p.starts_with(&a)), "A was retired: {seen:?}");
-    assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    assert!(
+        !seen.iter().any(|p| p.starts_with(&a)),
+        "A was retired: {seen:?}"
+    );
+    assert_eq!(
+        watcher
+            .shutdown(Instant::now() + Duration::from_secs(2))
+            .ok(),
+        Some(())
+    );
     crate::store::retire_test_dir(&base);
 }
 
@@ -831,7 +1170,13 @@ fn handed_off(event: &WatchTrace) -> bool {
 
 /// An ordinary (non-recovery) attempt published a graph version.
 fn published(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::Written { version: Some(_), recovery: None | Some(false) })
+    matches!(
+        event,
+        WatchTrace::Written {
+            version: Some(_),
+            recovery: None | Some(false)
+        }
+    )
 }
 
 fn absorbed(seen: &[WatchTrace], path: &Path) -> bool {
@@ -943,19 +1288,29 @@ impl Session {
         end: impl Fn(&WatchTrace) -> bool,
         at_hold: &mut dyn FnMut(&WatchTrace),
     ) -> Vec<WatchTrace> {
-        trace::collect(&self.trace, Instant::now() + limit, self.held, end, &mut |event| {
-            at_hold(event);
-            let _ = self.release.send(());
-        })
+        trace::collect(
+            &self.trace,
+            Instant::now() + limit,
+            self.held,
+            end,
+            &mut |event| {
+                at_hold(event);
+                let _ = self.release.send(());
+            },
+        )
         .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
     }
 
     fn stats(&self) -> &Stats {
-        self.stats.as_deref().expect("the session must start the native adapter")
+        self.stats
+            .as_deref()
+            .expect("the session must start the native adapter")
     }
 
     fn injector(&self) -> &Injector {
-        self.injector.as_ref().expect("the session must start the native adapter")
+        self.injector
+            .as_ref()
+            .expect("the session must start the native adapter")
     }
 
     fn finish(self) -> store::Result<()> {
@@ -992,7 +1347,15 @@ fn revision15_unsupported_read_at_an_idle_cut_hands_off_promptly() {
         (ERROR_INVALID_FUNCTION, true),
     ] {
         let (base, root, data) = fixture(&format!("native-idle-handoff-{code}-{busy}"));
-        let session = Session::start_with(&root, &data, Hooks::default(), recording, handed_off, false, busy);
+        let session = Session::start_with(
+            &root,
+            &data,
+            Hooks::default(),
+            recording,
+            handed_off,
+            false,
+            busy,
+        );
         ready_and_idle(&session);
         let lock = busy.then(|| {
             let lock = rusqlite::Connection::open(data.join("graph.db")).unwrap();
@@ -1000,37 +1363,91 @@ fn revision15_unsupported_read_at_an_idle_cut_hands_off_promptly() {
             lock
         });
         let sent_before = session.stats().sent.load(Ordering::SeqCst);
-        assert!(session.injector().inject(root.path(), code, 0), "injected into the root's pending read");
+        assert!(
+            session.injector().inject(root.path(), code, 0),
+            "injected into the root's pending read"
+        );
         let mut at_handoff = None;
-        let seen = session.until(Duration::from_secs(1), "the handoff", handed_off, &mut |_| {
-            at_handoff = Some((
-                session.stats().joined.load(Ordering::SeqCst),
-                session.stats().pending.load(Ordering::SeqCst),
-            ));
-        });
-        assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: true }), "{code}/{busy}: {seen:?}");
-        assert!(seen.contains(&WatchTrace::LossMarked { busy }), "{code}/{busy}: {seen:?}");
-        assert_eq!(at_handoff, Some((true, 0)), "{code}/{busy}: drained and joined before notify was installed");
+        let seen = session.until(
+            Duration::from_secs(1),
+            "the handoff",
+            handed_off,
+            &mut |_| {
+                at_handoff = Some((
+                    session.stats().joined.load(Ordering::SeqCst),
+                    session.stats().pending.load(Ordering::SeqCst),
+                ));
+            },
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&WatchTrace::HandedOff { ok: true }),
+            "{code}/{busy}: {seen:?}"
+        );
+        assert!(
+            seen.contains(&WatchTrace::LossMarked { busy }),
+            "{code}/{busy}: {seen:?}"
+        );
+        assert_eq!(
+            at_handoff,
+            Some((true, 0)),
+            "{code}/{busy}: drained and joined before notify was installed"
+        );
         let sent_after = session.stats().sent.load(Ordering::SeqCst);
         if let Some(lock) = lock {
             let held = session.until(
                 Duration::from_secs(2),
                 "the held loss",
-                |event| matches!(event, WatchTrace::Waiting { lost: true, blocked: true, .. }),
+                |event| {
+                    matches!(
+                        event,
+                        WatchTrace::Waiting {
+                            lost: true,
+                            blocked: true,
+                            ..
+                        }
+                    )
+                },
                 &mut |_| {},
             );
-            assert!(!held.iter().any(|event| matches!(event, WatchTrace::Written { version: Some(_), .. })), "{held:?}");
+            assert!(
+                !held.iter().any(|event| matches!(
+                    event,
+                    WatchTrace::Written {
+                        version: Some(_),
+                        ..
+                    }
+                )),
+                "{held:?}"
+            );
             drop(lock);
         } else {
-            session.until(Duration::from_secs(20), "the recovery after the handoff", idle, &mut |_| {});
+            session.until(
+                Duration::from_secs(20),
+                "the recovery after the handoff",
+                idle,
+                &mut |_| {},
+            );
             let parent = root.path().parent().unwrap();
-            assert!(installed_under(parent).contains(&root.path().to_path_buf()), "notify reinstalled the root");
+            assert!(
+                installed_under(parent).contains(&root.path().to_path_buf()),
+                "notify reinstalled the root"
+            );
             let path = root.path().join("after.toy");
             std::fs::write(&path, "def after\n").unwrap();
-            let seen = session.until(Duration::from_secs(10), "the ordinary event", published, &mut |_| {});
+            let seen = session.until(
+                Duration::from_secs(10),
+                "the ordinary event",
+                published,
+                &mut |_| {},
+            );
             assert!(absorbed(&seen, &path), "{seen:?}");
         }
-        assert_eq!(session.stats().sent.load(Ordering::SeqCst), sent_after, "no native record after the handoff");
+        assert_eq!(
+            session.stats().sent.load(Ordering::SeqCst),
+            sent_after,
+            "no native record after the handoff"
+        );
         assert!(sent_after >= sent_before);
         session.finish().unwrap();
         crate::store::retire_test_dir(&base);
@@ -1044,27 +1461,60 @@ fn revision15_unsupported_secondary_hands_the_session_to_notify() {
         std::fs::create_dir_all(base.join("node_modules")).unwrap();
         // Registrations use the root handle's spelling of its ancestors.
         let parent = root.path().parent().unwrap().to_path_buf();
-        let unsupported = if at == "ancestor" { parent.clone() } else { parent.join("node_modules") };
+        let unsupported = if at == "ancestor" {
+            parent.clone()
+        } else {
+            parent.join("node_modules")
+        };
         let hooks = Hooks {
             unsupported_at: Some(unsupported.clone()),
             ..Hooks::default()
         };
         let session = Session::start(&root, &data, hooks, recording, handed_off, false);
         let mut at_handoff = None;
-        let seen = session.until(Duration::from_secs(20), "the handoff", handed_off, &mut |_| {
-            at_handoff = Some(session.stats().joined.load(Ordering::SeqCst));
-        });
-        assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: true }), "{at}: {seen:?}");
-        assert!(seen.contains(&WatchTrace::LossMarked { busy: false }), "{at}: {seen:?}");
-        assert_eq!(at_handoff, Some(true), "{at}: drained and joined before notify was installed");
+        let seen = session.until(
+            Duration::from_secs(20),
+            "the handoff",
+            handed_off,
+            &mut |_| {
+                at_handoff = Some(session.stats().joined.load(Ordering::SeqCst));
+            },
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&WatchTrace::HandedOff { ok: true }),
+            "{at}: {seen:?}"
+        );
+        assert!(
+            seen.contains(&WatchTrace::LossMarked { busy: false }),
+            "{at}: {seen:?}"
+        );
+        assert_eq!(
+            at_handoff,
+            Some(true),
+            "{at}: drained and joined before notify was installed"
+        );
         ready_and_idle(&session);
         let installed = installed_under(&parent);
-        for path in [root.path().to_path_buf(), parent.clone(), parent.join("node_modules")] {
-            assert!(installed.contains(&path), "{at}: {} reinstalled under notify: {installed:?}", path.display());
+        for path in [
+            root.path().to_path_buf(),
+            parent.clone(),
+            parent.join("node_modules"),
+        ] {
+            assert!(
+                installed.contains(&path),
+                "{at}: {} reinstalled under notify: {installed:?}",
+                path.display()
+            );
         }
         let path = root.path().join("after.toy");
         std::fs::write(&path, "def after\n").unwrap();
-        let seen = session.until(Duration::from_secs(10), "the ordinary event", published, &mut |_| {});
+        let seen = session.until(
+            Duration::from_secs(10),
+            "the ordinary event",
+            published,
+            &mut |_| {},
+        );
         assert!(absorbed(&seen, &path), "{at}: {seen:?}");
         session.finish().unwrap();
         crate::store::retire_test_dir(&base);
@@ -1072,52 +1522,130 @@ fn revision15_unsupported_secondary_hands_the_session_to_notify() {
 }
 
 fn ordinary_attempt(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::AttemptStarted { recovery: false, watch_paths: true, .. })
+    matches!(
+        event,
+        WatchTrace::AttemptStarted {
+            recovery: false,
+            watch_paths: true,
+            ..
+        }
+    )
 }
 
 #[test]
 fn revision15_unsupported_read_during_an_ordinary_attempt_reaches_its_final_cut() {
     for busy in [false, true] {
         let (base, root, data) = fixture(&format!("native-inflight-{busy}"));
-        let session = Session::start_with(&root, &data, Hooks::default(), recording, ordinary_attempt, false, busy);
+        let session = Session::start_with(
+            &root,
+            &data,
+            Hooks::default(),
+            recording,
+            ordinary_attempt,
+            false,
+            busy,
+        );
         ready_and_idle(&session);
         std::fs::write(root.path().join("edit.toy"), "def edit\n").unwrap();
         let mut lock = None;
-        session.until(Duration::from_secs(10), "the ordinary attempt", ordinary_attempt, &mut |_| {
-            assert!(session.injector().inject(root.path(), ERROR_INVALID_FUNCTION, 0));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while session.injector().fatal().is_none() {
-                assert!(Instant::now() < deadline, "the read failure was not reported");
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if busy {
-                let conn = rusqlite::Connection::open(data.join("graph.db")).unwrap();
-                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
-                lock = Some(conn);
-            }
-        });
-        let seen = session.until(Duration::from_secs(5), "the handoff", handed_off, &mut |_| {});
+        session.until(
+            Duration::from_secs(10),
+            "the ordinary attempt",
+            ordinary_attempt,
+            &mut |_| {
+                assert!(
+                    session
+                        .injector()
+                        .inject(root.path(), ERROR_INVALID_FUNCTION, 0)
+                );
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while session.injector().fatal().is_none() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the read failure was not reported"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if busy {
+                    let conn = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+                    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                    lock = Some(conn);
+                }
+            },
+        );
+        let seen = session.until(
+            Duration::from_secs(5),
+            "the handoff",
+            handed_off,
+            &mut |_| {},
+        );
         let attempt_end = seen
             .iter()
-            .find(|event| matches!(event, WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }))
+            .find(|event| {
+                matches!(
+                    event,
+                    WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }
+                )
+            })
             .cloned();
         if busy {
-            assert_eq!(attempt_end, Some(WatchTrace::AttemptFailed { busy: true }), "{seen:?}");
-            assert!(seen.contains(&WatchTrace::LossMarked { busy: true }), "{seen:?}");
+            assert_eq!(
+                attempt_end,
+                Some(WatchTrace::AttemptFailed { busy: true }),
+                "{seen:?}"
+            );
+            assert!(
+                seen.contains(&WatchTrace::LossMarked { busy: true }),
+                "{seen:?}"
+            );
         } else {
-            assert!(matches!(attempt_end, Some(WatchTrace::Written { recovery: Some(true), .. })), "{seen:?}");
-            assert!(seen.contains(&WatchTrace::LossMarked { busy: false }), "{seen:?}");
+            assert!(
+                matches!(
+                    attempt_end,
+                    Some(WatchTrace::Written {
+                        recovery: Some(true),
+                        ..
+                    })
+                ),
+                "{seen:?}"
+            );
+            assert!(
+                seen.contains(&WatchTrace::LossMarked { busy: false }),
+                "{seen:?}"
+            );
             assert!(recovery_marked(&data));
         }
-        assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: true }), "{seen:?}");
+        assert_eq!(
+            seen.last(),
+            Some(&WatchTrace::HandedOff { ok: true }),
+            "{seen:?}"
+        );
         if let Some(lock) = lock {
             let held = session.until(
                 Duration::from_secs(2),
                 "the held loss",
-                |event| matches!(event, WatchTrace::Waiting { lost: true, blocked: true, .. }),
+                |event| {
+                    matches!(
+                        event,
+                        WatchTrace::Waiting {
+                            lost: true,
+                            blocked: true,
+                            ..
+                        }
+                    )
+                },
                 &mut |_| {},
             );
-            assert!(!held.iter().any(|event| matches!(event, WatchTrace::Written { version: Some(_), .. })), "{held:?}");
+            assert!(
+                !held.iter().any(|event| matches!(
+                    event,
+                    WatchTrace::Written {
+                        version: Some(_),
+                        ..
+                    }
+                )),
+                "{held:?}"
+            );
             drop(lock);
         }
         session.finish().unwrap();
@@ -1130,18 +1658,39 @@ fn revision15_replacement_construction_failure_keeps_the_loss() {
     let (base, root, data) = fixture("native-replacement-fails");
     let session = Session::start(&root, &data, Hooks::default(), failing, never, false);
     ready_and_idle(&session);
-    assert!(session.injector().inject(root.path(), ERROR_NOT_SUPPORTED, 0));
-    let seen = session.until(Duration::from_secs(5), "the failed handoff", handed_off, &mut |_| {});
-    assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: false }), "{seen:?}");
+    assert!(
+        session
+            .injector()
+            .inject(root.path(), ERROR_NOT_SUPPORTED, 0)
+    );
+    let seen = session.until(
+        Duration::from_secs(5),
+        "the failed handoff",
+        handed_off,
+        &mut |_| {},
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&WatchTrace::HandedOff { ok: false }),
+        "{seen:?}"
+    );
     let stats = session.stats.clone().unwrap();
-    let error = session.finish().expect_err("the session ends with the failed replacement");
+    let error = session
+        .finish()
+        .expect_err("the session ends with the failed replacement");
     let StoreError::WatchBackend(error) = error else {
         panic!("not a WatchBackend error: {error:?}");
     };
-    assert!(matches!(error.cause(), store::BackendCause::ReplacementFailed(_)), "{error}");
+    assert!(
+        matches!(error.cause(), store::BackendCause::ReplacementFailed(_)),
+        "{error}"
+    );
     assert!(error.marker().is_none(), "{error}");
     assert!(recovery_marked(&data), "the watch loss is persisted");
-    assert!(stats.joined.load(Ordering::SeqCst), "no producer left running");
+    assert!(
+        stats.joined.load(Ordering::SeqCst),
+        "no producer left running"
+    );
     assert_eq!(stats.pending.load(Ordering::SeqCst), 0);
     crate::store::retire_test_dir(&base);
 }
@@ -1150,14 +1699,23 @@ fn revision15_replacement_construction_failure_keeps_the_loss() {
 fn revision15_panicking_ready_callback_still_drains_and_joins() {
     let (base, root, data) = fixture("native-ready-panic");
     let session = Session::start(&root, &data, Hooks::default(), recording, never, true);
-    let stats = session.stats.clone().expect("the session must start the native adapter");
+    let stats = session
+        .stats
+        .clone()
+        .expect("the session must start the native adapter");
     let stop = session.stop.clone();
     drop(session.release);
     drop(session.trace);
     let outcome = session.worker.join();
     stop.store(true, Ordering::Relaxed);
-    assert!(outcome.is_err(), "the ready callback's panic unwound the loop");
-    assert!(stats.joined.load(Ordering::SeqCst), "the worker was joined during unwinding");
+    assert!(
+        outcome.is_err(),
+        "the ready callback's panic unwound the loop"
+    );
+    assert!(
+        stats.joined.load(Ordering::SeqCst),
+        "the worker was joined during unwinding"
+    );
     assert_eq!(stats.pending.load(Ordering::SeqCst), 0);
     assert_eq!(stats.leaked.load(Ordering::SeqCst), 0);
     assert!(!admission_poisoned());
@@ -1175,12 +1733,19 @@ fn suppressed() -> Hooks {
 fn assert_admission_refused(base: &Path, root: &Root) {
     assert!(admission_poisoned());
     let (tx, _events) = event_channel();
-    assert!(matches!(NativeWatcher::start(tx.clone(), Hooks::default()), Err(Reason::Poisoned)));
+    assert!(matches!(
+        NativeWatcher::start(tx.clone(), Hooks::default()),
+        Err(Reason::Poisoned)
+    ));
     let other = base.join("other");
     std::fs::create_dir_all(&other).unwrap();
     for path in [root.path(), other.as_path()] {
         let producer = Producer::start_with(path, tx.clone(), Hooks::default(), recording).unwrap();
-        assert!(producer.native_stats().is_none(), "{} started natively after the poison", path.display());
+        assert!(
+            producer.native_stats().is_none(),
+            "{} started natively after the poison",
+            path.display()
+        );
     }
 }
 
@@ -1188,91 +1753,168 @@ child_test!(revision15_child_dispatch_probe, CHILD_PROBE, {
     assert_eq!(1 + 1, 2);
 });
 
-child_test!(revision15_child_teardown_failure_reaches_watch, CHILD_TEARDOWN, {
-    let (base, root, data) = fixture("child-teardown");
-    let session = Session::start(&root, &data, suppressed(), recording, never, false);
-    ready_and_idle(&session);
-    let stats = session.stats.clone().unwrap();
-    let error = session.finish().expect_err("teardown failure reaches watch");
-    let StoreError::WatchBackend(error) = error else {
-        panic!("not a WatchBackend error: {error:?}");
-    };
-    let store::BackendCause::DrainTimeout { unproven } = *error.cause() else {
-        panic!("{error}");
-    };
-    assert!(unproven > 0 && error.during().is_none() && error.marker().is_none(), "{error}");
-    assert!(recovery_marked(&data), "the watch loss is persisted");
-    assert!(stats.joined.load(Ordering::SeqCst));
-    assert_eq!(stats.leaked.load(Ordering::SeqCst), unproven, "unproven requests are retained");
-    assert_admission_refused(&base, &root);
-});
+child_test!(
+    revision15_child_teardown_failure_reaches_watch,
+    CHILD_TEARDOWN,
+    {
+        let (base, root, data) = fixture("child-teardown");
+        let session = Session::start(&root, &data, suppressed(), recording, never, false);
+        ready_and_idle(&session);
+        let stats = session.stats.clone().unwrap();
+        let error = session
+            .finish()
+            .expect_err("teardown failure reaches watch");
+        let StoreError::WatchBackend(error) = error else {
+            panic!("not a WatchBackend error: {error:?}");
+        };
+        let store::BackendCause::DrainTimeout { unproven } = *error.cause() else {
+            panic!("{error}");
+        };
+        assert!(
+            unproven > 0 && error.during().is_none() && error.marker().is_none(),
+            "{error}"
+        );
+        assert!(recovery_marked(&data), "the watch loss is persisted");
+        assert!(stats.joined.load(Ordering::SeqCst));
+        assert_eq!(
+            stats.leaked.load(Ordering::SeqCst),
+            unproven,
+            "unproven requests are retained"
+        );
+        assert_admission_refused(&base, &root);
+    }
+);
 
-child_test!(revision15_child_loop_error_and_teardown_failure_keep_both, CHILD_BOTH, {
-    let (base, root, data) = fixture("child-both");
-    let session = Session::start(&root, &data, suppressed(), recording, never, false);
-    ready_and_idle(&session);
-    let conn = rusqlite::Connection::open(data.join("graph.db")).unwrap();
-    conn.execute_batch(
+child_test!(
+    revision15_child_loop_error_and_teardown_failure_keep_both,
+    CHILD_BOTH,
+    {
+        let (base, root, data) = fixture("child-both");
+        let session = Session::start(&root, &data, suppressed(), recording, never, false);
+        ready_and_idle(&session);
+        let conn = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+        conn.execute_batch(
         "CREATE TRIGGER injected_loss_failure BEFORE UPDATE ON meta WHEN NEW.key = 'watch_recovery_pending'
          BEGIN SELECT RAISE(ABORT, 'injected loss-marker failure'); END;
          CREATE TRIGGER injected_loss_insert BEFORE INSERT ON meta WHEN NEW.key = 'watch_recovery_pending'
          BEGIN SELECT RAISE(ABORT, 'injected loss-marker failure'); END;",
     )
     .unwrap();
-    drop(conn);
-    session.sender.raise_loss();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !session.worker.is_finished() {
-        assert!(Instant::now() < deadline, "the loop error did not end the session");
-        std::thread::sleep(Duration::from_millis(20));
+        drop(conn);
+        session.sender.raise_loss();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.worker.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the loop error did not end the session"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let error = session.finish().expect_err("both failures are reported");
+        let StoreError::WatchBackend(error) = error else {
+            panic!("not a WatchBackend error: {error:?}");
+        };
+        assert!(
+            matches!(error.cause(), store::BackendCause::DrainTimeout { .. }),
+            "{error}"
+        );
+        assert!(error.during().is_some(), "the loop error is kept: {error}");
+        assert!(
+            error.marker().is_some(),
+            "the failed marker write is reported: {error}"
+        );
+        assert_admission_refused(&base, &root);
     }
-    let error = session.finish().expect_err("both failures are reported");
-    let StoreError::WatchBackend(error) = error else {
-        panic!("not a WatchBackend error: {error:?}");
-    };
-    assert!(matches!(error.cause(), store::BackendCause::DrainTimeout { .. }), "{error}");
-    assert!(error.during().is_some(), "the loop error is kept: {error}");
-    assert!(error.marker().is_some(), "the failed marker write is reported: {error}");
-    assert_admission_refused(&base, &root);
-});
+);
 
-child_test!(revision15_child_handoff_refused_when_drain_fails, CHILD_HANDOFF, {
-    let (base, root, data) = fixture("child-handoff");
-    let session = Session::start(&root, &data, suppressed(), recording, never, false);
-    ready_and_idle(&session);
-    let replacements = REPLACEMENTS.load(Ordering::SeqCst);
-    assert!(session.injector().inject(root.path(), ERROR_INVALID_FUNCTION, 0));
-    let seen = session.until(Duration::from_secs(5), "the refused handoff", handed_off, &mut |_| {});
-    assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: false }), "{seen:?}");
-    let error = session.finish().expect_err("the refused handoff ends the session");
-    let StoreError::WatchBackend(error) = error else {
-        panic!("not a WatchBackend error: {error:?}");
-    };
-    assert!(matches!(error.cause(), store::BackendCause::DrainTimeout { .. }), "{error}");
-    assert_eq!(REPLACEMENTS.load(Ordering::SeqCst), replacements, "no notify installed");
-    assert!(recovery_marked(&data), "the watch loss is persisted");
-    assert_admission_refused(&base, &root);
-});
+child_test!(
+    revision15_child_handoff_refused_when_drain_fails,
+    CHILD_HANDOFF,
+    {
+        let (base, root, data) = fixture("child-handoff");
+        let session = Session::start(&root, &data, suppressed(), recording, never, false);
+        ready_and_idle(&session);
+        let replacements = REPLACEMENTS.load(Ordering::SeqCst);
+        assert!(
+            session
+                .injector()
+                .inject(root.path(), ERROR_INVALID_FUNCTION, 0)
+        );
+        let seen = session.until(
+            Duration::from_secs(5),
+            "the refused handoff",
+            handed_off,
+            &mut |_| {},
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&WatchTrace::HandedOff { ok: false }),
+            "{seen:?}"
+        );
+        let error = session
+            .finish()
+            .expect_err("the refused handoff ends the session");
+        let StoreError::WatchBackend(error) = error else {
+            panic!("not a WatchBackend error: {error:?}");
+        };
+        assert!(
+            matches!(error.cause(), store::BackendCause::DrainTimeout { .. }),
+            "{error}"
+        );
+        assert_eq!(
+            REPLACEMENTS.load(Ordering::SeqCst),
+            replacements,
+            "no notify installed"
+        );
+        assert!(recovery_marked(&data), "the watch loss is persisted");
+        assert_admission_refused(&base, &root);
+    }
+);
 
-child_test!(revision15_child_unwind_with_drain_timeout_poisons, CHILD_UNWIND, {
-    let (base, root, data) = fixture("child-unwind");
-    let session = Session::start(&root, &data, suppressed(), recording, never, true);
-    let stats = session.stats.clone().unwrap();
-    drop(session.release);
-    drop(session.trace);
-    let started = Instant::now();
-    assert!(session.worker.join().is_err(), "the ready callback's panic unwound the loop");
-    assert!(started.elapsed() < Duration::from_secs(20));
-    assert!(stats.joined.load(Ordering::SeqCst), "the worker was joined within the deadline");
-    assert!(stats.leaked.load(Ordering::SeqCst) > 0, "unproven requests are retained");
-    assert_admission_refused(&base, &root);
-});
+child_test!(
+    revision15_child_unwind_with_drain_timeout_poisons,
+    CHILD_UNWIND,
+    {
+        let (base, root, data) = fixture("child-unwind");
+        let session = Session::start(&root, &data, suppressed(), recording, never, true);
+        let stats = session.stats.clone().unwrap();
+        drop(session.release);
+        drop(session.trace);
+        let started = Instant::now();
+        assert!(
+            session.worker.join().is_err(),
+            "the ready callback's panic unwound the loop"
+        );
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(
+            stats.joined.load(Ordering::SeqCst),
+            "the worker was joined within the deadline"
+        );
+        assert!(
+            stats.leaked.load(Ordering::SeqCst) > 0,
+            "unproven requests are retained"
+        );
+        assert_admission_refused(&base, &root);
+    }
+);
 
 const CHILDREN: [ChildCase; 4] = [
-    ChildCase { name: CHILD_TEARDOWN, id: "teardown" },
-    ChildCase { name: CHILD_BOTH, id: "both" },
-    ChildCase { name: CHILD_HANDOFF, id: "handoff" },
-    ChildCase { name: CHILD_UNWIND, id: "unwind" },
+    ChildCase {
+        name: CHILD_TEARDOWN,
+        id: "teardown",
+    },
+    ChildCase {
+        name: CHILD_BOTH,
+        id: "both",
+    },
+    ChildCase {
+        name: CHILD_HANDOFF,
+        id: "handoff",
+    },
+    ChildCase {
+        name: CHILD_UNWIND,
+        id: "unwind",
+    },
 ];
 
 #[test]
@@ -1281,7 +1923,12 @@ fn revision15_poison_children_run_isolated() {
     for case in &CHILDREN {
         let run = run_child(case);
         let verdict = validate(case, &run);
-        println!("=== child {} ({}): {verdict:?}\n{}", case.id, case.name, run.report());
+        println!(
+            "=== child {} ({}): {verdict:?}\n{}",
+            case.id,
+            case.name,
+            run.report()
+        );
         if let Err(reason) = verdict {
             failures.push(format!("{}: {reason}\n{run:?}", case.name));
         }
@@ -1291,35 +1938,63 @@ fn revision15_poison_children_run_isolated() {
 
 #[test]
 fn revision15_child_harness_accepts_only_proven_runs() {
-    let probe = ChildCase { name: CHILD_PROBE, id: "probe" };
+    let probe = ChildCase {
+        name: CHILD_PROBE,
+        id: "probe",
+    };
     assert_eq!(
         crate_relative(concat!(module_path!(), "::revision15_child_dispatch_probe")),
         CHILD_PROBE,
         "the canonical name is crate-relative"
     );
     let run = run_child(&probe);
-    validate(&probe, &run).unwrap_or_else(|reason| panic!("positive control rejected: {reason}\n{run:?}"));
+    validate(&probe, &run)
+        .unwrap_or_else(|reason| panic!("positive control rejected: {reason}\n{run:?}"));
     drop(run);
     let base = temp_fixture("child-harness");
     let mut failures = vec![];
     let mut reject = |case: &str, filter: &str, selector: &str, nonce: &str| {
         let dir = base.join(case);
         std::fs::create_dir_all(&dir).unwrap();
-        let run = spawn_child(filter, selector, &dir, &base.join("shared-record.txt"), nonce);
+        let run = spawn_child(
+            filter,
+            selector,
+            &dir,
+            &base.join("shared-record.txt"),
+            nonce,
+        );
         if run.exit != Some(0) {
             failures.push(format!("{case}: the control itself failed: {run:?}"));
         } else if validate(&probe, &run).is_ok() {
-            failures.push(format!("{case}: accepted although it proves nothing: {run:?}"));
+            failures.push(format!(
+                "{case}: accepted although it proves nothing: {run:?}"
+            ));
         }
     };
-    reject("crate-prefixed", &format!("provemap_engine::{CHILD_PROBE}"), CHILD_PROBE, &nonce());
-    reject("nonexistent", "watch::native::tests::revision15_child_no_such_entry", CHILD_PROBE, &nonce());
+    reject(
+        "crate-prefixed",
+        &format!("provemap_engine::{CHILD_PROBE}"),
+        CHILD_PROBE,
+        &nonce(),
+    );
+    reject(
+        "nonexistent",
+        "watch::native::tests::revision15_child_no_such_entry",
+        CHILD_PROBE,
+        &nonce(),
+    );
     reject("selector-mismatch", CHILD_PROBE, CHILD_TEARDOWN, &nonce());
     // A record left by an earlier invocation never proves a later one.
     let earlier = nonce();
     let dir = base.join("stale-first");
     std::fs::create_dir_all(&dir).unwrap();
-    let first = spawn_child(CHILD_PROBE, CHILD_PROBE, &dir, &base.join("shared-record.txt"), &earlier);
+    let first = spawn_child(
+        CHILD_PROBE,
+        CHILD_PROBE,
+        &dir,
+        &base.join("shared-record.txt"),
+        &earlier,
+    );
     assert_eq!(first.exit, Some(0), "{first:?}");
     reject("stale-nonce", CHILD_PROBE, CHILD_TEARDOWN, &nonce());
     drop(first);

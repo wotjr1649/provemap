@@ -323,7 +323,10 @@ struct Producer<W> {
 enum Active<W> {
     Notify(W),
     #[cfg(windows)]
-    Native(Box<native::NativeWatcher>, fn(EventSender) -> notify::Result<W>),
+    Native(
+        Box<native::NativeWatcher>,
+        fn(EventSender) -> notify::Result<W>,
+    ),
     /// A failed handoff left no producer.
     #[cfg_attr(not(windows), allow(dead_code))]
     Stopped,
@@ -378,8 +381,12 @@ impl<W: Watcher> Producer<W> {
         let steps = hooks.steps.unwrap_or(native::Steps::OS);
         #[cfg(not(test))]
         let steps = native::Steps::OS;
-        let admitted = native::open_for_identity(root)
-            .is_ok_and(|handle| matches!(native::probe(&handle, &steps), native::Capability::Native(_)));
+        let admitted = native::open_for_identity(root).is_ok_and(|handle| {
+            matches!(
+                native::probe(&handle, &steps),
+                native::Capability::Native(_)
+            )
+        });
         if admitted && let Ok(watcher) = native::NativeWatcher::start(tx.clone(), hooks) {
             return Ok(Self {
                 root: root.to_path_buf(),
@@ -428,10 +435,12 @@ impl<W: Watcher> Backend for Producer<W> {
                 unreachable!()
             };
             drained?;
-            let sender = native.take_sender().expect("the adapter retains its sender");
+            let sender = native
+                .take_sender()
+                .expect("the adapter retains its sender");
             drop(native);
-            let watcher =
-                replace(sender).map_err(|error| BackendCause::ReplacementFailed(io::Error::other(error)))?;
+            let watcher = replace(sender)
+                .map_err(|error| BackendCause::ReplacementFailed(io::Error::other(error)))?;
             self.active = Active::Notify(watcher);
             self.watches = Watches::default();
             return Ok(());
