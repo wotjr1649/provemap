@@ -973,6 +973,11 @@ fn worker(shared: Arc<Shared>) {
                         shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
                     }
                     if let Packet::PortFailed(code) = packet {
+                        // No packet can prove any registered read ended: every registration is unproven, so a later
+                        // retirement fails, and native admission is refused (lock order: state, then admission).
+                        let registered: Vec<PathBuf> = state.registry.keys().cloned().collect();
+                        state.unproven.extend(registered);
+                        admission().poisoned = true;
                         shared.fail(&mut state, Fatal::Failed(code));
                     }
                     break;
@@ -1210,7 +1215,17 @@ impl NativeWatcher {
             shared.free(&mut state, key);
             return Ok(());
         }
-        slot.retiring = true;
+        if state.fatal.is_some() {
+            // After a fatal status or a worker panic no packet is awaited: the read is unproven at once.
+            state.slots.remove(&key).expect("present").leak();
+            state.leaked += 1;
+            #[cfg(test)]
+            shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
+            state.unproven.insert(path.to_path_buf());
+            admission().poisoned = true;
+            return Err(unproven_retirement(path));
+        }
+        state.slots.get_mut(&key).expect("present").retiring = true;
         let slot = state.slots.get(&key).expect("present");
         #[cfg(test)]
         let suppress = self.hooks.suppress_cancel;
