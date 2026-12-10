@@ -189,9 +189,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
 - **Metadata-only commits:** a write that changes only native identity, native debt or the stat-health marker
-  commits without bumping `graph_version`, and a transaction that also changed facts is refused and rolled back; it
-  reports the current version for the same 64 MiB checkpoint and reader-deferral protocol as a versioned commit. No
-  production caller hands that version to the checkpoint yet (revision 15 stage 4).
+  commits without bumping `graph_version`, and a transaction that also replaced or removed a file or set an edge is
+  refused and rolled back (`HEAD` and other `meta` keys are not checked); it reports the current version for the
+  same 64 MiB checkpoint and reader-deferral protocol as a versioned commit. No production caller hands that version
+  to the checkpoint yet (revision 15 stage 4).
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
