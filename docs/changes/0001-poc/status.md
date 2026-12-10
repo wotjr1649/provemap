@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS), with the review-46 corrections at `3358b9d`..`a2e3974`; its evidence is in the stage-2 ledger outside the repository (Log). It awaits a follow-up review of those corrections; the owner's acceptance is not recorded and Stage is not done. Stage 3 (producer) follows that review. Delivery stays one PR after stage 6; nothing is pushed. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS), with the review-46 corrections at `3358b9d`..`a2e3974` and the review-47 corrections at `23e434e`..`bd3ce19`; its evidence is in the stage-2 ledger outside the repository (Log). It awaits a follow-up review of the review-47 corrections; the owner's acceptance is not recorded and Stage is not done. Stage 3 (producer) follows that review. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3545,3 +3545,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   jobrun, `--locked`): the three new tests RED, then GREEN at their fixes; the two strengthened tests GREEN; clippy
   `-D warnings`, `cargo fmt --check` and the store unit tests (36) pass at `a2e3974`. No completion or acceptance is
   claimed; Stage is not done and no approval entry changes.
+- 2026-12-10 — Revision 15 stage 2, review 47 corrections (second adversarial round, outside the repository; two
+  blocking findings), local commits `23e434e`..`bd3ce19`: the padded-WAL test fixture now holds its copy-on-failure guard
+  before its setup, so a setup failure also copies the database and WAL before the connections close, with each file
+  recorded as copied or missing; a self-check forces that setup failure and reads the copy. `finish_metadata` also refuses
+  a transaction that set an edge; `set_head` and `set_meta` stay unchecked and O-12 leaves that choice to stage 4. Both
+  were written as failing tests first. The witnessed-rollback test also reads the writer connection, and architecture.md
+  §5 and O-12 wording were narrowed. One file-captured run per changed case (same platform and toolchain): the two new
+  tests RED, then GREEN at their fixes; the changed tests GREEN; clippy `-D warnings`, `cargo fmt --check` and the store
+  unit tests (38) pass at `bd3ce19`. No completion or acceptance is claimed; Stage is not done and no approval entry
+  changes.
