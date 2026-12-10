@@ -3837,3 +3837,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - The construction diagnostic constructed both cases (`344eb4e`). The conforming rows passed once each with their original assertions plus an O4 ParentChanged check (`3632756`), and K8 iii passed again.
   - P6 promoted waits for the owner's decision. The act-lib re-run and the later steps wait for review. Stage is not done and no approval entry changes.
 - 2026-12-11 — Revision 15 stage 4, A1: the owner-approved P6 promoted-variant revision (the approval row above, 29be813) is applied to the A1 record's P6 row (`acaac09`) and to the stage-4 plan's P6 row. Its Content-only promotion fixture is written (`cff85ef`) with its prediction registered, and was not run. The revised record, this fixture and the K8 parking rows (`3632756`, d89 runs) await independent review before any run. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 89.
+  - The revised P6 promoted variant passed once (d90-p6).
+  - The corrected-source act-lib passed as predicted: 296 passed, the 3 V fixtures failing, 10 ignored.
+  - act-p7 stopped on one unexpected case. In replacefile-backup-not-admitted, the A1 and target assertions held, but the backup `a.toy.bak` received a files row (no facts) where the fixture requires none. This is an expectation or fixture admission assumption, and it is reported for adjudication.
+  - act-w1, act-int, S12 and the final run are not done. Stage is not done and no approval entry changes.
