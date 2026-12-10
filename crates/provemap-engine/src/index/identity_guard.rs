@@ -8,8 +8,8 @@ use crate::store::{Reader, StoreError, Writer};
 use crate::test_fixtures::{evidence, rewrite_same_stat, temp_fixture};
 use crate::toy::Toy;
 use crate::watch::identity_tests::{
-    canary_quiet, debt, endpoint, file_line, has_symbol, read_of, replace_same_stat, session,
-    session_with, verified,
+    canary_quiet, create_file, debt, endpoint, file_line, has_symbol, read_of, replace_same_stat,
+    session, session_with, verified,
 };
 use crate::watch::revision15_tests::{meta, modify_data, never, put, recovery_route, remove_any};
 use crate::watch::trace::WatchTrace;
@@ -177,6 +177,80 @@ fn revision15_unindexed_branch_negatives_recover() {
             failures.push(case);
         } else {
             std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
+}
+
+/// C-B1 (reviews 65, 68): the unindexed Content branch and the FileTarget branch prove the event object at the name
+/// before classification may discard its duty. A record carrying admitted X's identity at an ignored name that holds
+/// another object, or nothing, is full recovery; a record carrying the ignored object's own identity stays ignored.
+#[test]
+fn revision15_unindexed_and_target_branches_prove_the_event_object_first() {
+    const I: &str = "ignored-longname.toy";
+    const X: &str = "admitted-longname.toy";
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in [
+        "content-other-ignored",
+        "target-other-ignored",
+        "content-missing-ignored",
+        "target-missing-ignored",
+        "target-matching-ignored",
+    ] {
+        let mut s = session(
+            &format!("prove-event-object-{case}"),
+            &[
+                (".gitignore", "ignored-longname.toy\n"),
+                (I, "def ignoredone\n"),
+            ],
+            never,
+        );
+        let valid = s
+            .reader
+            .read(|conn| meta(conn, "native_map_valid"))
+            .unwrap()
+            .value;
+        assert!(
+            valid.is_some(),
+            "fixture precondition: {case}: the map is not valid after the attested startup"
+        );
+        put(&s.root, X, "def xray\n");
+        let role = if case.starts_with("content") {
+            Role::Content
+        } else {
+            Role::FileTarget
+        };
+        let event = if case.starts_with("content") {
+            modify_data()
+        } else {
+            create_file()
+        };
+        let carried = if case == "target-matching-ignored" {
+            endpoint(&s.path(I), role)
+        } else {
+            endpoint(&s.path(X), role)
+        };
+        if case.contains("missing") {
+            std::fs::remove_file(s.path(I)).unwrap();
+        }
+        let mark = s.mark();
+        s.send(event, &[(I, carried)]);
+        let seen = s.quiet(1, "the record at the ignored name");
+        let (snap, reads) = (s.snap(), s.reads_since(mark));
+        report += &format!("{case}: {seen:?}\nreads {reads:?}\n");
+        let base = s.close(&report);
+        let ok = if case == "target-matching-ignored" {
+            recovery_route(&seen).is_empty()
+                && !read_of(&reads, I)
+                && file_line(&snap.dump, I).is_none()
+        } else {
+            !recovery_route(&seen).is_empty() && has_symbol(&snap.dump, X, "xray")
+        };
+        if ok {
+            std::fs::remove_dir_all(base).unwrap();
+        } else {
+            failures.push(case);
         }
     }
     assert!(failures.is_empty(), "{failures:?}\n{report}");
