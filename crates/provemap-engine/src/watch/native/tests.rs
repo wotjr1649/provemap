@@ -3624,7 +3624,7 @@ fn a1_p7_case_verdict_checks_correspondence_first() {
     );
 }
 
-/// Evaluator self-check (P7 expectations r4 §2, rows D1–D9).
+/// Evaluator self-check (P7 expectations r4 §2, rows D1–D9; D10–D11 for review 85 N1, the tuple's kind).
 #[test]
 fn a1_p7_no_backup_discriminator_rows() {
     use crate::store::native::Kind;
@@ -3720,6 +3720,52 @@ fn a1_p7_no_backup_discriminator_rows() {
         ),
         ("D8 E2, gate on", evidence(e2(duty)), true, Some("branch 2")),
         ("D9 E2, the wrong identity", evidence(e2(None)), true, None),
+        (
+            "D10 a second conflicting identity of another kind",
+            evidence(conflict(vec![
+                P7Step::Record(
+                    "sub".into(),
+                    Action::Added,
+                    [5; 16],
+                    parent,
+                    Kind::Dir,
+                    false,
+                ),
+                P7Step::Record(
+                    "sub".into(),
+                    Action::RenamedNew,
+                    [6; 16],
+                    parent,
+                    Kind::Dir,
+                    false,
+                ),
+            ])),
+            false,
+            None,
+        ),
+        (
+            "D11 a second identity whose tuples differ only in kind",
+            evidence(conflict(vec![
+                P7Step::Record(
+                    "b.toy".into(),
+                    Action::Modified,
+                    f,
+                    parent,
+                    Kind::File,
+                    false,
+                ),
+                P7Step::Record(
+                    "b.toy".into(),
+                    Action::Modified,
+                    f,
+                    parent,
+                    Kind::Unknown,
+                    false,
+                ),
+            ])),
+            false,
+            None,
+        ),
     ];
     for (row, ev, gate, expected) in rows {
         let result = p7_no_backup_branch(&ev, gate);
