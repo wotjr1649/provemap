@@ -513,17 +513,21 @@ fn a1_k7_twin_over_the_scan_bound() {
 }
 
 /// K8: prefix substitution on owned fixture paths, with every HRO recorded (RootDirectory file ID, component,
-/// NTSTATUS). (i) Between O1 and O2 the ancestor `a` of Q is renamed away and a new `a` holding `q/L` is created:
-/// the O2 HRO relative to H returns STATUS_OBJECT_NAME_NOT_FOUND and the result is NotAbsent. (ii) The same with `a`
-/// replaced by a junction to an owned directory outside the root that holds `q/L`. (iii) The junction is in place
-/// before O1: the descent fails at that component and the outside directories' IDs are never opened. Zero content reads
-/// within the observation in all three.
+/// NTSTATUS). (i) Between O1 and O2 the ancestor `a` of Q is moved away and a new `a` holding `q/L` is created:
+/// the O2 HRO relative to H returns STATUS_OBJECT_NAME_NOT_FOUND and the result is NotAbsent through O4 (H's final path
+/// changed: ParentChanged). (ii) The same with `a` replaced by a junction to an owned directory outside the root that
+/// holds `q/L`. (iii) The junction is in place before O1: the descent fails at that component and the outside
+/// directories' IDs are never opened. Zero content reads within the observation in all three.
 fn k8(case: &str) {
+    type Ids = Option<([u8; 16], [u8; 16])>;
+    type Outcome = Option<Result<(), String>>;
     let (steps, hros): (Steps, Arc<Mutex<Hros>>) = Default::default();
     let opened: Arc<Mutex<absence::Opened>> = Default::default();
-    let sink = opened.clone();
+    let observations: Arc<Mutex<absence::Observations>> = Default::default();
+    let (sink, observed_sink) = (opened.clone(), observations.clone());
     let slot: Arc<Mutex<Option<PathBuf>>> = Default::default();
-    let root_slot = slot.clone();
+    let (ids, outcome): (Arc<Mutex<Ids>>, Arc<Mutex<Outcome>>) = Default::default();
+    let (root_slot, id_slot, done) = (slot.clone(), ids.clone(), outcome.clone());
     let substitute = case.to_string();
     let at = (case != "iii").then_some(Step::AfterO1);
     let s = session_hooked(
@@ -533,25 +537,31 @@ fn k8(case: &str) {
         {
             let install = installer(&steps, &hros, at, move || {
                 let root = root_slot.lock().unwrap().clone().unwrap();
-                substitute_prefix(&root, &substitute);
+                let (a, q) = id_slot.lock().unwrap().unwrap();
+                let result =
+                    substitute_prefix(&root, &substitute).and_then(|()| substituted(&root, a, q));
+                *done.lock().unwrap() = Some(result);
             });
             Box::new(move || {
                 absence::record_opened(sink);
+                absence::record_observations(observed_sink);
                 install();
             })
         },
     );
     *slot.lock().unwrap() = Some(s.root.clone());
+    std::fs::create_dir(s.base.join("parking")).unwrap();
     let outside = s.base.join("outside");
     put(&outside, &format!("{QD}/{L}"), "def outsidebody\n");
     let outside_ids = [file_id(&outside), file_id(&outside.join(QD))];
     let h = file_id(&s.path(&format!("{AD}/{QD}")));
+    *ids.lock().unwrap() = Some((file_id(&s.path(AD)), h));
     let rel = format!("{AD}/{QD}/{L}");
     let root = s.root.clone();
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
     let before_o1: Act<'_> = (case == "iii").then(|| -> Box<dyn FnOnce(&SimulatedNative)> {
-        Box::new(move |_| substitute_prefix(&root, "iii"))
+        Box::new(move |_| substitute_prefix(&root, "iii").unwrap())
     });
     let run = observe(
         s,
@@ -566,12 +576,14 @@ fn k8(case: &str) {
     );
     let recorded = hros.lock().unwrap().clone();
     let opened = opened.lock().unwrap().clone();
+    let observations = observations.lock().unwrap().clone();
+    let substitution = outcome.lock().unwrap().clone();
     let hook = match at {
         Some(at) => reached(&steps, at),
         None => !recorded.is_empty(),
     };
     let report = format!(
-        "HROs {recorded:?}\nopened {opened:?}\nH {h:?}\noutside {outside_ids:?}\n{}",
+        "HROs {recorded:?}\nopened {opened:?}\nobservations {observations:?}\nsubstitution {substitution:?}\nH {h:?}\noutside {outside_ids:?}\n{}",
         run.report
     );
     if hook {
@@ -603,10 +615,19 @@ fn k8(case: &str) {
             );
         } else {
             assert!(
+                matches!(substitution, Some(Ok(()))),
+                "fixture precondition: the substitution\n{report}"
+            );
+            assert!(
                 recorded
                     .iter()
                     .any(|(dir, c, status)| *dir == h && *c == leaf && *status == NOT_FOUND),
                 "no O2 HRO relative to H returned STATUS_OBJECT_NAME_NOT_FOUND\n{report}"
+            );
+            assert!(
+                observations.iter().any(|(x, o)| *x == path_identity(&rel)
+                    && *o == absence::Observation::NotAbsent(Some(absence::Reason::ParentChanged))),
+                "O4 did not reject the changed final path\n{report}"
             );
         }
     }
@@ -614,30 +635,63 @@ fn k8(case: &str) {
     crate::store::retire_test_dir(&run.base);
 }
 
-/// Replaces the ancestor `a` of Q: renamed away, then a new directory (i) or a junction to the outside directory
-/// (ii, iii) at its name.
-fn substitute_prefix(root: &Path, case: &str) {
-    let moved = std::fs::rename(root.join(AD), root.join(format!("{AD}-away")));
-    // Review 87 diagnostic: the substitution's own result at its hook point.
-    crate::index::absence::diag(|| format!("K8 {case}: rename of {AD}: {moved:?}"));
-    if moved.is_err() {
-        let key = root
-            .parent()
-            .unwrap()
-            .file_name()
-            .unwrap()
-            .to_string_lossy();
-        println!(
-            "K8 diagnostics at the hook:\n{}",
-            crate::index::absence::diags_for(&key).join("\n")
-        );
+/// Replaces the ancestor `a` of Q at `a`'s name with a new directory holding `q/L` (i), or a junction to the outside
+/// directory (ii, iii). Before O1 (iii), `a` is renamed away first. After O1 (i, ii) H is open on Q, and `a` cannot be
+/// renamed while Q is below it (d88-k8diag2): Q itself is parked outside `a` on the same volume, the emptied `a` is
+/// renamed away, and Q is moved back under it (review 88, d89-park). Returns the first failed step.
+fn substitute_prefix(root: &Path, case: &str) -> Result<(), String> {
+    let step = |what: &str, done: std::io::Result<()>| done.map_err(|e| format!("{what}: {e:?}"));
+    let away = root.join(format!("{AD}-away"));
+    let parking = root.parent().unwrap().join("parking");
+    let parked = case != "iii";
+    if parked {
+        step(
+            "park Q",
+            std::fs::rename(root.join(AD).join(QD), parking.join(QD)),
+        )?;
     }
-    moved.unwrap();
+    step(
+        "move the ancestor away",
+        std::fs::rename(root.join(AD), &away),
+    )?;
+    if parked {
+        step(
+            "move Q back under the moved ancestor",
+            std::fs::rename(parking.join(QD), away.join(QD)),
+        )?;
+    }
     if case == "i" {
         put(root, &format!("{AD}/{QD}/{L}"), "def substitutebody\n");
     } else {
         junction(&root.join(AD), &root.parent().unwrap().join("outside"));
     }
+    Ok(())
+}
+
+/// The identity and namespace preconditions of a post-O1 substitution: the moved-away ancestor is the original `a`, the
+/// original Q (H's object) is under it, and `root/prel/L` exists in a directory other than Q.
+fn substituted(root: &Path, a: [u8; 16], q: [u8; 16]) -> Result<(), String> {
+    let id = |path: &Path| std::panic::catch_unwind(|| file_id(path)).ok();
+    let away = root.join(format!("{AD}-away"));
+    let prel = root.join(AD).join(QD);
+    [
+        (
+            "the moved-away ancestor is the original",
+            id(&away) == Some(a),
+        ),
+        (
+            "Q is under the moved-away ancestor",
+            id(&away.join(QD)) == Some(q),
+        ),
+        ("root/prel/L exists", prel.join(L).exists()),
+        (
+            "root/prel is a directory other than Q",
+            id(&prel).is_some_and(|other| other != q),
+        ),
+    ]
+    .into_iter()
+    .find(|(_, holds)| !holds)
+    .map_or(Ok(()), |(what, _)| Err(format!("{what}: false")))
 }
 
 /// The junction object's own file ID (opened without following it).
