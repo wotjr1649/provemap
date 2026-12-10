@@ -5,7 +5,7 @@
 use crate::confine::ReadError;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
 /// What absorbing one batch did.
@@ -160,14 +160,19 @@ pub(crate) fn collect(
     let mut seen = vec![];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            let reason = "the deadline passed before the terminal event".into();
-            return Err(Inconclusive { reason, seen });
-        }
-        let event = match trace.recv_timeout(left) {
+        let received = if left.is_zero() {
+            Err(RecvTimeoutError::Timeout)
+        } else {
+            trace.recv_timeout(left)
+        };
+        let event = match received {
             Ok(event) => event,
-            Err(error) => {
-                let reason = format!("the trace stopped: {error}");
+            Err(RecvTimeoutError::Timeout) => {
+                let reason = "the deadline passed before the terminal event".into();
+                return Err(Inconclusive { reason, seen });
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let reason = "the trace stopped: its sender disconnected".into();
                 return Err(Inconclusive { reason, seen });
             }
         };
