@@ -57,6 +57,25 @@ pub(crate) fn session_with<E: Extractor + Send + 'static>(
     held: fn(&WatchTrace) -> bool,
     attest: bool,
 ) -> Session {
+    session_timed(
+        name,
+        files,
+        extractor,
+        held,
+        attest,
+        Duration::from_secs(60),
+    )
+}
+
+/// [session_with] with the loop's periodic interval given.
+fn session_timed<E: Extractor + Send + 'static>(
+    name: &str,
+    files: &[(&str, &str)],
+    extractor: E,
+    held: fn(&WatchTrace) -> bool,
+    attest: bool,
+    sweep_every: Duration,
+) -> Session {
     let base = temp_fixture(name);
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, ".git/HEAD", "ref: refs/heads/main\n");
@@ -73,15 +92,14 @@ pub(crate) fn session_with<E: Extractor + Send + 'static>(
     let attested: trace::Attested = Arc::new(Mutex::new(None));
     let (sims, sim) = mpsc::channel();
     let (shared, path) = (attested.clone(), root.clone());
-    let (watch, startup) =
-        Watch::start_with(ix, Duration::from_secs(60), held, idle, move |sender| {
-            let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
-            if attest {
-                *shared.lock().unwrap() = Some(sim.registration());
-            }
-            trace::attest(shared);
-            sims.send(sim).unwrap();
-        });
+    let (watch, startup) = Watch::start_with(ix, sweep_every, held, idle, move |sender| {
+        let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
+        if attest {
+            *shared.lock().unwrap() = Some(sim.registration());
+        }
+        trace::attest(shared);
+        sims.send(sim).unwrap();
+    });
     let sim = sim.recv().unwrap();
     let seen = inconclusive("startup", startup);
     let reader = Reader::open(&data).unwrap();
@@ -611,12 +629,29 @@ fn registered(event: &WatchTrace) -> bool {
 }
 
 /// R4: native content debt survives a BUSY registration and a restart, and the restart's covering startup clears it.
+/// The session sweeps every 2 s, so the BUSY registration's retry at the periodic deadline lies inside one observer
+/// interval; a read lock on A (distinct from the database lock) keeps the content duty uncovered through the session's
+/// stop, so the restart meets a real persisted tuple (review 64 B3).
 #[test]
 fn revision15_native_debt_survives_busy_and_restart() {
+    use std::os::windows::fs::OpenOptionsExt;
     const A: &str = "alpha-longname.toy";
-    let mut s = session("debt-busy-restart", &[(A, "def alphaone\n")], registered);
+    let mut s = session_timed(
+        "debt-busy-restart",
+        &[(A, "def alphaone\n")],
+        Toy,
+        registered,
+        true,
+        Duration::from_secs(2),
+    );
     let a = endpoint(&s.path(A), Role::Content);
+    let expected = tuple_of(A, &s.sim.registration(), &a);
     rewrite_same_stat(&s.path(A), "def alphatwo\n");
+    let read_lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(s.path(A))
+        .unwrap();
     let lock = Connection::open(s.data.join("graph.db")).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     s.send(modify_data(), &[(A, a)]);
@@ -643,12 +678,17 @@ fn revision15_native_debt_survives_busy_and_restart() {
         }
     });
     let registration = inconclusive("the registration after BUSY", registration);
-    let seen = s.quiet(0, "the covering attempt");
+    let seen = s.quiet(0, "the attempt whose verified read is locked");
     let data = s.data.clone();
     let root = s.handle.clone();
     let report =
         format!("busy {busy:?}\nregistration {registration:?}\ndebt {held_debt:?}\n{seen:?}");
     let base = s.close(&report);
+    // After the session's stop and join, before the restart: the uncovered content tuple is persisted.
+    let mut reader = Reader::open(&data).unwrap();
+    let stopped = persisted(&mut reader);
+    drop(reader);
+    drop(read_lock);
     let ix = Indexer::new(root, Writer::open(&data).unwrap().unwrap(), Toy);
     let (watch, startup) = Watch::start(ix, Duration::from_secs(60), never, idle);
     let startup = inconclusive("the restart", startup);
@@ -657,7 +697,7 @@ fn revision15_native_debt_survives_busy_and_restart() {
     drop(reader);
     watch.finish().unwrap();
     let report = format!(
-        "{report}\nrestart {startup:?}\nafter {after:?}\n{}",
+        "{report}\nafter stop {stopped:?}\nrestart {startup:?}\nafter {after:?}\n{}",
         snap.dump
     );
     evidence(&base, &report);
@@ -669,6 +709,7 @@ fn revision15_native_debt_survives_busy_and_restart() {
                 && roles & Role::Content as i64 != 0),
         "no persisted content debt after BUSY: {report}"
     );
+    assert_eq!(stopped.tuples, vec![expected], "{report}");
     assert!(after.is_empty(), "{report}");
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
 }
