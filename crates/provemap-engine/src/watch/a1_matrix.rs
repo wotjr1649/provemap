@@ -295,13 +295,11 @@ fn saved(run: &Run) -> Option<String> {
     }
 }
 
-/// How the observing attempt of a P6 case becomes a sweep.
+/// How the observing attempt of a P6 case becomes a sweep (the promoted variant has its own driver, below).
 #[derive(Clone, Copy)]
 enum Sweep {
     /// A name-only event at an alias-shaped name transfers stat health, so the next attempt is a stat sweep.
     Stat,
-    /// A name-only change of `.gitignore` promotes the attempt to a sweep.
-    Promoted,
 }
 
 fn held_absorbed(event: &WatchTrace) -> bool {
@@ -313,10 +311,7 @@ fn held_absorbed(event: &WatchTrace) -> bool {
 /// With `sweep`, its name-only event is sent first and the records are sent under the hold of its absorption, so they
 /// are pending for the same attempt.
 fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>) -> Run {
-    let mut files = vec![(F, "def oldbody\n")];
-    if matches!(sweep, Some(Sweep::Promoted)) {
-        files.push((".gitignore", "x\n"));
-    }
+    let files = [(F, "def oldbody\n")];
     let held = if sweep.is_some() {
         held_absorbed
     } else {
@@ -378,10 +373,6 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
     };
     let trigger = match sweep {
         Sweep::Stat => super::revision15_tests::event(remove_any(), &s.handle, &["GONE~1.TOY"]),
-        Sweep::Promoted => {
-            std::fs::write(s.path(".gitignore"), "y\n").unwrap();
-            super::revision15_tests::event(modify_data(), &s.handle, &[".gitignore"])
-        }
     };
     s.watch.send_name_only(trigger);
     let all = move |sim: &SimulatedNative| {
@@ -585,8 +576,7 @@ fn a1_p5_recreated_committed_name_is_retired() {
 }
 
 /// The observing attempt is a sweep (the 4.2 guard): for `Stat`, a `StatTransfer` and then an
-/// `AttemptStarted { sweep: true }` precede I's observation; for `Promoted`, a `SweepPromoted` follows the observing
-/// attempt's start.
+/// `AttemptStarted { sweep: true }` precede I's observation.
 fn observed_in_a_sweep(run: &Run, sweep: Sweep) -> Option<String> {
     let identity = path_identity(T);
     let Some(at) = run
@@ -609,7 +599,6 @@ fn observed_in_a_sweep(run: &Run, sweep: Sweep) -> Option<String> {
                 WatchTrace::AttemptStarted { sweep: true, .. }
             ) && run.seen[..start].contains(&WatchTrace::StatTransfer { busy: false })
         }
-        Sweep::Promoted => run.seen[start..at].contains(&WatchTrace::SweepPromoted),
     };
     if !swept {
         return Some("the observing attempt is not the expected sweep".into());
@@ -625,11 +614,119 @@ fn a1_p6_observed_by_the_stat_sweep_guard() {
     });
 }
 
+/// P6's promoted variant as the owner revised it (2026-12-11, review 88 owner question 2): an explicitly Content-only AR
+/// promotion case. X is written at T, and T is renamed over F before any record is sent. The name-only `.gitignore`
+/// change is sent, and under the hold of its absorption only Modified(T,X): a Content record at the vanished T, the 4.3
+/// candidate, with no Stat signal. The observing attempt therefore starts named, and the queued `.gitignore` promotes it
+/// to a sweep, whose 4.2 guard observes T. The four Stat-bearing P1 records (Added(T,X), Removed(F,old),
+/// RenamedOld(T,X), RenamedNew(F,X)) are not delivered. F is indexed by the promoted walk's ordinary confined read; no F
+/// duty is supplied, so there is no verified read of F. Limit: this does not prove the original five-record P1 save
+/// through promotion.
 #[test]
 fn a1_p6_observed_by_a_promoted_sweep() {
-    let run = same_directory_save("a1-p6-promoted", Class::Eq, false, Some(Sweep::Promoted));
+    use crate::index::absence::{Trigger, Triggers, record_triggers};
+    let triggers: std::sync::Arc<std::sync::Mutex<Triggers>> = Default::default();
+    let sink = triggers.clone();
+    let s = super::identity_tests::session_hooked(
+        "a1-p6-promoted",
+        &[(F, "def oldbody\n"), (".gitignore", "x\n")],
+        held_absorbed,
+        Box::new(move || record_triggers(sink)),
+    );
+    put(&s.root, T, "def newbody\n");
+    let (t, f) = (s.path(T), s.path(F));
+    let content = endpoint(&t, Role::Content);
+    let x = content.id;
+    let mark = s.mark();
+    // AR: the disappearance precedes routing by construction.
+    std::fs::rename(&t, &f).unwrap();
+    std::fs::write(s.path(".gitignore"), "y\n").unwrap();
+    s.watch.send_name_only(super::revision15_tests::event(
+        modify_data(),
+        &s.handle,
+        &[".gitignore"],
+    ));
+    let modified = move |sim: &SimulatedNative| {
+        sim.send_endpoints(modify_data(), &[(t.clone(), content)])
+            .unwrap();
+    };
+    let run = observe(
+        s,
+        mark,
+        T,
+        &[T],
+        2,
+        Some(Box::new(modified)),
+        None,
+        &mut none,
+        &mut no_more,
+    );
+    // F's committed native witness is X.
+    let witnessed: i64 = Reader::open(&run.base.join("data"))
+        .unwrap()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM native_ids WHERE path = ?1 AND volume = ?2 AND file_id = ?3",
+                rusqlite::params![F, x.volume.to_vec(), x.file_id.to_vec()],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value;
+    let identity = path_identity(T);
+    let triggers = triggers.lock().unwrap().clone();
     a1_plus(run, T, Class::Eq, |run| {
-        observed_in_a_sweep(run, Sweep::Promoted)
+        let Some(at) = run.seen.iter().position(
+            |e| matches!(e, WatchTrace::AbsenceObserving { identity: x } if *x == identity),
+        ) else {
+            return Some("no AbsenceObserving for T".into());
+        };
+        let Some(start) = run.seen[..at]
+            .iter()
+            .rposition(|e| matches!(e, WatchTrace::AttemptStarted { .. }))
+        else {
+            return Some("no attempt before the observation".into());
+        };
+        let mine: Vec<_> = triggers
+            .iter()
+            .filter(|(x, _)| *x == identity)
+            .map(|(_, t)| *t)
+            .collect();
+        let f_reads = run.reads.iter().filter(|(r, ..)| r == F).count();
+        if !matches!(
+            run.seen[start],
+            WatchTrace::AttemptStarted {
+                sweep: false,
+                recovery: false,
+                ..
+            }
+        ) {
+            Some(format!(
+                "the observing attempt did not start named: {:?}",
+                run.seen[start]
+            ))
+        } else if !run.seen[start..at].contains(&WatchTrace::SweepPromoted) {
+            Some(
+                "no SweepPromoted between the observing attempt's start and the observation".into(),
+            )
+        } else if mine != [Trigger::NotDiscovered] {
+            Some(format!("T's observation triggers: {mine:?}"))
+        } else if !has_symbol(&run.snap.dump, F, "newbody") {
+            Some("F does not have the new symbol".into())
+        } else if f_reads != 1 || verified(&run.reads, F) != 0 {
+            Some(format!(
+                "F was not read exactly once by an ordinary confined read: {f_reads} reads, {} verified",
+                verified(&run.reads, F)
+            ))
+        } else if witnessed != 1 {
+            Some(format!(
+                "F's committed native witness is not X ({witnessed} rows)"
+            ))
+        } else if read_of(&run.reads, T) {
+            Some("a read at T".into())
+        } else {
+            file_line(&run.snap.dump, T).map(|line| format!("T has a line: {line}"))
+        }
     });
 }
 
