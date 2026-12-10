@@ -10,6 +10,8 @@ mod calibration;
 mod rows;
 #[cfg(all(test, windows))]
 mod tests;
+#[cfg(all(test, windows))]
+mod w_rows;
 
 use crate::store::native::{Debt, NativeId, Registration};
 
