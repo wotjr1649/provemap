@@ -1616,6 +1616,108 @@ fn revision15_repeated_generation_never_makes_persisted_debt_current() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// A1 N14(c), persisted tuple after restart (review 82, Claude B4), on the repeated-generation construction: session 1
+/// leaves an uncovered Content tuple for G under its generation-1 registration; G is then deleted, and session 2 on the
+/// same database and root repeats that registration exactly (generation 1), so E3 alone cannot reject the tuple. Layer
+/// (a): the restart's committed loss mark deletes the persisted tuple before any registration or attempt. Layer (b): no
+/// `AbsenceObserving` for G anywhere in the restart. G has no facts afterwards.
+#[test]
+fn a1_n14_persisted_tuple_after_restart_is_collapsed_not_observed() {
+    const G: &str = "gone-longname.toy";
+    let s = session("a1-n14-restart", &[(G, "def goneone\n")], never);
+    let registration = s.attested.lock().unwrap().unwrap();
+    let ready = s.watch.ready.load(Ordering::SeqCst);
+    let (root, data) = (s.root.clone(), s.data.clone());
+    let mut phases = vec![format!(
+        "phase session-1 reached: ready {ready}, registration {registration:?}\n{:?}",
+        s.seen
+    )];
+    let base = s.close(&phases.join("\n"));
+    assert!(ready, "fixture: session 1 never reached ready: {phases:?}");
+    let expected = seed(
+        &data,
+        G,
+        registration,
+        endpoint(&root.join(G), Role::Content),
+        false,
+    );
+    std::fs::remove_file(root.join(G)).unwrap();
+    let mut reader = Reader::open(&data).unwrap();
+    let before = persisted(&mut reader);
+    phases.push(format!("phase seed reached (G deleted): {before:?}"));
+    evidence(&base, &phases.join("\n"));
+    assert_eq!(
+        before.tuples,
+        vec![expected],
+        "fixture: the seeded tuple is not persisted: {phases:?}"
+    );
+
+    let handle = Root::new(&root).unwrap();
+    let ix = Indexer::new(handle.clone(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let attested: trace::Attested = Arc::new(Mutex::new(None));
+    let (sims, sim) = mpsc::channel();
+    let (shared, path) = (attested.clone(), root.clone());
+    let watch = Watch::spawn(
+        ix,
+        Duration::from_secs(60),
+        startup_commits,
+        move |sender| {
+            let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
+            *shared.lock().unwrap() = Some(sim.registration());
+            trace::attest(shared);
+            sims.send(sim).unwrap();
+        },
+    );
+    let sim = sim.recv().unwrap();
+    let mut at_mark = None;
+    let startup = watch.until(Instant::now() + Duration::from_secs(20), idle, &mut |e| {
+        if matches!(e, WatchTrace::LossMarked { busy: false }) && at_mark.is_none() {
+            at_mark = Some(persisted(&mut reader));
+        }
+    });
+    let repeated = *attested.lock().unwrap();
+    let mut s = Session {
+        base,
+        root,
+        handle,
+        data,
+        watch,
+        sim,
+        reader,
+        attested,
+        seen: vec![],
+    };
+    let snap = s.snap();
+    phases.push(format!(
+        "phase restart reached: registration {repeated:?}\nat mark {at_mark:?}\n{startup:?}\n{}",
+        snap.dump
+    ));
+    let report = phases.join("\n");
+    let base = s.close(&report);
+    let startup = inconclusive("the restart", startup);
+    assert_eq!(
+        repeated,
+        Some(registration),
+        "fixture: session 2 does not repeat the registration: {report}"
+    );
+    let at_mark = at_mark
+        .unwrap_or_else(|| panic!("observer inconclusive: no committed loss mark: {report}"));
+    assert!(
+        at_mark.tuples.is_empty(),
+        "(a) a persisted tuple survived the restart's mark: {report}"
+    );
+    assert_eq!(at_mark.recovery.as_deref(), Some("true"), "(a) {report}");
+    let identity = crate::index::path_identity(G);
+    assert!(
+        !startup
+            .iter()
+            .any(|e| matches!(e, WatchTrace::AbsenceObserving { identity: x } if *x == identity)),
+        "(b) AbsenceObserving for the persisted identity: {report}"
+    );
+    assert!(file_line(&snap.dump, G).is_none(), "G has facts: {report}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// R5: a native old endpoint transfers stat health together with its named WATCH debt, in one commit, and registers no
 /// native tuple (review 66 F5a, amendment :185-187).
 #[test]
