@@ -315,7 +315,8 @@ fn revision15_native_mapped_a_is_verified_before_a_rebound_package_or_ambient_na
 /// consumer budget before the owned copy, and the verified read follows.
 #[test]
 fn revision15_committed_long_name_for_a_short_event_is_reserved_before_copy() {
-    let long = format!("long-{}.toy", "x".repeat(200));
+    // Long, yet short enough that the fixture's absolute path stays under MAX_PATH for GetShortPathNameW.
+    let long = format!("long-{}.toy", "x".repeat(120));
     let mut s = session("reserved-long-name", &[(&long, "def longone\n")], never);
     set_short_name(&s.path(&long), "LONGA.TOY");
     let a = endpoint(&s.path(&long), Role::Content);
