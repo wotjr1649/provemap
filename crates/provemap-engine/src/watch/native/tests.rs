@@ -2437,15 +2437,18 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         .read(store::dump)
         .unwrap()
         .value;
-    let unknown_old = records.iter().any(|(_, action, attributes, _)| {
-        matches!(action, Action::Removed | Action::RenamedOld) && *attributes == 0
+    let unknown_old = records.iter().any(|tap| {
+        matches!(tap.action, Action::Removed | Action::RenamedOld) && tap.attributes == 0
     });
     let records: String = records
         .iter()
-        .map(|(path, action, attributes, id)| {
+        .map(|tap| {
             format!(
-                "{action:?} attributes {attributes:#x} id {id:#x} {}\n",
-                path.display()
+                "{:?} attributes {:#x} id {:#x} {}\n",
+                tap.action,
+                tap.attributes,
+                tap.file_id,
+                tap.path.display()
             )
         })
         .collect();
@@ -2871,4 +2874,224 @@ fn revision15_watches_retires_a_leaking_native_registration() {
         name: CHILD_WATCHES_LEAK,
         id: "watches-leak",
     }]);
+}
+
+/// A1 E0: the real adapter's records for six owned save-and-delete operations, dumped with every field, and the routing
+/// each produced. Calibration, run explicitly; it asserts only validity (success returns, native capability, the
+/// terminal record, IDs captured before the operation) and is inconclusive otherwise.
+#[test]
+#[ignore = "A1 calibration E0: run explicitly"]
+fn a1_e0_real_adapter_record_dump() {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, DELETE, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING,
+        ReplaceFileW, SetFileInformationByHandle,
+    };
+    // Documented FILE_RENAME_INFO flags for FileRenameInfoEx.
+    const REPLACE_IF_EXISTS: u32 = 0x1;
+    const POSIX_SEMANTICS: u32 = 0x2;
+    fn wide(path: &Path) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+    fn id_of(path: &Path) -> [u8; 16] {
+        let handle = open_for_identity(path).unwrap();
+        let id = file_id_info(&handle).unwrap().FileId.Identifier;
+        drop(handle);
+        id
+    }
+    fn rename_info_ex(from: &Path, to: &Path) -> bool {
+        let name: Vec<u16> = wide(to).into_iter().take_while(|&u| u != 0).collect();
+        let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+        let size = header + name.len() * 2 + 2;
+        let mut buffer = vec![0u64; size.div_ceil(8)];
+        // SAFETY: the buffer is 8-byte aligned and holds the header and the name with its terminator.
+        unsafe {
+            let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+            (*info).Anonymous.Flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
+            (*info).RootDirectory = std::ptr::null_mut();
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                (&raw mut (*info).FileName).cast::<u16>(),
+                name.len(),
+            );
+            let handle = CreateFileW(
+                wide(from).as_ptr(),
+                DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(
+                handle, INVALID_HANDLE_VALUE,
+                "open the staging file for DELETE"
+            );
+            let ok = SetFileInformationByHandle(
+                handle,
+                FileRenameInfoEx,
+                buffer.as_ptr().cast(),
+                size as u32,
+            ) != 0;
+            CloseHandle(handle);
+            ok
+        }
+    }
+    let ops = [
+        "movefileex-replace-existing",
+        "renameinfoex-replace-posix",
+        "replacefile-no-backup",
+        "replacefile-backup-not-admitted",
+        "replacefile-backup-admitted",
+        "create-write-delete",
+    ];
+    let mut problems = vec![];
+    for op in ops {
+        let (base, root, data) = fixture(&format!("a1-e0-{op}"));
+        let session = Session::start(&root, &data, Hooks::default(), recording, never, false);
+        ready_and_idle(&session);
+        let _native = session.stats();
+        let (t, f) = (root.path().join("a.toy"), root.path().join("a.toy.tmp"));
+        TAPS.lock()
+            .unwrap()
+            .push((root.path().to_path_buf(), Vec::new()));
+        let root_id = id_of(root.path());
+        let t_id = id_of(&t);
+        let delete = op == "create-write-delete";
+        std::fs::write(&f, "def b\n").unwrap();
+        let f_id = id_of(&f);
+        // SAFETY: each call gets NUL-terminated paths that outlive it.
+        let ok = unsafe {
+            match op {
+                "movefileex-replace-existing" => {
+                    MoveFileExW(
+                        wide(&f).as_ptr(),
+                        wide(&t).as_ptr(),
+                        MOVEFILE_REPLACE_EXISTING,
+                    ) != 0
+                }
+                "renameinfoex-replace-posix" => rename_info_ex(&f, &t),
+                "replacefile-no-backup"
+                | "replacefile-backup-not-admitted"
+                | "replacefile-backup-admitted" => {
+                    let backup = match op {
+                        "replacefile-backup-not-admitted" => Some(root.path().join("a.toy.bak")),
+                        "replacefile-backup-admitted" => Some(root.path().join("a-backup.toy")),
+                        _ => None,
+                    };
+                    let backup = backup.map(|b| wide(&b));
+                    ReplaceFileW(
+                        wide(&t).as_ptr(),
+                        wide(&f).as_ptr(),
+                        backup.as_ref().map_or(std::ptr::null(), |b| b.as_ptr()),
+                        0,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    ) != 0
+                }
+                _ => std::fs::remove_file(&f).is_ok(),
+            }
+        };
+        let error = std::io::Error::last_os_error();
+        // The terminal record: F's object named at T, or F's removal in the delete case.
+        let terminal = |tap: &Tap| {
+            file_id_bytes(tap.file_id) == f_id
+                && if delete {
+                    tap.path == f && tap.action == Action::Removed
+                } else {
+                    tap.path == t
+                }
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut complete = false;
+        while ok && !complete && Instant::now() < deadline {
+            complete = TAPS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(under, seen)| under == root.path() && seen.iter().any(terminal));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let absorbed = |event: &WatchTrace, path: &Path| matches!(event, WatchTrace::Absorbed { paths, .. } if paths.iter().any(|p| p == path));
+        let last = if delete { f.clone() } else { t.clone() };
+        let seen_last = std::cell::Cell::new(false);
+        let seen = if complete {
+            session.until(
+                Duration::from_secs(30),
+                op,
+                |event| {
+                    if absorbed(event, &last) {
+                        seen_last.set(true);
+                    }
+                    seen_last.get() && crate::watch::revision15_tests::idle(event)
+                },
+                &mut |_| {},
+            )
+        } else {
+            vec![]
+        };
+        let records = {
+            let mut taps = TAPS.lock().unwrap();
+            let at = taps
+                .iter()
+                .position(|(under, _)| under == root.path())
+                .unwrap();
+            taps.remove(at).1
+        };
+        let name = |id: [u8; 16]| {
+            if id == t_id {
+                "T"
+            } else if id == f_id {
+                "F"
+            } else if id == root_id {
+                "root"
+            } else {
+                "other"
+            }
+        };
+        let dump: String = records
+            .iter()
+            .map(|tap| {
+                format!(
+                    "completion {} index {}: {:?} attributes {:#x} file {:#x} ({}) parent {:#x} ({}) {}\n",
+                    tap.completion,
+                    tap.index,
+                    tap.action,
+                    tap.attributes,
+                    tap.file_id,
+                    name(file_id_bytes(tap.file_id)),
+                    tap.parent_id,
+                    name(file_id_bytes(tap.parent_id)),
+                    tap.path.strip_prefix(root.path()).unwrap_or(&tap.path).display()
+                )
+            })
+            .collect();
+        let start = seen.iter().position(|e| absorbed(e, &f));
+        let route = start.and_then(|start| crate::watch::identity_tests::g1_route(&seen, start));
+        let shape = match route {
+            Some("routing") => "AR (F missing at routing, then recovery)",
+            Some(_) => "VR (attempt, then recovery)",
+            None => "no recovery for F",
+        };
+        let handed_off = seen
+            .iter()
+            .any(|e| matches!(e, WatchTrace::HandedOff { .. }));
+        let report = format!(
+            "E0 {op}\nsuccess {ok} ({error})\nT {t_id:02x?}\nF {f_id:02x?}\nroot {root_id:02x?}\nterminal record seen {complete}\nhanded off {handed_off}\nshape {shape}\nrecovery route {:?}\nrecords\n{dump}trace {seen:?}\n",
+            crate::watch::revision15_tests::recovery_route(&seen)
+        );
+        println!("{report}");
+        evidence(&base, &report);
+        if !ok || !complete || handed_off || records.is_empty() {
+            problems.push(format!(
+                "{op}: success {ok}, terminal {complete}, handed off {handed_off}, records {}",
+                records.len()
+            ));
+        }
+        session.finish().unwrap();
+    }
+    assert!(problems.is_empty(), "E0 inconclusive: {problems:#?}");
 }

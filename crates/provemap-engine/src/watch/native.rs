@@ -417,8 +417,25 @@ pub(crate) fn registration(volume: u64, root_id: [u8; 16], generation: u64) -> R
 }
 
 /// Records delivered under a tapped directory, for a test's dump: the path, action, attributes and file ID of each.
+/// One record a test tap saw: its fields, the process-wide sequence number of the completion that carried it, and its
+/// index within that completion.
 #[cfg(test)]
-pub(crate) type Tapped = Vec<(PathBuf, Action, u32, u64)>;
+#[derive(Clone, Debug)]
+pub(crate) struct Tap {
+    pub path: PathBuf,
+    pub action: Action,
+    pub attributes: u32,
+    pub file_id: u64,
+    pub parent_id: u64,
+    pub completion: usize,
+    pub index: usize,
+}
+
+#[cfg(test)]
+pub(crate) type Tapped = Vec<Tap>;
+
+#[cfg(test)]
+static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(test)]
 pub(crate) static TAPS: std::sync::Mutex<Vec<(PathBuf, Tapped)>> =
@@ -434,7 +451,9 @@ pub(crate) fn deliver(
 ) -> Result<usize, DecodeError> {
     use std::os::windows::ffi::OsStringExt;
     let records = decode(bytes).inspect_err(|_| sender.raise_loss())?;
-    for record in &records {
+    #[cfg(test)]
+    let completion = COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+    for (_index, record) in records.iter().enumerate() {
         let units = record.units();
         // notify trims leading separators before joining the name to the registered path.
         let start = units
@@ -449,12 +468,15 @@ pub(crate) fn deliver(
             .iter_mut()
         {
             if path.starts_with(under) {
-                seen.push((
-                    path.clone(),
-                    record.action,
-                    record.attributes,
-                    record.file_id,
-                ));
+                seen.push(Tap {
+                    path: path.clone(),
+                    action: record.action,
+                    attributes: record.attributes,
+                    file_id: record.file_id,
+                    parent_id: record.parent_id,
+                    completion,
+                    index: _index,
+                });
             }
         }
         let (role, kind) = record.role_kind();
