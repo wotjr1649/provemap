@@ -3740,3 +3740,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   it equals Part I of the owner-approved draft `062e6fa6…ef0c` with only its date placeholder filled) and the Part II
   incorporations in intent, spec, plan, the watch-queue contract and architecture §§4, 5 and 14. Applied-record
   review is pending; no A1 code yet.
+- 2026-12-10 — Citation baseline for `watch-path-identity-revision15-a1.md`: every line citation in that record
+  (`R15 :N`, `ARCH :N`, `watch.rs:N`, `index.rs:N` and similar) refers to the files as of commit
+  `e9f38e593b4291f45c3053631039d5c9d04b1b5b`, not to later heads. This note pins provenance only; it changes no approved text.
