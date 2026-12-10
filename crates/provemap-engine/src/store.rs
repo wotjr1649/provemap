@@ -1255,14 +1255,33 @@ mod tests {
         let dir = TestStore::new();
         let mut writer = Writer::open(&dir.0).unwrap().unwrap();
         revision15_seed_native_row(&mut writer, "a.toy");
+        // Facts and identity of a.toy, read in one committed snapshot.
+        let committed = |dir: &TestStore| {
+            Reader::open(&dir.0)
+                .unwrap()
+                .read(|conn| {
+                    let hash: String =
+                        conn.query_row("SELECT hash FROM files WHERE path = 'a.toy'", [], |row| {
+                            row.get(0)
+                        })?;
+                    Ok((hash, revision15_native_row(conn, "a.toy")))
+                })
+                .unwrap()
+                .value
+        };
+        let changed = |hash: &str| {
+            let mut facts = revision15_facts("a.toy");
+            facts.file.hash = hash.into();
+            facts
+        };
         let witnessed = revision15_id(5, 6);
         let mut tx = writer.begin().unwrap();
-        tx.replace_file_witnessed(&revision15_facts("a.toy"), witnessed)
+        tx.replace_file_witnessed(&changed("witnessed"), witnessed)
             .unwrap();
         tx.commit().unwrap();
         assert_eq!(
-            revision15_native_row(&writer.conn, "a.toy"),
-            Some((vec![5; 8], vec![6; 16]))
+            committed(&dir),
+            ("witnessed".into(), Some((vec![5; 8], vec![6; 16])))
         );
         assert_eq!(
             super::meta(&writer.conn, "native_map_valid")
@@ -1289,13 +1308,13 @@ mod tests {
         );
 
         let mut tx = writer.begin().unwrap();
-        tx.replace_file_witnessed(&revision15_facts("a.toy"), witnessed)
+        tx.replace_file_witnessed(&changed("rolled back"), witnessed)
             .unwrap();
         drop(tx);
         assert_eq!(
-            revision15_native_row(&writer.conn, "a.toy"),
-            Some((vec![7; 8], vec![8; 16])),
-            "a rolled-back witnessed replace changed the identity"
+            committed(&dir),
+            ("witnessed".into(), Some((vec![7; 8], vec![8; 16]))),
+            "a rolled-back witnessed replace changed the facts or the identity"
         );
     }
 

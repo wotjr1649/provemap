@@ -285,12 +285,17 @@ mod tests {
     #[test]
     fn revision15_contradictory_tuple_components_collapse_debt() {
         type Change = fn(&mut (String, Registration, Endpoint));
-        let changes: [(&str, Change); 6] = [
+        let changes: [(&str, Change); 11] = [
             ("file id", |e| e.2.id.file_id[15] ^= 1),
+            ("file id byte 0", |e| e.2.id.file_id[0] ^= 1),
             ("parent id", |e| e.2.parent_id[15] ^= 1),
+            ("parent id byte 0", |e| e.2.parent_id[0] ^= 1),
             ("generation", |e| e.1.generation += 1),
             ("root", |e| e.1.root_id[15] ^= 1),
+            ("root byte 0", |e| e.1.root_id[0] ^= 1),
             ("volume high byte", |e| e.2.id.volume[7] = 9),
+            ("registration volume byte 0", |e| e.1.volume[0] ^= 2),
+            ("registration volume high byte", |e| e.1.volume[7] = 9),
             ("kind", |e| e.2.kind = Kind::Dir),
         ];
         for (case, change) in changes {
