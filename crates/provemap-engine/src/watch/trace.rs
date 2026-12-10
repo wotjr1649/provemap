@@ -400,7 +400,8 @@ mod tests {
         let (root, data) = (base.join("root"), base.join("data"));
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(root.join("a.toy"), "def old\n").unwrap();
+        // Every relative component is non-alias-capable: a name-only edit of it takes the ordinary named route.
+        std::fs::write(root.join("ordinary-longname-edit.toy"), "def old\n").unwrap();
         std::fs::write(root.join("user.toy"), "use old\n").unwrap();
         let root = Root::new(&root).unwrap();
         let (send, events) = event_channel();
@@ -434,8 +435,8 @@ mod tests {
         let mut reader = Reader::open(&data).unwrap();
 
         // Part 1: an ordinary edit, acknowledged from its batch to its committed version.
-        std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
-        let edited = root.path().join("a.toy");
+        std::fs::write(root.path().join("ordinary-longname-edit.toy"), "def new\n").unwrap();
+        let edited = root.path().join("ordinary-longname-edit.toy");
         send.send(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
             DataChange::Content,
         )))
@@ -489,7 +490,7 @@ mod tests {
                 recovery: None,
             }
         );
-        assert!(dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"new\""));
+        assert!(dump.contains("symbol\t\"ordinary-longname-edit.toy\"\t\"toy_def\"\t\"new\""));
 
         // Part 2 (N1): a HEAD change hashes every file, so the attempt reads HEAD twice and traces both reads.
         std::fs::write(root.path().join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
@@ -702,6 +703,9 @@ mod tests {
     fn revision15_attempt_started_matches_the_run_attempt_options() {
         let base = fixture("attempt-started");
         let root = toy_root(&base);
+        // The loop's edit names a file whose every relative component is non-alias-capable (the ordinary route).
+        let edited = root.path().join("ordinary-longname-edit.toy");
+        std::fs::write(&edited, "def old\n").unwrap();
         let data = base.join("data");
         let (traced, trace) = mpsc::channel();
         install(Tracer {
@@ -732,8 +736,8 @@ mod tests {
         let w = Loop::start(&root, &data, |_| false);
         let mut pass = |_: &WatchTrace| {};
         collect(&w.trace, idle, &mut pass);
-        std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
-        w.send.send(modify(root.path().join("a.toy"))).unwrap();
+        std::fs::write(&edited, "def new\n").unwrap();
+        w.send.send(modify(edited.clone())).unwrap();
         let absorbed = Cell::new(false);
         let edit = collect(
             &w.trace,
