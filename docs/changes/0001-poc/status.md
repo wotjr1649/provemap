@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Stage 1 of revision 15 (failure-first regressions) has independent review 0 at `13a6e01` and awaits the owner's acceptance of that milestone (Log). Then stage 2 (store/schema 4) on `poc/watch-path-identity`, seam then dependent regressions then behaviour. Parallel: preliminary-unit resume continues in report-only batches; the headlessui diagnosis closed after phase 1 by owner decision on 2026-12-10; O-8/O-10 refresh proposal passed review, owner range decisions pending. |
+| Next action | Stage 1 of revision 15 (failure-first regressions): adversarial review 37 put the package on HOLD; its corrections (plans r3 and r4, Codex plan reviews 38 and 39) are implemented test-only through `a8990f4` with one recorded run per changed case (Log) and await a follow-up independent review, then the owner's acceptance of that milestone. Then stage 2 (store/schema 4) on `poc/watch-path-identity`, seam then dependent regressions then behaviour. Parallel: preliminary-unit resume continues in report-only batches; the headlessui diagnosis closed after phase 1 by owner decision on 2026-12-10; O-8/O-10 refresh proposal passed review, owner range decisions pending. |
 
 ## Open items
 
@@ -3413,3 +3413,52 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   complete pending acceptance. Production behaviour remains the 9e7bb23 baseline; corrected set 13 behavioural RED and 2
   GREEN, plus the F5 follow-up RED at the same first mismatch; later assertions in failing tests are not reported as executed;
   input-preservation limits stay disclosed. Not established: any stage 2–6 behaviour, a green suite, gates or merge readiness.
+- 2026-12-10 — Revision 15 stage 1, corrections after adversarial review 37 (HOLD: Claude B1, B2 and Codex A1, A2
+  blocking, N1–N12 non-blocking) under plans r3 and r4 (Codex plan reviews 38 HOLD, 39 PASS). Test-only commits on
+  `poc/watch-path-identity`; production behaviour stays the 9e7bb23 baseline:
+  - `4e9fcbd` trace oracles. The unrelated short-shaped removal twin drops its ordinary sentinel and ends at the
+    removal's held covering commit, or at a forbidden full-route or HEAD event; missing coverage is observer-inconclusive
+    and the failed-HEAD debt must be kept. One full-route predicate matches loss marks, committed queue overflow (not BUSY
+    registration), recovery attempts and commits that set the full marker, with a predicate self-check. Held stat writes
+    read the full marker in the twins, BUSY, no-version and indexed-edit tests. The indexed-edit test takes only the
+    commit holding the edit and fails behaviourally at a quiet wait without it. The BUSY test ends its locked window at
+    the next wait.
+  - `eacd3c9` integration tests. The two failed-HEAD removal tests drop their ordinary sentinel and cut at the removal's
+    own publication. An expired observer hold now sends a second arrival, read after the marker, so the observer reports
+    Inconclusive, and `conclusive()` keeps observer misses out of product assertions; a focused test proves the notice.
+    The HEAD-alias oracle accepts known absence or a permanent refusal, not a read value or I/O. Windows-only constants
+    are gated.
+  - `fb2d50c` the nested-marker and .gitignore parent-alias tests require a refusal (`Skipped`); unused `file_id`
+    removed. `a8990f4` fixes the one clippy error in the new expiry test.
+
+  One run per changed case at its last changing commit (Rust 1.100.1, debug, local Windows 11 Pro 10.0.26300, jobrun,
+  `--locked`): predicate self-check GREEN; removal twin RED at the full route (Lost, then LossMarked); short-shaped
+  removal twin, BUSY, no-version and indexed edit RED at their earlier first mismatches; both integration removal cuts
+  RED, recording HEAD "changed" with no sentinel input; create target RED (OrdinaryFirst); rename and directory targets
+  GREEN; the five control parts RED at their HEAD assertion; HEAD alias RED (`Ok(Some("aliased"))`); the two 9e7
+  pausing-hook tests GREEN; the expiry test GREEN at `eacd3c9` and `a8990f4`; nested marker and .gitignore RED
+  (`Ignored`). Clippy `-D warnings` failed once at `fb2d50c` (kept) and passed with `cargo fmt --check` at
+  `a8990f4`. Logs, SHA-256 and retained failing fixtures stay with the stage-1 ledger.
+
+  Corrections to earlier records: the integration REDs at 1.5 and 1.6 are unseparable between the removal's recovery
+  and the sentinel's ordinary attempt; the nested-marker and .gitignore REDs are refusal-versus-ignore observations; the
+  "13 behavioural RED and 2 GREEN" count covered 1.13–1.17 only, apart from the 8 preservation reruns at 1.12 and the
+  trace self-checks.
+
+  Obligations carried to later stages, each failure-first before the code it covers:
+  - Stage 2–6 coverage not yet exercised: regressions 4, 7 and 10; regression 2 beyond its two structural REDs; the
+    native and simulated rows of 1, 3 and 5 (final-cut loss, restart); schema-4 init, reset and corruption of 8; the
+    live-producer half of 11.
+  - Stage 4: the commit that first emits `StatTransfer`/`StatCleared` adds a trace self-check, and every new writer of
+    either watch marker emits a traced event; a byte-read counter proves no bytes before the alias refusals (nested
+    marker, .gitignore, control reads); name the HEAD-alias outcome chosen; a same-stat directory-target regression (an
+    existing child rewritten with the same stat); `AttemptStarted` uses the same `retry_head`/`sweep` values passed to
+    `run_attempt`.
+  - Stage 3: ingress compaction keeps one `Absorbed` per send or updates `settled(n)` under review.
+  - Stage 5: the first `ci` run on windows-2025 must show the 8.3 alias setup succeeding; a setup failure there goes to
+    the owner and is never skipped.
+  - Disclosed, unchanged: the polled `recovery_sampled` detectors and the 300 ms BUSY sleep in the integration tests
+    are corroboration; the trace tests are primary.
+
+  Review 37's HOLD stays until a follow-up review of this code and evidence. No stage-1 completion or acceptance, and no
+  stage-2 change.
