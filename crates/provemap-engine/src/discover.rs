@@ -425,10 +425,9 @@ mod tests {
         let marker = Rules::new(&r).admit("MARKALS/x.toy");
         drop(r);
         evidence(&base, &format!("MARKALS/x.toy: {marker:?}\n"));
-        assert_ne!(
-            marker,
-            Admission::Ignored,
-            "an aliased parent applied another directory's nested repository marker"
+        assert!(
+            matches!(marker, Admission::Skipped(_)),
+            "an aliased parent of another directory's nested repository marker was not refused before bytes: {marker:?}"
         );
         std::fs::remove_dir_all(&base).unwrap();
     }
@@ -439,10 +438,9 @@ mod tests {
         let ignore = Rules::new(&r).admit("RULEALS/x.toy");
         drop(r);
         evidence(&base, &format!("RULEALS/x.toy: {ignore:?}\n"));
-        assert_ne!(
-            ignore,
-            Admission::Ignored,
-            "an aliased parent applied another directory's .gitignore"
+        assert!(
+            matches!(ignore, Admission::Skipped(_)),
+            "an aliased parent of another directory's .gitignore was not refused before bytes: {ignore:?}"
         );
         std::fs::remove_dir_all(&base).unwrap();
     }

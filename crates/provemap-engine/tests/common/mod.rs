@@ -88,41 +88,6 @@ pub fn set_short_name(path: &Path, name: &str) {
     );
 }
 
-/// The volume serial number and 128-bit file ID (FileIdInfo) of an owned fixture file or directory.
-#[cfg(windows)]
-pub fn file_id(path: &Path) -> (u64, [u8; 16]) {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo,
-        GetFileInformationByHandleEx,
-    };
-
-    let handle = std::fs::File::options()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-        .unwrap();
-    let mut info = std::mem::MaybeUninit::<FILE_ID_INFO>::zeroed();
-    // SAFETY: the handle is open and info is writable for size_of::<FILE_ID_INFO>() bytes.
-    let result = unsafe {
-        GetFileInformationByHandleEx(
-            handle.as_raw_handle(),
-            FileIdInfo,
-            info.as_mut_ptr().cast(),
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
-    assert_ne!(
-        result,
-        0,
-        "GetFileInformationByHandleEx({path:?}): {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: the call succeeded and filled the structure.
-    let info = unsafe { info.assume_init() };
-    (info.VolumeSerialNumber, info.FileId.Identifier)
-}
-
 /// A fresh directory under the target tmp dir, with a non-ASCII component.
 pub fn tmp(name: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
