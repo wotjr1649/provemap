@@ -50,7 +50,7 @@ fn eligibility(
     eligible(&facts)
 }
 
-const PATH: &str = "src/gone-file.toy";
+const PATH: &str = "sources-dir/gone-file.toy";
 
 #[test]
 fn a1_e_eligible_rows() {
@@ -153,7 +153,7 @@ fn a1_e_ineligible_rows() {
         ),
         (
             "E4 8.3-shaped leaf",
-            eligibility("src/GONE-F~1.TOY", &content, |_| {}),
+            eligibility("sources-dir/GONE-F~1.TOY", &content, |_| {}),
         ),
         (
             "E4 8.3-shaped directory",
@@ -209,7 +209,13 @@ fn a1_c_no_candidate_rows() {
         ),
         (
             "E4 8.3-shaped spelling",
-            candidate(Role::Content, Kind::File, true, true, "src/GONE-F~1.TOY"),
+            candidate(
+                Role::Content,
+                Kind::File,
+                true,
+                true,
+                "sources-dir/GONE-F~1.TOY",
+            ),
         ),
         (
             "E4 literal .git",
