@@ -338,6 +338,7 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
     const WAVES: usize = 400;
+    const GROUP: usize = 64;
     let names = metadata_names();
     let text = |i: usize| format!("def f{i}\n");
     for (i, name) in names.iter().enumerate() {
@@ -366,33 +367,35 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let stop_on_unwind = StopWatcher(&stop);
         let mut reader =
             store_support::fixture_store(Reader::open(dir), "open metadata-only reader");
-        // The most native debt rows a poll saw: evidence that debt commits ran (diagnostic only).
-        let max_debt = std::cell::Cell::new(0i64);
+        // The most native debt rows a poll saw, and how many polls saw a full recovery owed: which route the waves
+        // took (diagnostic only).
+        let (max_debt, recovery_polls) = (std::cell::Cell::new(0i64), std::cell::Cell::new(0u64));
         // One snapshot: the graph version and each settle condition, evaluated separately (review 64).
-        let mut assessed = |ids: Option<&[[u8; 16]]>| -> (u64, Assessment) {
+        let mut assessed = |group: &[String], ids: Option<&[[u8; 16]]>| -> (u64, Assessment) {
             let answer = store_support::fixture_store(
                 reader.read(|conn| {
                     wal_observer::check_connection(conn, vfs);
-                    assess(conn, &names, ids)
+                    assess(conn, group, ids)
                 }),
                 "read metadata-only state",
             );
             (answer.graph_version, answer.value)
         };
-        // Settled: the index is ready, no native debt is left, and every name carries `ids` (when given).
-        let mut wait = |ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
+        // Settled: the index is ready, no native debt is left, and every name of `group` carries `ids` (when given).
+        let mut wait = |group: &[String], ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
             let t0 = Instant::now();
             loop {
                 if ready.load(Ordering::SeqCst) {
-                    let (version, state) = assessed(ids);
+                    let (version, state) = assessed(group, ids);
                     max_debt.set(max_debt.get().max(state.debt));
+                    recovery_polls.set(recovery_polls.get() + u64::from(state.recovery));
                     if state.settled() {
                         return version;
                     }
                 }
                 let finished = watcher.is_finished();
                 if finished || t0.elapsed() >= Duration::from_secs(60) {
-                    let (version, state) = assessed(ids);
+                    let (version, state) = assessed(group, ids);
                     panic!(
                         "{what} did not settle in 60 s: elapsed {:?}, ready callback {}, watcher finished {finished}, WAL {} bytes, graph version {version}\n{}",
                         t0.elapsed(),
@@ -404,12 +407,12 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        // Each wave replaces every source with a new object holding the same bytes and modification time.
-        let wave = || -> Vec<[u8; 16]> {
-            names
+        // Replaces the sources of `range` with new objects holding the same bytes and modification time.
+        let replace = |range: std::ops::Range<usize>| -> Vec<[u8; 16]> {
+            names[range.clone()]
                 .iter()
-                .enumerate()
-                .map(|(i, name)| {
+                .zip(range)
+                .map(|(name, i)| {
                     let target = sources.join(name);
                     let before = fs::metadata(&target).expect("source metadata");
                     let staged = staging.join(name);
@@ -424,7 +427,24 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 })
                 .collect()
         };
-        let version = wait(None, "the startup build");
+        let version = wait(&[], None, "the startup build");
+        // A wave replaces every source in paced groups, each settled before the next, so one group's records fit
+        // the adapter's read buffer and take the native route (review 64: pace bounded groups).
+        let mut wave = |label: &str| {
+            for start in (0..names.len()).step_by(GROUP) {
+                let range = start..(start + GROUP).min(names.len());
+                let ids = replace(range.clone());
+                assert_eq!(
+                    wait(
+                        &names[range],
+                        Some(&ids),
+                        &format!("{label}, group at {start}")
+                    ),
+                    version,
+                    "a metadata-only wave moved the graph version"
+                );
+            }
+        };
         let pin = open_db(dir, vfs);
         fixture_sqlite(pin.execute_batch("BEGIN"), "begin the held reader");
         fixture_sqlite(
@@ -439,27 +459,18 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 "{WAVES} waves left the WAL at {} bytes",
                 wal()
             );
-            let ids = wave();
-            assert_eq!(
-                wait(Some(&ids), &format!("held wave {waves}")),
-                version,
-                "a metadata-only wave moved the graph version"
-            );
+            wave(&format!("held wave {waves}"));
         }
         // Every commit of the last wave ran its maintenance over the threshold; the held snapshot deferred the RESTART.
         let deferred = wal();
         fixture_sqlite(pin.execute_batch("COMMIT"), "release the held reader");
         drop(pin);
-        let ids = wave();
-        assert_eq!(
-            wait(Some(&ids), "the released wave"),
-            version,
-            "a metadata-only wave moved the graph version"
-        );
+        wave("the released wave");
         let after = wal();
         eprintln!(
-            "WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release, at most {} native_debt rows seen while polling",
-            max_debt.get()
+            "WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release, at most {} native_debt rows seen while polling, {} polls saw a full recovery owed",
+            max_debt.get(),
+            recovery_polls.get()
         );
         assert!(
             after <= WAL_CHECKPOINT_BYTES,
@@ -481,6 +492,8 @@ fn metadata_names() -> Vec<String> {
 /// The settle conditions of one metadata-only snapshot, each evaluated, with what explains them.
 struct Assessment {
     ready: bool,
+    /// `watch_recovery_pending` is "true": a loss was marked and its full recovery is owed.
+    recovery: bool,
     debt: i64,
     /// Names whose committed file ID matches, is missing, or differs from the expected one.
     matched: usize,
@@ -514,6 +527,9 @@ fn assess(
     let markers: Vec<(String, Option<String>)> = meta
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let recovery = markers
+        .iter()
+        .any(|(key, value)| key == "watch_recovery_pending" && value.as_deref() == Some("true"));
     let _ = writeln!(report, "meta {markers:?}");
     let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
     let _ = writeln!(
@@ -581,6 +597,7 @@ fn assess(
     }
     Ok(Assessment {
         ready,
+        recovery,
         debt,
         matched,
         missing,
