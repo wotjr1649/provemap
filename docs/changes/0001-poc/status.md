@@ -3506,3 +3506,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   (outside the repository). Their non-blocking items are added to O-12; the Codex review's declared observation limits
   were already there. Stage 2 (store/schema 4) starts with a plan for Codex review. This records the gate only: Stage is
   not done, no approval entry changes, and no stage-2 code exists yet.
+- 2026-12-10 — Revision 15 delivery and native_ids cost decided by the owner in this session (selections in a
+  question from the coordinating agent): delivery "6단계 후 PR 하나 (추천)" ("one PR after stage 6 (recommended)"),
+  so the stages reach `main` as one pull request from `poc/watch-path-identity` after stage 6, with no stage-2 pull
+  request; native_ids cost "큰 입력·새 한도 추가" ("large input and a new limit"), so stage 6 adds a separately defined
+  representative path-count input and a new owner-set acceptance limit on native_ids overhead, measured through the
+  real identity-producing path. Before that formal run a record fixes the input's path count and shape, the metric,
+  the comparison basis, the numeric limit and the frozen inputs, commit, tool versions and Windows venue; the numbers
+  are owner decisions still open. The 64 MiB checkpoint trigger, the 256 MiB WAL gate and the original and
+  metadata-only workloads are unchanged. Stage-2 plan v3 (outside the repository) carries both; no stage-2 code
+  exists yet, Stage is not done and no approval entry changes.
