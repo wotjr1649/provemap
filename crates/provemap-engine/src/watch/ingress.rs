@@ -37,6 +37,9 @@ impl Drop for Reservation {
     }
 }
 
+// Fixed metadata: at most 64 B per endpoint and per batch, so at most 272 KiB over the whole ingress.
+const _: () = assert!(size_of::<Endpoint>() <= 64 && size_of::<NativeBatch>() <= 64);
+
 /// The identity evidence a native producer reports with one batch's paths, endpoint for path.
 #[derive(Debug)]
 #[allow(dead_code)] // Read by the stage-4 consumer (O-12).
@@ -112,6 +115,13 @@ impl EventSender {
             return Ok(());
         };
         if event.need_rescan() || event.paths.len() > PATHS {
+            self.lost();
+            return Ok(());
+        }
+        // Identity evidence is endpoint for path, so it never exceeds the path bound.
+        if let Some(native) = &native
+            && (native.endpoints.len() != event.paths.len() || native.endpoints.len() > PATHS)
+        {
             self.lost();
             return Ok(());
         }
