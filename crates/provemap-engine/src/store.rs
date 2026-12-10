@@ -1177,16 +1177,21 @@ mod tests {
     }
 
     /// Seeds a native identity row for an indexed path with raw SQL, and marks the map valid.
+    /// Commits `path` with identity (volume 1, file ID 2) and marks the map valid through the attested validation path;
+    /// every earlier files row is a seeded row with the same identity.
     fn revision15_seed_native_row(writer: &mut Writer, path: &str) {
         let mut tx = writer.begin().unwrap();
-        tx.replace_file(&revision15_facts(path)).unwrap();
-        tx.conn()
-            .execute(
-                "INSERT INTO native_ids (path, volume, file_id) VALUES (?1, ?2, ?3)",
-                rusqlite::params![path, vec![1u8; 8], vec![2u8; 16]],
-            )
+        tx.replace_file_witnessed(&revision15_facts(path), revision15_id(1, 2))
             .unwrap();
-        tx.set_meta("native_map_valid", "true").unwrap();
+        let witnessed = tx
+            .conn()
+            .prepare("SELECT path FROM native_ids")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|path| (path.unwrap(), revision15_id(1, 2)))
+            .collect();
+        tx.validate_native_map(&witnessed).unwrap();
         tx.commit().unwrap();
     }
 
@@ -1508,6 +1513,115 @@ mod tests {
             None,
             "the map stayed valid after an unwitnessed replace"
         );
+    }
+
+    /// (`native_map_valid`, native debt rows) on the writer's connection.
+    fn a1_b2_validity(writer: &Writer) -> (Option<String>, i64) {
+        let debt = writer
+            .conn
+            .query_row("SELECT count(*) FROM native_debt", [], |row| row.get(0))
+            .unwrap();
+        (super::meta(&writer.conn, "native_map_valid").unwrap(), debt)
+    }
+
+    /// A debt-free store whose map is invalid: `a.toy` committed without a witness.
+    fn a1_b2_invalid_store(dir: &TestStore) -> Writer {
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            a1_b2_validity(&writer),
+            (None, 0),
+            "fixture precondition: an invalid map and no native debt"
+        );
+        writer
+    }
+
+    /// Review 80 B2 (i): on a debt-free store with an invalid map, the public setter and the public commit cannot
+    /// assert validity without the attested native full read (R15:160–164, A1 E2 :25–30, Lemma M :44–55).
+    #[test]
+    fn a1_b2_public_setter_on_an_invalid_debt_free_map_leaves_it_invalid() {
+        let dir = TestStore::new();
+        let mut writer = a1_b2_invalid_store(&dir);
+        let mut tx = writer.begin().unwrap();
+        let set = tx.set_meta("native_map_valid", "true");
+        let committed = tx.commit();
+        assert_ne!(
+            a1_b2_validity(&writer).0.as_deref(),
+            Some("true"),
+            "the public setter asserted validity (set {set:?}, commit {committed:?})"
+        );
+    }
+
+    /// Review 80 B2 (ii): an unwitnessed replacement and then the public setter in the same transaction leave the map
+    /// invalid.
+    #[test]
+    fn a1_b2_unwitnessed_replace_then_public_setter_leaves_the_map_invalid() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        assert_eq!(
+            a1_b2_validity(&writer),
+            (Some("true".into()), 0),
+            "fixture precondition: a valid map and no native debt"
+        );
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        let set = tx.set_meta("native_map_valid", "true");
+        let committed = tx.commit();
+        assert_ne!(
+            a1_b2_validity(&writer).0.as_deref(),
+            Some("true"),
+            "the public setter restored validity after an unwitnessed replace (set {set:?}, commit {committed:?})"
+        );
+    }
+
+    /// Review 80 B2, the same boundary through the public transaction connection: a raw metadata write cannot assert
+    /// validity either.
+    #[test]
+    fn a1_b2_public_connection_write_on_an_invalid_map_leaves_it_invalid() {
+        let dir = TestStore::new();
+        let mut writer = a1_b2_invalid_store(&dir);
+        let tx = writer.begin().unwrap();
+        let set = tx.conn().execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('native_map_valid', 'true')",
+            [],
+        );
+        let committed = tx.commit();
+        assert_ne!(
+            a1_b2_validity(&writer).0.as_deref(),
+            Some("true"),
+            "a raw public write asserted validity (set {set:?}, commit {committed:?})"
+        );
+    }
+
+    /// Review 80 B2 control: the attested validation path still marks an invalid map valid.
+    #[test]
+    fn a1_b2_attested_validation_still_marks_the_map_valid() {
+        let dir = TestStore::new();
+        let mut writer = a1_b2_invalid_store(&dir);
+        let mut tx = writer.begin().unwrap();
+        tx.put_native_id("a.toy", revision15_id(5, 6)).unwrap();
+        tx.validate_native_map(&std::collections::BTreeMap::from([(
+            "a.toy".to_string(),
+            revision15_id(5, 6),
+        )]))
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(a1_b2_validity(&writer), (Some("true".into()), 0));
+    }
+
+    /// Review 80 B2 control: a public commit that does not touch the map keeps an existing validity.
+    #[test]
+    fn a1_b2_public_commit_keeps_an_existing_validity() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta("watch_stat_pending", "true").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(a1_b2_validity(&writer), (Some("true".into()), 0));
     }
 
     /// Review 46 F4: a metadata-only commit refuses a transaction that changed facts, and rolls it back.
