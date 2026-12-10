@@ -664,7 +664,7 @@ fn name_only(case: &str, rel: &str) -> Run {
     let s = session_eq(&format!("a1-n17-{case}"), &[], k_held);
     let mark = s.mark();
     let event = crate::watch::revision15_tests::event(modify_data(), &s.handle, &[rel]);
-    s.watch.send.send(Ok(event)).unwrap();
+    s.watch.send_name_only(event);
     observe(
         s,
         mark,

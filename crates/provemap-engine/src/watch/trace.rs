@@ -171,6 +171,8 @@ pub(crate) fn set_provenance(label: &'static str) {
 pub(crate) enum WatchTrace {
     Absorbed {
         paths: Vec<PathBuf>,
+        /// The provider registration of a native batch; `None` for a name-only batch (review 83-B2).
+        native: Option<crate::store::native::Registration>,
         outcome: Absorbed,
     },
     /// `mark_watch_loss` returned: committed, or found the database busy and committed nothing.
@@ -279,9 +281,14 @@ pub(crate) fn emit(event: impl FnOnce() -> WatchTrace) {
     });
 }
 
-pub(crate) fn absorbed(paths: &[Box<Path>], outcome: Absorbed) {
+pub(crate) fn absorbed(
+    paths: &[Box<Path>],
+    native: Option<crate::store::native::Registration>,
+    outcome: Absorbed,
+) {
     emit(|| WatchTrace::Absorbed {
         paths: paths.iter().map(|path| path.to_path_buf()).collect(),
+        native,
         outcome,
     });
 }
@@ -483,6 +490,7 @@ mod tests {
             before.last(),
             Some(&WatchTrace::Absorbed {
                 paths: vec![edited],
+                native: None,
                 outcome: Absorbed::Signals,
             })
         );
@@ -531,6 +539,7 @@ mod tests {
             before.last(),
             Some(&WatchTrace::Absorbed {
                 paths: vec![head],
+                native: None,
                 outcome: Absorbed::Signals,
             })
         );

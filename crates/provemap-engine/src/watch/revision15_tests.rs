@@ -154,8 +154,11 @@ pub(crate) struct Watch {
     pub(crate) counters: Arc<trace::Counters>,
     /// Set by the `ready` callback the loop was given (test observation of `run_ready`).
     pub(crate) ready: Arc<AtomicBool>,
-    /// `Absorbed` events read so far, by every collector of this watch.
-    absorbed: std::sync::atomic::AtomicUsize,
+    /// `Absorbed` events read so far, by every collector of this watch, counted per provider registration (`None`:
+    /// name-only), so one kind never stands in for another (review 83-B2).
+    absorbed: std::sync::Mutex<Vec<(Option<crate::store::native::Registration>, usize)>>,
+    /// Name-only batches sent through `send_name_only`.
+    name_only_sent: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) fn never(_: &WatchTrace) -> bool {
@@ -229,6 +232,7 @@ impl Watch {
             counters,
             ready,
             absorbed: Default::default(),
+            name_only_sent: Default::default(),
         }
     }
 
@@ -241,8 +245,12 @@ impl Watch {
         at_hold: &mut dyn FnMut(&WatchTrace),
     ) -> Result<Vec<WatchTrace>, Inconclusive> {
         let end = |event: &WatchTrace| {
-            if matches!(event, WatchTrace::Absorbed { .. }) {
-                self.absorbed.fetch_add(1, Ordering::SeqCst);
+            if let WatchTrace::Absorbed { native, .. } = event {
+                let mut absorbed = self.absorbed.lock().unwrap();
+                match absorbed.iter_mut().find(|(kind, _)| kind == native) {
+                    Some((_, count)) => *count += 1,
+                    None => absorbed.push((*native, 1)),
+                }
             }
             end(event)
         };
@@ -278,9 +286,27 @@ impl Watch {
         )
     }
 
-    /// `Absorbed` events read so far; one is counted after its hold, so at a held event it counts those before it.
-    pub(crate) fn absorbed(&self) -> usize {
-        self.absorbed.load(Ordering::SeqCst)
+    /// `Absorbed` events of one kind read so far (a provider's registration, or `None` for name-only batches); one is
+    /// counted after its hold, so at a held event it counts those before it.
+    pub(crate) fn absorbed_from(
+        &self,
+        native: Option<crate::store::native::Registration>,
+    ) -> usize {
+        let absorbed = self.absorbed.lock().unwrap();
+        absorbed
+            .iter()
+            .find(|(kind, _)| *kind == native)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// Sends a name-only batch and counts it, so a witness can require its absorption.
+    pub(crate) fn send_name_only(&self, event: notify::Event) {
+        self.send.send(Ok(event)).unwrap();
+        self.name_only_sent.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn name_only_sent(&self) -> usize {
+        self.name_only_sent.load(Ordering::SeqCst)
     }
 
     /// Stops and joins the loop; a held event is released by dropping the release channel.

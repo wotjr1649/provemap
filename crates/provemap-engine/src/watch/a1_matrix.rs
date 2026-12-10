@@ -45,6 +45,34 @@ pub(crate) fn a1_held(event: &WatchTrace) -> bool {
     )
 }
 
+/// Whether every batch sent so far was absorbed, given (sent, absorbed) for this session's provider and for name-only
+/// batches. The counts are cumulative over the session; a kind's absorptions can never exceed its sends, so equality
+/// means every batch of the current segment was absorbed too.
+pub(crate) fn segment_absorbed(native: (usize, usize), name_only: (usize, usize)) -> bool {
+    // The predicate as it stood at d13c1be: name-only absorptions count towards the provider's sends.
+    native.1 + name_only.1 >= native.0
+}
+
+/// Evaluator self-check (review 83-B2): one kind's absorptions never stand in for another's.
+#[test]
+fn a1_segment_witness_counts_each_kind() {
+    // (provider sent, provider absorbed), (name-only sent, name-only absorbed), complete
+    let rows = [
+        ((5, 4), (1, 1), false), // P6 with one provider batch pending: the review's counterexample
+        ((5, 5), (1, 0), false), // the name-only trigger pending
+        ((5, 5), (1, 1), true),  // a complete mixed segment
+        ((3, 2), (0, 0), false), // provider-only, one pending
+        ((3, 3), (0, 0), true),  // provider-only, complete
+    ];
+    for (native, name_only, complete) in rows {
+        assert_eq!(
+            segment_absorbed(native, name_only),
+            complete,
+            "provider {native:?}, name-only {name_only:?}"
+        );
+    }
+}
+
 pub(crate) fn owes(rows: &[(String, i64, i64)], identity: &str) -> bool {
     let duty = (Role::Content as i64) | (Role::FileTarget as i64);
     rows.iter()
@@ -72,8 +100,8 @@ pub(crate) struct Run {
 
 /// Reads the case until the first idle wait after `batches` batches. `first` runs under the hold of the first
 /// `Absorbed` (when the session holds it), so what it sends is pending for the same attempt. At the first held
-/// registration that owes I's duty, once every batch the provider has sent so far was absorbed before it (the segment's
-/// batches; review 82-B4), the witness is taken and `vr` (the VR removal and its records) runs under the hold; an
+/// registration that owes I's duty, once every batch sent so far was absorbed before it, counted per kind (the segment's
+/// batches; reviews 82-B4 and 83-B2), the witness is taken and `vr` (the VR removal and its records) runs under the hold; an
 /// owing registration before that is counted as premature in the report and is not the witness;
 /// `hook` sees every held event; `then` runs further segments before the evidence is taken.
 #[allow(clippy::too_many_arguments)]
@@ -109,9 +137,11 @@ pub(crate) fn observe(
                 }
                 WatchTrace::Registered { .. } if own.is_none() => {
                     let rows = debt(reader);
-                    // shortcut: name-only batches count as absorbed too, so for a row that sends one (P6) this checks
-                    // only that as many batches were absorbed as the provider sent; exact for provider-only rows.
-                    if owes(&rows, &identity) && watch.absorbed() < sim.sent() {
+                    let complete = segment_absorbed(
+                        (sim.sent(), watch.absorbed_from(Some(sim.registration()))),
+                        (watch.name_only_sent(), watch.absorbed_from(None)),
+                    );
+                    if owes(&rows, &identity) && !complete {
                         premature += 1;
                     } else if owes(&rows, &identity) {
                         own = Some(rows);
@@ -351,7 +381,7 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
             super::revision15_tests::event(modify_data(), &s.handle, &[".gitignore"])
         }
     };
-    s.watch.send.send(Ok(trigger)).unwrap();
+    s.watch.send_name_only(trigger);
     let all = move |sim: &SimulatedNative| {
         records(sim);
         rest(sim);

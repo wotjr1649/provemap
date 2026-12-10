@@ -1206,7 +1206,11 @@ fn absorb(
     let Some(payload) = batch_budget(pending, &batch, root) else {
         *pending = Pending::default();
         #[cfg(test)]
-        trace::absorbed(&batch.paths, trace::Absorbed::Lost);
+        trace::absorbed(
+            &batch.paths,
+            batch.native.as_ref().map(|native| native.registration),
+            trace::Absorbed::Lost,
+        );
         return None;
     };
     let mut admission_pending = false;
@@ -1281,12 +1285,17 @@ fn absorb(
     if full {
         *pending = Pending::default();
         #[cfg(test)]
-        trace::absorbed(&batch.paths, trace::Absorbed::Lost);
+        trace::absorbed(
+            &batch.paths,
+            batch.native.as_ref().map(|native| native.registration),
+            trace::Absorbed::Lost,
+        );
         return None;
     }
     #[cfg(test)]
     trace::absorbed(
         &batch.paths,
+        batch.native.as_ref().map(|native| native.registration),
         if signals == 0 {
             trace::Absorbed::Dropped
         } else {
