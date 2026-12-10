@@ -2358,6 +2358,184 @@ fn revision15_real_adapter_delivers_checked_ids_through_the_guard() {
     crate::store::retire_test_dir(&base);
 }
 
+/// One atomic save of a.toy through the real adapter (C-B5 R5): new bytes staged outside the root and renamed over
+/// a.toy (`same_dir` false), or staged beside it as a.toy.tmp and renamed over it at the hold of the tmp absorption.
+/// Every record the adapter delivered under the root is dumped to the evidence and to stderr before any assertion.
+struct Save {
+    base: PathBuf,
+    seen: Vec<WatchTrace>,
+    reads: Vec<(String, &'static str, bool)>,
+    dump: String,
+    report: String,
+    /// The tmp still existed at the hold (same-directory case).
+    held_present: Option<bool>,
+    /// An old endpoint (`Removed` or `RenamedOld`) arrived with attributes 0: the F5c trigger.
+    unknown_old: bool,
+}
+
+fn atomic_save(name: &str, same_dir: bool) -> Save {
+    use crate::watch::revision15_tests::{CANARY, OLD_CANARY};
+    fn tmp_absorbed(event: &WatchTrace) -> bool {
+        matches!(event, WatchTrace::Absorbed { paths, .. }
+            if paths.iter().any(|p| p.to_string_lossy().ends_with("a.toy.tmp")))
+    }
+    let (base, root, data) = fixture(name);
+    std::fs::write(root.path().join(CANARY), OLD_CANARY).unwrap();
+    let held = if same_dir { tmp_absorbed } else { never };
+    let session = Session::start(&root, &data, Hooks::default(), recording, held, false);
+    ready_and_idle(&session);
+    let a = root.path().join("a.toy");
+    let tmp = root.path().join("a.toy.tmp");
+    TAPS.lock()
+        .unwrap()
+        .push((root.path().to_path_buf(), Vec::new()));
+    let mark = session.counters.reads.lock().unwrap().len();
+    if same_dir {
+        std::fs::write(&tmp, "def b\n").unwrap();
+    } else {
+        let staging = base.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("a.toy"), "def b\n").unwrap();
+        std::fs::rename(staging.join("a.toy"), &a).unwrap();
+    }
+    let mut held_present = None;
+    let (saw_a, written) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let seen = session.until(
+        Duration::from_secs(10),
+        "the atomic save",
+        |event| {
+            match event {
+                WatchTrace::Absorbed { paths, .. } if paths.iter().any(|p| *p == a) => {
+                    saw_a.set(true);
+                    written.set(false);
+                }
+                WatchTrace::Written { .. } if saw_a.get() => written.set(true),
+                _ => {}
+            }
+            written.get() && crate::watch::revision15_tests::idle(event)
+        },
+        &mut |_| {
+            if held_present.is_none() {
+                held_present = Some(tmp.exists());
+                if tmp.exists() {
+                    std::fs::rename(&tmp, &a).unwrap();
+                }
+            }
+        },
+    );
+    let reads = session.counters.reads.lock().unwrap()[mark..].to_vec();
+    let records = {
+        let mut taps = TAPS.lock().unwrap();
+        let at = taps
+            .iter()
+            .position(|(under, _)| under == root.path())
+            .unwrap();
+        taps.remove(at).1
+    };
+    let dump = Reader::open(&data)
+        .unwrap()
+        .read(store::dump)
+        .unwrap()
+        .value;
+    let unknown_old = records.iter().any(|(_, action, attributes, _)| {
+        matches!(action, Action::Removed | Action::RenamedOld) && *attributes == 0
+    });
+    let records: String = records
+        .iter()
+        .map(|(path, action, attributes, id)| {
+            format!(
+                "{action:?} attributes {attributes:#x} id {id:#x} {}\n",
+                path.display()
+            )
+        })
+        .collect();
+    eprintln!("{name}: records\n{records}");
+    let report = format!(
+        "records\n{records}held present {held_present:?}\nunknown old {unknown_old}\n{seen:?}\nreads {reads:?}\n{dump}"
+    );
+    evidence(&base, &report);
+    session.finish().unwrap();
+    Save {
+        base,
+        seen,
+        reads,
+        dump,
+        report,
+        held_present,
+        unknown_old,
+    }
+}
+
+/// The canary was neither read nor re-indexed during the save.
+fn canary_kept(save: &Save) -> bool {
+    use crate::watch::revision15_tests::{CANARY, OLD_CANARY_SYMBOL};
+    save.dump.contains(OLD_CANARY_SYMBOL) && !save.reads.iter().any(|(rel, _, _)| rel == CANARY)
+}
+
+fn native_reads_of_a(save: &Save) -> usize {
+    save.reads
+        .iter()
+        .filter(|(rel, label, verified)| rel == "a.toy" && *label == "native" && *verified)
+        .count()
+}
+
+/// C-B5 R5: through the real adapter, a cross-directory atomic save over a.toy publishes the new bytes through the
+/// verified handle, without full recovery and without reading the canary.
+#[test]
+fn revision15_real_adapter_cross_directory_atomic_save_keeps_the_target_branch() {
+    let save = atomic_save("native-cross-directory-save", false);
+    let report = &save.report;
+    assert!(
+        save.dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\""),
+        "{report}"
+    );
+    assert!(
+        crate::watch::revision15_tests::recovery_route(&save.seen).is_empty(),
+        "{report}"
+    );
+    assert!(canary_kept(&save), "{report}");
+    assert!(native_reads_of_a(&save) >= 1, "{report}");
+    crate::store::retire_test_dir(&save.base);
+}
+
+/// C-B5 R5, documented gap G-1 through the real adapter: a.toy.tmp written in the root and renamed over a.toy at the
+/// hold of its absorption. The witness (route evidence) first, then correctness, then the requirement.
+#[test]
+fn revision15_real_adapter_same_directory_atomic_save_gap_g1() {
+    let save = atomic_save("native-same-directory-save", true);
+    let report = &save.report;
+    if save.held_present != Some(true) {
+        panic!(
+            "observer inconclusive: the tmp was not present at the hold of its absorption\n{report}"
+        );
+    }
+    let start = save.seen.iter().position(|e| {
+        matches!(e, WatchTrace::Absorbed { paths, .. }
+            if paths.iter().any(|p| p.to_string_lossy().ends_with("a.toy.tmp")))
+    });
+    let Some(route) =
+        start.and_then(|start| crate::watch::identity_tests::g1_route(&save.seen, start))
+    else {
+        panic!(
+            "observer inconclusive: no recovery route was witnessed (unknown old endpoints: {})\n{report}",
+            save.unknown_old
+        );
+    };
+    assert!(
+        save.dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\""),
+        "{report}"
+    );
+    assert!(!save.dump.contains("\"a.toy.tmp\""), "{report}");
+    assert!(
+        crate::watch::revision15_tests::recovery_route(&save.seen).is_empty(),
+        "G-1 (route: {route}, unknown old endpoints: {}): {report}",
+        save.unknown_old
+    );
+    assert!(canary_kept(&save), "{report}");
+    assert_eq!(native_reads_of_a(&save), 1, "{report}");
+    crate::store::retire_test_dir(&save.base);
+}
+
 fn recovery_started(event: &WatchTrace) -> bool {
     matches!(event, WatchTrace::AttemptStarted { recovery: true, .. })
 }

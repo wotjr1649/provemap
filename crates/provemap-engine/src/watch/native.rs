@@ -416,6 +416,14 @@ pub(crate) fn registration(volume: u64, root_id: [u8; 16], generation: u64) -> R
     }
 }
 
+/// Records delivered under a tapped directory, for a test's dump: the path, action, attributes and file ID of each.
+#[cfg(test)]
+pub(crate) type Tapped = Vec<(PathBuf, Action, u32, u64)>;
+
+#[cfg(test)]
+pub(crate) static TAPS: std::sync::Mutex<Vec<(PathBuf, Tapped)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Validates a whole completion, then sends each record as its own batch: the path notify would report for it and
 /// its endpoint. A malformed completion is loss and sends nothing.
 pub(crate) fn deliver(
@@ -434,6 +442,21 @@ pub(crate) fn deliver(
             .position(|&unit| unit != u16::from(b'\\') && unit != u16::from(b'/'))
             .unwrap_or(units.len());
         let path = dir.join(std::ffi::OsString::from_wide(&units[start..]));
+        #[cfg(test)]
+        for (under, seen) in TAPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            if path.starts_with(under) {
+                seen.push((
+                    path.clone(),
+                    record.action,
+                    record.attributes,
+                    record.file_id,
+                ));
+            }
+        }
         let (role, kind) = record.role_kind();
         let endpoint = Endpoint {
             role,

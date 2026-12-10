@@ -541,6 +541,226 @@ fn revision15_failed_read_after_case_only_rename_invalidates_every_spelling() {
     assert_eq!(map_valid, None, "{report}");
 }
 
+/// The route of a G-1 recovery, as evidence only (WAL delta §4): bounded by `start` (the case's first tmp absorption
+/// or its witnessed hold) and the first committed loss mark after it. `routing`: no attempt started in between;
+/// `attempt followed by recovery`: an attempt started and failed without BUSY before the mark. `None`: no witness.
+pub(crate) fn g1_route(seen: &[WatchTrace], start: usize) -> Option<&'static str> {
+    let end = start
+        + seen[start..]
+            .iter()
+            .position(|e| matches!(e, WatchTrace::LossMarked { busy: false }))?;
+    let window = &seen[start..end];
+    match window
+        .iter()
+        .position(|e| matches!(e, WatchTrace::AttemptStarted { .. }))
+    {
+        None => Some("routing"),
+        Some(i) => window[i..]
+            .iter()
+            .any(|e| matches!(e, WatchTrace::AttemptFailed { busy: false }))
+            .then_some("attempt followed by recovery"),
+    }
+}
+
+/// The scenario's `batches` were all absorbed before the first registration, or the observer is inconclusive.
+fn absorbed_before_registration(seen: &[WatchTrace], batches: usize, report: &str) {
+    let absorbed: Vec<usize> = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, WatchTrace::Absorbed { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    let first = seen
+        .iter()
+        .position(|e| matches!(e, WatchTrace::Registered { .. }));
+    if absorbed.len() < batches || first.is_some_and(|r| r < absorbed[batches - 1]) {
+        panic!(
+            "observer inconclusive: not every batch was absorbed before the first registration\n{report}"
+        );
+    }
+}
+
+/// C-B5 R5 (review 66): a cross-directory atomic save over A (old object removed, new object added at A) keeps the
+/// target branch: the old endpoint is stat work and registers no tuple, so the new object is read once through the
+/// verified handle, without the contradiction recovery.
+#[test]
+fn revision15_cross_directory_atomic_save_keeps_the_target_branch() {
+    const A: &str = "alpha-longname.toy";
+    let mut s = session("cross-directory-save", &[(A, "def alphaone\n")], never);
+    let staging = s.base.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join(A), "def alphatwo\n").unwrap();
+    let old = endpoint(&s.path(A), Role::Old);
+    std::fs::rename(staging.join(A), s.path(A)).unwrap();
+    let new = endpoint(&s.path(A), Role::FileTarget);
+    let mark = s.mark();
+    s.send(remove_any(), &[(A, old)]);
+    s.send(create_file(), &[(A, new)]);
+    let seen = s.quiet(2, "the cross-directory save");
+    let (snap, reads, rows, left) = (
+        s.snap(),
+        s.reads_since(mark),
+        s.native_rows(),
+        debt(&mut s.reader),
+    );
+    let report = format!(
+        "{seen:?}\nreads {reads:?}\nrows {rows:?}\ndebt {left:?}\n{}",
+        snap.dump
+    );
+    s.close(&report);
+    absorbed_before_registration(&seen, 2, &report);
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+    assert!(rows.contains(&(A.to_string(), new.id)), "{report}");
+    assert_eq!(verified(&reads, A), 1, "{report}");
+    assert!(canary_quiet(&snap, &reads), "{report}");
+    assert!(left.is_empty(), "{report}");
+}
+
+/// C-B5 R5, documented gap G-1 (owner decision 2026-12-10): a same-directory atomic save (new bytes staged at tmp, then
+/// renamed over A) recovers in full, because the vanished tmp duty is not discharged; it turns GREEN only under an
+/// owner-approved verified-absence revision. Per case: the witness (route evidence, else inconclusive), then the
+/// correctness of the result, then the requirement, whose first mismatch is the recorded gap.
+#[test]
+fn revision15_same_directory_atomic_save_gap_g1() {
+    const A: &str = "alpha-longname.toy";
+    const TMP: &str = "alpha-longname.toy.tmp";
+    fn held(event: &WatchTrace) -> bool {
+        matches!(
+            event,
+            WatchTrace::Absorbed { .. }
+                | WatchTrace::Registered {
+                    busy: false,
+                    fits: true
+                }
+        )
+    }
+    let is_tmp = |e: &WatchTrace| matches!(e, WatchTrace::Absorbed { paths, .. } if paths.iter().any(|p| p.ends_with(TMP)));
+    let mut report = String::new();
+    let mut gaps = vec![];
+    for case in ["absent-at-routing", "vanished-after-registration"] {
+        let mut s = session(
+            &format!("same-directory-save-{case}"),
+            &[(A, "def alphaone\n")],
+            held,
+        );
+        put(&s.root, TMP, "def alphatwo\n");
+        let (a, tmp) = (s.path(A), s.path(TMP));
+        let added = endpoint(&tmp, Role::FileTarget);
+        let content = endpoint(&tmp, Role::Content);
+        let (a_old, tmp_old) = (endpoint(&a, Role::Old), endpoint(&tmp, Role::Old));
+        let mark = s.mark();
+        let (seen, held_debt, start) = if case == "absent-at-routing" {
+            std::fs::rename(&tmp, &a).unwrap();
+            let new = endpoint(&a, Role::FileTarget);
+            s.send(create_file(), &[(TMP, added)]);
+            s.send(modify_data(), &[(TMP, content)]);
+            s.send(remove_any(), &[(A, a_old)]);
+            s.send(rename(RenameMode::From), &[(TMP, tmp_old)]);
+            s.send(rename(RenameMode::To), &[(A, new)]);
+            let seen = s.quiet(5, "the coalesced save");
+            let start = seen.iter().position(is_tmp);
+            (seen, None, start)
+        } else {
+            s.send(create_file(), &[(TMP, added)]);
+            s.send(modify_data(), &[(TMP, content)]);
+            let (sim, reader) = (&s.sim, &mut s.reader);
+            let mut held_debt = None;
+            let seen = inconclusive(
+                "the save with a registered tmp duty",
+                s.watch.interval(
+                    |e, p| p.absorbed == 5 && crate::watch::revision15_tests::idle(e),
+                    &mut |e| {
+                        if held_debt.is_none()
+                            && matches!(
+                                e,
+                                WatchTrace::Registered {
+                                    busy: false,
+                                    fits: true
+                                }
+                            )
+                        {
+                            held_debt = Some(debt(reader));
+                            std::fs::rename(&tmp, &a).unwrap();
+                            let new = endpoint(&a, Role::FileTarget);
+                            for (kind, path, e) in [
+                                (remove_any(), &a, a_old),
+                                (rename(RenameMode::From), &tmp, tmp_old),
+                                (rename(RenameMode::To), &a, new),
+                            ] {
+                                sim.send_endpoints(kind, &[(path.clone(), e)]).unwrap();
+                            }
+                        }
+                    },
+                ),
+            );
+            let start = seen.iter().position(|e| {
+                matches!(
+                    e,
+                    WatchTrace::Registered {
+                        busy: false,
+                        fits: true
+                    }
+                )
+            });
+            (seen, held_debt, start)
+        };
+        let (snap, reads, rows, left) = (
+            s.snap(),
+            s.reads_since(mark),
+            s.native_rows(),
+            debt(&mut s.reader),
+        );
+        let route = start.and_then(|start| g1_route(&seen, start));
+        let entry = format!(
+            "{case}: route {route:?}\nheld debt {held_debt:?}\n{seen:?}\nreads {reads:?}\nrows {rows:?}\ndebt {left:?}\n{}\n",
+            snap.dump
+        );
+        report += &entry;
+        let base = s.close(&report);
+        // 1. The witness.
+        if case == "vanished-after-registration" {
+            let identity = crate::index::path_identity(TMP);
+            let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+            if !held_debt
+                .iter()
+                .flatten()
+                .any(|(id, _, roles)| *id == identity && roles & duty != 0)
+            {
+                panic!(
+                    "observer inconclusive: {case}: no tmp duty was registered at the hold\n{report}"
+                );
+            }
+        }
+        let Some(route) = route else {
+            panic!("observer inconclusive: {case}: no recovery route was witnessed\n{report}");
+        };
+        // 2. Correctness of the result.
+        assert!(has_symbol(&snap.dump, A, "alphatwo"), "{case}: {report}");
+        assert!(file_line(&snap.dump, TMP).is_none(), "{case}: {report}");
+        assert!(
+            rows.contains(&(A.to_string(), added.id)),
+            "{case}: {report}"
+        );
+        assert!(left.is_empty(), "{case}: {report}");
+        // 3. The requirement: the gap is its first mismatch.
+        let gap = if !recovery_route(&seen).is_empty() {
+            Some("recovery_route is not empty")
+        } else if !canary_quiet(&snap, &reads) {
+            Some("the canary was read")
+        } else if verified(&reads, A) != 1 {
+            Some("A was not read exactly once through the verified handle")
+        } else {
+            None
+        };
+        match gap {
+            Some(gap) => gaps.push(format!("{case}: {gap} (route: {route})")),
+            None => std::fs::remove_dir_all(base).unwrap(),
+        }
+    }
+    assert!(gaps.is_empty(), "G-1: {gaps:?}\n{report}");
+}
+
 /// R3: a same-stat replacement at the same name is a new object: the target is read again and its identity recorded.
 #[test]
 fn revision15_same_name_replacement_rereads_the_target() {
