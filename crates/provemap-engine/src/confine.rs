@@ -494,6 +494,9 @@ impl Root {
             return Err(Refusal::TooLarge.into());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
+        // Counted where the bytes are read, so a read refused after it still shows (review 65 C-B4).
+        #[cfg(test)]
+        crate::watch::trace::byte_read(&actual, true);
         reader.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_FILE {
             return Err(Refusal::TooLarge.into());
@@ -506,8 +509,6 @@ impl Root {
         if crate::index::path_identity(&again) != crate::index::path_identity(&actual) {
             return Err(Refusal::Unverified.into());
         }
-        #[cfg(test)]
-        crate::watch::trace::byte_read(&actual, true);
         let read = FileRead {
             rel: actual,
             size: bytes.len() as u64,
@@ -667,6 +668,8 @@ impl Root {
             return Err(Refusal::TooLarge.into());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
+        #[cfg(test)]
+        crate::watch::trace::byte_read(rel, true);
         reader.take(max + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > max {
             return Err(Refusal::TooLarge.into());
@@ -676,8 +679,6 @@ impl Root {
             hook();
         }
         let rel = self.check_bound(&file, rel, false)?;
-        #[cfg(test)]
-        crate::watch::trace::byte_read(&rel, true);
         Ok(FileRead {
             rel,
             size: bytes.len() as u64,
@@ -704,12 +705,12 @@ impl Root {
             return Err(Refusal::TooLarge.into());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
+        #[cfg(test)]
+        crate::watch::trace::byte_read(&rel, false);
         (&file).take(max + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > max {
             return Err(Refusal::TooLarge.into());
         }
-        #[cfg(test)]
-        crate::watch::trace::byte_read(&rel, false);
         Ok(FileRead {
             rel,
             size: bytes.len() as u64,
