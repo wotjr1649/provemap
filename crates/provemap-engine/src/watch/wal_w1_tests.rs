@@ -315,6 +315,7 @@ fn absence_phase(
     let (mut released, mut audit_error, mut ids) =
         (None::<Result<(), String>>, None::<String>, vec![]);
     let (count, done) = (Cell::new(0usize), Cell::new(false));
+    crate::index::absence::diag(|| phase_marker(what, sources));
     ARMED.store(true, Ordering::SeqCst);
     let seen = session.until(
         Duration::from_secs(60),
@@ -632,27 +633,65 @@ fn join_session(session: Option<Session>) -> Vec<String> {
         .collect()
 }
 
-/// Review 100 §4: the first failed attempt's typed error and up to [TAIL] absence diagnostic lines before it, from the
-/// threads whose lines named `key` (the fixture's unique directory). Called from the route's report, after the join.
+/// The line [absence_phase] writes as it arms, which [failure_tail] uses to find the failing phase.
+fn phase_marker(what: &str, sources: &Path) -> String {
+    format!("W1 phase start: {what} under {}", sources.display())
+}
+
+/// Review 100 §4, repaired after review 101-B1: the watch refusal that caused the failing phase's recovery, with its
+/// typed error and up to [TAIL] diagnostic lines before it, from the threads whose lines named `key` (the fixture's
+/// unique directory). The failing phase is the last one [absence_phase] started; the target is the first
+/// `WatchPayload` or `WatchUnverified` attempt failure after its start, so an earlier BUSY retry or an earlier
+/// phase's refusal cannot take its place. Counts of every failure are kept. Called from the route's report, after the
+/// join.
 fn failure_tail(key: &str) -> String {
     const TAIL: usize = 60;
     let lines = crate::index::absence::diags_for(key);
-    let failed = |l: &&String| l.starts_with("attempt failed under ");
-    match lines.iter().position(|l| failed(&l)) {
-        None => format!(
-            "W1 attempt failures: none ({} diagnostic lines)",
-            lines.len()
-        ),
-        Some(at) => format!(
-            "W1 attempt failures: {}; the first, after up to {TAIL} lines before it:\n{}",
-            lines.iter().filter(failed).count(),
-            lines[at.saturating_sub(TAIL)..=at]
-                .iter()
-                .map(|l| format!("W1 diag| {l}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ),
+    let failed = |l: &String| l.starts_with("attempt failed under ");
+    let refused = |l: &String| {
+        failed(l) && (l.ends_with(": WatchPayload") || l.ends_with(": WatchUnverified"))
+    };
+    let phase = lines
+        .iter()
+        .rposition(|l| l.starts_with("W1 phase start: "));
+    let since = phase.unwrap_or(0);
+    let count =
+        |from: usize, f: &dyn Fn(&String) -> bool| lines[from..].iter().filter(|l| f(l)).count();
+    let mut out = format!(
+        "W1 attempt failures: {} ({} WatchPayload/WatchUnverified); since the last absence phase started{}: {} ({} \
+         WatchPayload/WatchUnverified)",
+        count(0, &failed),
+        count(0, &refused),
+        if phase.is_none() {
+            " (none recorded: from the start)"
+        } else {
+            ""
+        },
+        count(since, &failed),
+        count(since, &refused),
+    );
+    match lines[since..].iter().position(refused) {
+        None => {
+            out += "\nW1 no WatchPayload/WatchUnverified attempt failure since the last absence phase started"
+        }
+        Some(at) => {
+            let at = since + at;
+            let from = at.saturating_sub(TAIL).max(since);
+            out += &format!(
+                "\nW1 the first WatchPayload/WatchUnverified attempt failure since that start, after {} lines before it \
+                 ({} earlier lines of the phase omitted):",
+                at - from,
+                from - since
+            );
+            if let Some(p) = phase.filter(|&p| p < from) {
+                out += &format!("\nW1 diag| {}", lines[p]);
+            }
+            for l in &lines[from..=at] {
+                out += &format!("\nW1 diag| {l}");
+            }
+        }
     }
+    out
 }
 
 /// Review 95-B1: the full W1 route's lifecycle on both result arms.
@@ -1308,8 +1347,9 @@ fn a1_w1_full_route_joins_before_restore_on_a_forced_failure() {
     crate::store::retire_test_dir(&base);
 }
 
-/// Review 100 self-check: W1's route with a forced failure reports, after the join, the first failed attempt's typed
-/// error with the refusal lines before it, from the thread that named the key, and re-raises the original failure.
+/// Review 100 self-check, extended after review 101-B1: W1's route with a forced failure reports, after the join, the
+/// failing phase's first WatchPayload/WatchUnverified attempt failure with its refusal line, even after an earlier BUSY
+/// retry in that phase and an earlier phase's refusal; it counts all of them and re-raises the original failure.
 #[test]
 fn a1_w1_failure_report_tail_after_join() {
     let (base, root, data) = fixture("a1-w1-tail");
@@ -1321,14 +1361,21 @@ fn a1_w1_failure_report_tail_after_join() {
             || Session::start(&root, &data, Hooks::default(), recording, never_held, false),
             |session| {
                 ready_and_idle(session);
-                let key = key.clone();
+                let (key, marker) = (
+                    key.clone(),
+                    phase_marker("forced phase", &base.join("root")),
+                );
                 std::thread::spawn(move || {
-                    crate::index::absence::diag(|| "step before".into());
+                    let diag = |line: String| crate::index::absence::diag(|| line);
+                    diag(format!("attempt failed under {key}: WatchPayload"));
+                    diag(marker);
+                    diag("step before".into());
+                    diag(format!(
+                        "attempt failed under {key}: Sqlite(SqliteFailure(Error {{ code: DatabaseBusy, extended_code: 5 }}, None))"
+                    ));
                     crate::index::absence::refusal("WatchUnverified", "forced", || "duty x".into());
-                    crate::index::absence::diag(|| {
-                        format!("attempt failed under {key}: WatchUnverified")
-                    });
-                    crate::index::absence::diag(|| "after the failure".into());
+                    diag(format!("attempt failed under {key}: WatchUnverified"));
+                    diag("after the failure".into());
                 })
                 .join()
                 .unwrap();
@@ -1356,14 +1403,64 @@ fn a1_w1_failure_report_tail_after_join() {
     assert_eq!(*order.borrow(), ["joined", "restored", "report"]);
     let report = report.borrow();
     assert!(
-        report.starts_with("W1 attempt failures: 1;")
+        report.starts_with(
+            "W1 attempt failures: 3 (2 WatchPayload/WatchUnverified); since the last absence phase started: 2 (1 \
+             WatchPayload/WatchUnverified)"
+        ) && report.contains("W1 diag| W1 phase start: forced phase under ")
             && report.contains("W1 diag| step before")
+            && report.contains("DatabaseBusy")
             && report.contains("W1 diag| refusal WatchUnverified at forced: duty x")
-            && report.ends_with(&format!(
-                "W1 diag| attempt failed under {key}: WatchUnverified"
-            ))
+            && report.ends_with(&format!("W1 diag| attempt failed under {key}: WatchUnverified"))
+            && !report.contains(&format!("W1 diag| attempt failed under {key}: WatchPayload"))
             && !report.contains("after the failure"),
         "{report}"
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+/// Review 101-B2 self-check: a refused native identity proof reports the link count that decided it (a file with two
+/// links, its own ID), and a proof that short-circuited before the link count reports it as not evaluated.
+#[test]
+fn a1_w1_native_identity_diag_keeps_the_deciding_observation() {
+    use crate::store::native::{Kind, NativeId};
+    let base = crate::test_fixtures::temp_fixture("a1-w1-proof");
+    let dir = base.join("root");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("linked.toy"), "def a\n").unwrap();
+    fs::hard_link(dir.join("linked.toy"), dir.join("twin.toy")).unwrap();
+    let info = file_id_info(&open_for_identity(&dir.join("linked.toy")).unwrap()).unwrap();
+    let id = NativeId {
+        volume: info.VolumeSerialNumber.to_le_bytes(),
+        file_id: info.FileId.Identifier,
+    };
+    let key = base.file_name().unwrap().to_string_lossy().into_owned();
+    crate::index::absence::diag(|| format!("native identity check under {key}"));
+    let root = Root::new(&dir).unwrap();
+    let linked = root.verify_native("linked.toy", id, None, Kind::File);
+    let other = NativeId {
+        file_id: [0xff; 16],
+        ..id
+    };
+    let short = root.verify_native("linked.toy", other, None, Kind::File);
+    let lines = crate::index::absence::diags_for(&key).join("\n");
+    let unverified = |r: &Result<String, crate::confine::ReadError>| {
+        matches!(
+            r,
+            Err(crate::confine::ReadError::Refused(
+                crate::confine::Refusal::Unverified
+            ))
+        )
+    };
+    assert!(
+        unverified(&linked) && unverified(&short),
+        "{linked:?} {short:?}"
+    );
+    assert!(
+        lines.contains("native proof failed: identity: linked.toy: volume true, file ID true, links 2, parent true")
+            && lines.contains(
+                "native proof failed: identity: linked.toy: volume true, file ID false, links not evaluated, parent true"
+            ),
+        "{lines}"
     );
     crate::store::retire_test_dir(&base);
 }

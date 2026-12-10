@@ -619,30 +619,35 @@ impl Root {
         let parent = match parent_id {
             None => true,
             Some(want) => {
-                let dir = final_path.parent().ok_or(Refusal::Unverified)?;
+                let Some(dir) = final_path.parent() else {
+                    #[cfg(test)]
+                    proof_failed("parent", || format!("{actual} has no parent directory"));
+                    return Err(Refusal::Unverified.into());
+                };
                 crate::watch::file_id_info(&platform::open_metadata(dir)?)?
                     .FileId
                     .Identifier
                     == want
             }
         };
-        if info.VolumeSerialNumber.to_le_bytes() != id.volume
-            || info.FileId.Identifier != id.file_id
-            || (!dir && platform::links(file)? != 1)
-            || !parent
-        {
+        // The proofs in their original order; the link count is read only when volume and ID hold, as before.
+        let volume = info.VolumeSerialNumber.to_le_bytes() == id.volume;
+        let file_id = info.FileId.Identifier == id.file_id;
+        let links = if volume && file_id && !dir {
+            Some(platform::links(file)?)
+        } else {
+            None
+        };
+        if !volume || !file_id || links.is_some_and(|n| n != 1) || !parent {
             #[cfg(test)]
             proof_failed("identity", || {
+                let links = match links {
+                    Some(n) => n.to_string(),
+                    None if dir => "not applicable (directory)".into(),
+                    None => "not evaluated".into(),
+                };
                 format!(
-                    "{actual}: volume {}, file ID {}, one link {:?}, parent {parent}",
-                    info.VolumeSerialNumber.to_le_bytes() == id.volume,
-                    info.FileId.Identifier == id.file_id,
-                    if dir {
-                        Ok(true)
-                    } else {
-                        platform::links(file).map(|n| n == 1)
-                    }
-                    .map_err(|e| e.raw_os_error())
+                    "{actual}: volume {volume}, file ID {file_id}, links {links}, parent {parent}"
                 )
             });
             return Err(Refusal::Unverified.into());
