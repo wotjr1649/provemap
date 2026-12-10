@@ -1,0 +1,335 @@
+//! A1 H-tests (stage-4 A1 plan r2, S4): the parser's injections (N5), the name rule (N24), the scan's buffers and
+//! budget (K7-static), the O1b parent guard (N25b), plain observations and the HRO smoke. Each negative asserts its
+//! typed reason, so a stub that reports none cannot pass it.
+
+use super::*;
+use crate::confine::Root;
+use crate::test_fixtures::temp_fixture;
+use std::mem::offset_of;
+use std::path::Path;
+use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO;
+
+const HEADER: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// One record: header fields as given, the name after the header; `next` 0 marks the buffer's last record.
+fn record(next: u32, name_len: u32, name: &[u16], short_len: i8, short: &[u16]) -> Vec<u8> {
+    let mut bytes = vec![0u8; HEADER];
+    bytes[..4].copy_from_slice(&next.to_le_bytes());
+    let at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
+    bytes[at..at + 4].copy_from_slice(&name_len.to_le_bytes());
+    bytes[offset_of!(FILE_ID_BOTH_DIR_INFO, ShortNameLength)] = short_len as u8;
+    let at = offset_of!(FILE_ID_BOTH_DIR_INFO, ShortName);
+    for (i, unit) in short.iter().enumerate() {
+        bytes[at + 2 * i..at + 2 * i + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    for unit in name {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+/// A well-formed buffer holding `names`, each record padded to 8 bytes; the last one terminal.
+fn buffer(names: &[&str]) -> Vec<u8> {
+    let mut out = vec![];
+    for (i, name) in names.iter().enumerate() {
+        let name = units(name);
+        let size = (HEADER + 2 * name.len()).div_ceil(8) * 8;
+        let next = if i + 1 == names.len() { 0 } else { size as u32 };
+        let mut rec = record(next, 2 * name.len() as u32, &name, 0, &[]);
+        rec.resize(size, 0);
+        out.extend(rec);
+    }
+    out
+}
+
+fn parse(bytes: &[u8]) -> Result<usize, Reason> {
+    parse_entries(bytes, bytes.len(), &mut |_, _| Ok(()))
+}
+
+fn budget() -> ScanBudget {
+    ScanBudget {
+        entries: B_SCAN,
+        payload: crate::watch::budget::Payload::default(),
+    }
+}
+
+/// Scans `buffers` in order, then reports `end`.
+fn scan_buffers(
+    buffers: &[Vec<u8>],
+    end: u32,
+    leaves: &[&str],
+    budget: &mut ScanBudget,
+) -> Result<usize, Reason> {
+    let mut at = 0;
+    let mut next = |out: &mut [u64], _restart: bool| {
+        let Some(bytes) = buffers.get(at) else {
+            return Err(end);
+        };
+        at += 1;
+        for (i, chunk) in bytes.chunks(8).enumerate() {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            out[i] = u64::from_le_bytes(word);
+        }
+        Ok(bytes.len())
+    };
+    let leaves: Vec<String> = leaves
+        .iter()
+        .map(|l| crate::index::path_identity(l))
+        .collect();
+    scan(&mut next, &leaves, budget, &mut || false)
+}
+
+#[test]
+fn a1_parser_accepts_a_valid_terminal_buffer() {
+    assert_eq!(parse(&buffer(&["one.toy", "two.toy", "three.toy"])), Ok(3));
+}
+
+#[test]
+fn a1_parser_refuses_a_header_that_does_not_fit() {
+    let bytes = buffer(&["one.toy"]);
+    assert_eq!(
+        parse_entries(&bytes, HEADER - 1, &mut |_, _| Ok(())),
+        Err(Reason::HeaderOverrun)
+    );
+}
+
+#[test]
+fn a1_parser_refuses_an_unaligned_next_offset() {
+    let mut bytes = buffer(&["one.toy", "two.toy"]);
+    let first = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    bytes[..4].copy_from_slice(&(first - 4).to_le_bytes());
+    assert_eq!(parse(&bytes), Err(Reason::Unaligned));
+}
+
+#[test]
+fn a1_parser_refuses_a_next_offset_short_of_its_record() {
+    let mut bytes = buffer(&["one.toy", "two.toy"]);
+    bytes[..4].copy_from_slice(&8u32.to_le_bytes());
+    assert_eq!(parse(&bytes), Err(Reason::ZeroProgress));
+}
+
+#[test]
+fn a1_parser_refuses_a_next_record_out_of_bounds() {
+    let mut bytes = buffer(&["one.toy", "two.toy"]);
+    let len = bytes.len() as u32;
+    bytes[..4].copy_from_slice(&(len.div_ceil(8) * 8).to_le_bytes());
+    assert_eq!(parse(&bytes), Err(Reason::OutOfBounds));
+}
+
+#[test]
+fn a1_parser_refuses_odd_or_overlong_names() {
+    let name = units("one.toy");
+    let odd = record(0, 2 * name.len() as u32 - 1, &name, 0, &[]);
+    assert_eq!(parse(&odd), Err(Reason::NameLength));
+    let long = record(0, 2 * name.len() as u32 + 2, &name, 0, &[]);
+    assert_eq!(parse(&long), Err(Reason::NameLength));
+    // A nonterminal record's name must end before the next record.
+    let mut bytes = buffer(&["one.toy", "two.toy"]);
+    let at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength);
+    let next = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    bytes[at..at + 4].copy_from_slice(&(next - HEADER as u32 + 2).to_le_bytes());
+    assert_eq!(parse(&bytes), Err(Reason::NameLength));
+}
+
+#[test]
+fn a1_parser_refuses_bad_short_name_lengths() {
+    let name = units("one.toy");
+    for short_len in [-2i8, 25, 3] {
+        let bytes = record(0, 2 * name.len() as u32, &name, short_len, &[]);
+        assert_eq!(parse(&bytes), Err(Reason::ShortNameLength), "{short_len}");
+    }
+}
+
+#[test]
+fn a1_scan_completes_only_at_no_more_files() {
+    assert_eq!(
+        scan_buffers(
+            &[buffer(&["one.toy"])],
+            ERROR_NO_MORE_FILES,
+            &["gone.toy"],
+            &mut budget()
+        ),
+        Ok(1)
+    );
+    assert_eq!(
+        scan_buffers(
+            &[buffer(&["one.toy"])],
+            ERROR_MORE_DATA,
+            &["gone.toy"],
+            &mut budget()
+        ),
+        Err(Reason::MoreData)
+    );
+    assert_eq!(
+        scan_buffers(&[buffer(&["one.toy"])], 5, &["gone.toy"], &mut budget()),
+        Err(Reason::Enumeration(5))
+    );
+}
+
+#[test]
+fn a1_scan_refuses_ill_formed_and_matching_names() {
+    let mut bytes = record(0, 4, &[0xd800, u16::from(b'a')], 0, &[]);
+    bytes.resize(bytes.len().div_ceil(8) * 8, 0);
+    assert_eq!(
+        scan_buffers(&[bytes], ERROR_NO_MORE_FILES, &["gone.toy"], &mut budget()),
+        Err(Reason::IllFormedName)
+    );
+    assert_eq!(
+        scan_buffers(
+            &[buffer(&["one.toy", "GONE.toy"])],
+            ERROR_NO_MORE_FILES,
+            &["gone.toy"],
+            &mut budget()
+        ),
+        Err(Reason::NameMatch)
+    );
+    // A short name is compared too.
+    let name = units("long-name-here.toy");
+    let short = units("GONE.TOY");
+    let mut bytes = record(
+        0,
+        2 * name.len() as u32,
+        &name,
+        2 * short.len() as i8,
+        &short,
+    );
+    bytes.resize(bytes.len().div_ceil(8) * 8, 0);
+    assert_eq!(
+        scan_buffers(&[bytes], ERROR_NO_MORE_FILES, &["gone.toy"], &mut budget()),
+        Err(Reason::NameMatch)
+    );
+}
+
+/// K7-static: at least three buffers each counted, the scan complete at ERROR_NO_MORE_FILES; its twin over the budget
+/// stops with the budget reason.
+#[test]
+fn a1_scan_counts_buffers_and_keeps_its_budget() {
+    let names: Vec<String> = (0..400)
+        .map(|i| format!("entry-{i:04}-of-the-k7-static-buffer.toy"))
+        .collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let one = buffer(&refs);
+    assert!(one.len() <= BUFFER_WORDS * 8);
+    let buffers = vec![one.clone(), one.clone(), one.clone()];
+    assert_eq!(
+        scan_buffers(&buffers, ERROR_NO_MORE_FILES, &["gone.toy"], &mut budget()),
+        Ok(1200)
+    );
+    let mut small = ScanBudget {
+        entries: 1199,
+        ..budget()
+    };
+    assert_eq!(
+        scan_buffers(&buffers, ERROR_NO_MORE_FILES, &["gone.toy"], &mut small),
+        Err(Reason::Budget)
+    );
+}
+
+#[test]
+fn a1_leaf_name_rule() {
+    for bad in [":", "a:b", "a\\b", "a/b", ".", "..", ""] {
+        assert_eq!(leaf_name(bad), Err(Reason::LeafName), "{bad:?}");
+    }
+    assert_eq!(leaf_name("gone-longname.toy"), Ok(()));
+}
+
+fn ids(path: &Path) -> (crate::store::native::NativeId, [u8; 16]) {
+    let info = crate::watch::file_id_info(&crate::watch::open_for_identity(path).unwrap()).unwrap();
+    (
+        crate::store::native::NativeId {
+            volume: info.VolumeSerialNumber.to_le_bytes(),
+            file_id: info.FileId.Identifier,
+        },
+        info.FileId.Identifier,
+    )
+}
+
+/// A root with directories `q1` and `q2`; the duty names `q1/<leaf>` with q1 as its parent.
+fn duty_fixture(name: &str, leaf: &str, spellings: &[&str]) -> (std::path::PathBuf, Root, Duty) {
+    let base = temp_fixture(name);
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("q1")).unwrap();
+    std::fs::create_dir_all(root.join("q2")).unwrap();
+    let (root_id, root_file) = ids(&root);
+    let (_, q1) = ids(&root.join("q1"));
+    let path = format!("q1/{leaf}");
+    let duty = Duty {
+        registration: crate::store::native::Registration {
+            volume: root_id.volume,
+            root_id: root_file,
+            generation: 0,
+        },
+        identity: crate::index::path_identity(&path),
+        path,
+        spellings: spellings.iter().map(|s| s.to_string()).collect(),
+        id: crate::store::native::NativeId {
+            volume: root_id.volume,
+            file_id: [0x5a; 16],
+        },
+        parent_id: q1,
+    };
+    (base, Root::new(&root).unwrap(), duty)
+}
+
+#[test]
+fn a1_observe_finds_a_gone_leaf_absent() {
+    let (base, root, duty) = duty_fixture("a1-observe-absent", "gone-longname.toy", &[]);
+    assert_eq!(
+        observe(&root, &duty, &mut budget(), &mut || false),
+        Observation::Absent
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+#[test]
+fn a1_observe_refuses_a_present_leaf() {
+    let (base, root, duty) = duty_fixture("a1-observe-present", "here-longname.toy", &[]);
+    std::fs::write(root.path().join("q1").join("here-longname.toy"), "def a\n").unwrap();
+    assert_eq!(
+        observe(&root, &duty, &mut budget(), &mut || false),
+        Observation::NotAbsent(Some(Reason::LeafFound))
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+/// N25b's unit guard: a committed spelling whose parent resolves to another directory is never retired by this
+/// observation.
+#[test]
+fn a1_o1b_refuses_a_spelling_under_another_directory() {
+    let (base, root, duty) = duty_fixture(
+        "a1-o1b-mismatch",
+        "leaf-longname.toy",
+        &["q2/leaf-longname.toy"],
+    );
+    assert_eq!(
+        observe(&root, &duty, &mut budget(), &mut || false),
+        Observation::NotAbsent(Some(Reason::ParentMismatch))
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+#[test]
+fn a1_hro_smoke() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let base = temp_fixture("a1-hro-smoke");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(base.join("here-longname.toy"), "def a\n").unwrap();
+    // FILE_FLAG_BACKUP_SEMANTICS opens the directory.
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0200_0000)
+        .open(&base)
+        .unwrap();
+    assert!(hro(&dir, &units("here-longname.toy")).is_ok());
+    assert_eq!(
+        hro(&dir, &units("gone-longname.toy")).err(),
+        Some(0xC000_0034_u32 as i32)
+    );
+    drop(dir);
+    crate::store::retire_test_dir(&base);
+}

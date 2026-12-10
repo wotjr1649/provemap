@@ -4,6 +4,9 @@
 // The run sites are wired behind the switch at I5; until then the pieces are reached only by their tests.
 #![allow(dead_code)]
 
+#[cfg(all(test, windows))]
+mod tests;
+
 use crate::store::native::{Debt, NativeId, Registration};
 
 /// The single switch: false until invariant W, K0–K2, C1 and E0 hold (stage-4 A1 plan r2 §1). No test overrides it.
@@ -69,21 +72,40 @@ pub(crate) enum Observation {
     NotAbsent(Option<Reason>),
 }
 
-/// One entry of a FileIdBothDirectoryInfo buffer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Entry {
-    pub file_id: u64,
-    pub name: Vec<u16>,
-    pub short_name: Vec<u16>,
-}
+/// Win32 errors the enumeration distinguishes.
+pub(crate) const ERROR_NO_MORE_FILES: u32 = 18;
+pub(crate) const ERROR_MORE_DATA: u32 = 234;
 
-/// Validates one FileIdBothDirectoryInfo buffer of `valid` bytes and appends its entries (A1 §3, O3 parser rules).
+/// The enumeration buffer: 64 KiB, 8-byte aligned.
+pub(crate) const BUFFER_WORDS: usize = 8 * 1024;
+
+/// One enumeration call into `buffer` (`restart` for the first): the bytes it returned, or the Win32 error read after
+/// a FALSE return.
+pub(crate) type Next<'a> = &'a mut dyn FnMut(&mut [u64], bool) -> Result<usize, u32>;
+
+/// Receives one record's long and short name (UTF-16 units).
+pub(crate) type Visit<'a> = &'a mut dyn FnMut(&[u16], &[u16]) -> Result<(), Reason>;
+
+/// Validates one FileIdBothDirectoryInfo buffer of `valid` bytes, passing each record's long and short name (UTF-16
+/// units) to `visit`; the number of records (A1 §3, O3 parser rules (i)–(v)).
 pub(crate) fn parse_entries(
     buffer: &[u8],
     valid: usize,
-    out: &mut Vec<Entry>,
-) -> Result<(), Reason> {
-    let _ = (buffer, valid, out);
+    visit: Visit<'_>,
+) -> Result<usize, Reason> {
+    let _ = (buffer, valid, visit);
+    Err(Reason::Stub)
+}
+
+/// O3 and O6 over one directory: every buffer `next` returns until ERROR_NO_MORE_FILES, each name decoded and compared
+/// under `path_identity` with `leaves` (already folded); the entries examined.
+pub(crate) fn scan(
+    next: Next<'_>,
+    leaves: &[String],
+    budget: &mut ScanBudget,
+    stop: &mut dyn FnMut() -> bool,
+) -> Result<usize, Reason> {
+    let _ = (next, leaves, budget, stop);
     Err(Reason::Stub)
 }
 
@@ -104,6 +126,8 @@ pub(crate) struct ScanBudget {
 /// identity (C_I) and its tuple.
 #[derive(Clone, Debug)]
 pub(crate) struct Duty {
+    /// The live registration (L_A): its volume and root ID check the root handle.
+    pub registration: Registration,
     pub identity: String,
     pub path: String,
     pub spellings: Vec<String>,
