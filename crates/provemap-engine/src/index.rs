@@ -528,7 +528,7 @@ struct Attempt {
 struct AbsenceInputs {
     registrations: BTreeMap<String, crate::store::native::Registration>,
     map_valid: Option<String>,
-    rows: BTreeMap<String, Option<usize>>,
+    rows: BTreeMap<String, usize>,
 }
 
 impl Attempt {
@@ -570,7 +570,7 @@ impl Attempt {
             registration: *registration,
             live,
             map_valid: self.inputs.map_valid.as_deref(),
-            rows: self.inputs.rows.get(identity).copied().unwrap_or(None),
+            rows: self.inputs.rows.get(identity).copied(),
             writer: true,
             trigger: Some(trigger),
         })
@@ -1027,7 +1027,7 @@ impl<E: Extractor> Indexer<E> {
         &mut self,
         attempt: &mut Attempt,
         duties: &[(String, String, absence::Trigger)],
-        _reservation: Payload,
+        reservation: Payload,
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<()> {
         let mut observed = Vec::new();
@@ -1050,7 +1050,7 @@ impl<E: Extractor> Indexer<E> {
         }
         let mut budget = absence::ScanBudget {
             entries: absence::B_SCAN.saturating_sub(self.scanned),
-            payload: Payload::default(),
+            payload: reservation,
         };
         let results = absence::observe_all(&self.root, &observed, &mut budget, &mut || {
             stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))

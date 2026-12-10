@@ -120,8 +120,9 @@ pub(crate) struct DebtSnapshot {
     /// Each debt row with the registration its tuple was reported under.
     pub debt: std::collections::BTreeMap<String, (Debt, Registration)>,
     pub map_valid: Option<String>,
-    /// The reserving lookup's row count for each File row owing only Content or FileTarget; `None` is pressure.
-    pub rows: std::collections::BTreeMap<String, Option<usize>>,
+    /// The reserving lookup's row count for each File row owing only Content or FileTarget. Lookup pressure fails the
+    /// whole load with `WatchPayload`, the existing whole-batch rule (A1 E2).
+    pub rows: std::collections::BTreeMap<String, usize>,
 }
 
 /// One WATCH row's expected native tuple and its uncovered role bits, as the attempt's debt reader returns it (§2.5).
@@ -222,8 +223,9 @@ impl super::Writer {
         let mut rows = std::collections::BTreeMap::new();
         for (identity, (row, _)) in &debt {
             if row.kind == Kind::File && row.roles != 0 && row.roles & !duties == 0 {
-                let found = native_paths_reserved(&tx, row.id, budget, root_bytes)?;
-                rows.insert(identity.clone(), found.map(|paths| paths.len()));
+                let found = native_paths_reserved(&tx, row.id, budget, root_bytes)?
+                    .ok_or(StoreError::WatchPayload)?;
+                rows.insert(identity.clone(), found.len());
             }
         }
         drop(tx);

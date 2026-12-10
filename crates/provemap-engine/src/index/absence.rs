@@ -337,7 +337,8 @@ pub(crate) struct Facts<'a> {
     pub live: Option<Registration>,
     /// `native_map_valid` as read in the debt-load snapshot.
     pub map_valid: Option<&'a str>,
-    /// The reserving identity lookup's rows for the tuple; `None` is lookup pressure.
+    /// The reserving identity lookup's rows for the tuple; `None` when the debt load made no lookup for it (lookup
+    /// pressure fails the whole load before eligibility).
     pub rows: Option<usize>,
     /// Invariant W holds for this cache (E5).
     pub writer: bool,
@@ -351,7 +352,7 @@ pub(crate) enum Ineligible {
     Kind,
     MapInvalid,
     Mapped,
-    Pressure,
+    NoLookup,
     Registration,
     Alias,
     Writer,
@@ -383,7 +384,7 @@ pub(crate) fn eligible(facts: &Facts<'_>) -> Result<(), Ineligible> {
         return Err(Ineligible::MapInvalid);
     }
     match facts.rows {
-        None => return Err(Ineligible::Pressure),
+        None => return Err(Ineligible::NoLookup),
         Some(0) => {}
         Some(_) => return Err(Ineligible::Mapped),
     }

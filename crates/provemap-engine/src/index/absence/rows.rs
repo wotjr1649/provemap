@@ -124,7 +124,7 @@ fn a1_e_ineligible_rows() {
             eligibility(PATH, &content, |f| f.rows = Some(1)),
         ),
         (
-            "E2 lookup pressure",
+            "E2 no reserving lookup result",
             eligibility(PATH, &content, |f| f.rows = None),
         ),
         (

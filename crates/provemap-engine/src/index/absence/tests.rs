@@ -380,7 +380,7 @@ fn a1_scan_budget_spans_the_named_to_sweep_promotion() {
             .registrations
             .insert(identity.clone(), registration);
         attempt.inputs.map_valid = Some("true".into());
-        attempt.inputs.rows.insert(identity.clone(), Some(0));
+        attempt.inputs.rows.insert(identity.clone(), 0);
         let result = ix.observe_absence(
             &mut attempt,
             &[(identity.clone(), path.clone(), trigger)],
@@ -461,7 +461,7 @@ fn a1_o6_scan_charges_the_attempt_reservation() {
             .registrations
             .insert(identity.clone(), registration);
         attempt.inputs.map_valid = Some("true".into());
-        attempt.inputs.rows.insert(identity.clone(), Some(0));
+        attempt.inputs.rows.insert(identity.clone(), 0);
         let result = ix.observe_absence(
             &mut attempt,
             &[(identity.clone(), path.clone(), Trigger::ReadMissing)],
