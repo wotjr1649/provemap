@@ -530,7 +530,7 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
         .send(Ok(event(remove_any(), &root_handle, &["a.toy"])))
         .unwrap();
     let (covering, forbidden) = (Cell::new(false), Cell::new(false));
-    let (mut covered, mut full_at) = (None, vec![]);
+    let (mut covered, mut full_at, mut after_cover) = (None, vec![], vec![]);
     let interval = watch.interval(
         |e, p| {
             // Past the covering commit, the interval runs to the first idle wait, so a HEAD read right after the
@@ -547,7 +547,18 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
                 full_at.push(e.clone());
                 forbidden.set(true);
             }
-            if covered.is_none() && !held.dump.contains("\"removeda\"") && held.stat.is_none() {
+            let clear = !held.dump.contains("\"removeda\"") && held.stat.is_none();
+            // Every commit after the covering one must keep the removal, the stat clear, HEAD, its debt and the canary.
+            if covering.get() {
+                let kept = clear
+                    && held.head.as_deref() == Some("original")
+                    && held.completion.rehash_owed == Some(store::RehashOwed::Unavailable)
+                    && held.dump.contains(OLD_CANARY_SYMBOL);
+                if !kept {
+                    after_cover.push((e.clone(), held));
+                    forbidden.set(true);
+                }
+            } else if clear {
                 covered = Some(held);
                 covering.set(true);
             }
@@ -556,7 +567,9 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     let finished = watch.finish();
     evidence(
         &base,
-        &format!("interval: {interval:?}\nfull marker at: {full_at:?}\ncovered: {covered:?}\n"),
+        &format!(
+            "interval: {interval:?}\nfull marker at: {full_at:?}\ncovered: {covered:?}\nlost after cover: {after_cover:?}\n"
+        ),
     );
     // Forbidden evidence in the prefix is a behavioural mismatch even when the covering commit never came.
     let (trace, missing) = match interval {
@@ -579,6 +592,10 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     assert!(
         reads.is_empty(),
         "an unrelated old path read HEAD before the periodic deadline {reads:?}: {trace:?}"
+    );
+    assert!(
+        after_cover.is_empty(),
+        "a commit after the covering one lost the removal, the stat clear, HEAD, its debt or the canary {after_cover:?}: {trace:?}"
     );
     if let Some(reason) = missing {
         panic!("observer inconclusive at the unrelated removal: {reason}: {trace:?}");
@@ -1116,10 +1133,11 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             stat_writes(e)
                 || matches!(
                     e,
-                    WatchTrace::Written {
-                        version: Some(_),
-                        ..
-                    }
+                    WatchTrace::Waiting { .. }
+                        | WatchTrace::Written {
+                            version: Some(_),
+                            ..
+                        }
                 )
         },
         idle,
@@ -1179,30 +1197,42 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
                 "the unaliased long-name removal took no committed stat transfer; the interval reached {last:?}"
             ));
         }
-        // Phase boundary: the stat work after the transfer finishes and the loop waits with nothing pending, so no
-        // attempt in flight can read the edit's bytes before the edit's own event is absorbed.
-        let settled = watch.interval(|e, _| quiet(e), &mut |e| {
+        // Phase boundary: the loop's next wait after the transfer is held, and the edit is written and sent while it is
+        // held. The worker is then about to receive with no attempt in flight, so it absorbs the edit before any
+        // attempt can read the edit's bytes; a stat pass that runs afterwards and publishes the edit is its commit.
+        let mut boundary = None;
+        let settled = watch.interval(|e, _| matches!(e, WatchTrace::Waiting { .. }), &mut |e| {
             if full_marked(&mut reader) {
                 full_at.push(e.clone());
             }
+            if matches!(e, WatchTrace::Waiting { .. }) && boundary.is_none() {
+                let held = snapshot(&mut reader);
+                if held.stat.as_deref() == Some("true")
+                    && held.completion.failed_inputs.get("node_modules")
+                        == Some(&InputFailure::ScanIoError)
+                {
+                    std::fs::write(root.join(edited), "export const fresh = 1;\n").unwrap();
+                    watch
+                        .send
+                        .send(Ok(event(modify_data(), &root_handle, &[edited])))
+                        .unwrap();
+                }
+                boundary = Some(held);
+            }
         });
         let settled =
-            settled.map_err(|i| format!("observer inconclusive at the stat work's wait: {i:?}"))?;
+            settled.map_err(|i| format!("observer inconclusive at the boundary wait: {i:?}"))?;
         seen.extend(settled);
-        let boundary = snapshot(&mut reader);
+        let boundary = boundary
+            .ok_or_else(|| "observer inconclusive: the boundary wait was not held".to_string())?;
         if boundary.stat.as_deref() != Some("true")
             || boundary.completion.failed_inputs.get("node_modules")
                 != Some(&InputFailure::ScanIoError)
         {
             return Err(format!(
-                "stat health or the package failure did not stay pending before the edit: {boundary:?}"
+                "stat health or the package failure did not stay pending at the boundary wait: {boundary:?}"
             ));
         }
-        std::fs::write(root.join(edited), "export const fresh = 1;\n").unwrap();
-        watch
-            .send
-            .send(Ok(event(modify_data(), &root_handle, &[edited])))
-            .unwrap();
         let absorbed = Cell::new(false);
         let committed = watch.interval(
             |e, p| {
