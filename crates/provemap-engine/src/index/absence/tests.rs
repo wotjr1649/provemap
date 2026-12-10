@@ -839,3 +839,99 @@ fn a1_diag_ancestor_substitution_apis() {
     );
     crate::store::retire_test_dir(&base);
 }
+
+/// Review 88 diagnostic (K8 i/ii, the Q-parking construction): with H held as O1 leaves it (H_0 and H open, the ancestor's
+/// handle closed), Q itself is parked outside the ancestor on the same volume, the emptied ancestor is renamed away, Q is
+/// moved back under it, and the replacement is installed at the ancestor's name: a directory holding Q/L (i), or a junction
+/// to an outside directory holding Q/L (ii). Each step's result and the identity and namespace preconditions are printed;
+/// nothing is asserted about them.
+#[test]
+#[ignore = "review 88 diagnostic"]
+fn a1_diag_q_parking_substitution() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const AD: &str = "ancestor-longdir";
+    const QD: &str = "parent-longdir";
+    const L: &str = "tmp-longname.toy";
+    for case in ["i", "ii"] {
+        let base = temp_fixture(&format!("a1-diag-parking-{case}"));
+        let root = base.join("root");
+        let (outside, parking) = (base.join("outside"), base.join("parking"));
+        let away = root.join(format!("{AD}-away"));
+        std::fs::create_dir_all(root.join(AD).join(QD)).unwrap();
+        std::fs::write(
+            root.join(AD).join(QD).join("keep-longname.toy"),
+            "def keepbody\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(outside.join(QD)).unwrap();
+        std::fs::write(outside.join(QD).join(L), "def outsidebody\n").unwrap();
+        std::fs::create_dir(&parking).unwrap();
+        let (a_id, q_id) = (
+            calibration::file_id(&root.join(AD)),
+            calibration::file_id(&root.join(AD).join(QD)),
+        );
+        let access = nt::LIST_DIRECTORY | nt::READ_ATTRIBUTES | nt::SYNCHRONIZE;
+        let h0 = std::fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(7)
+            .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(&root)
+            .unwrap();
+        // O1's opens (FILE_DIRECTORY_FILE); `descend` keeps only the last component's handle.
+        let a = nt::open(&h0, &units(AD), access, 0x1).unwrap();
+        let h = nt::open(&a, &units(QD), access, 0x1).unwrap();
+        drop(a);
+        println!(
+            "{case} 1 park Q: {:?}",
+            std::fs::rename(root.join(AD).join(QD), parking.join(QD))
+        );
+        println!(
+            "{case} 2 ancestor away: {:?}",
+            std::fs::rename(root.join(AD), &away)
+        );
+        println!(
+            "{case} 3 Q back under the moved ancestor: {:?}",
+            std::fs::rename(parking.join(QD), away.join(QD))
+        );
+        let installed = std::panic::catch_unwind(|| {
+            if case == "i" {
+                std::fs::create_dir_all(root.join(AD).join(QD)).unwrap();
+                std::fs::write(root.join(AD).join(QD).join(L), "def substitutebody\n").unwrap();
+            } else {
+                calibration::junction(&root.join(AD), &outside);
+            }
+        });
+        println!("{case} 4 replacement installed: {}", installed.is_ok());
+        let id = |path: &Path| std::panic::catch_unwind(|| calibration::file_id(path)).ok();
+        println!(
+            "{case} H's ID is Q's: {}",
+            crate::watch::file_id_info(&h).is_ok_and(|info| info.FileId.Identifier == q_id)
+        );
+        println!(
+            "{case} the moved-away ancestor is the original: {}",
+            id(&away) == Some(a_id)
+        );
+        println!(
+            "{case} Q is under the moved-away ancestor: {}",
+            id(&away.join(QD)) == Some(q_id)
+        );
+        println!(
+            "{case} root/prel/L exists: {}",
+            root.join(AD).join(QD).join(L).exists()
+        );
+        println!(
+            "{case} root/prel resolves to another directory than Q: {}",
+            id(&root.join(AD).join(QD)).is_some_and(|other| other != q_id)
+        );
+        println!(
+            "{case} O2 relative to H: {:?}",
+            hro(&h, &units(L)).map(drop)
+        );
+        println!(
+            "{case} H's final path: {:?}",
+            crate::confine::final_path(&h)
+        );
+        drop((h, h0));
+        crate::store::retire_test_dir(&base);
+    }
+}
