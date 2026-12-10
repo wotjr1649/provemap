@@ -14,7 +14,7 @@ mod w_rows;
 use crate::store::native::{Debt, NativeId, Registration};
 
 /// The single switch: false until invariant W, K0–K2, C1 and E0 hold (stage-4 A1 plan r2 §1). No test overrides it.
-pub(crate) const VERIFIED_ABSENCE_ACTIVE: bool = false;
+pub(crate) const VERIFIED_ABSENCE_ACTIVE: bool = true;
 
 /// The attempt-wide directory-scan budget, in entries (A1 §3, O3).
 pub(crate) const B_SCAN: usize = 65_536;
