@@ -1312,8 +1312,9 @@ fn paused_watch(
     start_watch(ix, sweep_every, true)
 }
 
-/// Waits until a.toy's removal is published (at most 5 s), then reads the recorded HEAD and the dump together. Without
-/// another input, any HEAD recorded by then is the removal route's own.
+/// Waits until a.toy's removal is published (at most 5 s), then 1 s more, longer than the 300 ms debounce of a follow-up
+/// attempt, and reads the recorded HEAD and the dump together. Without another input, any HEAD recorded by then is the
+/// removal route's own. The trace twin observes to the loop's idle wait; this read is corroboration.
 #[cfg(windows)]
 fn removal_cut(reader: &mut Reader) -> (Option<String>, String) {
     wait(|| {
@@ -1323,6 +1324,7 @@ fn removal_cut(reader: &mut Reader) -> (Option<String>, String) {
             .value
             .contains("\"removeda\"")
     });
+    std::thread::sleep(Duration::from_secs(1));
     reader
         .read(|conn| Ok((meta_value(conn, "head")?, store::dump(conn)?)))
         .unwrap()
@@ -1498,6 +1500,14 @@ fn revision15_name_only_removal_does_not_move_a_failed_head_deadline() {
     let mut reader = Reader::open(&data).unwrap();
     let held = fail_head(&send, &root_handle, &mut reader);
     drop(held);
+    assert!(
+        reader
+            .read(store::dump)
+            .unwrap()
+            .value
+            .contains("\"removeda\""),
+        "fixture: the removed file was not indexed"
+    );
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
     // No ordinary sentinel edit, which may read HEAD: the cut is the removal's own publication.
@@ -1983,6 +1993,14 @@ fn revision15_unrelated_short_shaped_old_path_never_probes_head() {
     let mut reader = Reader::open(&data).unwrap();
     let held = fail_head(&send, &root_handle, &mut reader);
     drop(held);
+    assert!(
+        reader
+            .read(store::dump)
+            .unwrap()
+            .value
+            .contains("\"removeda\""),
+        "fixture: the removed file was not indexed"
+    );
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
     rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
