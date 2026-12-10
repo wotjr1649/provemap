@@ -2,7 +2,7 @@
 //! interval keeps every event from before its first scenario batch to a named terminal under one deadline; a trace that
 //! misses its terminal is an inconclusive observer, never evidence about the watcher.
 
-use super::trace::{self, Inconclusive, Tracer, WatchTrace};
+use super::trace::{self, Absorbed, Inconclusive, Tracer, WatchTrace};
 use super::{EventSender, Timing, event_channel, run_ready};
 use crate::confine::Root;
 use crate::index::{Extractor, Indexer};
@@ -488,6 +488,243 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
         "an unrelated old path forced full recovery:\n{}",
         cut.dump
     );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Reads one stage of an interval, under the interval's deadline, appending every event read to `seen`.
+fn step(
+    watch: &Watch,
+    deadline: Instant,
+    seen: &mut Vec<WatchTrace>,
+    phase: &str,
+    end: impl Fn(&WatchTrace) -> bool,
+    at_hold: &mut dyn FnMut(&WatchTrace),
+) -> Result<(), String> {
+    match watch.until(deadline, end, at_hold) {
+        Ok(events) => {
+            seen.extend(events);
+            Ok(())
+        }
+        Err(inconclusive) => {
+            seen.extend(inconclusive.seen);
+            Err(format!(
+                "observer inconclusive at {phase}: {}",
+                inconclusive.reason
+            ))
+        }
+    }
+}
+
+/// What each current reader returned, each on its own snapshot, right after `snapshot`.
+#[derive(Debug)]
+struct Gates {
+    snapshot: Snapshot,
+    raw_min_reached: Option<bool>,
+    current_pending: bool,
+    current_min_pending: bool,
+    fresh_reached: Option<bool>,
+}
+
+fn gates(reader: &mut Reader, root: &Root) -> Gates {
+    let snapshot = snapshot(reader);
+    let min = store::MinVersion {
+        db_epoch: reader.read(|_| Ok(())).unwrap().db_epoch,
+        graph_version: snapshot.graph_version,
+    };
+    let raw = reader
+        .read_min(&min, Duration::ZERO, store::completion)
+        .unwrap();
+    let current = reader.read_current(|_, _| Ok(()));
+    let current_min = reader.read_current_min(&min, Duration::ZERO, |_, _| Ok(()));
+    let (fresh, _) =
+        crate::fresh::read_fresh(reader, root, &[], Some(&min), Duration::ZERO, |_| Ok(()))
+            .unwrap();
+    Gates {
+        snapshot,
+        raw_min_reached: raw.reached,
+        current_pending: matches!(current, Err(store::StoreError::InputPending(_))),
+        current_min_pending: matches!(current_min, Err(store::StoreError::InputPending(_))),
+        fresh_reached: fresh.reached,
+    }
+}
+
+fn assert_gated(gates: &Gates) {
+    assert_eq!(gates.raw_min_reached, Some(false), "{gates:?}");
+    assert!(gates.current_pending, "{gates:?}");
+    assert!(gates.current_min_pending, "{gates:?}");
+    assert_eq!(gates.fresh_reached, Some(false), "{gates:?}");
+}
+
+/// A committed stat transfer and the commit that clears it are held so the test reads exactly what they committed.
+fn stat_writes(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::StatTransfer { busy: false } | WatchTrace::StatCleared { .. }
+    )
+}
+
+/// Events after which the stat route can no longer be the one taken: full recovery, a published version, or idle.
+fn off_stat_route(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::LossMarked { .. }
+            | WatchTrace::AttemptStarted { recovery: true, .. }
+            | WatchTrace::Written {
+                version: Some(_),
+                ..
+            }
+    ) || *event == IDLE
+}
+
+#[test]
+fn revision15_busy_stat_transfer_is_attempted_gated_and_cleared() {
+    let base = temp_fixture("busy-stat-transfer-trace");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def removeda\n");
+    put(&root, CANARY, OLD_CANARY);
+    let root_handle = Root::new(&root).unwrap();
+    let mut ix = toy_indexer(&root_handle, &data);
+    let tx = ix.writer().begin().unwrap();
+    tx.conn().busy_timeout(Duration::ZERO).unwrap();
+    tx.commit().unwrap();
+    let (watch, startup) = Watch::start(ix, Duration::from_millis(1500), stat_writes, idle);
+    inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read(|_| Ok(())).unwrap().graph_version;
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    std::fs::remove_file(root.join("a.toy")).unwrap();
+    let lock = Connection::open(data.join("graph.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &["a.toy"])))
+        .unwrap();
+    let deadline = Instant::now() + INTERVAL;
+    let mut seen = vec![];
+    let (mut transferred, mut cleared) = (None, None);
+    let outcome = (|| -> Result<(), String> {
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the removal batch",
+            |e| matches!(e, WatchTrace::Absorbed { .. }),
+            &mut |_| {},
+        )?;
+        if let Some(WatchTrace::Absorbed {
+            outcome: Absorbed::Lost,
+            ..
+        }) = seen.last()
+        {
+            return Err(
+                "the name-only removal was absorbed as a watch loss (the full-recovery route)"
+                    .into(),
+            );
+        }
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the busy transfer",
+            |e| matches!(e, WatchTrace::StatTransfer { .. }) || off_stat_route(e),
+            &mut |_| {},
+        )?;
+        if seen.last() != Some(&WatchTrace::StatTransfer { busy: true }) {
+            return Err(format!(
+                "no busy stat transfer was attempted; the interval reached {:?}",
+                seen.last()
+            ));
+        }
+        let from = seen.len();
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the blocked wait",
+            |e| matches!(e, WatchTrace::Waiting { blocked: true, .. }),
+            &mut |_| {},
+        )?;
+        if let Some(early) = seen[from..].iter().find(|e| {
+            matches!(
+                e,
+                WatchTrace::Written { .. }
+                    | WatchTrace::StatTransfer { busy: false }
+                    | WatchTrace::StatCleared { .. }
+            )
+        }) {
+            return Err(format!(
+                "{early:?} was published while the write lock was held"
+            ));
+        }
+        lock.execute_batch("ROLLBACK").unwrap();
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the committed transfer",
+            |e| *e == WatchTrace::StatTransfer { busy: false },
+            &mut |e| {
+                if *e == (WatchTrace::StatTransfer { busy: false }) {
+                    transferred = Some(gates(&mut reader, &root_handle));
+                }
+            },
+        )?;
+        step(
+            &watch,
+            deadline,
+            &mut seen,
+            "the covering commit",
+            |e| matches!(e, WatchTrace::StatCleared { .. }),
+            &mut |e| {
+                if matches!(e, WatchTrace::StatCleared { .. }) {
+                    cleared = Some(snapshot(&mut reader));
+                }
+            },
+        )?;
+        Ok(())
+    })();
+    let _ = lock.execute_batch("ROLLBACK");
+    drop(lock);
+    let finished = watch.finish();
+    let cut = snapshot(&mut reader);
+    // Equality with the restored tree: the withheld canary bytes are put back with the same stat.
+    rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
+    let full = full_dump(&root, &base.join("full"), Toy);
+    evidence(
+        &base,
+        &format!(
+            "outcome: {outcome:?}\ntrace: {seen:?}\ntransferred: {transferred:?}\ncleared: {cleared:?}\ncut: {cut:?}\nfull:\n{full}\n"
+        ),
+    );
+    if let Err(failure) = outcome {
+        panic!("{failure}: {seen:?}");
+    }
+    finished.unwrap();
+    let route = recovery_route(&seen);
+    assert!(
+        route.is_empty(),
+        "the stat transfer took the full-recovery route {route:?}"
+    );
+    let transferred = transferred.unwrap();
+    assert_eq!(
+        transferred.snapshot.stat.as_deref(),
+        Some("true"),
+        "{transferred:?}"
+    );
+    assert_eq!(
+        transferred.snapshot.graph_version, baseline,
+        "{transferred:?}"
+    );
+    assert_gated(&transferred);
+    assert_eq!(cleared.unwrap().stat, None);
+    assert!(!cut.dump.contains("\"removeda\""), "{}", cut.dump);
+    assert!(
+        cut.dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
