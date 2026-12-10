@@ -821,7 +821,12 @@ mod tests {
             "{copied}"
         );
         assert!(std::fs::metadata(at.join("graph.db-wal")).unwrap().len() > 2 << 20);
-        let copy = Connection::open(at.join("graph.db")).unwrap();
+        // Read-only, so a failing assertion here cannot checkpoint the copied WAL away when the connection closes.
+        let copy = Connection::open_with_flags(
+            at.join("graph.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         let padding: String = copy
             .query_row(
                 "SELECT value FROM meta WHERE key = 'revision15_padding'",
