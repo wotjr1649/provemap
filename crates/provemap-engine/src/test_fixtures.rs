@@ -115,11 +115,26 @@ pub(crate) struct ChildRun {
     pub stdout: String,
     pub stderr: String,
     pub evidence: PathBuf,
+    /// A scenario child's directory is kept as its evidence; a harness control's is retired with its test.
+    pub keep: bool,
 }
 
 impl Drop for ChildRun {
     fn drop(&mut self) {
-        crate::store::retire_test_dir(&self.dir);
+        if !self.keep {
+            crate::store::retire_test_dir(&self.dir);
+        }
+    }
+}
+
+impl ChildRun {
+    /// The isolated result as the stage-3 record reports it: case, binding, nonce, exit, record and output.
+    pub(crate) fn report(&self) -> String {
+        format!(
+            "{self:?}\n--- parent binding\n{}\n--- completion record\n{}",
+            std::fs::read_to_string(self.dir.join("parent.txt")).unwrap_or_default(),
+            std::fs::read_to_string(&self.evidence).unwrap_or_else(|e| format!("(none: {e})"))
+        )
     }
 }
 
@@ -174,7 +189,9 @@ pub(crate) fn source() -> String {
 pub(crate) fn run_child(case: &ChildCase) -> ChildRun {
     let dir = temp_fixture(&format!("child-{}", case.id));
     let evidence = dir.join("record.txt");
-    spawn_child(case.name, case.name, &dir, &evidence, &nonce())
+    let mut run = spawn_child(case.name, case.name, &dir, &evidence, &nonce());
+    run.keep = true;
+    run
 }
 
 /// Runs this test binary with `--exact filter`, telling the child entry `selector`. The environment is set on this
@@ -237,6 +254,7 @@ pub(crate) fn spawn_child(
         stdout: std::fs::read_to_string(&out).unwrap_or_default(),
         stderr: std::fs::read_to_string(&err).unwrap_or_default(),
         evidence: evidence.to_path_buf(),
+        keep: false,
     }
 }
 

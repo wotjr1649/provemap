@@ -1280,7 +1280,9 @@ fn revision15_poison_children_run_isolated() {
     let mut failures = vec![];
     for case in &CHILDREN {
         let run = run_child(case);
-        if let Err(reason) = validate(case, &run) {
+        let verdict = validate(case, &run);
+        println!("=== child {} ({}): {verdict:?}\n{}", case.id, case.name, run.report());
+        if let Err(reason) = verdict {
             failures.push(format!("{}: {reason}\n{run:?}", case.name));
         }
     }
