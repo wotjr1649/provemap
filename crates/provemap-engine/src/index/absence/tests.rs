@@ -209,9 +209,7 @@ fn a1_scan_refuses_ill_formed_and_matching_names() {
 /// stops with the budget reason.
 #[test]
 fn a1_scan_counts_buffers_and_keeps_its_budget() {
-    let names: Vec<String> = (0..400)
-        .map(|i| format!("e-{i:04}-k7.toy"))
-        .collect();
+    let names: Vec<String> = (0..400).map(|i| format!("e-{i:04}-k7.toy")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let one = buffer(&refs);
     assert!(one.len() <= BUFFER_WORDS * 8);

@@ -803,6 +803,12 @@ pub fn attribute_refusal(attributes: u32, reparse_tag: u32) -> Option<Refusal> {
     None
 }
 
+/// The final path of an open handle (`GetFinalPathNameByHandleW`, normalized, DOS volume name).
+#[cfg(windows)]
+pub(crate) fn final_path(file: &std::fs::File) -> io::Result<PathBuf> {
+    platform::final_path(file)
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{ReadError, Refusal, attribute_refusal};
@@ -927,7 +933,7 @@ mod platform {
         Ok(Some(data))
     }
 
-    fn final_path(file: &File) -> io::Result<PathBuf> {
+    pub fn final_path(file: &File) -> io::Result<PathBuf> {
         let handle = file.as_raw_handle();
         let mut buf = vec![0u16; 512];
         loop {

@@ -60,8 +60,8 @@ pub(crate) enum Reason {
     Stopped,
     /// The probe buffers could not be reserved.
     Reservation,
-    /// Not implemented yet (stage-4 A1 stubs, removed at H1).
-    Stub,
+    /// No observation on this platform.
+    Unsupported,
 }
 
 /// An observation's result: Absent only when every step O1–O6 succeeded.
@@ -93,8 +93,61 @@ pub(crate) fn parse_entries(
     valid: usize,
     visit: Visit<'_>,
 ) -> Result<usize, Reason> {
-    let _ = (buffer, valid, visit);
-    Err(Reason::Stub)
+    use std::mem::offset_of;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO as Info;
+    const HEADER: usize = offset_of!(Info, FileName);
+    let valid = valid.min(buffer.len());
+    let u32_at = |at: usize| u32::from_le_bytes(buffer[at..at + 4].try_into().unwrap());
+    let units = |at: usize, len: usize| -> Vec<u16> {
+        buffer[at..at + len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect()
+    };
+    let (mut at, mut count) = (0usize, 0usize);
+    loop {
+        // (i) the whole fixed header first.
+        if at + HEADER > valid {
+            return Err(Reason::HeaderOverrun);
+        }
+        let next = u32_at(at + offset_of!(Info, NextEntryOffset)) as usize;
+        let name_len = u32_at(at + offset_of!(Info, FileNameLength)) as usize;
+        let short_len = buffer[at + offset_of!(Info, ShortNameLength)] as i8;
+        // (v) a signed CCHAR, checked before it becomes a length; inside the 12-unit array.
+        if short_len < 0 || short_len % 2 != 0 || short_len > 24 {
+            return Err(Reason::ShortNameLength);
+        }
+        // (iv) an even name inside the buffer.
+        if !name_len.is_multiple_of(2) || at + HEADER + name_len > valid {
+            return Err(Reason::NameLength);
+        }
+        if next != 0 {
+            // (iii) aligned, past the header, past the name, and a whole next header inside the buffer.
+            if !next.is_multiple_of(8) {
+                return Err(Reason::Unaligned);
+            }
+            if next < HEADER {
+                return Err(Reason::ZeroProgress);
+            }
+            if next < HEADER + name_len {
+                return Err(Reason::NameLength);
+            }
+            if at + next + HEADER > valid {
+                return Err(Reason::OutOfBounds);
+            }
+        }
+        let name = units(at + HEADER, name_len);
+        let short = units(at + offset_of!(Info, ShortName), short_len as usize);
+        visit(&name, &short)?;
+        count += 1;
+        // (ii) the buffer's final record.
+        if next == 0 {
+            return Ok(count);
+        }
+        at += next;
+    }
 }
 
 /// O3 and O6 over one directory: every buffer `next` returns until ERROR_NO_MORE_FILES, each name decoded and compared
@@ -105,14 +158,66 @@ pub(crate) fn scan(
     budget: &mut ScanBudget,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<usize, Reason> {
-    let _ = (next, leaves, budget, stop);
-    Err(Reason::Stub)
+    // The buffer plus at most two 255-unit decode copies and their folds, charged before allocation (O6).
+    let mut probe = budget.payload;
+    if !probe.add(1, BUFFER_WORDS * 8 + 4 * 1024) {
+        return Err(Reason::Reservation);
+    }
+    let mut words = vec![0u64; BUFFER_WORDS];
+    let (mut restart, mut total, mut buffers) = (true, 0usize, 0usize);
+    loop {
+        let valid = match next(&mut words, restart) {
+            Ok(valid) => valid,
+            Err(ERROR_NO_MORE_FILES) => return Ok(total),
+            Err(ERROR_MORE_DATA) => return Err(Reason::MoreData),
+            Err(error) => return Err(Reason::Enumeration(error)),
+        };
+        restart = false;
+        // SAFETY: a u64 array is readable as bytes, with the same length in bytes and a stricter alignment.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 8) };
+        let check = |units: &[u16]| -> Result<(), Reason> {
+            let name = String::from_utf16(units).map_err(|_| Reason::IllFormedName)?;
+            if leaves.contains(&crate::index::path_identity(&name)) {
+                return Err(Reason::NameMatch);
+            }
+            Ok(())
+        };
+        let remaining = &mut budget.entries;
+        let visited = parse_entries(bytes, valid, &mut |long, short| {
+            // An entry over the attempt's budget is never examined, and every later observation fails at once.
+            if *remaining == 0 {
+                return Err(Reason::Budget);
+            }
+            *remaining -= 1;
+            check(long)?;
+            if !short.is_empty() {
+                check(short)?;
+            }
+            Ok(())
+        });
+        let visited = visited.inspect_err(|reason| {
+            if *reason == Reason::Budget {
+                budget.entries = 0;
+            }
+        })?;
+        total += visited;
+        buffers += 1;
+        #[cfg(test)]
+        step(Step::AfterBuffer(buffers));
+        let _ = buffers;
+        if stop() {
+            return Err(Reason::Stopped);
+        }
+    }
 }
 
 /// Whether `leaf` is one name component the observation may look up (N24).
 pub(crate) fn leaf_name(leaf: &str) -> Result<(), Reason> {
-    let _ = leaf;
-    Err(Reason::Stub)
+    if leaf.is_empty() || leaf == "." || leaf == ".." || leaf.contains(['\\', '/', ':']) {
+        return Err(Reason::LeafName);
+    }
+    Ok(())
 }
 
 /// The scan budget and probe reservation left to an attempt's observations.
@@ -142,8 +247,17 @@ pub(crate) fn observe(
     budget: &mut ScanBudget,
     stop: &mut dyn FnMut() -> bool,
 ) -> Observation {
-    let _ = (root, duty, budget, stop);
-    Observation::NotAbsent(None)
+    #[cfg(windows)]
+    let result = nt::observe(root, duty, budget, stop);
+    #[cfg(not(windows))]
+    let result = {
+        let _ = (root, duty, budget, stop);
+        Err(Reason::Unsupported)
+    };
+    match result {
+        Ok(()) => Observation::Absent,
+        Err(reason) => Observation::NotAbsent(Some(reason)),
+    }
 }
 
 /// What triggered an observation (E6).
@@ -267,11 +381,300 @@ pub(crate) fn hro_made(root_dir: [u8; 16], component: &[u16], status: i32) {
     });
 }
 
-/// The HRO primitive: `NtOpenFile` of one component relative to `dir`, case-insensitive and not following reparse
-/// points; the NTSTATUS on failure.
+/// The HRO primitive for a leaf lookup (O2): `NtOpenFile` of one component relative to `dir`, attribute-only,
+/// case-insensitive and not following reparse points; the NTSTATUS on failure.
 #[cfg(windows)]
 pub(crate) fn hro(dir: &std::fs::File, component: &[u16]) -> Result<std::fs::File, i32> {
-    let _ = (dir, component);
-    // STATUS_NOT_IMPLEMENTED until H1.
-    Err(0xC000_0002_u32 as i32)
+    nt::open(dir, component, nt::READ_ATTRIBUTES | nt::SYNCHRONIZE, 0)
+}
+
+#[cfg(windows)]
+mod nt {
+    use super::{Duty, Reason, ScanBudget};
+    use crate::index::path_identity;
+    use std::fs::File;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::NtOpenFile;
+    use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FILE_STANDARD_INFO, FileAttributeTagInfo, FileIdBothDirectoryInfo,
+        FileIdBothDirectoryRestartInfo, FileStandardInfo, GetFileInformationByHandleEx,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    pub(super) const LIST_DIRECTORY: u32 = 0x1;
+    pub(super) const READ_ATTRIBUTES: u32 = 0x80;
+    pub(super) const SYNCHRONIZE: u32 = 0x10_0000;
+    const SHARE_ALL: u32 = 7;
+    const DIRECTORY_FILE: u32 = 0x1;
+    const SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const OPEN_REPARSE_POINT: u32 = 0x20_0000;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    /// `FileCaseSensitiveInfo` and its per-directory flag.
+    const CASE_SENSITIVE_INFO: i32 = 23;
+    const CASE_SENSITIVE_DIR: u32 = 0x1;
+
+    /// One `NtOpenFile` of `component` relative to `dir` with all share modes,
+    /// `OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE` and `FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT` plus
+    /// `options`.
+    pub(super) fn open(
+        dir: &File,
+        component: &[u16],
+        access: u32,
+        options: u32,
+    ) -> Result<File, i32> {
+        let bytes = u16::try_from(component.len() * 2).map_err(|_| 0xC000_0033_u32 as i32)?;
+        let name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: component.as_ptr().cast_mut(),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: dir.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+            SecurityDescriptor: std::ptr::null(),
+            SecurityQualityOfService: std::ptr::null(),
+        };
+        let mut handle = std::ptr::null_mut();
+        let mut io = IO_STATUS_BLOCK::default();
+        // SAFETY: every pointer refers to a live local; NtOpenFile writes only `handle` and `io`.
+        let status = unsafe {
+            NtOpenFile(
+                &mut handle,
+                access,
+                &attributes,
+                &mut io,
+                SHARE_ALL,
+                SYNCHRONOUS_IO_NONALERT | OPEN_REPARSE_POINT | options,
+            )
+        };
+        #[cfg(test)]
+        super::hro_made(
+            crate::watch::file_id_info(dir).map_or([0; 16], |info| info.FileId.Identifier),
+            component,
+            status,
+        );
+        if status < 0 {
+            return Err(status);
+        }
+        // SAFETY: a successful NtOpenFile returned a new handle this function now owns.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    fn info<T: Default>(file: &File, class: i32) -> Result<T, Reason> {
+        let mut value = T::default();
+        // SAFETY: `value` is a writable T of the size passed, the layout the class names.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                class,
+                (&raw mut value).cast(),
+                size_of::<T>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(Reason::ParentOpen(
+                std::io::Error::last_os_error().raw_os_error().unwrap_or(-1),
+            ));
+        }
+        Ok(value)
+    }
+
+    /// What O1 accepts and O4 re-reads on a directory handle.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct State {
+        volume: [u8; 8],
+        file_id: [u8; 16],
+    }
+
+    /// The per-handle checks: a directory, no reparse point, none of the placeholder, offline or recall attributes, and
+    /// the case-sensitive flag clear.
+    fn checked(file: &File) -> Result<State, Reason> {
+        let tag: FILE_ATTRIBUTE_TAG_INFO = info(file, FileAttributeTagInfo)?;
+        if crate::confine::attribute_refusal(tag.FileAttributes, tag.ReparseTag).is_some()
+            || tag.FileAttributes & ATTRIBUTE_DIRECTORY == 0
+        {
+            return Err(Reason::ParentNotDirectory);
+        }
+        let case: u32 = info(file, CASE_SENSITIVE_INFO)?;
+        if case & CASE_SENSITIVE_DIR != 0 {
+            return Err(Reason::CaseSensitive);
+        }
+        let id = crate::watch::file_id_info(file)
+            .map_err(|e| Reason::ParentOpen(e.raw_os_error().unwrap_or(-1)))?;
+        Ok(State {
+            volume: id.VolumeSerialNumber.to_le_bytes(),
+            file_id: id.FileId.Identifier,
+        })
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// O1 descent from `start` over `components`, each opened by HRO and checked before the next.
+    fn descend(start: &File, components: &[&str]) -> Result<Option<File>, Reason> {
+        let mut current: Option<File> = None;
+        for component in components {
+            super::leaf_name(component)?;
+            let parent = current.as_ref().unwrap_or(start);
+            let next = open(
+                parent,
+                &wide(component),
+                LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE,
+                DIRECTORY_FILE,
+            )
+            .map_err(Reason::ParentOpen)?;
+            checked(&next)?;
+            current = Some(next);
+        }
+        Ok(current)
+    }
+
+    fn split(path: &str) -> (Vec<&str>, &str) {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let leaf = parts.pop().unwrap_or_default();
+        (parts, leaf)
+    }
+
+    fn final_rel(root: &crate::confine::Root, file: &File) -> Option<String> {
+        let path = crate::confine::final_path(file).ok()?;
+        root.rel_of(&path).ok()
+    }
+
+    /// The O4 view of H: its identity, its checks and its final path.
+    fn recheck(
+        root: &crate::confine::Root,
+        h: &File,
+        prel: &[&str],
+    ) -> Result<(State, Option<String>), Reason> {
+        let state = checked(h)?;
+        let standard: FILE_STANDARD_INFO = info(h, FileStandardInfo)?;
+        if standard.DeletePending {
+            return Err(Reason::ParentMismatch);
+        }
+        let rel = if prel.is_empty() {
+            None
+        } else {
+            let rel = final_rel(root, h).ok_or(Reason::ParentMismatch)?;
+            if path_identity(&rel) != path_identity(&prel.join("/")) {
+                return Err(Reason::ParentMismatch);
+            }
+            Some(rel)
+        };
+        Ok((state, rel))
+    }
+
+    pub(super) fn observe(
+        root: &crate::confine::Root,
+        duty: &Duty,
+        budget: &mut ScanBudget,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<(), Reason> {
+        use std::os::windows::fs::OpenOptionsExt;
+        if budget.entries == 0 {
+            return Err(Reason::Budget);
+        }
+        let (prel, leaf) = split(&duty.path);
+        super::leaf_name(leaf)?;
+        // H_0: the registered root, a checked directory with the live registration's volume and root ID.
+        let h0 = std::fs::OpenOptions::new()
+            .access_mode(LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE)
+            .share_mode(SHARE_ALL)
+            // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(root.path())
+            .map_err(|e| Reason::ParentOpen(e.raw_os_error().unwrap_or(-1)))?;
+        let root_state = checked(&h0)?;
+        if root_state.volume != duty.registration.volume
+            || root_state.file_id != duty.registration.root_id
+        {
+            return Err(Reason::ParentMismatch);
+        }
+        // O1: H, with volume V and file ID Q.
+        let descended = descend(&h0, &prel)?;
+        let h = descended.as_ref().unwrap_or(&h0);
+        let (accepted, accepted_rel) = recheck(root, h, &prel)?;
+        if accepted.volume != duty.id.volume || accepted.file_id != duty.parent_id {
+            return Err(Reason::ParentMismatch);
+        }
+        #[cfg(test)]
+        super::step(super::Step::AfterO1);
+        // O1b: every committed spelling's parent, proved to be the same object (V, Q).
+        let mut leaves = vec![leaf.to_string()];
+        let mut proofs = vec![];
+        for spelling in &duty.spellings {
+            let (prel_s, leaf_s) = split(spelling);
+            super::leaf_name(leaf_s)?;
+            leaves.push(leaf_s.to_string());
+            if prel_s == prel {
+                continue;
+            }
+            let proof = descend(&h0, &prel_s)?;
+            let state = match &proof {
+                Some(proof) => checked(proof)?,
+                None => root_state,
+            };
+            if state != accepted {
+                return Err(Reason::ParentMismatch);
+            }
+            if let Some(proof) = proof {
+                proofs.push((proof, state));
+            }
+        }
+        // O2: every leaf looked up relative to H; only STATUS_OBJECT_NAME_NOT_FOUND is not found.
+        for name in &leaves {
+            match super::hro(h, &wide(name)) {
+                Ok(found) => {
+                    drop(found);
+                    return Err(Reason::LeafFound);
+                }
+                Err(STATUS_OBJECT_NAME_NOT_FOUND) => {}
+                Err(status) => return Err(Reason::LeafStatus(status)),
+            }
+        }
+        #[cfg(test)]
+        super::step(super::Step::BetweenO2O3);
+        // O3: a complete fold scan of H.
+        let folded: Vec<String> = leaves.iter().map(|l| path_identity(l)).collect();
+        let mut next = |buffer: &mut [u64], restart: bool| {
+            let class = if restart {
+                FileIdBothDirectoryRestartInfo
+            } else {
+                FileIdBothDirectoryInfo
+            };
+            // SAFETY: `buffer` is writable for its whole length in bytes, 8-byte aligned.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    h.as_raw_handle(),
+                    class,
+                    buffer.as_mut_ptr().cast(),
+                    (buffer.len() * 8) as u32,
+                )
+            };
+            if ok == 0 {
+                // Read only after a FALSE return.
+                return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1) as u32);
+            }
+            Ok(buffer.len() * 8)
+        };
+        super::scan(&mut next, &folded, budget, stop)?;
+        #[cfg(test)]
+        super::step(super::Step::BetweenO3O4);
+        // O4: H and every retained H_s unchanged.
+        let (again, again_rel) = recheck(root, h, &prel).map_err(|_| Reason::ParentChanged)?;
+        if again != accepted || again_rel != accepted_rel {
+            return Err(Reason::ParentChanged);
+        }
+        for (proof, state) in &proofs {
+            if checked(proof).map_err(|_| Reason::ParentChanged)? != *state {
+                return Err(Reason::ParentChanged);
+            }
+        }
+        Ok(())
+    }
 }
