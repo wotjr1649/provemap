@@ -1600,7 +1600,7 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
     let mut report = String::new();
     let mut failures = vec![];
     for case in ["content", "old"] {
-        let s = session(&format!("registration-checkpoint-{case}"), &[(A, "def alphaone\n")], absorbed_registered_or_transfer);
+        let mut s = session(&format!("registration-checkpoint-{case}"), &[(A, "def alphaone\n")], absorbed_registered_or_transfer);
         let counters = s.watch.counters.clone();
         if case == "content" {
             let a = endpoint(&s.path(A), Role::Content);
@@ -1612,11 +1612,22 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
             s.send(remove_any(), &[(A, a)]);
         }
         let mut calls = vec![];
+        // The native half: the written registration or transfer holds A's native WATCH debt row.
+        let mut native = None;
+        let reader = &mut s.reader;
         let seen = s.watch.interval(
             |e, p| p.absorbed == 1 && idle(e),
-            &mut |e| calls.push((e.clone(), counters.checkpoints.load(Ordering::Relaxed))),
+            &mut |e| {
+                calls.push((e.clone(), counters.checkpoints.load(Ordering::Relaxed)));
+                if native.is_none()
+                    && (matches!(e, WatchTrace::Registered { .. }) && case == "content"
+                        || matches!(e, WatchTrace::StatTransfer { .. }) && case == "old")
+                {
+                    native = Some(super::identity_tests::debt(reader));
+                }
+            },
         );
-        report += &format!("{case}: {calls:?}\n{seen:?}\n");
+        report += &format!("{case}: {calls:?}\nnative debt at the write: {native:?}\n{seen:?}\n");
         let base = s.close(&report);
         let absorbed = calls.iter().find(|(e, _)| matches!(e, WatchTrace::Absorbed { .. })).map(|c| c.1);
         let written = calls
@@ -1626,7 +1637,9 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
                     || matches!(e, WatchTrace::StatTransfer { .. }) && case == "old"
             })
             .map(|c| c.1);
-        if absorbed.is_none() || written != absorbed.map(|c| c + 1) {
+        let identity = crate::index::path_identity(A);
+        let native_written = native.is_some_and(|rows| rows.iter().any(|(id, _, _)| *id == identity));
+        if absorbed.is_none() || written != absorbed.map(|c| c + 1) || !native_written {
             failures.push(case);
         } else {
             std::fs::remove_dir_all(base).unwrap();
