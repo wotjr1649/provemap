@@ -468,15 +468,17 @@ impl Root {
         }
     }
 
+    /// The metadata-first half of the native read: `rel` opened as a metadata handle, the object on that handle proved
+    /// to be the expected one ([Root::check_native]) and its actual path admitted. Returns the handle and that path.
     #[cfg(windows)]
-    fn read_native(
+    fn open_native(
         &self,
         rel: &str,
         id: crate::store::native::NativeId,
         parent_id: Option<[u8; 16]>,
         kind: crate::store::native::Kind,
         admit: &dyn Fn(&str) -> bool,
-    ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
+    ) -> Result<(std::fs::File, String), ReadError> {
         let parts = check_rel(rel)?;
         self.check_dirs(&parts)?;
         #[cfg(test)]
@@ -486,6 +488,48 @@ impl Root {
         let file = platform::open_metadata(&self.join(&parts))?;
         let actual = self.check_native(&file, id, parent_id, kind)?;
         if !admit(&actual) {
+            return Err(Refusal::Unverified.into());
+        }
+        Ok((file, actual))
+    }
+
+    /// Whether `rel` currently names the recorded object, for classification only: the canonical actual path, or the
+    /// refusal. The handle is dropped; a later byte read of the object proves everything again on its own handle.
+    #[cfg(windows)]
+    pub(crate) fn verify_native(
+        &self,
+        rel: &str,
+        id: crate::store::native::NativeId,
+        parent_id: Option<[u8; 16]>,
+        kind: crate::store::native::Kind,
+    ) -> Result<String, ReadError> {
+        self.open_native(rel, id, parent_id, kind, &|_| true)
+            .map(|(_, actual)| actual)
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn verify_native(
+        &self,
+        _: &str,
+        _: crate::store::native::NativeId,
+        _: Option<[u8; 16]>,
+        _: crate::store::native::Kind,
+    ) -> Result<String, ReadError> {
+        Err(Refusal::Unverified.into())
+    }
+
+    #[cfg(windows)]
+    fn read_native(
+        &self,
+        rel: &str,
+        id: crate::store::native::NativeId,
+        parent_id: Option<[u8; 16]>,
+        kind: crate::store::native::Kind,
+        admit: &dyn Fn(&str) -> bool,
+    ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
+        let (file, actual) = self.open_native(rel, id, parent_id, kind, admit)?;
+        // A directory is verified for classification only; it has no bytes.
+        if kind == crate::store::native::Kind::Dir {
             return Err(Refusal::Unverified.into());
         }
         let reader = platform::reopen_read(&file)?;
@@ -520,8 +564,9 @@ impl Root {
         Ok((read, Some(id)))
     }
 
-    /// On the opened handle: no reparse point or placeholder, a file, inside the root, the expected volume and file
-    /// ID, one live link and, when given, the expected parent. Returns the object's canonical root-relative path.
+    /// On the opened handle: no reparse point or placeholder, the expected kind (a directory for `Kind::Dir`, else a
+    /// file with one live link), inside the root, the expected volume and file ID and, when given, the expected parent.
+    /// Returns the object's canonical root-relative path.
     #[cfg(windows)]
     fn check_native(
         &self,
@@ -535,8 +580,12 @@ impl Root {
         if let Some(r) = attribute_refusal(attributes, tag) {
             return Err(r.into());
         }
-        if attributes & DIRECTORY != 0 {
+        let dir = kind == crate::store::native::Kind::Dir;
+        if attributes & DIRECTORY != 0 && !dir {
             return Err(Refusal::NotAFile.into());
+        }
+        if attributes & DIRECTORY == 0 && dir {
+            return Err(Refusal::Unverified.into());
         }
         let actual = self.rel_of(&final_path)?;
         let info = crate::watch::file_id_info(file)?;
@@ -550,10 +599,9 @@ impl Root {
                     == want
             }
         };
-        if kind == crate::store::native::Kind::Dir
-            || info.VolumeSerialNumber.to_le_bytes() != id.volume
+        if info.VolumeSerialNumber.to_le_bytes() != id.volume
             || info.FileId.Identifier != id.file_id
-            || platform::links(file)? != 1
+            || (!dir && platform::links(file)? != 1)
             || !parent
         {
             return Err(Refusal::Unverified.into());

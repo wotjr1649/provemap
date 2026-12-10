@@ -985,7 +985,6 @@ fn native_route(
     root: &Root,
     rules: &mut Rules<'_>,
     rel: String,
-    path: &Path,
     endpoint: &Endpoint,
     modified: bool,
     consumer: &mut NativeConsumer<'_>,
@@ -1030,18 +1029,18 @@ fn native_route(
         Some(Signal::Path(p)) => (vec![Signal::Path(p.clone())], Some(p)),
         other => (other.into_iter().collect(), None),
     };
+    // The event object proved at the name on one handle, before its classification may discard the duty; any refusal,
+    // including absence, is full recovery.
+    let verify = |disk: &str, kind: Kind| {
+        root.verify_native(disk, endpoint.id, Some(endpoint.parent_id), kind)
+            .map_err(|_| false)
+    };
     match (endpoint.role, endpoint.kind) {
         (_, Kind::Unknown) | (Role::DirTarget, _) | (Role::FileTarget, Kind::Dir) => Err(false),
         (Role::Content, Kind::Dir) => {
             // Only a directory proved to be the recorded one reads no children.
-            let verified = object_identity(path).is_some_and(|(id, parent, dir)| {
-                dir && id == endpoint.id && parent == endpoint.parent_id
-            });
-            if verified {
-                Ok((vec![], None))
-            } else {
-                Err(false)
-            }
+            verify(&resolved.ok_or(false)?, Kind::Dir)?;
+            Ok((vec![], None))
         }
         (Role::Old, _) => {
             // Membership is stat work; the current occupant is read as a current observation only.
@@ -1050,8 +1049,8 @@ fn native_route(
             Ok((signals, duty))
         }
         (Role::FileTarget, Kind::File) => {
-            let disk = resolved.ok_or(false)?;
-            let (mut signals, duty) = duty(rules, disk);
+            let actual = verify(&resolved.ok_or(false)?, Kind::File)?;
+            let (mut signals, duty) = duty(rules, actual);
             signals.push(Signal::Stat);
             Ok((signals, duty))
         }
@@ -1068,8 +1067,16 @@ fn native_route(
                     }
                     Ok((signals, Some(mapped.clone())))
                 }
-                // A complete map proves the object unindexed: the duty is the object at the reported name.
-                [] if consumer.map_valid => Ok(duty(rules, resolved.ok_or(false)?)),
+                // A complete map proves the object unindexed: the duty is the object proved at the reported name, and
+                // an admitted one is also stat work.
+                [] if consumer.map_valid => {
+                    let actual = verify(&resolved.ok_or(false)?, Kind::File)?;
+                    let (mut signals, duty) = duty(rules, actual);
+                    if duty.is_some() {
+                        signals.push(Signal::Stat);
+                    }
+                    Ok((signals, duty))
+                }
                 _ => Err(false),
             }
         }
@@ -1146,13 +1153,14 @@ fn absorb(
                 let route = match &mut native {
                     Some((consumer, evidence)) => {
                         let endpoint = evidence.endpoints[index];
-                        native_route(root, rules, rel, path, &endpoint, batch.modified, consumer)
-                            .map(|(signals, duty)| {
+                        native_route(root, rules, rel, &endpoint, batch.modified, consumer).map(
+                            |(signals, duty)| {
                                 if let Some(duty) = duty {
                                     pending.native.push((duty, evidence.registration, endpoint));
                                 }
                                 signals
-                            })
+                            },
+                        )
                     }
                     None => match name_only_route(root, rules, rel, role, batch.modified) {
                         Route::Signal(signal) => Ok(signal.into_iter().collect()),
