@@ -152,6 +152,8 @@ pub(crate) struct Watch {
     stop: Arc<AtomicBool>,
     worker: std::thread::JoinHandle<store::Result<()>>,
     pub(crate) counters: Arc<trace::Counters>,
+    /// Set by the `ready` callback the loop was given (test observation of `run_ready`).
+    pub(crate) ready: Arc<AtomicBool>,
 }
 
 pub(crate) fn never(_: &WatchTrace) -> bool {
@@ -171,19 +173,32 @@ impl Watch {
 
     /// `start`, with `setup` run on the loop thread before the loop starts; it gets the loop's own sender.
     pub(crate) fn start_with<E: Extractor + Send + 'static>(
-        mut ix: Indexer<E>,
+        ix: Indexer<E>,
         sweep_every: Duration,
         held: fn(&WatchTrace) -> bool,
         started: fn(&WatchTrace) -> bool,
         setup: impl FnOnce(&EventSender) + Send + 'static,
     ) -> (Self, Result<Vec<WatchTrace>, Inconclusive>) {
+        let watch = Self::spawn(ix, sweep_every, held, setup);
+        let startup = watch.until(Instant::now() + INTERVAL, started, &mut |_| {});
+        (watch, startup)
+    }
+
+    /// Starts the loop without reading its startup, so a test can hold the startup's first events.
+    pub(crate) fn spawn<E: Extractor + Send + 'static>(
+        mut ix: Indexer<E>,
+        sweep_every: Duration,
+        held: fn(&WatchTrace) -> bool,
+        setup: impl FnOnce(&EventSender) + Send + 'static,
+    ) -> Self {
         let (send, events) = event_channel();
         let (traced, trace) = mpsc::channel();
         let (release, hold) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(trace::Counters::default());
+        let ready = Arc::new(AtomicBool::new(false));
         let worker = {
-            let (stop, counters, sender) = (stop.clone(), counters.clone(), send.clone());
+            let (stop, counters, sender, ready) = (stop.clone(), counters.clone(), send.clone(), ready.clone());
             std::thread::spawn(move || {
                 trace::install(Tracer {
                     send: traced,
@@ -196,10 +211,10 @@ impl Watch {
                     sweep_every,
                     ..Timing::default()
                 };
-                run_ready(&mut ix, events, &timing, &stop, || {})
+                run_ready(&mut ix, events, &timing, &stop, move || ready.store(true, Ordering::SeqCst))
             })
         };
-        let watch = Watch {
+        Watch {
             trace,
             held,
             release,
@@ -207,9 +222,8 @@ impl Watch {
             stop,
             worker,
             counters,
-        };
-        let startup = watch.until(Instant::now() + INTERVAL, started, &mut |_| {});
-        (watch, startup)
+            ready,
+        }
     }
 
     /// Reads the trace up to the first event `end` accepts, before `deadline`. Each held event is passed to `at_hold`

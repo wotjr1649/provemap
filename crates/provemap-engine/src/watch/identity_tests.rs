@@ -19,6 +19,7 @@ use notify::event::{CreateKind, ModifyKind, RenameMode};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -679,6 +680,205 @@ fn revision15_coalesced_and_separated_create_to_and_modify_cover_once() {
     assert!(failures.is_empty(), "{failures:?}\n{report}");
 }
 
+const OTHER: &str = "other-longname.toy";
+const FAILED: &str = r#"[["node_modules","scan_io_error"]]"#;
+
+/// One persisted native tuple: identity, registration volume, root ID, generation, volume, file ID, parent ID, kind
+/// and role bits.
+type Tuple = (String, Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, Vec<u8>, i64, i64);
+
+fn tuple_of(rel: &str, registration: &Registration, endpoint: &Endpoint) -> Tuple {
+    (
+        crate::index::path_identity(rel),
+        registration.volume.to_vec(),
+        registration.root_id.to_vec(),
+        registration.generation as i64,
+        endpoint.id.volume.to_vec(),
+        endpoint.id.file_id.to_vec(),
+        endpoint.parent_id.to_vec(),
+        endpoint.kind as i64,
+        endpoint.role as i64,
+    )
+}
+
+/// Commits, in one transaction and as a previous session left them, a native tuple for `rel` and, with `extras`, an
+/// OTHER queue row and a failed input. No loss is marked. Returns the tuple the store should hold.
+fn seed(data: &Path, rel: &str, registration: Registration, endpoint: Endpoint, extras: bool) -> Tuple {
+    let mut writer = Writer::open(data).unwrap().unwrap();
+    let mut tx = writer.begin().unwrap();
+    assert!(tx.register_native(&[(rel.to_string(), registration, endpoint)]).unwrap());
+    if extras {
+        assert!(tx.register_other(&[OTHER]).unwrap());
+        tx.set_meta("failed_inputs", FAILED).unwrap();
+    }
+    tx.finish().unwrap();
+    drop(writer);
+    tuple_of(rel, &registration, &endpoint)
+}
+
+/// The committed state a startup boundary is judged by, read in one snapshot.
+#[derive(Debug, Default)]
+struct Persisted {
+    tuples: Vec<Tuple>,
+    recovery: Option<String>,
+    failed: Option<String>,
+    other: i64,
+}
+
+fn persisted(reader: &mut Reader) -> Persisted {
+    reader
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT identity, reg_volume, root_id, generation, volume, file_id, parent_id, kind, roles
+                 FROM native_debt ORDER BY identity",
+            )?;
+            let tuples = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Persisted {
+                tuples,
+                recovery: meta(conn, "watch_recovery_pending")?,
+                failed: meta(conn, "failed_inputs")?,
+                other: conn.query_row(
+                    "SELECT count(*) FROM queue WHERE path = ?1 AND origins & 2",
+                    [OTHER],
+                    |row| row.get(0),
+                )?,
+            })
+        })
+        .unwrap()
+        .value
+}
+
+fn loss_or_registered(event: &WatchTrace) -> bool {
+    matches!(event, WatchTrace::LossMarked { .. } | WatchTrace::Registered { .. })
+}
+
+/// A registration, an attempt or a commit: progress the startup barrier must hold back until the mark commits.
+fn progressed(seen: &[WatchTrace]) -> bool {
+    seen.iter().any(|event| {
+        matches!(
+            event,
+            WatchTrace::Registered { .. } | WatchTrace::AttemptStarted { .. } | WatchTrace::Written { .. }
+        )
+    })
+}
+
+/// One case of the O-12 startup guard (delta r2): a real tuple persisted under generation 5 before the watcher starts,
+/// held at the committed loss mark and at the first registration; with `busy`, the first mark meets a held write lock.
+/// Returns the fixture after every assertion passed.
+fn startup_case(name: &str, busy: bool) -> PathBuf {
+    const A: &str = "alpha-longname.toy";
+    let base = temp_fixture(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, A, "def alphaone\n");
+    put(&root, OTHER, "def other\n");
+    let registration = registration_of(&root, 5);
+    let expected = seed(&data, A, registration, endpoint(&root.join(A), Role::Content), true);
+    let mut reader = Reader::open(&data).unwrap();
+    let before = persisted(&mut reader);
+    let mut report = format!("case {name}\nbefore {before:?}\n");
+    evidence(&base, &report);
+    assert_eq!(before.tuples, vec![expected.clone()], "fixture: the seeded tuple is not persisted: {report}");
+    assert_eq!(before.failed.as_deref(), Some(FAILED), "fixture: {report}");
+    assert_eq!(before.other, 1, "fixture: {report}");
+
+    let ix = Indexer::new(Root::new(&root).unwrap(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let mut lock = busy.then(|| {
+        let lock = Connection::open(data.join("graph.db")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        lock
+    });
+    let attested: trace::Attested = Arc::new(Mutex::new(Some(registration)));
+    // The BUSY retry follows the sweep schedule (`loss_retry_at`): 2 s keeps it inside the observer deadline.
+    let sweep = Duration::from_secs(if busy { 2 } else { 60 });
+    let watch = Watch::spawn(ix, sweep, loss_or_registered, move |_| trace::attest(attested));
+    let deadline = || Instant::now() + Duration::from_secs(20);
+    let ready = watch.ready.clone();
+    let (mut busy_seen, mut busy_waits, mut at_busy) = (None, None, None);
+    if busy {
+        let seen = watch.until(deadline(), |e| matches!(e, WatchTrace::LossMarked { busy: true }), &mut |e| {
+            if matches!(e, WatchTrace::LossMarked { busy: true }) && at_busy.is_none() {
+                at_busy = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
+            }
+        });
+        if seen.is_ok() {
+            busy_waits = Some(watch.until(deadline(), |e| matches!(e, WatchTrace::Waiting { .. }), &mut |_| {}));
+        }
+        busy_seen = Some(seen);
+    }
+    if let Some(lock) = lock.take() {
+        lock.execute_batch("ROLLBACK").unwrap();
+        drop(lock);
+    }
+    let (mut at_mark, mut at_registration) = (None, None);
+    let registered = watch.until(deadline(), |e| matches!(e, WatchTrace::Registered { .. }), &mut |e| match e {
+        WatchTrace::LossMarked { busy: false } if at_mark.is_none() => {
+            at_mark = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
+        }
+        WatchTrace::Registered { .. } if at_registration.is_none() => at_registration = Some(persisted(&mut reader)),
+        _ => {}
+    });
+    drop(reader);
+    let stopped = watch.finish();
+    report += &format!(
+        "busy mark {busy_seen:?}\nat busy {at_busy:?}\nwait after busy {busy_waits:?}\nto registration {registered:?}\n\
+         at mark {at_mark:?}\nat registration {at_registration:?}\nloop {stopped:?}\n"
+    );
+    evidence(&base, &report);
+    stopped.unwrap();
+
+    let mut before_mark = vec![];
+    if busy {
+        before_mark.extend(inconclusive("the BUSY loss mark", busy_seen.unwrap()));
+        let waits = inconclusive("the wait after the BUSY mark", busy_waits.unwrap());
+        let (state, ready) = at_busy.unwrap();
+        assert_eq!(state.tuples, vec![expected.clone()], "the debt was not physically present at the BUSY mark: {report}");
+        assert!(!progressed(&before_mark), "progress before the BUSY mark: {report}");
+        assert!(!ready, "ready before the BUSY mark: {report}");
+        assert!(matches!(waits.last(), Some(WatchTrace::Waiting { lost: true, .. })), "{report}");
+        before_mark.extend(waits);
+    }
+    let registered = inconclusive("the first registration", registered);
+    let mark = registered.iter().position(|e| matches!(e, WatchTrace::LossMarked { busy: false }));
+    let Some(mark) = mark else {
+        panic!("no committed loss mark before the first registration: {report}")
+    };
+    before_mark.extend(registered[..mark].iter().cloned());
+    assert!(!progressed(&before_mark), "registration, attempt or write before the committed mark: {report}");
+    let (state, ready) = at_mark.unwrap();
+    assert!(state.tuples.is_empty(), "a persisted tuple survived the committed mark: {report}");
+    assert_eq!(state.recovery.as_deref(), Some("true"), "{report}");
+    assert_eq!(state.failed.as_deref(), Some(FAILED), "{report}");
+    assert_eq!(state.other, 1, "{report}");
+    assert!(!ready, "ready before the committed mark: {report}");
+    assert!(at_registration.unwrap().tuples.is_empty(), "a persisted tuple at the first registration: {report}");
+    base
+}
+
+/// O-12 (delta r2, guard): the startup loss collapse deletes every persisted native tuple in the transaction that
+/// persists full-recovery health, before any registration, attempt or readiness; a BUSY mark holds all three back.
+#[test]
+fn revision15_session_start_invalidates_persisted_generations() {
+    let committed = startup_case("generation-reset", false);
+    let busy = startup_case("generation-reset-busy", true);
+    std::fs::remove_dir_all(committed).unwrap();
+    std::fs::remove_dir_all(busy).unwrap();
+}
+
 /// Persists native debt for `rel` under generation `generation`, an OTHER queue row and a failed input, as a previous
 /// session left them.
 fn persist_debt(root: &Path, data: &Path, rel: &str, generation: u64) {
@@ -744,20 +944,6 @@ fn at_first_registration(name: &str, generation: u64) -> FirstRegistration {
     evidence(&base, &report);
     let (rows, recovery, failed, other) = held.unwrap_or_default();
     (base, report, rows, recovery, failed, other)
-}
-
-/// O-12, review 57 B3 (4.6b): a session rewrites every persisted native tuple to generation 0 in one metadata commit
-/// before its first registration, keeping roles, OTHER rows and failures, with full-recovery health persisted.
-#[test]
-fn revision15_session_start_invalidates_persisted_generations() {
-    let (base, report, rows, recovery, failed, other) = at_first_registration("generation-reset", 5);
-    assert_eq!(rows.len(), 1, "{report}");
-    assert_eq!(rows[0].1, 0, "the persisted generation was not reset: {report}");
-    assert_eq!(rows[0].2, Role::Content as i64, "{report}");
-    assert_eq!(recovery.as_deref(), Some("true"), "{report}");
-    assert!(failed.is_some_and(|f| f.contains("node_modules")), "{report}");
-    assert_eq!(other, 1, "{report}");
-    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// O-12 generation restart (4.6c): S-T batches that reuse a persisted generation number never make the persisted debt

@@ -2226,6 +2226,12 @@ impl WriteTxn<'_> {
         queue::register(self, paths.iter().map(String::as_str), true)
     }
 
+    /// Registers `paths` as OTHER work inside this transaction (test seeding).
+    #[cfg(test)]
+    pub(crate) fn register_other(&mut self, paths: &[&str]) -> Result<bool> {
+        queue::register(self, paths.iter().copied(), false)
+    }
+
     /// [clear_work_covering](Self::clear_work_covering) with no coverage beyond the completion's own stat walk.
     #[cfg(test)]
     pub(crate) fn clear_work(
