@@ -1506,25 +1506,32 @@ mod tests {
 
     /// Pads the WAL in `dir` past the threshold in at most `max_rounds` 1 MiB commits.
     fn revision15_padded_in(dir: TestStore, marker: bool, max_rounds: u32) -> Padded {
-        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let writer = Writer::open(&dir.0).unwrap().unwrap();
         writer.conn.busy_timeout(Duration::ZERO).unwrap();
         let pin = Connection::open_with_flags(
             dir.0.join("graph.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
+        // From here a failure, in setup too, copies the database and WAL before the connections close.
+        let mut p = Padded {
+            writer,
+            pin: Some(pin),
+            dir,
+        };
+        let pin = p.pin.as_ref().unwrap();
         pin.execute_batch("BEGIN").unwrap();
         let _: i64 = pin
             .query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
             .unwrap();
         let mut rounds: u32 = 0;
-        while revision15_wal_bytes(&dir) <= super::WAL_CHECKPOINT_BYTES + (4 << 20) {
+        while revision15_wal_bytes(&p.dir) <= super::WAL_CHECKPOINT_BYTES + (4 << 20) {
             rounds += 1;
             assert!(
                 rounds <= max_rounds,
                 "the WAL did not grow past the threshold"
             );
-            let mut tx = writer.begin().unwrap();
+            let mut tx = p.writer.begin().unwrap();
             // SQLite rewrites only the changed bytes of a same-size value, so every round changes all of them.
             let fill = char::from(b'a' + (rounds % 26) as u8);
             tx.set_meta("revision15_padding", &fill.to_string().repeat(1 << 20))
@@ -1532,34 +1539,44 @@ mod tests {
             tx.finish().unwrap();
         }
         if marker {
-            let mut tx = writer.begin().unwrap();
+            let mut tx = p.writer.begin().unwrap();
             tx.set_meta("watch_stat_pending", "true").unwrap();
             tx.finish().unwrap();
         }
-        Padded {
-            writer,
-            pin: Some(pin),
-            dir,
-        }
+        p
     }
 
     impl Drop for Padded {
-        /// A failing test copies the database and its WAL before its connections close and checkpoint them.
+        /// A failing test copies the database, WAL and shared memory into `at-failure/` before its connections close
+        /// and checkpoint them, and records each file as copied or missing in `at-failure/copied.txt`.
         fn drop(&mut self) {
-            if std::thread::panicking() {
-                let at = self.dir.0.join("at-failure");
-                let copied = std::fs::create_dir(&at).and_then(|()| {
-                    for name in ["graph.db", "graph.db-wal", "graph.db-shm"] {
-                        std::fs::copy(self.dir.0.join(name), at.join(name))?;
+            if !std::thread::panicking() {
+                return;
+            }
+            let at = self.dir.0.join("at-failure");
+            if let Err(e) = std::fs::create_dir(&at) {
+                eprintln!(
+                    "could not copy the failing WAL state to {}: {e}",
+                    at.display()
+                );
+                return;
+            }
+            let mut record = String::new();
+            for name in ["graph.db", "graph.db-wal", "graph.db-shm"] {
+                let line = match std::fs::copy(self.dir.0.join(name), at.join(name)) {
+                    Ok(bytes) => format!("{name}: copied ({bytes} bytes)\n"),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        format!("{name}: missing\n")
                     }
-                    Ok(())
-                });
-                if let Err(e) = copied {
-                    eprintln!(
-                        "could not copy the failing WAL state to {}: {e}",
-                        at.display()
-                    );
-                }
+                    Err(e) => format!("{name}: not copied: {e}\n"),
+                };
+                record.push_str(&line);
+            }
+            if let Err(e) = std::fs::write(at.join("copied.txt"), record) {
+                eprintln!(
+                    "could not record the copied WAL state in {}: {e}",
+                    at.display()
+                );
             }
         }
     }
