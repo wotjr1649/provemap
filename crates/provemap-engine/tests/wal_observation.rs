@@ -446,10 +446,18 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let version = wait(&[], None, "the startup build");
         // A wave replaces every source in paced groups, each settled before the next, so one group's records fit
         // the adapter's read buffer and take the native route (review 64: pace bounded groups).
-        let mut wave = |label: &str| {
+        // In held waves (`proof`), each phase first needs its committed debt evidence from the audit (W6).
+        let mut wave = |label: &str, mut proof: Option<&mut Proof>| {
             for start in (0..names.len()).step_by(GROUP) {
                 let range = start..(start + GROUP).min(names.len());
+                let what = format!("{label}, group at {start}");
+                if let Some(proof) = proof.as_deref_mut() {
+                    proof.scan(&what);
+                }
                 let ids = replace(range.clone());
+                if let Some(proof) = proof.as_deref_mut() {
+                    proof.phase(&names[range.clone()], &ids, FILE_TARGET, &what);
+                }
                 assert_eq!(
                     wait(
                         &names[range.clone()],
@@ -459,7 +467,14 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                     version,
                     "a metadata-only wave moved the graph version"
                 );
+                let what = format!("{label}, group at {start} rewritten");
+                if let Some(proof) = proof.as_deref_mut() {
+                    proof.scan(&what);
+                }
                 rewrite(range.clone());
+                if let Some(proof) = proof.as_deref_mut() {
+                    proof.phase(&names[range.clone()], &ids, CONTENT, &what);
+                }
                 assert_eq!(
                     wait(
                         &names[range],
@@ -471,12 +486,33 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 );
             }
         };
+        // The held reader's snapshot is the audit's baseline, taken under a write-less fence (WAL delta §1.1).
+        let mut fence = open_db(dir, vfs);
         let pin = open_db(dir, vfs);
-        fixture_sqlite(pin.execute_batch("BEGIN"), "begin the held reader");
-        fixture_sqlite(
-            pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)),
-            "start the held reader's snapshot",
+        let (audit, base, pinned, fenced) =
+            wal_audit::establish(Some(&mut fence), &pin, dir, || {})
+                .unwrap_or_else(|e| panic!("{e}"));
+        drop(fence);
+        assert!(
+            base == pinned,
+            "audit inconclusive: the baseline ({} rows) differs from the pin's view ({} rows)",
+            base.debt.len(),
+            pinned.debt.len()
         );
+        // Only a C or an E baseline counts as item-10 evidence (coordinator decision on D6).
+        assert!(
+            audit.baseline != "H",
+            "audit inconclusive: an H baseline is not counted as item-10 evidence"
+        );
+        let baseline = audit.baseline;
+        let mut proof = Proof {
+            audit,
+            last: base,
+            registrations: 0,
+            coverings: 0,
+            debt_bytes: 0,
+            phases: 0,
+        };
         let mut waves = 0;
         while wal() <= WAL_CHECKPOINT_BYTES {
             waves += 1;
@@ -485,18 +521,31 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 "{WAVES} waves left the WAL at {} bytes",
                 wal()
             );
-            wave(&format!("held wave {waves}"));
+            wave(&format!("held wave {waves}"), Some(&mut proof));
         }
+        proof.scan("the end of the held interval");
         // Every commit of the last wave ran its maintenance over the threshold; the held snapshot deferred the RESTART.
         let deferred = wal();
         fixture_sqlite(pin.execute_batch("COMMIT"), "release the held reader");
         drop(pin);
-        wave("the released wave");
+        wave("the released wave", None);
         let after = wal();
         eprintln!(
             "WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release, at most {} native_debt rows seen while polling, {} polls saw a full recovery owed",
             max_debt.get(),
             recovery_polls.get()
+        );
+        eprintln!(
+            "WAL metadata-only audit: baseline {baseline}, fence waited {:?} and held {:?}, initial epoch accepted {}, no epoch change, {} phases proven, {} audited commits ({} registration, {} covering, none with the recovery marker), {} logical WAL bytes in commits that changed native_debt, logical extent {}",
+            fenced.waited,
+            fenced.held,
+            proof.audit.initial,
+            proof.phases,
+            proof.audit.commits,
+            proof.registrations,
+            proof.coverings,
+            proof.debt_bytes,
+            proof.audit.extent()
         );
         assert!(
             after <= WAL_CHECKPOINT_BYTES,
@@ -506,6 +555,91 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let outcome = watcher.join().expect("the watcher panicked");
         store_support::fixture_store(outcome, "the metadata-only watcher");
     });
+}
+
+const CONTENT: i64 = 1;
+const FILE_TARGET: i64 = 2;
+
+/// W6 (stage-4 correction r3, WAL delta §3): the audited held interval and its diagnostic counts. The evidence is
+/// committed class coverage, not per-operation causation: a delayed record about the same IDs would satisfy it equally.
+struct Proof {
+    audit: wal_audit::Audit,
+    last: wal_audit::State,
+    registrations: u64,
+    coverings: u64,
+    debt_bytes: u64,
+    phases: u64,
+}
+
+impl Proof {
+    /// The commits completed since the last scan; an inconclusive audit or a recovery marker stops the workload.
+    fn scan(&mut self, what: &str) -> Vec<wal_audit::State> {
+        let commits = self.audit.scan().unwrap_or_else(|e| panic!("{e} ({what})"));
+        commits
+            .into_iter()
+            .map(|commit| {
+                assert!(
+                    !commit.state.recovery,
+                    "{what}: an audited commit holds watch_recovery_pending"
+                );
+                let (old, new) = (&self.last.debt, &commit.state.debt);
+                let registered = new
+                    .iter()
+                    .any(|(k, (f, r))| old.get(k).is_none_or(|(of, or)| of != f || r & !or != 0));
+                let covered = old
+                    .iter()
+                    .any(|(k, (_, or))| new.get(k).is_none_or(|(_, r)| or & !r != 0));
+                self.registrations += u64::from(registered);
+                self.coverings += u64::from(covered);
+                if old != new {
+                    self.debt_bytes += commit.bytes;
+                }
+                self.last = commit.state.clone();
+                commit.state
+            })
+            .collect()
+    }
+
+    /// The phase's committed evidence after its start: the union of later commits registers every identity of
+    /// `group` with `role` and its expected file ID, then a later commit holds none of them. Unproven after 60 s, it
+    /// panics with the decoder state.
+    fn phase(&mut self, group: &[String], ids: &[[u8; 16]], role: i64, what: &str) {
+        use std::time::{Duration, Instant};
+        let identities: Vec<String> = group
+            .iter()
+            .map(|name| provemap_engine::confine::fold_case(name))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let t0 = Instant::now();
+        loop {
+            for state in self.scan(what) {
+                if seen.len() < identities.len() {
+                    for (identity, id) in identities.iter().zip(ids) {
+                        if state
+                            .debt
+                            .get(identity)
+                            .is_some_and(|(file, roles)| roles & role != 0 && file[..] == id[..])
+                        {
+                            seen.insert(identity);
+                        }
+                    }
+                } else if identities.iter().all(|i| !state.debt.contains_key(i)) {
+                    self.phases += 1;
+                    return;
+                }
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "{what}: committed debt evidence unproven in 60 s: {} of {} identities registered with role {role}, {} commits audited, WAL logical extent {}, {} native_debt rows at the last commit",
+                seen.len(),
+                identities.len(),
+                self.audit.commits,
+                self.audit.extent(),
+                self.last.debt.len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// The source names of the metadata-only workload.
