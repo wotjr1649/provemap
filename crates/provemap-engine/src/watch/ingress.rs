@@ -56,8 +56,7 @@ pub(super) struct Batch {
     pub modified: bool,
     /// The reported event kind, which gives each path its name-only role (plan v3 §2.2).
     pub kind: EventKind,
-    /// Ignored by the consumer until stage 4 (O-12).
-    #[allow(dead_code)]
+    /// Until the native consumer (4.6c) only its presence is read: it keeps the batch on the pre-4.4 classification.
     pub native: Option<Box<NativeBatch>>,
     _reservation: Reservation,
 }

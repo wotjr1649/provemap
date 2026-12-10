@@ -925,7 +925,17 @@ fn absorb_batch(
                 if cfg!(windows) && known_namespace_churn(&rel) {
                     continue;
                 }
-                match name_only_route(root, rules, rel, role, batch.modified) {
+                let route = if batch.native.is_some() {
+                    // Until the native consumer (4.6c), a batch with native metadata keeps the pre-4.4 classification
+                    // and consumes none of its evidence; only name-only batches take the conservative policy.
+                    match resolve_watch_rel(root, rel) {
+                        Some(disk) => Route::Signal(classify_relative(root, rules, disk, batch.modified)),
+                        None => Route::Full { deferred: false },
+                    }
+                } else {
+                    name_only_route(root, rules, rel, role, batch.modified)
+                };
+                match route {
                     Route::Signal(signal) => signal,
                     Route::Full { deferred: control } => {
                         full = true;
