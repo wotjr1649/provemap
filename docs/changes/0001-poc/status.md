@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`5e0bc10`, with the review-55 corrections after it (Log); its evidence is in the stage-3 ledger outside the repository. Its gate is recorded (Log). Stage 4 (native consumer) is in progress on the same branch per stage-4 plan v3 (Codex review 59 PASS): seams `b2fb9aa`, failure-first tests `2e74f44` and their corrections `a3e9aa4`, behaviour commits 4.2 `a073838`, 4.3a `d83e26d` and 4.3b `a1504e9` with their fixture fixes (Log); its evidence is in the stage-4 ledger outside the repository. Next: a coordinator decision on the vacuous 4.3b pass of `revision15_identity_only_commit_enters_the_checkpoint_protocol` (Log), then commit 4.4. The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`5e0bc10`, with the review-55 corrections after it (Log); its evidence is in the stage-3 ledger outside the repository. Its gate is recorded (Log). Stage 4 (native consumer) is in progress on the same branch per stage-4 plan v3 (Codex review 59 PASS): seams `b2fb9aa`, failure-first tests `2e74f44` and their corrections `a3e9aa4`, behaviour commits 4.2 `a073838`, 4.3a `d83e26d`, 4.3b `a1504e9` and 4.4 `69fc0e0` with their fixture fixes (Log); its evidence is in the stage-4 ledger outside the repository. Next: coordinator decisions on the unexpected 4.4 results (Log), then 4.5. The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3656,3 +3656,15 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Every other colour matched its prediction.
   - At 4.3b, `revision15_identity_only_commit_enters_the_checkpoint_protocol` passed before its 4.5 behaviour commit, because its only assertion (a checkpoint owed for the current version) now holds for any no-version commit. Work stopped there for a coordinator decision.
   - Stage is not done and no approval entry changes.
+- 2026-12-10 — Revision 15 stage 4, commit 4.4 (name-only classification and control priority).
+  - Coordinator-approved assertions, each run once, RED as predicted:
+    - the identity-only row checks the committed identity;
+    - the registration/transfer row checks the native debt.
+  - Run logs now bind the source commit and the test binary hashes.
+  - At 4.4, the predicted rows turned GREEN: 7 CP rows, the S-H row and 9 IT rows. The V fixtures turned RED as planned.
+  - Unexpected results:
+    - Native-provenance batches also took the name-only policy. Two native/S-T guards and the live equality test turned RED.
+    - Two trace tests edit short names, so they now take full recovery.
+    - Five deferred-control IT rows are observer-inconclusive, because the stage-1 observer needs a site resolution that the failed-HEAD debt suppresses.
+    - One IT row fails at cleanup only.
+  - Work stopped for coordinator decisions. Stage is not done and no approval entry changes.
