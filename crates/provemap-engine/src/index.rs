@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
 const HEAD_PATH: &str = ".git/HEAD";
+/// The native debt roles only a verified read of the object covers: content and file target.
+const DUTIES: u8 = crate::store::native::Role::Content as u8 | crate::store::native::Role::FileTarget as u8;
 
 #[cfg(all(test, windows))]
 mod identity_guard;
@@ -37,6 +39,9 @@ pub(crate) struct AttemptOptions<'a> {
     /// A designated stat reconciliation (§5 stat health): a full stat sweep with fresh package readings whose success
     /// without a ScanIoError clears `watch_stat_pending` in its COMMIT.
     pub stat_reconcile: bool,
+    /// An attested native session (§2.4): a full walk that hashed every admitted file without failure, with every
+    /// files row witnessed in its COMMIT, marks the identity map complete.
+    pub native_session: bool,
     pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
 }
 
@@ -479,6 +484,10 @@ struct Attempt {
     spellings: BTreeMap<String, Vec<String>>,
     /// The identity each path's latest read was taken from (§2.4), for the commit of its facts or an identity-only write.
     witnesses: BTreeMap<String, crate::store::native::NativeId>,
+    /// The committed native debt by identity (§2.5): a content or target duty is read only through the verified handle.
+    debt: BTreeMap<String, crate::store::native::Debt>,
+    /// The roles a verified read covered, by identity.
+    covered: BTreeMap<String, u8>,
 }
 
 impl Attempt {
@@ -686,6 +695,7 @@ impl<E: Extractor> Indexer<E> {
             recovery,
             watch_paths,
             stat_reconcile,
+            native_session,
             watch_cut,
         } = options;
         if stat_reconcile {
@@ -820,6 +830,7 @@ impl<E: Extractor> Indexer<E> {
             paths: attempted,
             failed,
             witnesses,
+            covered,
             ..
         } = attempt;
         skipped.extend(attempted_skips);
@@ -866,9 +877,11 @@ impl<E: Extractor> Indexer<E> {
         if probe_head {
             attempted.insert(head_id);
         }
+        // The map is complete only after an attested native full read of every admitted file (§2.4).
+        let map_complete = native_session && full && hash_every && new.failed_inputs.is_empty();
         let report = self.apply(
             changes,
-            witnesses,
+            (witnesses, covered, map_complete),
             skipped,
             head,
             inputs,
@@ -906,6 +919,7 @@ impl<E: Extractor> Indexer<E> {
                 .into_iter()
                 .map(|(p, r)| (p, r.as_str().to_string()))
                 .collect(),
+            debt: self.writer.native_debt()?,
             ..Attempt::new(stored)
         };
         let failed: BTreeSet<_> = old
@@ -949,6 +963,14 @@ impl<E: Extractor> Indexer<E> {
             }
             let watch_only = !independent && origins == queue::WATCH;
             scheduled.push((entry.rel.as_str(), watch_only));
+        }
+        // A content or target duty whose object the walk no longer finds cannot be discharged by a read: full recovery.
+        if attempt
+            .debt
+            .iter()
+            .any(|(identity, debt)| debt.roles & DUTIES != 0 && !seen.contains(identity))
+        {
+            return Err(StoreError::WatchUnverified);
         }
         // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
         for rel in stored.keys().filter(|r| !seen.contains(&path_identity(r))) {
@@ -1265,6 +1287,7 @@ impl<E: Extractor> Indexer<E> {
         let mut attempt = Attempt {
             stats: std::mem::take(&mut self.read_stats),
             failed: old.failed_inputs.clone(),
+            debt: self.writer.native_debt()?,
             ..Attempt::new(stored)
         };
         for rel in rels {
@@ -1355,7 +1378,37 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
         };
-        match look(&self.root, rules, rel) {
+        let looked = match attempt.debt.get(&identity).copied().filter(|debt| debt.roles & DUTIES != 0) {
+            Some(debt) => {
+                let rules = std::cell::RefCell::new(&mut *rules);
+                let admit = |path: &str| matches!(rules.borrow_mut().admit(path), Admission::Admitted);
+                let expected = crate::confine::Expected::Native {
+                    id: debt.id,
+                    parent_id: Some(debt.parent_id),
+                    kind: debt.kind,
+                    admit: &admit,
+                };
+                match self.root.read_verified(rel, &expected) {
+                    Ok((f, _)) => {
+                        attempt.covered.insert(identity.clone(), debt.roles & DUTIES);
+                        if is_binary(&f.bytes) {
+                            Look::Binary {
+                                size: f.size,
+                                mtime_ns: f.mtime_ns,
+                            }
+                        } else {
+                            Look::Present(f)
+                        }
+                    }
+                    // An unreadable object is the ordinary per-path failure; its duty stays uncovered.
+                    Err(ReadError::Io(_)) => Look::Unavailable,
+                    // Another object, a vanished one, a second link or an unadmitted path: full recovery (§2.2).
+                    Err(ReadError::Refused(_)) => return Err(StoreError::WatchUnverified),
+                }
+            }
+            None => look(&self.root, rules, rel),
+        };
+        match looked {
             Look::DiscoveryUnavailable => return Err(StoreError::DiscoveryUnavailable),
             Look::Unavailable => {
                 attempt
@@ -1547,7 +1600,11 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
-        witnesses: BTreeMap<String, crate::store::native::NativeId>,
+        (witnesses, native_covered, map_complete): (
+            BTreeMap<String, crate::store::native::NativeId>,
+            BTreeMap<String, u8>,
+            bool,
+        ),
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
@@ -1634,10 +1691,11 @@ impl<E: Extractor> Indexer<E> {
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
         tx.set_progress(old, &new)?;
-        // A covering full recovery covers every native-debt role; other completions cover Old only (4.6a).
+        // A covering full recovery covers every native-debt role; other completions cover Old and what their verified
+        // reads covered.
         let covered = queue::Covered {
             all: recovered,
-            ..queue::Covered::default()
+            roles: native_covered,
         };
         tx.clear_work_covering(full, watch_paths, attempted, failed, &covered)?;
         // Equal bytes read from another object: an identity-only write in this COMMIT (§2.4).
@@ -1656,6 +1714,9 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         if !versioned {
+            if map_complete {
+                tx.validate_native_map(&witnesses)?;
+            }
             let outcome = tx.finish_metadata_with(cut)?;
             report.committed = Some(outcome.version);
             #[cfg(test)]
@@ -1697,6 +1758,9 @@ impl<E: Extractor> Indexer<E> {
                 },
                 None => tx.remove_file(path)?,
             }
+        }
+        if map_complete {
+            tx.validate_native_map(&witnesses)?;
         }
         let after = symbol_rows(tx.conn(), &paths)?;
         let mut names = BTreeSet::new();

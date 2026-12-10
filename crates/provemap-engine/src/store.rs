@@ -47,6 +47,9 @@ pub enum StoreError {
     InputPending(Box<Completion>),
     #[error("watcher path payload exhausted")]
     WatchPayload,
+    /// A native record's object did not verify at its read: the watch falls back to full recovery.
+    #[error("watcher identity evidence did not verify")]
+    WatchUnverified,
     #[error("graph version {version} committed; checkpoint failed: {error}")]
     Maintenance {
         version: u64,

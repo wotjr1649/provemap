@@ -19,6 +19,7 @@ pub(crate) mod trace;
 use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{AttemptOptions, Extractor, Indexer};
+use crate::store::native::{Endpoint, Kind, NativeId, Role};
 use crate::store::{self, BackendCause, StoreError};
 use budget::Payload;
 use ingress::Batch;
@@ -102,6 +103,9 @@ pub struct Pending {
     pub packages: bool,
     /// Old paths whose membership a stat reconciliation proves: the batch transfers stat health before publication.
     pub stat: bool,
+    /// The native duties of `paths` (plan v3 §2.5): each path with the registration and endpoint its record carried,
+    /// registered as native debt in the same transaction as the WATCH paths.
+    native: Vec<(String, store::native::Registration, Endpoint)>,
     first: Option<Instant>,
     last: Option<Instant>,
 }
@@ -305,6 +309,10 @@ trait Backend {
     fn handoff(&mut self) -> Result<(), BackendCause> {
         unreachable!("only a native producer reports a fatal status")
     }
+    /// Whether the native adapter, admitted for this root, is the active producer.
+    fn native(&self) -> bool {
+        false
+    }
 }
 
 /// Why a producer asked to be replaced.
@@ -429,6 +437,13 @@ impl<W: Watcher> Producer<W> {
 }
 
 impl<W: Watcher> Backend for Producer<W> {
+    fn native(&self) -> bool {
+        #[cfg(windows)]
+        return matches!(self.active, Active::Native(..));
+        #[cfg(not(windows))]
+        false
+    }
+
     fn poll_fatal(&self) -> Option<Fatal> {
         match &self.active {
             #[cfg(windows)]
@@ -848,18 +863,30 @@ fn name_only_route(
 
 /// Reserve the entire batch before classification. One path is classified at a time, with headroom
 /// for its normalized result, folded names, and confined path/rule probes.
+#[cfg(test)]
 fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
+    batch_budget(pending, batch, root).is_some()
+}
+
+/// [batch_fits], returning what remains for the batch's native lookups.
+fn batch_budget(pending: &Pending, batch: &Batch, root: &Root) -> Option<Payload> {
     let mut payload = Payload::default();
-    let named = pending.paths.len() + batch.paths.len();
+    let duty = size_of::<(String, store::native::Registration, Endpoint)>();
+    let batch_bytes = batch
+        .paths
+        .iter()
+        .map(|p| p.as_os_str().as_encoded_bytes().len())
+        .sum::<usize>();
+    // A native batch may retain one duty per path: its path copy and its tuple.
+    let duties = if batch.native.is_some() { batch.paths.len() } else { 0 };
+    let named = pending.paths.len() + pending.native.len() + batch.paths.len() + duties;
     let bytes = pending.paths.iter().map(String::capacity).sum::<usize>()
-        + batch
-            .paths
-            .iter()
-            .map(|p| p.as_os_str().as_encoded_bytes().len())
-            .sum::<usize>();
+        + pending.native.iter().map(|(p, ..)| p.capacity() + duty).sum::<usize>()
+        + batch_bytes
+        + if duties == 0 { 0 } else { batch_bytes + duties * duty };
     let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
     if !payload.add(named, bytes) {
-        return false;
+        return None;
     }
     let expansion = |path: &Path| {
         let relative = path.strip_prefix(root.path()).unwrap_or(path);
@@ -877,22 +904,150 @@ fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
     for path in &batch.paths {
         let expanded = expansion(path);
         if expanded != 0 && !payload.add(1, expanded) {
-            return false;
+            return None;
         }
         longest = longest.max(expanded);
     }
     // Reserve the largest folded identity used while registering any retained path.
-    payload.add(1, 6 * longest)
+    (payload.add(1, 6 * longest)
         && batch.paths.iter().all(|path| {
             payload.reserve_probe_with_bound(
                 path.as_os_str().as_encoded_bytes(),
                 root_bytes,
                 expansion(path),
             )
-        })
+        }))
+    .then_some(payload)
 }
 
-/// `None` is full recovery; `deferred` is set when it waits for the failed-HEAD deadline.
+/// The identity of the object `path` names now, its parent directory's file ID and whether it is a directory, read
+/// through metadata handles; `None` when either cannot be opened.
+#[cfg(windows)]
+fn object_identity(path: &Path) -> Option<(NativeId, [u8; 16], bool)> {
+    let handle = native::open_for_identity(path).ok()?;
+    let info = native::file_id_info(&handle).ok()?;
+    let dir = handle.metadata().ok()?.is_dir();
+    let parent = native::file_id_info(&native::open_for_identity(path.parent()?).ok()?).ok()?;
+    let id = NativeId {
+        volume: info.VolumeSerialNumber.to_le_bytes(),
+        file_id: info.FileId.Identifier,
+    };
+    Some((id, parent.FileId.Identifier, dir))
+}
+
+#[cfg(not(windows))]
+fn object_identity(_: &Path) -> Option<(NativeId, [u8; 16], bool)> {
+    None
+}
+
+/// The consumer of a batch's identity evidence: the reserving lookup of the committed map, whether that map is
+/// complete, and the budget left for the lookups' owned copies.
+struct NativeConsumer<'a> {
+    lookup: &'a mut dyn FnMut(NativeId, Payload) -> Option<Vec<String>>,
+    map_valid: bool,
+    payload: Payload,
+}
+
+impl NativeConsumer<'_> {
+    /// The committed paths of `id` (at most two); each owned copy is charged after the lookup reserved it. `None` is
+    /// budget pressure or an unreadable map.
+    fn mapped(&mut self, id: NativeId) -> Option<Vec<String>> {
+        let paths = (self.lookup)(id, self.payload)?;
+        self.payload
+            .add(paths.len(), paths.iter().map(String::len).sum())
+            .then_some(paths)
+    }
+}
+
+/// Native endpoint classification (plan v3 §2.2, native column): the signals one endpoint asks for and the path whose
+/// verified read carries its content or target duty, or `Err(deferred)` for full recovery. A guard failure is full
+/// recovery, which dominates.
+fn native_route(
+    root: &Root,
+    rules: &mut Rules<'_>,
+    rel: String,
+    path: &Path,
+    endpoint: &Endpoint,
+    modified: bool,
+    consumer: &mut NativeConsumer<'_>,
+) -> Result<(Vec<Signal>, Option<String>), bool> {
+    // Control priority: the literal `.git` keeps its lexical signals; an old HEAD takes the HEAD branch only under the
+    // checked `.git` of the root, and a parent proved different is ordinary old work.
+    if rel.split('/').next().is_some_and(|first| first.eq_ignore_ascii_case(".git")) {
+        let head = rel.split('/').skip(1).map(fold_case).eq(["HEAD".to_string()]);
+        if head && endpoint.role == Role::Old {
+            return match object_identity(&root.path().join(".git")) {
+                Some((git, _, true)) if git.volume == endpoint.id.volume => {
+                    let signal = if git.file_id == endpoint.parent_id {
+                        Signal::Head
+                    } else {
+                        Signal::Stat
+                    };
+                    Ok((vec![signal], None))
+                }
+                _ => Err(true),
+            };
+        }
+        return Ok((classify_relative(root, rules, rel, modified).into_iter().collect(), None));
+    }
+    let resolved = resolve_watch_rel(root, rel);
+    // The duty is taken before classification by the current name can discard it; that name's other work is separate.
+    let duty = |rules: &mut Rules<'_>, disk: String| match classify_relative(root, rules, disk, modified) {
+        Some(Signal::Path(p)) => (vec![Signal::Path(p.clone())], Some(p)),
+        other => (other.into_iter().collect(), None),
+    };
+    match (endpoint.role, endpoint.kind) {
+        (_, Kind::Unknown) | (Role::DirTarget, _) | (Role::FileTarget, Kind::Dir) => Err(false),
+        (Role::Content, Kind::Dir) => {
+            // Only a directory proved to be the recorded one reads no children.
+            let verified = object_identity(path)
+                .is_some_and(|(id, parent, dir)| dir && id == endpoint.id && parent == endpoint.parent_id);
+            if verified { Ok((vec![], None)) } else { Err(false) }
+        }
+        (Role::Old, _) => {
+            // Membership is stat work; the current occupant is read as a current observation only.
+            let (mut signals, duty) = resolved.map_or((vec![], None), |disk| duty(rules, disk));
+            signals.push(Signal::Stat);
+            Ok((signals, duty))
+        }
+        (Role::FileTarget, Kind::File) => {
+            let disk = resolved.ok_or(false)?;
+            let (mut signals, duty) = duty(rules, disk);
+            signals.push(Signal::Stat);
+            Ok((signals, duty))
+        }
+        (Role::Content, Kind::File) => match consumer.mapped(endpoint.id).ok_or(false)?.as_slice() {
+            [mapped] => {
+                let mut signals = vec![Signal::Path(mapped.clone())];
+                // The raw name's package or ambient refresh is separate work and never takes the content duty.
+                if let Some(disk) = resolved
+                    && let Some(signal) = classify_relative(root, rules, disk, modified)
+                    && !matches!(signal, Signal::Path(_))
+                {
+                    signals.push(signal);
+                }
+                Ok((signals, Some(mapped.clone())))
+            }
+            // A complete map proves the object unindexed: the duty is the object at the reported name.
+            [] if consumer.map_valid => Ok(duty(rules, resolved.ok_or(false)?)),
+            _ => Err(false),
+        },
+    }
+}
+
+/// Whether a batch's identity evidence comes from a provider this session admits: the adapter, or the simulated
+/// provider S-T under the registration its test attested.
+fn native_accepted(native: &ingress::NativeBatch) -> bool {
+    #[cfg(test)]
+    if native.simulated {
+        return trace::attested() == Some(native.registration);
+    }
+    let _ = native;
+    true
+}
+
+/// [absorb] without native evidence.
+#[cfg(test)]
 fn absorb_batch(
     pending: &mut Pending,
     batch: Batch,
@@ -900,12 +1055,26 @@ fn absorb_batch(
     rules: &mut Option<Rules<'_>>,
     deferred: &mut bool,
 ) -> Option<bool> {
-    if !batch_fits(pending, &batch, root) {
+    absorb(pending, batch, root, rules, deferred, None)
+}
+
+/// `None` is full recovery; `deferred` is set when it waits for the failed-HEAD deadline. `native` consumes the batch's
+/// identity evidence; it is `None` while that evidence may not be used: a name-only batch, an unattested provider, or
+/// a loss whose marker has not committed (the startup barrier).
+fn absorb(
+    pending: &mut Pending,
+    batch: Batch,
+    root: &Root,
+    rules: &mut Option<Rules<'_>>,
+    deferred: &mut bool,
+    native: Option<NativeConsumer<'_>>,
+) -> Option<bool> {
+    let Some(payload) = batch_budget(pending, &batch, root) else {
         *pending = Pending::default();
         #[cfg(test)]
         trace::absorbed(&batch.paths, trace::Absorbed::Lost);
         return None;
-    }
+    };
     let mut admission_pending = false;
     #[cfg(test)]
     let mut signals = 0;
@@ -915,11 +1084,14 @@ fn absorb_batch(
         Some(_) => "native",
         None => "name-only",
     });
+    let mut native = native
+        .map(|consumer| NativeConsumer { payload, ..consumer })
+        .zip(batch.native.as_deref());
     // Every endpoint is classified before full recovery drops the batch.
     let mut full = false;
     for (index, path) in batch.paths.iter().enumerate() {
         let role = name_role(&batch.kind, index, batch.paths.len());
-        let signal = match (
+        let asked: Vec<Signal> = match (
             rules.as_mut(),
             path.to_str().and_then(|p| root.to_rel(p).ok()),
         ) {
@@ -927,28 +1099,34 @@ fn absorb_batch(
                 if cfg!(windows) && known_namespace_churn(&rel) {
                     continue;
                 }
-                let route = if batch.native.is_some() {
-                    // Until the native consumer (4.6c), a batch with native metadata keeps the pre-4.4 classification
-                    // and consumes none of its evidence; only name-only batches take the conservative policy.
-                    match resolve_watch_rel(root, rel) {
-                        Some(disk) => Route::Signal(classify_relative(root, rules, disk, batch.modified)),
-                        None => Route::Full { deferred: false },
+                let route = match &mut native {
+                    Some((consumer, evidence)) => {
+                        let endpoint = evidence.endpoints[index];
+                        native_route(root, rules, rel, path, &endpoint, batch.modified, consumer)
+                            .map(|(signals, duty)| {
+                                if let Some(duty) = duty {
+                                    pending.native.push((duty, evidence.registration, endpoint));
+                                }
+                                signals
+                            })
                     }
-                } else {
-                    name_only_route(root, rules, rel, role, batch.modified)
+                    None => match name_only_route(root, rules, rel, role, batch.modified) {
+                        Route::Signal(signal) => Ok(signal.into_iter().collect()),
+                        Route::Full { deferred } => Err(deferred),
+                    },
                 };
                 match route {
-                    Route::Signal(signal) => signal,
-                    Route::Full { deferred: control } => {
+                    Ok(signals) => signals,
+                    Err(control) => {
                         full = true;
                         *deferred |= control;
                         continue;
                     }
                 }
             }
-            _ => ancestor(root.path(), path, batch.modified),
+            _ => ancestor(root.path(), path, batch.modified).into_iter().collect(),
         };
-        if let Some(mut signal) = signal {
+        for mut signal in asked {
             #[cfg(test)]
             {
                 signals += 1;
@@ -1101,7 +1279,9 @@ fn run_with<E: Extractor>(
                     Ok(true)
                 } else {
                     ix.commit_metadata(|tx| {
-                        let admitted = pending.paths.is_empty() || tx.register_watch(&pending.paths)?;
+                        // The native duties register with their WATCH paths; a contradiction collapses to full recovery.
+                        let admitted = (pending.paths.is_empty() || tx.register_watch(&pending.paths)?)
+                            && (pending.native.is_empty() || tx.register_native(&pending.native)?);
                         if stat {
                             tx.set_stat_pending(true)?;
                         }
@@ -1160,6 +1340,10 @@ fn run_with<E: Extractor>(
                 // Startup and every recovery reconcile stat health too; owed stat work runs after its transfer and is
                 // retried on the periodic deadline, never as a forced hash.
                 let stat_reconcile = recovery || stat_owed && (periodic || stat);
+                #[cfg(test)]
+                let native_session = backend.native() || trace::attested().is_some();
+                #[cfg(not(test))]
+                let native_session = backend.native();
                 let mut cut_loss = false;
                 let result = ix.run_attempt(
                     &[],
@@ -1171,6 +1355,7 @@ fn run_with<E: Extractor>(
                         recovery,
                         watch_paths,
                         stat_reconcile,
+                        native_session,
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
                             cut_loss
@@ -1206,7 +1391,7 @@ fn run_with<E: Extractor>(
                             blocked_until = Some(next_sweep);
                         }
                     }
-                    Err(StoreError::WatchPayload) => lost = true,
+                    Err(StoreError::WatchPayload | StoreError::WatchUnverified) => lost = true,
                     Err(error) => return Err(error),
                 }
                 continue;
@@ -1232,7 +1417,20 @@ fn run_with<E: Extractor>(
         #[cfg(test)]
         trace::receive_entered();
         match events.receive(wake.min(now + STOP_POLL).saturating_duration_since(now)) {
-            Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules, &mut control_deferred) {
+            Ok(batch) => {
+                // The startup barrier: no native evidence is used while a loss is unmarked (delta r2).
+                let accepted = !lost && batch.native.as_deref().is_some_and(native_accepted);
+                let map_valid = accepted && ix.writer().native_map_valid().unwrap_or(false);
+                let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
+                let writer = ix.writer();
+                let mut lookup =
+                    |id, budget| writer.native_paths_reserved(id, budget, root_bytes).ok().flatten();
+                let native = accepted.then_some(NativeConsumer {
+                    lookup: &mut lookup,
+                    map_valid,
+                    payload: Payload::default(),
+                });
+                match absorb(&mut pending, batch, &root, &mut rules, &mut control_deferred, native) {
                 None => lost = true,
                 Some(true) => {
                     ix.observe_discovery_pending();
@@ -1244,7 +1442,8 @@ fn run_with<E: Extractor>(
                     }
                 }
                 Some(false) => {}
-            },
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(StoreError::Invalid("the watcher stopped".into()));

@@ -450,7 +450,6 @@ impl Root {
     /// when given) and that its actual path is admitted, reads through `ReOpenFile` on it and checks the same object
     /// again after the read; any mismatch is `unverified` (or the attribute refusal) with no bytes. It returns the
     /// witnessed identity. Off Windows the Native form is [Root::read], with no witness.
-    #[allow(dead_code)] // The Native form's first production caller comes with the stage-4 guard.
     pub(crate) fn read_verified(
         &self,
         rel: &str,

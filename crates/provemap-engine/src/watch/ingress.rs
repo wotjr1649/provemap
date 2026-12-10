@@ -42,7 +42,6 @@ const _: () = assert!(size_of::<Endpoint>() <= 64 && size_of::<NativeBatch>() <=
 
 /// The identity evidence a native producer reports with one batch's paths, endpoint for path.
 #[derive(Debug)]
-#[allow(dead_code)] // Read by the stage-4 consumer (O-12).
 pub(crate) struct NativeBatch {
     pub registration: Registration,
     pub endpoints: Box<[Endpoint]>,
@@ -56,7 +55,7 @@ pub(super) struct Batch {
     pub modified: bool,
     /// The reported event kind, which gives each path its name-only role (plan v3 §2.2).
     pub kind: EventKind,
-    /// Until the native consumer (4.6c) only its presence is read: it keeps the batch on the pre-4.4 classification.
+    /// The identity evidence of a native producer, which the consumer verifies before using (plan v3 §2.2).
     pub native: Option<Box<NativeBatch>>,
     _reservation: Reservation,
 }

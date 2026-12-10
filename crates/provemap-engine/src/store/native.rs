@@ -1,6 +1,6 @@
 //! Revision-15 private store state: committed native identity provenance (`native_ids`), native WATCH debt tuples
 //! (`native_debt`), the stat-health marker and metadata-only commits (docs/architecture.md §5, §14).
-// The stage-4 indexer is the first production caller; until then only tests use these.
+// Some readers (the non-reserving `native_paths`, `native_id` lookups) serve only tests.
 #![allow(dead_code)]
 
 use super::queue;
@@ -113,6 +113,94 @@ pub(crate) fn native_paths_reserved(
         paths.push(path.to_owned());
     }
     Ok(Some(paths))
+}
+
+/// One WATCH row's expected native tuple and its uncovered role bits, as the attempt's debt reader returns it (§2.5).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Debt {
+    pub id: NativeId,
+    pub parent_id: [u8; 16],
+    pub kind: Kind,
+    pub roles: u8,
+}
+
+impl super::Writer {
+    /// Every native debt tuple by identity, read on one snapshot.
+    pub(crate) fn native_debt(&self) -> Result<std::collections::BTreeMap<String, Debt>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT identity, volume, file_id, parent_id, kind, roles FROM native_debt")?;
+        let mut rows = stmt.query([])?;
+        let mut debt = std::collections::BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let bytes = |i| -> Result<Vec<u8>> { Ok(row.get(i)?) };
+            let corrupt = || StoreError::Corrupt("invalid native debt tuple".into());
+            let kind = match row.get::<_, i64>(4)? {
+                0 => Kind::File,
+                1 => Kind::Dir,
+                _ => Kind::Unknown,
+            };
+            debt.insert(
+                row.get(0)?,
+                Debt {
+                    id: NativeId {
+                        volume: bytes(1)?.try_into().map_err(|_| corrupt())?,
+                        file_id: bytes(2)?.try_into().map_err(|_| corrupt())?,
+                    },
+                    parent_id: bytes(3)?.try_into().map_err(|_| corrupt())?,
+                    kind,
+                    roles: row.get(5)?,
+                },
+            );
+        }
+        Ok(debt)
+    }
+
+    /// [native_paths_reserved] on the writer's connection, one statement and so one snapshot.
+    pub(crate) fn native_paths_reserved(
+        &self,
+        id: NativeId,
+        budget: crate::watch::budget::Payload,
+        root_bytes: usize,
+    ) -> Result<Option<Vec<String>>> {
+        native_paths_reserved(&self.conn, id, budget, root_bytes)
+    }
+
+    /// Whether the committed map is complete (§2.4): an attested native full read set it and nothing invalidated it.
+    pub(crate) fn native_map_valid(&self) -> Result<bool> {
+        Ok(self.meta(MAP_VALID)?.as_deref() == Some("true"))
+    }
+}
+
+impl WriteTxn<'_> {
+    /// Marks the map complete when every files row carries the identity `witnessed` in this transaction (§2.4); the
+    /// caller has established an attested native session whose full walk hashed every admitted file without failure.
+    pub(crate) fn validate_native_map(
+        &mut self,
+        witnessed: &std::collections::BTreeMap<String, NativeId>,
+    ) -> Result<()> {
+        let result = self.validate_native_map_inner(witnessed);
+        self.track(result)
+    }
+
+    fn validate_native_map_inner(
+        &mut self,
+        witnessed: &std::collections::BTreeMap<String, NativeId>,
+    ) -> Result<()> {
+        let mut stmt = self.conn().prepare_cached("SELECT path FROM files")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if !witnessed.contains_key(row.get_ref(0)?.as_str().map_err(|e| StoreError::Corrupt(e.to_string()))?) {
+                return Ok(());
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        self.conn()
+            .prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 'true')")?
+            .execute([MAP_VALID])?;
+        Ok(())
+    }
 }
 
 impl WriteTxn<'_> {
