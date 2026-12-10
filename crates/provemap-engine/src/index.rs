@@ -44,6 +44,9 @@ pub(crate) struct AttemptOptions<'a> {
     /// An attested native session (§2.4): a full walk that hashed every admitted file without failure, with every
     /// files row witnessed in its COMMIT, marks the identity map complete.
     pub native_session: bool,
+    /// A1 §6.1: the live registration context L_A the watch loop took from the live registration, never from persisted
+    /// rows; `None` outside a native session.
+    pub live: Option<crate::store::native::Registration>,
     pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
 }
 
@@ -465,6 +468,9 @@ pub struct Indexer<E: Extractor> {
     discovery_observed: bool,
     watch_head_observed: bool,
     checkpoint_owed: Option<u64>,
+    /// The running attempt's live registration context L_A (A1 E3), set from its options for that attempt only.
+    #[allow(dead_code)] // Read from I2.
+    live: Option<crate::store::native::Registration>,
 }
 
 /// What a read found of a file it did not index again: its content unchanged (`hash`: the index's) or binary (`None`).
@@ -565,6 +571,7 @@ impl<E: Extractor> Indexer<E> {
             discovery_observed: false,
             watch_head_observed: false,
             checkpoint_owed: None,
+            live: None,
         }
     }
 
@@ -723,8 +730,10 @@ impl<E: Extractor> Indexer<E> {
             watch_paths,
             stat_reconcile,
             native_session,
+            live,
             watch_cut,
         } = options;
+        self.live = live;
         if stat_reconcile {
             self.packages_changed();
         }

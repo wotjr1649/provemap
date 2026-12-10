@@ -317,6 +317,10 @@ trait Backend {
     fn native(&self) -> bool {
         false
     }
+    /// The live registration of the watched root (A1 L_A), when the native adapter is the active producer.
+    fn live_registration(&self, _root: &Path) -> Option<crate::store::native::Registration> {
+        None
+    }
 }
 
 /// Why a producer asked to be replaced.
@@ -446,6 +450,17 @@ impl<W: Watcher> Backend for Producer<W> {
         return matches!(self.active, Active::Native(..));
         #[cfg(not(windows))]
         false
+    }
+
+    fn live_registration(&self, root: &Path) -> Option<crate::store::native::Registration> {
+        match &self.active {
+            #[cfg(windows)]
+            Active::Native(native, _) => native.live_registration(root),
+            _ => {
+                let _ = root;
+                None
+            }
+        }
     }
 
     fn poll_fatal(&self) -> Option<Fatal> {
@@ -1433,6 +1448,11 @@ fn run_with<E: Extractor>(
                 let native_session = backend.native() || trace::attested().is_some();
                 #[cfg(not(test))]
                 let native_session = backend.native();
+                // A1 §6.1: L_A from the live registration; the simulated provider's is the one its test attested.
+                #[cfg(test)]
+                let live = trace::attested().or_else(|| backend.live_registration(root.path()));
+                #[cfg(not(test))]
+                let live = backend.live_registration(root.path());
                 let mut cut_loss = false;
                 let result = ix.run_attempt(
                     &[],
@@ -1445,6 +1465,7 @@ fn run_with<E: Extractor>(
                         watch_paths,
                         stat_reconcile,
                         native_session,
+                        live,
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
                             cut_loss

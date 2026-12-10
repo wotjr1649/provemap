@@ -1077,6 +1077,17 @@ pub(crate) fn admission_poisoned() -> bool {
 }
 
 impl NativeWatcher {
+    /// The live registration of the watched directory `path` (A1 L_A): its current, armed slot, never a persisted row.
+    pub(crate) fn live_registration(&self, path: &Path) -> Option<Registration> {
+        let state = self.shared.lock();
+        state
+            .slots
+            .values()
+            .filter(|slot| slot.path == path && !slot.stale && !slot.retiring)
+            .map(|slot| slot.registration)
+            .max_by_key(|registration| registration.generation)
+    }
+
     /// Admits the adapter unless an earlier teardown in this process could not prove its reads drained.
     pub(crate) fn start(sender: EventSender, hooks: Hooks) -> Result<Self, Reason> {
         let admission = admission();
