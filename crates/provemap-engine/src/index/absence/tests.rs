@@ -603,7 +603,8 @@ pub(crate) fn delete_pending(dir: &Path) -> Result<bool, std::io::Error> {
     delete_pending_of(&handle)
 }
 
-fn delete_pending_of(handle: &std::fs::File) -> Result<bool, std::io::Error> {
+/// `FILE_STANDARD_INFO.DeletePending` through `handle`, which may have been opened before the state changed.
+pub(crate) fn delete_pending_of(handle: &std::fs::File) -> Result<bool, std::io::Error> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
@@ -724,4 +725,27 @@ fn a1_diag_rename_an_ancestor_of_an_open_handle() {
         std::fs::rename(&ancestor, &away)
     );
     crate::store::retire_test_dir(&base);
+}
+
+/// Sets or clears the delete disposition (`FILE_DISPOSITION_INFO.DeleteFile`) through `handle`, opened with DELETE
+/// access (N7, review 87-B1).
+pub(crate) fn dispose(handle: &std::fs::File, delete: bool) -> Result<(), std::io::Error> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // SAFETY: `info` is a readable FILE_DISPOSITION_INFO of the size passed.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

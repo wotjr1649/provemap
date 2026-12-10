@@ -446,6 +446,28 @@ pub(crate) type Hros = Vec<([u8; 16], Vec<u16>, i32)>;
 #[cfg(test)]
 pub(crate) type Observations = Vec<(String, Observation)>;
 
+/// Each O1/O4 re-check of H on a thread: the delete-pending state it read and H's file ID (N7, review 87-B1).
+#[cfg(test)]
+pub(crate) type Rechecks = Vec<(bool, [u8; 16])>;
+
+#[cfg(test)]
+type Sink<T> = std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Vec<T>>>>>;
+
+#[cfg(test)]
+fn sink_push<T: 'static>(sink: &'static std::thread::LocalKey<Sink<T>>, item: impl FnOnce() -> T) {
+    sink.with_borrow(|sink| {
+        if let Some(sink) = sink {
+            sink.lock().unwrap().push(item());
+        }
+    });
+}
+
+/// Records every re-check of H this thread makes into `sink`.
+#[cfg(test)]
+pub(crate) fn record_rechecks(sink: std::sync::Arc<std::sync::Mutex<Rechecks>>) {
+    RECHECKS.set(Some(sink));
+}
+
 /// Records every observation this thread makes into `sink`, which another thread may read.
 #[cfg(test)]
 pub(crate) fn record_observations(sink: std::sync::Arc<std::sync::Mutex<Observations>>) {
@@ -457,6 +479,7 @@ std::thread_local! {
     static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     static HROS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Hros>>>> = const { std::cell::RefCell::new(None) };
     static OBSERVATIONS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Observations>>>> = const { std::cell::RefCell::new(None) };
+    static RECHECKS: Sink<(bool, [u8; 16])> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -714,6 +737,8 @@ mod nt {
                 standard.DeletePending, state.file_id
             )
         });
+        #[cfg(test)]
+        super::sink_push(&super::RECHECKS, || (standard.DeletePending, state.file_id));
         if standard.DeletePending {
             return Err(Reason::ParentMismatch);
         }

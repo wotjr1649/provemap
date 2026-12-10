@@ -206,7 +206,7 @@ fn k_verdict(
     assert_eq!(run.snap.dump, full, "not equal to a full build\n{report}");
 }
 
-fn reached(steps: &Steps, at: Step) -> bool {
+pub(super) fn reached(steps: &Steps, at: Step) -> bool {
     steps.lock().unwrap().contains(&at)
 }
 

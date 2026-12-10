@@ -5,10 +5,13 @@
 //! eligible observation case is non-8.3-shaped, so E4 admits it (review 81-B2), and a refused case needs its own-duty
 //! witness before its layers count (an unreached witness or hook is inconclusive).
 
-use super::k_rows::{QD, create_write_delete_ar, files, k_held, many};
+use super::k_rows::{QD, Steps, create_write_delete_ar, files, installer, k_held, many, reached};
 use super::*;
 use crate::index::absence::B_SCAN;
+use crate::index::absence::calibration::file_id;
+use crate::index::absence::{self, Hros, Rechecks, Step};
 use crate::test_fixtures::{set_short_name, temp_fixture};
+use crate::watch::identity_tests::session_hooked;
 use crate::watch::identity_tests::session_with;
 use crate::watch::revision15_tests::meta;
 use notify::event::CreateKind;
@@ -62,7 +65,11 @@ fn retire(run: Run) {
 /// VR in the directory QD: `QD/L` is created and its Added/Modified records are routed while it exists; at the
 /// own-duty witness `QD/L` is removed and `act` changes the parent before the attempt.
 fn vr_in_q(name: &str, act: impl FnOnce(&Path) + 'static) -> Run {
-    let s = session_eq(name, &[], k_held);
+    vr_in(session_eq(name, &[], k_held), act, &mut none)
+}
+
+/// [vr_in_q] in the session `s`, with `hook` seeing every held event.
+fn vr_in(s: Session, act: impl FnOnce(&Path) + 'static, hook: Hook<'_>) -> Run {
     let rel = format!("{QD}/{L}");
     put(&s.root, &rel, "def gonebody\n");
     let path = s.path(&rel);
@@ -86,7 +93,7 @@ fn vr_in_q(name: &str, act: impl FnOnce(&Path) + 'static) -> Run {
         2,
         None,
         Some(Box::new(at_witness)),
-        &mut none,
+        hook,
         &mut |_| vec![],
     )
 }
@@ -306,27 +313,92 @@ fn a1_n6_case_sensitive_parent() {
     retire(run);
 }
 
-/// N7: the parent is delete-pending (a handle with FILE_FLAG_DELETE_ON_CLOSE held through the attempt).
+/// N7: the parent is delete-pending when O4 re-reads H (review 87-B1). At the own-duty witness (`QD/L` removed, so `QD`
+/// is empty) a DELETE handle and an attribute handle are opened on `QD`; between O3 and O4 the hook sets
+/// `FileDispositionInfo` DeleteFile = TRUE through the DELETE handle and reads DeletePending through the attribute handle,
+/// opened before the set (the fixture precondition); at I's `AbsenceObserved` the disposition is cleared, so the
+/// recovery sees `QD` as it was. A FILE_FLAG_DELETE_ON_CLOSE handle does not make `QD` delete-pending while it is open
+/// (d87-n7, d87-diag).
 #[test]
 fn a1_n7_parent_delete_pending() {
+    use crate::index::absence::tests::{delete_pending_of, dispose};
     use std::os::windows::fs::OpenOptionsExt;
-    let held: Arc<Mutex<Option<std::fs::File>>> = Default::default();
-    let slot = held.clone();
-    let run = vr_in_q("a1-n7", move |root| {
-        let handle = std::fs::OpenOptions::new()
-            .access_mode(0x0001_0000) // DELETE
-            .share_mode(7)
-            .custom_flags(0x0200_0000 | 0x0400_0000) // BACKUP_SEMANTICS | DELETE_ON_CLOSE
-            .open(root.join(QD))
-            .unwrap();
-        // Review 87 diagnostic: the parent's delete-pending state through a separate handle, as O4 reads it.
-        println!(
-            "N7 diagnostic: DeletePending through a separate handle after the DELETE_ON_CLOSE open: {:?}",
-            crate::index::absence::tests::delete_pending(&root.join(QD))
-        );
-        *slot.lock().unwrap() = Some(handle);
+    type Handles = Arc<Mutex<Option<(std::fs::File, std::fs::File)>>>;
+    let (steps, hros): (Steps, Arc<Mutex<Hros>>) = Default::default();
+    let rechecks: Arc<Mutex<Rechecks>> = Default::default();
+    let handles: Handles = Default::default();
+    let precondition: Arc<Mutex<Option<std::io::Result<bool>>>> = Default::default();
+    let (at_hook, read) = (handles.clone(), precondition.clone());
+    let install = installer(&steps, &hros, Some(Step::BetweenO3O4), move || {
+        let pending = match at_hook.lock().unwrap().as_ref() {
+            Some((delete, before)) => {
+                dispose(delete, true).and_then(|()| delete_pending_of(before))
+            }
+            None => Err(std::io::Error::other("the handles were not opened")),
+        };
+        *read.lock().unwrap() = Some(pending);
     });
-    drop(held.lock().unwrap().take());
+    let sink = rechecks.clone();
+    let s = session_hooked(
+        "a1-n7",
+        &[],
+        k_held,
+        Box::new(move || {
+            absence::record_rechecks(sink);
+            install();
+        }),
+    );
+    let qd = s.root.join(QD);
+    std::fs::create_dir(&qd).unwrap();
+    let q = file_id(&qd);
+    let slot = handles.clone();
+    let at_witness = move |root: &Path| {
+        let open = |access: u32| {
+            std::fs::OpenOptions::new()
+                .access_mode(access)
+                .share_mode(7)
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(root.join(QD))
+                .unwrap()
+        };
+        // DELETE, and FILE_READ_ATTRIBUTES.
+        *slot.lock().unwrap() = Some((open(0x0001_0000), open(0x80)));
+    };
+    let identity = path_identity(&format!("{QD}/{L}"));
+    let mut cleared = None;
+    let clear = handles.clone();
+    let run = vr_in(s, at_witness, &mut |e, _, _| {
+        if matches!(e, WatchTrace::AbsenceObserved { identity: x, .. } if *x == identity)
+            && let Some((delete, _)) = clear.lock().unwrap().as_ref()
+        {
+            cleared.get_or_insert_with(|| dispose(delete, false).map_err(|e| e.to_string()));
+        }
+        0
+    });
+    drop(handles.lock().unwrap().take());
+    let rechecks = rechecks.lock().unwrap().clone();
+    let report = format!(
+        "steps {:?}\nrechecks {rechecks:?}\nQ {q:?}\ncleared {cleared:?}\n{}",
+        steps.lock().unwrap(),
+        run.report
+    );
+    if !reached(&steps, Step::BetweenO3O4) {
+        panic!("observer inconclusive: hook not reached\n{report}");
+    }
+    let precondition = precondition.lock().unwrap().take();
+    assert!(
+        matches!(precondition, Some(Ok(true))),
+        "fixture precondition: parent DeletePending == true (read through a handle opened before the set): {precondition:?}\n{report}"
+    );
+    assert!(
+        matches!(cleared, Some(Ok(()))),
+        "fixture: the disposition was not cleared after the observation\n{report}"
+    );
+    assert_eq!(
+        rechecks.last(),
+        Some(&(true, q)),
+        "O4 did not read the parent delete-pending\n{report}"
+    );
     let rel = format!("{QD}/{L}");
     layered(&run, &[&rel], Group::Refused);
     retire(run);
