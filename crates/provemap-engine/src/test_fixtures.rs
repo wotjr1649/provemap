@@ -216,9 +216,14 @@ pub(crate) fn source() -> String {
 
 /// Runs `case` alone in a new process of this test binary.
 pub(crate) fn run_child(case: &ChildCase) -> ChildRun {
+    run_child_within(case, CHILD_WAIT)
+}
+
+/// `run_child` with its own bound on the wait for the child, for a child whose workload outlasts `CHILD_WAIT`.
+pub(crate) fn run_child_within(case: &ChildCase, wait: std::time::Duration) -> ChildRun {
     let dir = temp_fixture(&format!("child-{}", case.id));
     let evidence = dir.join("record.txt");
-    let mut run = spawn_child(case.name, case.name, &dir, &evidence, &nonce());
+    let mut run = spawn_child_within(case.name, case.name, &dir, &evidence, &nonce(), wait);
     run.keep = true;
     run
 }
@@ -231,6 +236,17 @@ pub(crate) fn spawn_child(
     dir: &Path,
     evidence: &Path,
     nonce: &str,
+) -> ChildRun {
+    spawn_child_within(filter, selector, dir, evidence, nonce, CHILD_WAIT)
+}
+
+fn spawn_child_within(
+    filter: &str,
+    selector: &str,
+    dir: &Path,
+    evidence: &Path,
+    nonce: &str,
+    wait: std::time::Duration,
 ) -> ChildRun {
     let exe = std::env::current_exe().unwrap();
     let source = source();
@@ -257,7 +273,7 @@ pub(crate) fn spawn_child(
             .stderr(std::fs::File::create(&err).unwrap());
         command.spawn().unwrap()
     };
-    let deadline = std::time::Instant::now() + CHILD_WAIT;
+    let deadline = std::time::Instant::now() + wait;
     let (status, timed_out) = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break (Some(status), false);
