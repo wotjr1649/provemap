@@ -413,7 +413,17 @@ fn absence_phase(
     ids
 }
 
-fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
+/// W1's start: the 1,024 sources, then the session over them.
+fn start_w1(sources: &Path, data: &Path) -> Session {
+    for (i, name) in metadata_names().iter().enumerate() {
+        fs::write(sources.join(name), format!("def f{i}\n")).unwrap();
+    }
+    let root = Root::new(sources).unwrap();
+    Session::start(&root, data, Hooks::default(), recording, w1_held, false)
+}
+
+/// The W1 workload on `session`; its connections drop as it returns or unwinds, and [full_route] joins the session.
+fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &Session) {
     const WAVES: usize = 400;
     const GROUP: usize = 64;
     // The owner-approved W1 workload revision (plan-r2-delta-w1, after review 92): each outer group's targets are held in
@@ -421,13 +431,8 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
     const SUBPHASE: usize = 8;
     let names = metadata_names();
     let text = |i: usize| format!("def f{i}\n");
-    for (i, name) in names.iter().enumerate() {
-        fs::write(sources.join(name), text(i)).unwrap();
-    }
     let wal = || fs::metadata(data.join("graph.db-wal")).map_or(0, |m| m.len());
-    let root = Root::new(sources).unwrap();
-    let session = Session::start(&root, data, Hooks::default(), recording, w1_held, false);
-    ready_and_idle(&session);
+    ready_and_idle(session);
     let mut reader = Reader::open(data).unwrap();
     let mut wait = |group: &[String], ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
         let t0 = Instant::now();
@@ -525,7 +530,7 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
                 let part = sub..(sub + SUBPHASE).min(range.end);
                 let what = format!("{what}, subphase at {sub}");
                 let part_ids = absence_phase(
-                    &session,
+                    session,
                     &mut audited,
                     sources,
                     &names[part.clone()],
@@ -591,7 +596,47 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
         "W1: the deferred checkpoint did not reset the WAL: {deferred} bytes held, {after} after release"
     );
     drop(reader);
-    session.finish().unwrap();
+}
+
+/// The W1 route's session cleanup: clears the holds, then stops, releases and joins the session (`Session::finish`).
+/// A failure or panic is returned, never raised.
+fn join_session(session: Option<Session>) -> Vec<String> {
+    ARMED.store(false, Ordering::SeqCst);
+    PHASE.store(false, Ordering::SeqCst);
+    session
+        .and_then(|s| {
+            guarded("session finish (stop, release, join)", || {
+                s.finish().map_err(|e| format!("{e:?}"))
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+/// Review 95-B1: the full W1 route's lifecycle on both result arms.
+/// 1. `start` writes the sources and starts the session.
+/// 2. `body` runs the workload on it. Its connections drop as it returns or unwinds, and its result (a panic is data)
+///    is kept.
+/// 3. `cleanup` (W1's [join_session]) stops, releases and joins the session.
+/// 4. `restore` ends and restores the observer.
+/// 5. The report is emitted and an original failure re-raised ([end_diagnostic]).
+///
+/// Returns the cleanup and restore failures of a successful workload, which the caller rejects.
+fn full_route(
+    start: impl FnOnce() -> Session,
+    body: impl FnOnce(&Session),
+    cleanup: impl FnOnce(Option<Session>) -> Vec<String>,
+    restore: impl FnOnce() -> Vec<String>,
+    report: impl FnOnce(&std::thread::Result<()>, &[String]) -> String,
+) -> Vec<String> {
+    let (session, result) = match catch_unwind(AssertUnwindSafe(start)) {
+        Ok(session) => {
+            let result = catch_unwind(AssertUnwindSafe(|| body(&session)));
+            (Some(session), result)
+        }
+        Err(panic) => (None, Err(panic)),
+    };
+    end_diagnostic(result, || cleanup(session), restore, report)
 }
 
 fn observed() {
@@ -610,20 +655,44 @@ fn observed() {
     let installation = wal_observer::Installation::install();
     let vfs = installation.address();
     wal_observer::start(&data);
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        workload(&sources, &data, &staging, vfs)
-    }));
-    let proof = wal_observer::finish();
-    eprintln!(
-        "W1 WAL metadata-only/graph.db-wal: peak {} bytes, file peaks {:?}, {:?}",
-        proof.peak(),
-        proof.file_peaks(),
-        proof.counts()
+    let proof = std::cell::RefCell::new(None);
+    let failures = full_route(
+        || start_w1(&sources, &data),
+        |session| workload(&sources, &data, &staging, vfs, session),
+        join_session,
+        || {
+            let mut failures: Vec<String> = guarded("observer finish", || {
+                *proof.borrow_mut() = Some(wal_observer::finish());
+                Ok(())
+            })
+            .into_iter()
+            .collect();
+            failures.extend(guarded("observer restore", || {
+                installation.finish();
+                Ok(())
+            }));
+            failures
+        },
+        |_, failures| {
+            let wal = match &*proof.borrow() {
+                Some(proof) => format!(
+                    "peak {} bytes, file peaks {:?}, {:?}",
+                    proof.peak(),
+                    proof.file_peaks(),
+                    proof.counts()
+                ),
+                None => "not finished".into(),
+            };
+            format!(
+                "W1 WAL metadata-only/graph.db-wal: {wal}\nW1 cleanup and restore failures: {failures:?}"
+            )
+        },
     );
-    installation.finish();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
-    }
+    assert!(
+        failures.is_empty(),
+        "W1: cleanup or restore failed: {failures:?}"
+    );
+    let proof = proof.into_inner().expect("the observer finished");
     assert!(
         proof.complete(),
         "observer inconclusive: incomplete WAL observation"
@@ -676,13 +745,14 @@ fn end_diagnostic(
     cleanup: impl FnOnce() -> Vec<String>,
     restore: impl FnOnce() -> Vec<String>,
     report: impl FnOnce(&std::thread::Result<()>, &[String]) -> String,
-) {
+) -> Vec<String> {
     let mut failures = cleanup();
     failures.extend(restore());
     eprintln!("{}", report(&phase, &failures));
     if let Err(panic) = phase {
         std::panic::resume_unwind(panic);
     }
+    failures
 }
 
 fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
@@ -1088,6 +1158,69 @@ fn a1_w1_binary_read_control() {
     );
     assert!(!covered, "AbsenceCovered for it\n{report}");
     assert!(!recovered, "recovery\n{report}");
+    crate::store::retire_test_dir(&base);
+}
+
+/// A workload connection that logs its drop (the forced-failure check below).
+struct LoggedReader<'a>(Option<Reader>, &'a std::cell::RefCell<Vec<&'static str>>);
+
+impl Drop for LoggedReader<'_> {
+    fn drop(&mut self) {
+        drop(self.0.take());
+        self.1.borrow_mut().push("connection dropped");
+    }
+}
+
+/// Review 95-B1 self-check: W1's own route ([full_route] with [join_session]) on a real native session with a forced
+/// workload failure. The workload's connection drops and the session is joined before the restore; the report follows;
+/// a restore failure is kept apart; the original failure is re-raised.
+#[test]
+fn a1_w1_full_route_joins_before_restore_on_a_forced_failure() {
+    let (base, root, data) = fixture("a1-w1-route");
+    let order = std::cell::RefCell::new(Vec::<&'static str>::new());
+    let report = std::cell::RefCell::new(String::new());
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        full_route(
+            || Session::start(&root, &data, Hooks::default(), recording, never_held, false),
+            |session| {
+                ready_and_idle(session);
+                let _connection = LoggedReader(Some(Reader::open(&data).unwrap()), &order);
+                panic!("W1 RED at check 1: forced");
+            },
+            |session| {
+                assert!(session.is_some(), "the started session reaches the cleanup");
+                let failures = join_session(session);
+                order.borrow_mut().push("joined");
+                failures
+            },
+            || {
+                order.borrow_mut().push("restored");
+                vec!["forced restore failure".into()]
+            },
+            |result, failures| {
+                order.borrow_mut().push("report");
+                let text = format!(
+                    "result {:?}, failures {failures:?}",
+                    result.as_ref().map_err(|p| panic_text(&**p))
+                );
+                *report.borrow_mut() = text.clone();
+                text
+            },
+        )
+    }));
+    let raised = ended.expect_err("the workload failure is re-raised");
+    assert_eq!(panic_text(&*raised), "W1 RED at check 1: forced");
+    assert_eq!(
+        *order.borrow(),
+        ["connection dropped", "joined", "restored", "report"]
+    );
+    let report = report.borrow();
+    assert!(
+        report.contains("W1 RED at check 1: forced")
+            && report.contains("forced restore failure")
+            && !report.contains("session finish"),
+        "the session joined cleanly and the restore failure is listed apart: {report}"
+    );
     crate::store::retire_test_dir(&base);
 }
 
