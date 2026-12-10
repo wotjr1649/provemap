@@ -1021,6 +1021,34 @@ fn native_route(
             None,
         ));
     }
+    // An old HEAD under a short-shaped first component takes the HEAD branch only when that component resolves to the
+    // checked `.git` with the record's parent ID; another directory is ordinary old work, anything unproved is deferred
+    // full recovery (amendment :92-101).
+    if endpoint.role == Role::Old {
+        let mut names = rel.split('/');
+        let first = names.next().unwrap_or_default();
+        if names.map(fold_case).eq(["HEAD".to_string()]) && short_name_prefix(first.as_bytes()) != 0
+        {
+            let git = object_identity(&root.path().join(".git")).filter(|(_, _, dir)| *dir);
+            match (root.disk_rel(first), git) {
+                (Some(disk), Some((git, _, _))) if disk.eq_ignore_ascii_case(".git") => {
+                    if git.volume != endpoint.id.volume {
+                        return Err(true);
+                    }
+                    if git.file_id == endpoint.parent_id {
+                        return Ok((vec![Signal::Head], None));
+                    }
+                }
+                (Some(disk), Some((git, _, _))) => {
+                    match object_identity(&root.path().join(&disk)) {
+                        Some((other, _, _)) if other != git => {}
+                        _ => return Err(true),
+                    }
+                }
+                _ => return Err(true),
+            }
+        }
+    }
     let resolved = resolve_watch_rel(root, rel);
     // The duty is taken before classification by the current name can discard it; that name's other work is separate.
     let duty = |rules: &mut Rules<'_>, disk: String| match classify_relative(
