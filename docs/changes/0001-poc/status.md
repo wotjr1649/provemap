@@ -3735,3 +3735,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Stage is not done and no approval entry changes.
 - 2026-12-10 — Revision 15 stage 4: correction r3 final source.
   - At `9592bec` workspace clippy (`-D warnings`) and fmt check are clean and Cargo.lock is unchanged. One `cargo test --workspace --locked --no-fail-fast` matched its expected failures only: the three V fixtures and the two G-1 tests in the lib, the four OS error 1314 confine rows, `o5_ordinary_busy` in failure (`o5_periodic` GREEN this run), and the four watch_queue rows; every other target passed, including wal_observation with D6 and W6 (ledger). This is not "all checks passing". Stage is not done and no approval entry changes.
+- 2026-12-10 — Verified-absence records applied at `c88cfc1`: new record
+  `watch-path-identity-revision15-a1.md` (SHA-256 `4937f89ea670bb19af5b1594e8616408422e9ad73edd2f943177f459efc809c9`;
+  it equals Part I of the owner-approved draft `062e6fa6…ef0c` with only its date placeholder filled) and the Part II
+  incorporations in intent, spec, plan, the watch-queue contract and architecture §§4, 5 and 14. Applied-record
+  review is pending; no A1 code yet.
