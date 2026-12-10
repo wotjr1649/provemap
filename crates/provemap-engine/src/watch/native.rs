@@ -908,7 +908,8 @@ fn failure(code: u32) -> Fatal {
 }
 
 fn unproven_retirement(path: &Path) -> notify::Error {
-    notify::Error::generic("the retired registration's read was not proven drained").add_path(path.to_path_buf())
+    notify::Error::generic("the retired registration's read was not proven drained")
+        .add_path(path.to_path_buf())
 }
 
 /// The completion-port worker: it owns no request; every request lives in the shared state.
@@ -1052,7 +1053,9 @@ impl NativeWatcher {
                 .name("provemap-native-watch".into())
                 .spawn(move || {
                     let run = shared.clone();
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(run))).is_err() {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(run)))
+                        .is_err()
+                    {
                         let mut state = shared.lock();
                         state.panicked = true;
                         shared.fail(&mut state, Fatal::WorkerPanicked);

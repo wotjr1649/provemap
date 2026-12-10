@@ -1917,7 +1917,8 @@ child_test!(
         );
         let elapsed = started.elapsed();
         assert!(
-            elapsed >= crate::watch::DRAIN && elapsed < crate::watch::DRAIN + Duration::from_secs(4),
+            elapsed >= crate::watch::DRAIN
+                && elapsed < crate::watch::DRAIN + Duration::from_secs(4),
             "teardown waited for the drain deadline and no longer: {elapsed:?}"
         );
         assert!(
@@ -2068,16 +2069,31 @@ fn revision15_a_loss_raised_with_the_fatal_does_not_outlive_the_handoff() {
         })
     };
     let until = |limit: Duration, phase: &str, end: fn(&WatchTrace) -> bool| {
-        trace::collect(&trace, Instant::now() + limit, never, end, &mut |_| {})
-            .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
+        trace::collect(&trace, Instant::now() + limit, never, end, &mut |_| {}).unwrap_or_else(
+            |inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"),
+        )
     };
     until(Duration::from_secs(20), "startup", idle);
     fire.store(true, Ordering::SeqCst);
     let seen = until(Duration::from_secs(5), "the handoff", handed_off);
-    assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: true }), "{seen:?}");
-    let seen = until(Duration::from_secs(5), "the recovery after the handoff", |event| {
-        matches!(event, WatchTrace::Written { recovery: Some(_), .. })
-    });
+    assert_eq!(
+        seen.last(),
+        Some(&WatchTrace::HandedOff { ok: true }),
+        "{seen:?}"
+    );
+    let seen = until(
+        Duration::from_secs(5),
+        "the recovery after the handoff",
+        |event| {
+            matches!(
+                event,
+                WatchTrace::Written {
+                    recovery: Some(_),
+                    ..
+                }
+            )
+        },
+    );
     assert!(
         matches!(
             seen.last(),
