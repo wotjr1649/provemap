@@ -243,17 +243,70 @@ fn inconclusive(phase: &str, outcome: Result<Vec<WatchTrace>, Inconclusive>) -> 
         .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
 }
 
-/// Events that show the full-recovery route: a committed or attempted loss marker, or a recovery attempt.
+/// An event of the full-recovery route: a loss mark (attempted or committed), a committed queue overflow, a recovery
+/// attempt, or a commit whose cut set `watch_recovery_pending`. A BUSY registration says nothing about fit.
+fn full_route(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::LossMarked { .. }
+            | WatchTrace::Registered {
+                busy: false,
+                fits: false
+            }
+            | WatchTrace::AttemptStarted { recovery: true, .. }
+            | WatchTrace::Written {
+                recovery: Some(true),
+                ..
+            }
+    )
+}
+
+/// Events that show the full-recovery route.
 fn recovery_route(trace: &[WatchTrace]) -> Vec<&WatchTrace> {
-    trace
-        .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                WatchTrace::LossMarked { .. } | WatchTrace::AttemptStarted { recovery: true, .. }
-            )
-        })
-        .collect()
+    trace.iter().filter(|event| full_route(event)).collect()
+}
+
+/// Whether the committed state holds a full-recovery marker.
+fn full_marked(reader: &mut Reader) -> bool {
+    reader
+        .read(|conn| meta(conn, "watch_recovery_pending"))
+        .unwrap()
+        .value
+        .as_deref()
+        == Some("true")
+}
+
+/// Every post-COMMIT acknowledgement, held so the test reads exactly the committed state.
+fn commits(event: &WatchTrace) -> bool {
+    matches!(event, WatchTrace::Written { .. }) || stat_writes(event)
+}
+
+#[test]
+fn revision15_full_route_separates_overflow_from_busy_registration() {
+    let registered = |busy, fits| WatchTrace::Registered { busy, fits };
+    let written = |version, recovery| WatchTrace::Written { version, recovery };
+    assert!(full_route(&registered(false, false)));
+    assert!(!full_route(&registered(true, false)));
+    assert!(!full_route(&registered(false, true)));
+    assert!(!full_route(&written(Some(1), Some(false))));
+    assert!(!full_route(&written(Some(1), None)));
+    assert!(full_route(&written(None, Some(true))));
+    assert!(full_route(&WatchTrace::LossMarked { busy: true }));
+    assert!(full_route(&WatchTrace::LossMarked { busy: false }));
+    assert!(full_route(&WatchTrace::AttemptStarted {
+        recovery: true,
+        retry_head: false,
+        force_hash: false,
+        sweep: false,
+        watch_paths: false,
+    }));
+    assert!(!full_route(&WatchTrace::AttemptStarted {
+        recovery: false,
+        retry_head: false,
+        force_hash: false,
+        sweep: false,
+        watch_paths: true,
+    }));
 }
 
 fn toy_indexer(root: &Root, data: &Path) -> Indexer<Toy> {
@@ -359,10 +412,11 @@ fn revision15_name_only_short_shaped_removal_never_marks_recovery() {
     let (watch, startup) = Watch::start(
         toy_indexer(&root_handle, &data),
         Duration::from_secs(30),
-        never,
+        stat_writes,
         idle,
     );
     inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
     rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
     for (rel, _) in removed {
         std::fs::remove_file(root.join(rel)).unwrap();
@@ -381,15 +435,22 @@ fn revision15_name_only_short_shaped_removal_never_marks_recovery() {
             .send(Ok(event(kind, &root_handle, rels)))
             .unwrap();
     }
-    let interval = watch.interval(settled(3), &mut |_| {});
+    let mut full_at = vec![];
+    let interval = watch.interval(settled(3), &mut |e| {
+        if full_marked(&mut reader) {
+            full_at.push(e.clone());
+        }
+    });
     let finished = watch.finish();
-    let cut = snapshot(&mut Reader::open(&data).unwrap());
+    let cut = snapshot(&mut reader);
     // Equality with the restored tree: the withheld canary bytes are put back with the same stat.
     rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
     let full = full_dump(&root, &base.join("full"), Toy);
     evidence(
         &base,
-        &format!("interval: {interval:?}\ncut: {cut:?}\nfull:\n{full}\n"),
+        &format!(
+            "interval: {interval:?}\nfull marker at: {full_at:?}\ncut: {cut:?}\nfull:\n{full}\n"
+        ),
     );
     let interval = inconclusive("the removal batches", interval);
     finished.unwrap();
@@ -397,6 +458,10 @@ fn revision15_name_only_short_shaped_removal_never_marks_recovery() {
     assert!(
         route.is_empty(),
         "name-only removals took the full-recovery route {route:?}: {interval:?}"
+    );
+    assert!(
+        full_at.is_empty(),
+        "a committed full-recovery marker at {full_at:?}: {interval:?}"
     );
     for (_, symbol) in removed {
         assert!(!cut.dump.contains(&format!("\"{symbol}\"")), "{symbol}");
@@ -407,6 +472,7 @@ fn revision15_name_only_short_shaped_removal_never_marks_recovery() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -445,48 +511,89 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     let (watch, startup) = Watch::start(
         toy_indexer(&root_handle, &data),
         Duration::from_secs(60),
-        never,
+        commits,
         idle,
     );
     inconclusive("startup", startup);
     let mut reader = Reader::open(&data).unwrap();
     drop(fail_head(&watch, &root_handle, &mut reader));
+    assert!(
+        snapshot(&mut reader).dump.contains("\"removeda\""),
+        "fixture: the removed file was not indexed"
+    );
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
     rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
-    put(&root, SENTINEL, "def published\n");
+    // No ordinary sentinel edit, which may read HEAD: the interval ends at the removal's own covering commit.
     watch
         .send
         .send(Ok(event(remove_any(), &root_handle, &["a.toy"])))
         .unwrap();
-    watch
-        .send
-        .send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
-        .unwrap();
-    let interval = watch.interval(settled(2), &mut |_| {});
+    let (covering, forbidden) = (Cell::new(false), Cell::new(false));
+    let (mut covered, mut full_at) = (None, vec![]);
+    let interval = watch.interval(
+        |e, p| {
+            p.absorbed == 1
+                && (covering.get()
+                    || forbidden.get()
+                    || full_route(e)
+                    || matches!(e, WatchTrace::HeadObserved { .. }))
+        },
+        &mut |e| {
+            let held = snapshot(&mut reader);
+            if held.recovery.as_deref() == Some("true") {
+                full_at.push(e.clone());
+                forbidden.set(true);
+            }
+            if covered.is_none() && !held.dump.contains("\"removeda\"") && held.stat.is_none() {
+                covered = Some(held);
+                covering.set(true);
+            }
+        },
+    );
     let finished = watch.finish();
-    let cut = snapshot(&mut reader);
-    evidence(&base, &format!("interval: {interval:?}\ncut: {cut:?}\n"));
-    let interval = inconclusive("the unrelated removal", interval);
-    finished.unwrap();
-    let route = recovery_route(&interval);
+    evidence(
+        &base,
+        &format!("interval: {interval:?}\nfull marker at: {full_at:?}\ncovered: {covered:?}\n"),
+    );
+    // Forbidden evidence in the prefix is a behavioural mismatch even when the covering commit never came.
+    let (trace, missing) = match interval {
+        Ok(trace) => (trace, None),
+        Err(Inconclusive { reason, seen }) => (seen, Some(reason)),
+    };
+    let route = recovery_route(&trace);
     assert!(
         route.is_empty(),
-        "an unrelated old path took the full-recovery route {route:?}: {interval:?}"
+        "an unrelated old path took the full-recovery route {route:?}: {trace:?}"
     );
-    let reads: Vec<_> = interval
+    assert!(
+        full_at.is_empty(),
+        "a committed full-recovery marker at {full_at:?}: {trace:?}"
+    );
+    let reads: Vec<_> = trace
         .iter()
         .filter(|event| matches!(event, WatchTrace::HeadObserved { .. }))
         .collect();
     assert!(
         reads.is_empty(),
-        "an unrelated old path read HEAD before the periodic deadline {reads:?}: {interval:?}"
+        "an unrelated old path read HEAD before the periodic deadline {reads:?}: {trace:?}"
     );
-    assert_eq!(cut.head.as_deref(), Some("original"), "{cut:?}");
+    if let Some(reason) = missing {
+        panic!("observer inconclusive at the unrelated removal: {reason}: {trace:?}");
+    }
+    finished.unwrap();
+    let covered =
+        covered.expect("observer inconclusive: the removal's covering commit was not observed");
+    assert_eq!(covered.head.as_deref(), Some("original"), "{covered:?}");
+    assert_eq!(
+        covered.completion.rehash_owed,
+        Some(store::RehashOwed::Unavailable),
+        "the failed-HEAD debt was not kept: {covered:?}"
+    );
     assert!(
-        cut.dump.contains(OLD_CANARY_SYMBOL),
+        covered.dump.contains(OLD_CANARY_SYMBOL),
         "an unrelated old path forced full recovery:\n{}",
-        cut.dump
+        covered.dump
     );
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
@@ -566,15 +673,15 @@ fn stat_writes(event: &WatchTrace) -> bool {
 
 /// Events after which the stat route can no longer be the one taken: full recovery, a published version, or idle.
 fn off_stat_route(event: &WatchTrace) -> bool {
-    matches!(
-        event,
-        WatchTrace::LossMarked { .. }
-            | WatchTrace::AttemptStarted { recovery: true, .. }
-            | WatchTrace::Written {
+    full_route(event)
+        || matches!(
+            event,
+            WatchTrace::Written {
                 version: Some(_),
                 ..
             }
-    ) || *event == IDLE
+        )
+        || *event == IDLE
 }
 
 #[test]
@@ -641,8 +748,8 @@ fn revision15_busy_stat_transfer_is_attempted_gated_and_cleared() {
             &watch,
             deadline,
             &mut seen,
-            "the blocked wait",
-            |e| matches!(e, WatchTrace::Waiting { blocked: true, .. }),
+            "the next wait",
+            |e| matches!(e, WatchTrace::Waiting { .. }),
             &mut |_| {},
         )?;
         if let Some(early) = seen[from..].iter().find(|e| {
@@ -717,7 +824,18 @@ fn revision15_busy_stat_transfer_is_attempted_gated_and_cleared() {
         "{transferred:?}"
     );
     assert_gated(&transferred);
-    assert_eq!(cleared.unwrap().stat, None);
+    assert_ne!(
+        transferred.snapshot.recovery.as_deref(),
+        Some("true"),
+        "the stat transfer committed a full-recovery marker: {transferred:?}"
+    );
+    let cleared = cleared.unwrap();
+    assert_eq!(cleared.stat, None, "{cleared:?}");
+    assert_ne!(
+        cleared.recovery.as_deref(),
+        Some("true"),
+        "the covering commit holds a full-recovery marker: {cleared:?}"
+    );
     assert!(!cut.dump.contains("\"removeda\""), "{}", cut.dump);
     assert!(
         cut.dump.contains(OLD_CANARY_SYMBOL),
@@ -839,8 +957,18 @@ fn revision15_no_version_covering_commit_clears_stat_health() {
     let transferred = transferred.unwrap();
     assert_eq!(transferred.stat.as_deref(), Some("true"), "{transferred:?}");
     assert_eq!(transferred.graph_version, baseline, "{transferred:?}");
+    assert_ne!(
+        transferred.recovery.as_deref(),
+        Some("true"),
+        "the stat transfer committed a full-recovery marker: {transferred:?}"
+    );
     let cleared = cleared.unwrap();
     assert_eq!(cleared.stat, None, "{cleared:?}");
+    assert_ne!(
+        cleared.recovery.as_deref(),
+        Some("true"),
+        "the covering commit holds a full-recovery marker: {cleared:?}"
+    );
     assert_eq!(
         cleared.graph_version, baseline,
         "the covering commit published a version:\n{}",
@@ -983,13 +1111,14 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         ix,
         Duration::from_secs(60),
         |e| {
-            matches!(
-                e,
-                WatchTrace::Written {
-                    version: Some(_),
-                    ..
-                }
-            )
+            stat_writes(e)
+                || matches!(
+                    e,
+                    WatchTrace::Written {
+                        version: Some(_),
+                        ..
+                    }
+                )
         },
         idle,
     );
@@ -1007,6 +1136,8 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         .unwrap();
     let mut seen = vec![];
     let (mut before, mut edit, mut held_o5) = (None, None, None);
+    let (mut full_at, mut unedited) = (vec![], None);
+    let fresh = Cell::new(false);
     let outcome = (|| -> Result<(), String> {
         let failure = watch.interval(|e, p| p.absorbed == 1 && p.written && quiet(e), &mut |_| {});
         let failure =
@@ -1028,14 +1159,14 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             |e, p| {
                 p.absorbed == 1
                     && (matches!(e, WatchTrace::StatTransfer { .. })
-                        || matches!(
-                            e,
-                            WatchTrace::LossMarked { .. }
-                                | WatchTrace::AttemptStarted { recovery: true, .. }
-                        )
+                        || full_route(e)
                         || p.written && quiet(e))
             },
-            &mut |_| {},
+            &mut |e| {
+                if full_marked(&mut reader) {
+                    full_at.push(e.clone());
+                }
+            },
         );
         let removal = removal
             .map_err(|i| format!("observer inconclusive at the unrelated removal: {i:?}"))?;
@@ -1055,19 +1186,37 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         let committed = watch.interval(
             |e, p| {
                 absorbed.set(p.absorbed == 1);
-                p.absorbed == 1
-                    && matches!(
-                        e,
-                        WatchTrace::Written {
-                            version: Some(_),
-                            ..
-                        }
-                    )
+                let versioned = matches!(
+                    e,
+                    WatchTrace::Written {
+                        version: Some(_),
+                        ..
+                    }
+                );
+                p.absorbed == 1 && (fresh.get() && versioned || p.written && quiet(e))
             },
-            &mut |_| {
-                if absorbed.get() && edit.is_none() {
-                    edit = Some(gates(&mut reader, &root_handle));
-                    held_o5 = Some(o5(&mut reader));
+            &mut |e| {
+                if full_marked(&mut reader) {
+                    full_at.push(e.clone());
+                }
+                let versioned = matches!(
+                    e,
+                    WatchTrace::Written {
+                        version: Some(_),
+                        ..
+                    }
+                );
+                if absorbed.get() && versioned && edit.is_none() {
+                    let held = gates(&mut reader, &root_handle);
+                    let held_state = o5(&mut reader);
+                    // Only a commit holding the edit is the edit's commit; an earlier publication is evidence.
+                    if held.snapshot.dump.contains("\"fresh\"") {
+                        edit = Some(held);
+                        held_o5 = Some(held_state);
+                        fresh.set(true);
+                    } else {
+                        unedited = Some((held, held_state));
+                    }
                 }
             },
         );
@@ -1081,23 +1230,32 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     evidence(
         &base,
         &format!(
-            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\nO-5 at the edit: {held_o5:?}\n"
+            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\nO-5 at the edit: {held_o5:?}\nlast versioned commit without the edit: {unedited:?}\nfull marker at: {full_at:?}\n"
         ),
     );
     if let Err(failure) = outcome {
         panic!("{failure}: {seen:?}");
     }
     finished.unwrap();
-    let edit = edit.expect("observer inconclusive: the edit's commit was not held");
-    let before = before.unwrap();
-    let held_o5 = held_o5.expect("observer inconclusive: the edit's O-5 state was not read");
-    let after = o5(&mut reader);
-    // The stat gate is attributed only when full recovery is not also pending.
-    let gate = if edit.snapshot.recovery.as_deref() == Some("true") {
-        "stat and full-recovery markers"
-    } else {
-        "stat marker alone"
+    assert!(
+        full_at.is_empty(),
+        "a committed full-recovery marker at {full_at:?}: {seen:?}"
+    );
+    let (edit, held_o5) = match (edit, held_o5) {
+        (Some(edit), Some(held_o5)) => (edit, held_o5),
+        // The interval ended at a quiet wait: the trace is complete and the edit never committed.
+        _ => {
+            panic!("the edit was not committed before the loop went quiet: {unedited:?}: {seen:?}")
+        }
     };
+    let before = before.unwrap();
+    let after = o5(&mut reader);
+    assert_ne!(
+        edit.snapshot.recovery.as_deref(),
+        Some("true"),
+        "the edit's commit holds a full-recovery marker: {edit:?}"
+    );
+    let gate = "stat marker alone";
     assert!(
         edit.snapshot.dump.contains("\"fresh\""),
         "the edit was not committed: {edit:?}"
