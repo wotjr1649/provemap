@@ -9,12 +9,26 @@ use provemap_engine::toy::Toy;
 use provemap_engine::typescript::TypeScript;
 use std::path::{Path, PathBuf};
 
-/// A fresh fixture directory under %TEMP%, whose volume must keep 8.3 short names for revision-15 fixtures.
+/// A new fixture directory under %TEMP%, whose volume must keep 8.3 short names for revision-15 fixtures. Its name is
+/// unique to this run and an existing directory is never reused or removed; a test removes its fixture only after all
+/// its assertions passed, so a failing run keeps its inputs.
 pub fn temp_fixture(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("provemap-r15-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!(
+        "provemap-r15-{name}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&d).unwrap();
     d
+}
+
+/// Writes what a test observed, before it asserts, next to the fixture's inputs. A write error is ignored so it never
+/// replaces the test's own failure.
+pub fn evidence(base: &Path, text: &str) {
+    let _ = std::fs::write(base.join("evidence.txt"), text);
 }
 
 /// The final component of the 8.3 short form of `path`, or its long name when it has none.

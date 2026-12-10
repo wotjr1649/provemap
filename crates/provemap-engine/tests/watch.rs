@@ -1014,6 +1014,7 @@ fn revision15_info_alias_cannot_supply_root_exclude_rules() {
     );
     let admission = Rules::new(&root_handle).admit("x.toy");
     drop(root_handle);
-    std::fs::remove_dir_all(base).unwrap();
+    common::evidence(&base, &format!("admission: {admission:?}\n"));
     assert_eq!(admission, Admission::Admitted);
+    std::fs::remove_dir_all(base).unwrap();
 }

@@ -9,6 +9,8 @@ pub mod index;
 pub mod model;
 pub mod rust;
 pub mod store;
+#[cfg(all(test, windows))]
+mod test_fixtures;
 pub mod toy;
 pub mod typescript;
 pub mod watch;

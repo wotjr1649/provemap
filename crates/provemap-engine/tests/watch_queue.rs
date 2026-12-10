@@ -1581,9 +1581,17 @@ fn revision15_head_alias_for_another_file_is_not_head() {
     ix.sweep().unwrap();
     let recorded = ix.writer().head().unwrap();
     drop(ix);
-    std::fs::remove_dir_all(base).unwrap();
+    common::evidence(
+        &base,
+        &format!(
+            "head read: {head:?}
+recorded head: {recorded:?}
+"
+        ),
+    );
     assert!(matches!(head, Ok(None)), "{head:?}");
     assert_eq!(recorded, None);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
@@ -1655,9 +1663,13 @@ fn failed_head(case: &str, setup: impl FnOnce(&Path)) -> FailedHead {
     }
 }
 
-/// Sends removals of old endpoints and the sentinel; returns whether full recovery ran and the recorded HEAD at the cut.
+/// Sends removals of old endpoints and the sentinel; returns whether full recovery ran, the recorded HEAD at the cut and
+/// the fixture, which the caller removes only after its assertions pass.
 #[cfg(windows)]
-fn remove_old_endpoints(mut f: FailedHead, rels: &[&str]) -> (bool, Option<String>) {
+fn remove_old_endpoints(
+    mut f: FailedHead,
+    rels: &[&str],
+) -> (bool, Option<String>, std::path::PathBuf) {
     use notify::event::RemoveKind;
 
     rewrite_same_stat(&f.root.join(CANARY), NEW_CANARY);
@@ -1676,8 +1688,20 @@ fn remove_old_endpoints(mut f: FailedHead, rels: &[&str]) -> (bool, Option<Strin
     let cut = cut_at(&mut f.reader, "published", false);
     finish(f.stop, f.worker);
     drop(f.reader);
-    std::fs::remove_dir_all(f.base).unwrap();
-    (recovery, cut.head)
+    let aliases: Vec<_> = rels
+        .iter()
+        .map(|rel| (rel, f.root_handle.disk_rel(rel)))
+        .collect();
+    common::evidence(
+        &f.base,
+        &format!(
+            "recovery observed: {recovery}
+event paths: {aliases:?}
+cut: {cut:?}
+"
+        ),
+    );
+    (recovery, cut.head, f.base)
 }
 
 #[cfg(windows)]
@@ -1688,7 +1712,7 @@ fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() 
     });
     assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(".git"));
     std::fs::remove_file(f.root.join(".git/HEAD")).unwrap();
-    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    let (recovery, head, base) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
     assert_eq!(
         head.as_deref(),
         Some("original"),
@@ -1698,6 +1722,7 @@ fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() 
         recovery,
         "the aliased control endpoint did not take full recovery"
     );
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
@@ -1713,47 +1738,52 @@ fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() 
     );
     put(&f.root, ".git/HEAD", "changed\n");
     std::fs::remove_file(f.root.join("not-a-git-directory/HEAD")).unwrap();
-    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    let (recovery, head, base) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
     assert_eq!(
         head.as_deref(),
         Some("original"),
         "an alias for another entry retried HEAD before the periodic deadline"
     );
     assert!(recovery, "an alias-spelled control endpoint was dismissed");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// One direction of a control parent's alias moving between `.git` and another directory after HEAD failed.
+#[cfg(windows)]
+fn control_parent_rebinding(case: &str, first: &str, last: &str) {
+    let f = failed_head(case, |root| {
+        put(root, "other-directory/HEAD", "other\n");
+        put(root, "other-directory/gone.toy", "def gone\n");
+        common::set_short_name(&root.join(first), "GITMETA");
+    });
+    put(&f.root, ".git/HEAD", "changed\n");
+    std::fs::remove_file(f.root.join("other-directory/gone.toy")).unwrap();
+    common::set_short_name(&f.root.join(first), "");
+    common::set_short_name(&f.root.join(last), "GITMETA");
+    assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(last));
+    let (recovery, head, base) = remove_old_endpoints(f, &["GITMETA/HEAD", "GITMETA/gone.toy"]);
+    assert_eq!(
+        head.as_deref(),
+        Some("original"),
+        "{case}: HEAD was probed before the periodic deadline"
+    );
+    assert!(
+        recovery,
+        "{case}: a plausible control endpoint completed without full recovery"
+    );
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
-fn revision15_rebinding_control_parent_aliases_both_ways() {
-    let mut results = Vec::new();
-    for (case, first, last) in [
-        ("rebind-git-to-other", ".git", "other-directory"),
-        ("rebind-other-to-git", "other-directory", ".git"),
-    ] {
-        let f = failed_head(case, |root| {
-            put(root, "other-directory/HEAD", "other\n");
-            put(root, "other-directory/gone.toy", "def gone\n");
-            common::set_short_name(&root.join(first), "GITMETA");
-        });
-        put(&f.root, ".git/HEAD", "changed\n");
-        std::fs::remove_file(f.root.join("other-directory/gone.toy")).unwrap();
-        common::set_short_name(&f.root.join(first), "");
-        common::set_short_name(&f.root.join(last), "GITMETA");
-        assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(last));
-        let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD", "GITMETA/gone.toy"]);
-        results.push((case, recovery, head));
-    }
-    for (case, recovery, head) in results {
-        assert_eq!(
-            head.as_deref(),
-            Some("original"),
-            "{case}: HEAD was probed before the periodic deadline"
-        );
-        assert!(
-            recovery,
-            "{case}: a plausible control endpoint completed without full recovery"
-        );
-    }
+fn revision15_rebinding_git_alias_to_other_defers_head() {
+    control_parent_rebinding("rebind-git-to-other", ".git", "other-directory");
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_rebinding_other_alias_to_git_defers_head() {
+    control_parent_rebinding("rebind-other-to-git", "other-directory", ".git");
 }
 
 #[cfg(windows)]
@@ -1765,7 +1795,7 @@ fn revision15_unresolvable_old_control_parent_escalates_with_deferred_check() {
     put(&f.root, ".git/HEAD", "changed\n");
     common::set_short_name(&f.root.join(".git"), "");
     assert_eq!(f.root_handle.disk_rel("GITMETA"), None);
-    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    let (recovery, head, base) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
     assert_eq!(
         head.as_deref(),
         Some("original"),
@@ -1775,6 +1805,7 @@ fn revision15_unresolvable_old_control_parent_escalates_with_deferred_check() {
         recovery,
         "an unresolvable control parent did not take full recovery"
     );
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
@@ -1835,7 +1866,7 @@ fn rebinding(
     rebind: impl FnOnce(&Path, &Root),
     event_rel: &str,
     hook: Option<&Hook>,
-) -> (Cut, String, bool) {
+) -> (Cut, String, bool, std::path::PathBuf) {
     let base = common::temp_fixture(case);
     let (root, data) = (base.join("root"), base.join("data"));
     for (rel, text) in files {
@@ -1872,8 +1903,15 @@ fn rebinding(
     finish(stop, worker);
     let full = full_dump(&root, &base.join("full"));
     drop(reader);
-    std::fs::remove_dir_all(base).unwrap();
-    (cut, full, recovery)
+    common::evidence(
+        &base,
+        &format!(
+            "alias {alias} -> {:?}\nevent {event_rel} -> {:?}\nrecovery observed: {recovery}\ncut: {cut:?}\nfull:\n{full}\n",
+            root_handle.disk_rel(alias),
+            root_handle.disk_rel(event_rel)
+        ),
+    );
+    (cut, full, recovery, base)
 }
 
 #[cfg(windows)]
@@ -1886,7 +1924,7 @@ fn move_short_name(root: &Path, root_handle: &Root, from: &str, to: &str, alias:
 #[cfg(windows)]
 #[test]
 fn revision15_name_only_alias_rebound_to_ignored_b_recovers_same_stat_a() {
-    let (cut, full, _) = rebinding(
+    let (cut, full, _, base) = rebinding(
         "rebound-ignored-b",
         &[
             (".gitignore", "ignored_b.toy\n"),
@@ -1914,12 +1952,13 @@ fn revision15_name_only_alias_rebound_to_ignored_b_recovers_same_stat_a() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn revision15_name_only_alias_rebound_to_admitted_b_recovers_same_stat_a() {
-    let (cut, full, _) = rebinding(
+    let (cut, full, _, base) = rebinding(
         "rebound-admitted-b",
         &[
             ("longfilename_a.toy", "def aold\n"),
@@ -1946,12 +1985,13 @@ fn revision15_name_only_alias_rebound_to_admitted_b_recovers_same_stat_a() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn revision15_name_only_literal_short_toy_takes_the_alias_and_a_is_recovered() {
-    let (cut, full, _) = rebinding(
+    let (cut, full, _, base) = rebinding(
         "rebound-literal",
         &[("longfilename_a.toy", "def aold\n")],
         "longfilename_a.toy",
@@ -1974,12 +2014,13 @@ fn revision15_name_only_literal_short_toy_takes_the_alias_and_a_is_recovered() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn revision15_name_only_parent_alias_moves_recovers_the_same_stat_child() {
-    let (cut, full, _) = rebinding(
+    let (cut, full, _, base) = rebinding(
         "rebound-parent",
         &[
             ("longdirectory_a/item.toy", "def itemaold\n"),
@@ -2006,13 +2047,14 @@ fn revision15_name_only_parent_alias_moves_recovers_the_same_stat_child() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
 #[test]
 fn revision15_name_only_fallback_applies_conservative_identity_policy() {
     let hook = Hook::default();
-    let (cut, full, recovery) = rebinding(
+    let (cut, full, recovery, base) = rebinding(
         "name-only-fallback",
         &[
             (".gitignore", "ignored_b.toy\n"),
@@ -2044,6 +2086,7 @@ fn revision15_name_only_fallback_applies_conservative_identity_policy() {
         cut.dump
     );
     assert_eq!(cut.dump, full);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 #[cfg(windows)]
