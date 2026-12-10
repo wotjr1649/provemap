@@ -666,6 +666,8 @@ struct State {
     leaked: usize,
     /// Retirements whose read was never proven drained: they stay failed for the rest of the adapter.
     unproven: BTreeSet<PathBuf>,
+    /// The worker panicked: it no longer tracks the requests left in `slots`.
+    panicked: bool,
     #[cfg(test)]
     inject: Option<(usize, u32, u32)>,
 }
@@ -704,7 +706,7 @@ impl Drop for Shared {
             .state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.leaked == 0 {
+        if state.leaked == 0 && !state.panicked {
             // SAFETY: the worker has exited and every handle associated with the port was closed after its read
             // drained, so no packet can arrive any more.
             unsafe { CloseHandle(self.port.0) };
@@ -1048,7 +1050,14 @@ impl NativeWatcher {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name("provemap-native-watch".into())
-                .spawn(move || worker(shared))
+                .spawn(move || {
+                    let run = shared.clone();
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(run))).is_err() {
+                        let mut state = shared.lock();
+                        state.panicked = true;
+                        shared.fail(&mut state, Fatal::WorkerPanicked);
+                    }
+                })
                 .map_err(|error| Reason::ProbeFailed(Step::Start, error))?
         };
         drop(admission);
@@ -1257,16 +1266,29 @@ impl NativeWatcher {
             self.shared.wake();
             if let Some(worker) = self.worker.take() {
                 // The worker returns by the deadline: its waits are bounded by it.
-                let _ = worker.join();
+                if worker.join().is_err() {
+                    self.shared.lock().panicked = true;
+                }
             }
             #[cfg(test)]
             self.shared.stats.joined.store(true, Ordering::SeqCst);
-            let leaked = self.shared.lock().leaked;
-            if leaked != 0 {
+            let mut state = self.shared.lock();
+            if state.panicked {
+                // A panicked worker proves nothing about the requests it left: keep them all for good.
+                for key in state.slots.keys().copied().collect::<Vec<_>>() {
+                    state.slots.remove(&key).expect("listed").leak();
+                    state.leaked += 1;
+                    #[cfg(test)]
+                    self.shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let (leaked, proven) = (state.leaked, state.leaked == 0 && !state.panicked);
+            drop(state);
+            if !proven {
                 // Published before this shutdown (or the Drop running it) returns; running healthy adapters go on.
                 admission().poisoned = true;
             }
-            self.outcome = Some(if leaked == 0 { Ok(()) } else { Err(leaked) });
+            self.outcome = Some(if proven { Ok(()) } else { Err(leaked) });
         }
         match self.outcome {
             Some(Err(unproven)) => Err(BackendCause::DrainTimeout { unproven }),

@@ -305,6 +305,8 @@ enum Fatal {
     Failed(u32),
     /// The registration generation counter cannot advance.
     GenerationOverflow,
+    /// The completion-port worker panicked; none of its requests is proven drained.
+    WorkerPanicked,
 }
 
 impl<F: FnMut() -> Coverage> Backend for F {
