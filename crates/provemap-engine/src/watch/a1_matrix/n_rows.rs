@@ -1,9 +1,11 @@
 //! A1 §10 N rows through S-T, in two layers (stage-4 A1 plan r2, S7 :168–172): (a) full recovery and no committed A1
 //! coverage; (b) for duties that are eligible and must be refused by the observation, `AbsenceObserved { absent: false }`
 //! for I; for duties ineligible by E1–E5, no `AbsenceObserving` for I. With the gate off, (a) holds and (b) is RED for
-//! the refused group (no observation runs) and GREEN for the ineligible group.
+//! the refused group (no observation runs) and GREEN for the ineligible group. Every relative parent component of an
+//! eligible observation case is non-8.3-shaped, so E4 admits it (review 81-B2), and a refused case needs its own-duty
+//! witness before its layers count (an unreached witness or hook is inconclusive).
 
-use super::k_rows::{create_write_delete_ar, files, k_held, many};
+use super::k_rows::{QD, create_write_delete_ar, files, k_held, many};
 use super::*;
 use crate::index::absence::B_SCAN;
 use crate::test_fixtures::{set_short_name, temp_fixture};
@@ -27,6 +29,9 @@ enum Group {
 fn layered(run: &Run, spellings: &[&str], group: Group) {
     let report = &run.report;
     let ids: Vec<String> = spellings.iter().map(|s| path_identity(s)).collect();
+    if group == Group::Refused && run.own.is_none() {
+        panic!("observer inconclusive: own-duty witness not reached\n{report}");
+    }
     assert!(
         !recovery_route(&run.seen).is_empty(),
         "(a) no full recovery\n{report}"
@@ -54,11 +59,11 @@ fn retire(run: Run) {
     crate::store::retire_test_dir(&run.base);
 }
 
-/// VR in the directory `q`: `q/L` is created and its Added/Modified records are routed while it exists; at the
-/// own-duty witness `q/L` is removed and `act` changes the parent before the attempt.
+/// VR in the directory QD: `QD/L` is created and its Added/Modified records are routed while it exists; at the
+/// own-duty witness `QD/L` is removed and `act` changes the parent before the attempt.
 fn vr_in_q(name: &str, act: impl FnOnce(&Path) + 'static) -> Run {
     let s = session_eq(name, &[], k_held);
-    let rel = format!("q/{L}");
+    let rel = format!("{QD}/{L}");
     put(&s.root, &rel, "def gonebody\n");
     let path = s.path(&rel);
     let (added, content) = (
@@ -70,7 +75,7 @@ fn vr_in_q(name: &str, act: impl FnOnce(&Path) + 'static) -> Run {
     s.send(modify_data(), &[(&rel, content)]);
     let root = s.root.clone();
     let at_witness = move |_: &SimulatedNative| {
-        std::fs::remove_file(root.join("q").join(L)).unwrap();
+        std::fs::remove_file(root.join(QD).join(L)).unwrap();
         act(&root);
     };
     observe(
@@ -144,10 +149,10 @@ fn a1_n1_literal_short_shaped_long_name() {
 #[test]
 fn a1_n2_parent_replaced_before_the_attempt() {
     let run = vr_in_q("a1-n2", |root| {
-        std::fs::rename(root.join("q"), root.join("q-old")).unwrap();
-        std::fs::create_dir(root.join("q")).unwrap();
+        std::fs::rename(root.join(QD), root.join(format!("{QD}-old"))).unwrap();
+        std::fs::create_dir(root.join(QD)).unwrap();
     });
-    let rel = format!("q/{L}");
+    let rel = format!("{QD}/{L}");
     layered(&run, &[&rel], Group::Refused);
     retire(run);
 }
@@ -164,33 +169,78 @@ impl Drop for Undeny {
     }
 }
 
-/// N3: the parent denies FILE_LIST_DIRECTORY (an owned fixture directory's ACL, through the system `icacls`).
+/// N3: the parent denies FILE_LIST_DIRECTORY (an owned fixture directory's ACL, through the system `icacls`). The denial
+/// is placed at the held `AbsenceObserving` for I, after the attempt's ordinary discovery has listed the parent, and
+/// removed at the held `AbsenceObserved` for I (review 81-B2): the observation's own open or scan meets it. Gate off,
+/// the hook is not reached (inconclusive).
 #[test]
 fn a1_n3_parent_denies_listing() {
-    let denied: Arc<Mutex<Option<Undeny>>> = Default::default();
-    let slot = denied.clone();
-    let run = vr_in_q("a1-n3", move |root| {
-        let q = root.join("q");
-        let out = std::process::Command::new("icacls")
-            .arg(&q)
-            .args(["/deny", "*S-1-1-0:(RD)"])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "fixture precondition: icacls /deny: {out:?}"
-        );
-        *slot.lock().unwrap() = Some(Undeny(q));
-    });
-    let rel = format!("q/{L}");
-    let undeny = denied.lock().unwrap().take();
-    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        layered(&run, &[&rel], Group::Refused)
+    let s = session_eq("a1-n3", &[], k_held);
+    let rel = format!("{QD}/{L}");
+    put(&s.root, &rel, "def gonebody\n");
+    let path = s.path(&rel);
+    let (added, content) = (
+        endpoint(&path, Role::FileTarget),
+        endpoint(&path, Role::Content),
+    );
+    let parent = s.path(QD);
+    let identity = path_identity(&rel);
+    let mark = s.mark();
+    s.send(create_file(), &[(&rel, added)]);
+    s.send(modify_data(), &[(&rel, content)]);
+    let at_witness = move |_: &SimulatedNative| std::fs::remove_file(&path).unwrap();
+    let denied: std::cell::RefCell<Option<Undeny>> = Default::default();
+    let reached = std::cell::Cell::new(false);
+    let mut deny = |e: &WatchTrace, _: &SimulatedNative, _: &mut Reader| {
+        match e {
+            WatchTrace::AbsenceObserving { identity: x } if *x == identity && !reached.get() => {
+                let out = std::process::Command::new("icacls")
+                    .arg(&parent)
+                    .args(["/deny", "*S-1-1-0:(RD)"])
+                    .output()
+                    .unwrap();
+                *denied.borrow_mut() = Some(Undeny(parent.clone()));
+                assert!(
+                    out.status.success(),
+                    "fixture precondition: icacls /deny: {out:?}"
+                );
+                reached.set(true);
+            }
+            WatchTrace::AbsenceObserved { identity: x, .. } if *x == identity => {
+                drop(denied.borrow_mut().take());
+            }
+            _ => {}
+        }
+        0
+    };
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        observe(
+            s,
+            mark,
+            &rel,
+            &[&rel],
+            2,
+            None,
+            Some(Box::new(at_witness)),
+            &mut deny,
+            &mut |_| vec![],
+        )
     }));
-    drop(undeny);
-    if let Err(panic) = verdict {
-        std::panic::resume_unwind(panic);
+    drop(denied.borrow_mut().take());
+    let run = run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    if run.own.is_none() {
+        panic!(
+            "observer inconclusive: own-duty witness not reached\n{}",
+            run.report
+        );
     }
+    if !reached.get() {
+        panic!(
+            "observer inconclusive: hook not reached (the held AbsenceObserving for I)\n{}",
+            run.report
+        );
+    }
+    layered(&run, &[&rel], Group::Refused);
     retire(run);
 }
 
@@ -200,9 +250,9 @@ fn a1_n6_reparse_entry_named_l() {
     let run = vr_in_q("a1-n6-reparse", |root| {
         let elsewhere = root.parent().unwrap().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        crate::index::absence::calibration::junction(&root.join("q").join(L), &elsewhere);
+        crate::index::absence::calibration::junction(&root.join(QD).join(L), &elsewhere);
     });
-    let rel = format!("q/{L}");
+    let rel = format!("{QD}/{L}");
     layered(&run, &[&rel], Group::Refused);
     retire(run);
 }
@@ -243,7 +293,7 @@ fn a1_n6_case_sensitive_parent() {
     let prerequisite: Arc<Mutex<Option<Result<(), String>>>> = Default::default();
     let slot = prerequisite.clone();
     let run = vr_in_q("a1-n6-case", move |root| {
-        *slot.lock().unwrap() = Some(case_sensitive(&root.join("q")));
+        *slot.lock().unwrap() = Some(case_sensitive(&root.join(QD)));
     });
     if let Some(Err(error)) = prerequisite.lock().unwrap().clone() {
         panic!(
@@ -251,7 +301,7 @@ fn a1_n6_case_sensitive_parent() {
             run.report
         );
     }
-    let rel = format!("q/{L}");
+    let rel = format!("{QD}/{L}");
     layered(&run, &[&rel], Group::Refused);
     retire(run);
 }
@@ -267,12 +317,12 @@ fn a1_n7_parent_delete_pending() {
             .access_mode(0x0001_0000) // DELETE
             .share_mode(7)
             .custom_flags(0x0200_0000 | 0x0400_0000) // BACKUP_SEMANTICS | DELETE_ON_CLOSE
-            .open(root.join("q"))
+            .open(root.join(QD))
             .unwrap();
         *slot.lock().unwrap() = Some(handle);
     });
     drop(held.lock().unwrap().take());
-    let rel = format!("q/{L}");
+    let rel = format!("{QD}/{L}");
     layered(&run, &[&rel], Group::Refused);
     retire(run);
 }
@@ -400,9 +450,135 @@ fn a1_n12_vanished_directory_target() {
     retire(run);
 }
 
-/// N14: a tuple from an older generation, and from a replaced root (another root's registration).
+/// N14 (review 81-B1): a real stale native-debt tuple against the live registration. The duty is registered by the live
+/// provider; at its own-duty witness hold, with T removed, its committed row is changed through a separate connection
+/// (a test-only forgery of stored state, not a writer path) to an older generation, or to another root's ID (a replaced
+/// root). The attempt that loads it fails E3: full recovery, and I is never observed.
 fn n14(case: &str) {
     let s = session_eq(&format!("a1-n14-{case}"), &[], k_held);
+    let other = s.base.join("other-root");
+    std::fs::create_dir_all(&other).unwrap();
+    let other_id = crate::index::absence::calibration::file_id(&other);
+    let live = s.sim.registration();
+    put(&s.root, L, "def gonebody\n");
+    let t = s.path(L);
+    let (added, content) = (endpoint(&t, Role::FileTarget), endpoint(&t, Role::Content));
+    let (data, identity) = (s.data.clone(), path_identity(L));
+    let forged: Arc<Mutex<Option<String>>> = Default::default();
+    let slot = forged.clone();
+    let stale = case.to_string();
+    let at_witness = move |_: &SimulatedNative| {
+        std::fs::remove_file(&t).unwrap();
+        let c = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let tuple = |c: &rusqlite::Connection| {
+            c.query_row(
+                "SELECT reg_volume, root_id, generation FROM native_debt WHERE identity = ?1",
+                [&identity],
+                |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .ok()
+        };
+        let before = tuple(&c);
+        let changed = match stale.as_str() {
+            "older" => c.execute(
+                "UPDATE native_debt SET generation = generation - 1 WHERE identity = ?1",
+                [&identity],
+            ),
+            _ => c.execute(
+                "UPDATE native_debt SET root_id = ?2 WHERE identity = ?1",
+                (&identity, other_id.to_vec()),
+            ),
+        }
+        .unwrap();
+        let live_tuple = (
+            live.volume.to_vec(),
+            live.root_id.to_vec(),
+            live.generation as i64,
+        );
+        *slot.lock().unwrap() = Some(if changed == 1 && before.as_ref() == Some(&live_tuple) {
+            format!("forged {before:?} to {:?}", tuple(&c))
+        } else {
+            format!(
+                "fixture precondition: {changed} rows changed, row before {before:?}, live {live_tuple:?}"
+            )
+        });
+    };
+    let mark = s.mark();
+    s.send(create_file(), &[(L, added)]);
+    s.send(modify_data(), &[(L, content)]);
+    let run = observe(
+        s,
+        mark,
+        L,
+        &[L],
+        2,
+        None,
+        Some(Box::new(at_witness)),
+        &mut none,
+        &mut |_| vec![],
+    );
+    let forged = forged.lock().unwrap().clone();
+    if run.own.is_none() {
+        panic!(
+            "observer inconclusive: own-duty witness not reached\n{}",
+            run.report
+        );
+    }
+    match &forged {
+        Some(done) if done.starts_with("forged") => {}
+        other => panic!(
+            "{}\n{}",
+            other
+                .as_deref()
+                .unwrap_or("fixture precondition: no forgery"),
+            run.report
+        ),
+    }
+    layered(&run, &[L], Group::Ineligible);
+    retire(run);
+}
+
+#[test]
+fn a1_n14_older_generation() {
+    n14("older");
+}
+
+#[test]
+fn a1_n14_replaced_root() {
+    n14("replaced");
+}
+
+/// A name-only fallback control, not an N row (review 81-B1): records whose provider is not the attested live one are
+/// handled by the ordinary name-only route: no native duty, the existing ordinary absence, no recovery, no A1.
+fn fallback_control(run: Run, i: &str) {
+    let report = &run.report;
+    let id = path_identity(i);
+    assert!(run.own.is_none(), "a native duty was registered\n{report}");
+    assert!(recovery_route(&run.seen).is_empty(), "recovered\n{report}");
+    assert!(
+        !run.seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserving { identity } if *identity == id)
+            || matches!(e, WatchTrace::AbsenceCovered { identities } if identities.contains(&id))),
+        "reached A1\n{report}"
+    );
+    assert!(run.left.is_empty(), "native_debt left\n{report}");
+    assert!(
+        file_line(&run.snap.dump, i).is_none(),
+        "I has a line\n{report}"
+    );
+    retire(run);
+}
+
+/// Control: N14's former construction, a second provider whose registration is not the attested one (an older
+/// generation, or another root).
+fn n14_control(case: &str) {
+    let s = session_eq(&format!("a1-n14-control-{case}"), &[], k_held);
     let other = s.base.join("other-root");
     std::fs::create_dir_all(&other).unwrap();
     let stale = match case {
@@ -421,18 +597,17 @@ fn n14(case: &str) {
         .send_endpoints(modify_data(), &[(t.clone(), content)])
         .unwrap();
     let run = observe(s, mark, L, &[L], 2, None, None, &mut none, &mut |_| vec![]);
-    layered(&run, &[L], Group::Ineligible);
-    retire(run);
+    fallback_control(run, L);
 }
 
 #[test]
-fn a1_n14_older_generation() {
-    n14("older");
+fn a1_control_rejected_provider_older_generation() {
+    n14_control("older");
 }
 
 #[test]
-fn a1_n14_replaced_root() {
-    n14("replaced");
+fn a1_control_rejected_provider_other_root() {
+    n14_control("replaced");
 }
 
 /// N15: T present with another object Z: the existing ID mismatch.
@@ -544,10 +719,55 @@ fn force_validity(data: &Path, value: Option<&str>) {
     .unwrap();
 }
 
-/// N18: `native_map_valid` absent (an unattested session), or not exactly "true", with zero rows for X: recovery (E2).
+/// Removes `native_map_valid` in a live attested session (review 81-B1) and witnesses it independently: the marker is
+/// absent and no `native_ids` row carries X's ID. A fixture precondition otherwise.
+fn invalidate_map(s: &mut Session, x: &crate::watch::Endpoint) {
+    force_validity(&s.data, None);
+    let (valid, rows) = s
+        .reader
+        .read(|conn| {
+            let rows: i64 = conn.query_row(
+                "SELECT count(*) FROM native_ids WHERE file_id = ?1",
+                [x.id.file_id.to_vec()],
+                |r| r.get(0),
+            )?;
+            Ok((meta(conn, "native_map_valid")?, rows))
+        })
+        .unwrap()
+        .value;
+    assert!(
+        valid.is_none() && rows == 0,
+        "fixture precondition: map marker {valid:?}, {rows} native_ids rows for X"
+    );
+}
+
+/// N18: `native_map_valid` absent, or not exactly "true", with zero rows for X, in a live attested session: recovery
+/// (E2).
 #[test]
 fn a1_n18_map_validity_absent() {
-    let s = session_with("a1-n18-absent", &[], Toy, k_held, false);
+    let mut s = session_eq("a1-n18-absent", &[], k_held);
+    put(&s.root, L, "def gonebody\n");
+    let path = s.path(L);
+    let (added, content, old) = (
+        endpoint(&path, Role::FileTarget),
+        endpoint(&path, Role::Content),
+        endpoint(&path, Role::Old),
+    );
+    std::fs::remove_file(&path).unwrap();
+    invalidate_map(&mut s, &added);
+    let mark = s.mark();
+    s.send(create_file(), &[(L, added)]);
+    s.send(modify_data(), &[(L, content)]);
+    s.send(remove_any(), &[(L, old)]);
+    let run = observe(s, mark, L, &[L], 3, None, None, &mut none, &mut |_| vec![]);
+    layered(&run, &[L], Group::Ineligible);
+    retire(run);
+}
+
+/// Control: N18's former construction, an unattested session (name-only fallback, no native duty).
+#[test]
+fn a1_control_unattested_create_write_delete() {
+    let s = session_with("a1-control-unattested-cwd", &[], Toy, k_held, false);
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, L);
     let run = observe(
@@ -561,8 +781,7 @@ fn a1_n18_map_validity_absent() {
         &mut none,
         &mut |_| vec![],
     );
-    layered(&run, &[L], Group::Ineligible);
-    retire(run);
+    fallback_control(run, L);
 }
 
 #[test]
@@ -596,18 +815,33 @@ fn a1_n18_map_validity_not_exactly_true() {
     retire(run);
 }
 
-/// N19: a FileTarget duty under an invalid map (an unattested session).
+/// N19: a FileTarget duty under an invalid map (marker removed in a live attested session, witnessed with zero rows for
+/// X).
 #[test]
 fn a1_n19_target_under_an_invalid_map() {
-    let s = session_with("a1-n19", &[], Toy, k_held, false);
+    let mut s = session_eq("a1-n19", &[], k_held);
+    put(&s.root, L, "def gonebody\n");
+    let added = endpoint(&s.path(L), Role::FileTarget);
+    std::fs::remove_file(s.path(L)).unwrap();
+    invalidate_map(&mut s, &added);
+    let mark = s.mark();
+    s.send(create_file(), &[(L, added)]);
+    let run = observe(s, mark, L, &[L], 1, None, None, &mut none, &mut |_| vec![]);
+    layered(&run, &[L], Group::Ineligible);
+    retire(run);
+}
+
+/// Control: N19's former construction, an unattested session (name-only fallback, no native duty).
+#[test]
+fn a1_control_unattested_target() {
+    let s = session_with("a1-control-unattested-target", &[], Toy, k_held, false);
     put(&s.root, L, "def gonebody\n");
     let added = endpoint(&s.path(L), Role::FileTarget);
     std::fs::remove_file(s.path(L)).unwrap();
     let mark = s.mark();
     s.send(create_file(), &[(L, added)]);
     let run = observe(s, mark, L, &[L], 1, None, None, &mut none, &mut |_| vec![]);
-    layered(&run, &[L], Group::Ineligible);
-    retire(run);
+    fallback_control(run, L);
 }
 
 /// N20: the mapping is invalidated between registration and attempt (validity deleted at the own-duty witness).
@@ -644,10 +878,10 @@ fn a1_n20_validity_lost_between_registration_and_attempt() {
 /// before the startup).
 #[test]
 fn a1_n21_scan_bound_exceeded() {
-    let mut entries = many("huge", B_SCAN + 1);
-    entries.push((".gitignore".into(), "huge/*.bin\n"));
+    let mut entries = many("huge-listing-dir", B_SCAN + 1);
+    entries.push((".gitignore".into(), "huge-listing-dir/*.bin\n"));
     let s = session_eq("a1-n21", &files(&entries), k_held);
-    let rel = format!("huge/{L}");
+    let rel = format!("huge-listing-dir/{L}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
     let run = observe(
@@ -730,9 +964,11 @@ fn a1_n23b_ignored_target_committed_elsewhere() {
     n23b("ignored");
 }
 
-/// N24: a leaf that breaks the name rule (contains `:`).
+/// N24, routing control (review 81-B2 decision on N24): a leaf containing `:` is rejected lexically before native
+/// routing (`StreamName`): every batch is Dropped, with no read, no native debt and no A1 event. The typed name-rule result
+/// for such a leaf passed to O1/O2 is the direct unit test `index::absence::tests::a1_leaf_name_rule`.
 #[test]
-fn a1_n24_leaf_breaks_the_name_rule() {
+fn a1_n24_colon_leaf_is_dropped_before_routing() {
     const BAD: &str = "tmp:longname.toy";
     let s = session_eq("a1-n24", &[], k_held);
     put(&s.root, L, "def gonebody\n");
@@ -753,29 +989,59 @@ fn a1_n24_leaf_breaks_the_name_rule() {
         &mut none,
         &mut |_| vec![],
     );
-    layered(&run, &[BAD], Group::Ineligible);
+    let report = &run.report;
+    let id = path_identity(BAD);
+    let absorbed: Vec<_> = run
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            WatchTrace::Absorbed { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        absorbed.len() == 2
+            && absorbed
+                .iter()
+                .all(|o| *o == crate::watch::trace::Absorbed::Dropped),
+        "not every batch Dropped: {absorbed:?}\n{report}"
+    );
+    assert!(run.reads.is_empty(), "a read\n{report}");
+    assert!(
+        run.own.is_none() && run.left.is_empty(),
+        "native debt\n{report}"
+    );
+    assert!(
+        !run.seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserving { identity } if *identity == id)
+            || matches!(e, WatchTrace::AbsenceObserved { identity, .. } if *identity == id)
+            || matches!(e, WatchTrace::AbsenceCovered { identities } if identities.contains(&id))),
+        "reached A1\n{report}"
+    );
     retire(run);
 }
 
-/// N25: distinct fold-equivalent parents under a case-sensitive ancestor `a`: `a/qdir` and `a/QDIR`, both
-/// case-insensitive. `a/QDIR` holds a committed admitted leaf; a duty for an unmapped X uses `a/qdir`'s parent ID and
-/// the fold-equivalent identity. NotAbsent and full recovery; `a/QDIR`'s facts stay unchanged. The prerequisite is the
+/// N25: distinct fold-equivalent parents under a case-sensitive ancestor (`casefold-ancestor`): `quebec-folder` and `QUEBEC-FOLDER`, both
+/// case-insensitive. `QUEBEC-FOLDER` holds a committed admitted leaf; a duty for an unmapped X uses `quebec-folder`'s parent ID and
+/// the fold-equivalent identity. NotAbsent and full recovery; `QUEBEC-FOLDER`'s facts stay unchanged. The prerequisite is the
 /// per-directory flag on an owned fixture directory; when the test's token cannot set it the row is "prerequisite
 /// unavailable", reported, open and never passed.
+/// The case-sensitive ancestor of N25 and N25b (not 8.3-shaped).
+const CA: &str = "casefold-ancestor";
+
 #[test]
 fn a1_n25_distinct_fold_equivalent_parents() {
     const LEAF: &str = "leaf-longname.toy";
     let mut s = session_eq("a1-n25", &[], k_held);
-    std::fs::create_dir(s.path("a")).unwrap();
-    if let Err(error) = case_sensitive(&s.path("a")) {
+    std::fs::create_dir(s.path(CA)).unwrap();
+    if let Err(error) = case_sensitive(&s.path(CA)) {
         let base = s.close("prerequisite unavailable");
         panic!(
             "prerequisite unavailable: case-sensitive flag on an owned fixture directory: {error} ({base:?})"
         );
     }
-    std::fs::create_dir(s.path("a/qdir")).unwrap();
-    std::fs::create_dir(s.path("a/QDIR")).unwrap();
-    let kept = format!("a/QDIR/{LEAF}");
+    std::fs::create_dir(s.path(&format!("{CA}/quebec-folder"))).unwrap();
+    std::fs::create_dir(s.path(&format!("{CA}/QUEBEC-FOLDER"))).unwrap();
+    let kept = format!("{CA}/QUEBEC-FOLDER/{LEAF}");
     put(&s.root, &kept, "def leafbody\n");
     let kept_path = s.path(&kept);
     s.send(
@@ -788,7 +1054,7 @@ fn a1_n25_distinct_fold_equivalent_parents() {
     );
     s.quiet(2, "Q2's leaf");
     let kept_line = file_line(&s.snap().dump, &kept);
-    let rel = format!("a/qdir/{LEAF}");
+    let rel = format!("{CA}/quebec-folder/{LEAF}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
     let run = observe(
@@ -821,8 +1087,8 @@ fn a1_n25_distinct_fold_equivalent_parents() {
 #[test]
 fn a1_n25b_namespace_prevents_the_collision() {
     let base = temp_fixture("a1-n25b");
-    std::fs::create_dir_all(base.join("a/qdir")).unwrap();
-    let second = std::fs::create_dir(base.join("a/QDIR"));
+    std::fs::create_dir_all(base.join(CA).join("quebec-folder")).unwrap();
+    let second = std::fs::create_dir(base.join(CA).join("QUEBEC-FOLDER"));
     assert_eq!(
         second.as_ref().map_err(|e| e.kind()),
         Err(std::io::ErrorKind::AlreadyExists),

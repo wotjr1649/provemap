@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex};
 const L: &str = "tmp-longname.toy";
 
 /// Holds for K rows: the A1 witnesses, the observation's trace and the attempt's write.
+/// Relative parent components of the eligible observation cases: not 8.3-shaped, so E4 admits them (review 81-B2).
+pub(super) const QD: &str = "parent-longdir";
+pub(super) const AD: &str = "ancestor-longdir";
+
 pub(super) fn k_held(event: &WatchTrace) -> bool {
     a1_held(event)
         || matches!(
@@ -222,7 +226,7 @@ pub(super) fn files<'a>(owned: &'a [(String, &'static str)]) -> Vec<(&'a str, &'
 #[test]
 fn a1_k3_case_only_rename_between_buffers() {
     let (steps, hros) = Default::default();
-    let entries = many("many", 1_200);
+    let entries = many("many-entries-dir", 1_200);
     let base_files = files(&entries);
     let slot: Arc<Mutex<Option<PathBuf>>> = Default::default();
     let root_slot = slot.clone();
@@ -232,19 +236,23 @@ fn a1_k3_case_only_rename_between_buffers() {
         k_held,
         installer(&steps, &hros, Some(Step::AfterBuffer(1)), move || {
             let root = root_slot.lock().unwrap().clone().unwrap();
-            std::fs::write(root.join("many/TMP-LONGNAME.toy"), "def zbody\n").unwrap();
+            std::fs::write(
+                root.join("many-entries-dir/TMP-LONGNAME.toy"),
+                "def zbody\n",
+            )
+            .unwrap();
             std::fs::rename(
-                root.join("many/TMP-LONGNAME.toy"),
-                root.join("many").join(L),
+                root.join("many-entries-dir/TMP-LONGNAME.toy"),
+                root.join("many-entries-dir").join(L),
             )
             .unwrap();
         }),
     );
     *slot.lock().unwrap() = Some(s.root.clone());
-    let rel = format!("many/{L}");
+    let rel = format!("many-entries-dir/{L}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
-    let (variant, leaf) = (s.path("many/TMP-LONGNAME.toy"), s.path(&rel));
+    let (variant, leaf) = (s.path("many-entries-dir/TMP-LONGNAME.toy"), s.path(&rel));
     let mut delayed = Delayed::new(&rel, move |sim| {
         let z = endpoint(&leaf, Role::FileTarget);
         let old = endpoint(&leaf, Role::Old);
@@ -379,23 +387,23 @@ fn k6(case: &str) {
     let back = case == "aba";
     let s = session_hooked(
         &format!("a1-k6-{case}"),
-        &[("q/keep-longname.toy", "def keepbody\n")],
+        &[(&format!("{QD}/keep-longname.toy"), "def keepbody\n")],
         k_held,
         installer(&steps, &hros, Some(Step::BetweenO3O4), move || {
             let root = root_slot.lock().unwrap().clone().unwrap();
-            std::fs::rename(root.join("q"), root.join("q-away")).unwrap();
+            std::fs::rename(root.join(QD), root.join(format!("{QD}-away"))).unwrap();
             if back {
-                std::fs::rename(root.join("q-away"), root.join("q")).unwrap();
+                std::fs::rename(root.join(format!("{QD}-away")), root.join(QD)).unwrap();
             }
         }),
     );
     *slot.lock().unwrap() = Some(s.root.clone());
-    let rel = format!("q/{L}");
-    let (q, away) = (s.path("q"), s.path("q-away"));
+    let rel = format!("{QD}/{L}");
+    let (q, away) = (s.path(QD), s.path(&format!("{QD}-away")));
     let (q_old, q_target) = (endpoint(&q, Role::Old), endpoint(&q, Role::DirTarget));
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
-    let mut delayed = Delayed::new("q", move |sim| {
+    let mut delayed = Delayed::new(QD, move |sim| {
         sim.send_endpoints(rename(RenameMode::From), &[(q.clone(), q_old)])
             .unwrap();
         sim.send_endpoints(rename(RenameMode::To), &[(away.clone(), q_target)])
@@ -455,8 +463,8 @@ fn a1_k6_parent_moved_away_and_back() {
 /// parsed entry before its name check).
 #[test]
 fn a1_k7_twin_over_the_scan_bound() {
-    let mut entries = many("huge", B_SCAN + 1);
-    entries.push((".gitignore".into(), "huge/*.bin\n"));
+    let mut entries = many("huge-listing-dir", B_SCAN + 1);
+    entries.push((".gitignore".into(), "huge-listing-dir/*.bin\n"));
     let observations: Arc<Mutex<absence::Observations>> = Default::default();
     let sink = observations.clone();
     let s = session_hooked(
@@ -465,7 +473,7 @@ fn a1_k7_twin_over_the_scan_bound() {
         k_held,
         Box::new(move || absence::record_observations(sink)),
     );
-    let rel = format!("huge/{L}");
+    let rel = format!("huge-listing-dir/{L}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
     let run = observe(
@@ -518,7 +526,7 @@ fn k8(case: &str) {
     let at = (case != "iii").then_some(Step::AfterO1);
     let s = session_hooked(
         &format!("a1-k8-{case}"),
-        &[("a/q/keep-longname.toy", "def keepbody\n")],
+        &[(&format!("{AD}/{QD}/keep-longname.toy"), "def keepbody\n")],
         k_held,
         installer(&steps, &hros, at, move || {
             let root = root_slot.lock().unwrap().clone().unwrap();
@@ -527,10 +535,10 @@ fn k8(case: &str) {
     );
     *slot.lock().unwrap() = Some(s.root.clone());
     let outside = s.base.join("outside");
-    put(&outside, &format!("q/{L}"), "def outsidebody\n");
-    let outside_ids = [file_id(&outside), file_id(&outside.join("q"))];
-    let h = file_id(&s.path("a/q"));
-    let rel = format!("a/q/{L}");
+    put(&outside, &format!("{QD}/{L}"), "def outsidebody\n");
+    let outside_ids = [file_id(&outside), file_id(&outside.join(QD))];
+    let h = file_id(&s.path(&format!("{AD}/{QD}")));
+    let rel = format!("{AD}/{QD}/{L}");
     let root = s.root.clone();
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
@@ -563,7 +571,7 @@ fn k8(case: &str) {
             assert!(
                 recorded
                     .iter()
-                    .any(|(_, c, status)| *c == units("a") && *status == REPARSE_ENCOUNTERED)
+                    .any(|(_, c, status)| *c == units(AD) && *status == REPARSE_ENCOUNTERED)
                     || recorded
                         .iter()
                         .any(|(dir, ..)| *dir == file_id_of_junction(&run.root)),
@@ -589,17 +597,17 @@ fn k8(case: &str) {
 /// Replaces the ancestor `a` of Q: renamed away, then a new directory (i) or a junction to the outside directory
 /// (ii, iii) at its name.
 fn substitute_prefix(root: &Path, case: &str) {
-    std::fs::rename(root.join("a"), root.join("a-away")).unwrap();
+    std::fs::rename(root.join(AD), root.join(format!("{AD}-away"))).unwrap();
     if case == "i" {
-        put(root, &format!("a/q/{L}"), "def substitutebody\n");
+        put(root, &format!("{AD}/{QD}/{L}"), "def substitutebody\n");
     } else {
-        junction(&root.join("a"), &root.parent().unwrap().join("outside"));
+        junction(&root.join(AD), &root.parent().unwrap().join("outside"));
     }
 }
 
 /// The junction object's own file ID (opened without following it).
 fn file_id_of_junction(root: &Path) -> [u8; 16] {
-    file_id(&root.join("a"))
+    file_id(&root.join(AD))
 }
 
 #[test]
