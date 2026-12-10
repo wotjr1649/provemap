@@ -252,7 +252,12 @@ pub(crate) fn validate(case: &ChildCase, run: &ChildRun) -> Result<(), String> {
     }
     let passed = format!("test {} ... ok", case.name);
     if !run.stdout.lines().any(|line| line == "running 1 test")
-        || run.stdout.lines().filter(|line| line.starts_with("test ")).count() != 1
+        || run
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("test ") && line.contains(" ... "))
+            .count()
+            != 1
         || !run.stdout.lines().any(|line| line == passed)
         || !run.stdout.contains("test result: ok. 1 passed; 0 failed")
     {
