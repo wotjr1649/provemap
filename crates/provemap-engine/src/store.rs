@@ -767,6 +767,7 @@ impl Writer {
             touched: BTreeSet::new(),
             done: false,
             edges_written: false,
+            versioned_written: false,
         })
     }
 
@@ -2148,7 +2149,13 @@ pub struct WriteTxn<'a> {
     done: bool,
     /// An edge was set: a graph change that `touched` (file paths) does not record.
     edges_written: bool,
+    /// A key versioned with the graph (architecture §5) was written: HEAD, `walk_inputs`, `failed_inputs`,
+    /// `full_sweep_seen` or `rehash_owed`. A metadata-only commit refuses it.
+    versioned_written: bool,
 }
+
+/// The `meta` keys kept with a graph version, which only a versioned commit may write.
+const VERSIONED_KEYS: [&str; 5] = ["head", "walk_inputs", "failed_inputs", "full_sweep_seen", "rehash_owed"];
 
 impl WriteTxn<'_> {
     /// The transaction's connection, for reads; writes go through the methods below.
@@ -2186,6 +2193,7 @@ impl WriteTxn<'_> {
 
     /// Records the git `HEAD` the version was built from.
     pub fn set_head(&mut self, head: Option<&str>) -> Result<()> {
+        self.versioned_written = true;
         let result = self.set_head_inner(head);
         self.track(result)
     }
@@ -2223,6 +2231,7 @@ impl WriteTxn<'_> {
 
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.versioned_written |= VERSIONED_KEYS.contains(&key);
         let result = self
             .conn()
             .execute(

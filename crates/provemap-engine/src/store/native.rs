@@ -220,6 +220,11 @@ impl WriteTxn<'_> {
                 "a metadata-only commit cannot carry fact changes; it was rolled back",
             ));
         }
+        if self.versioned_written {
+            return Err(invalid(
+                "a metadata-only commit cannot write a key versioned with the graph; it was rolled back",
+            ));
+        }
         let version = read_version(self.conn())?.1;
         self.finish_inner()?;
         Ok(MetadataOutcome { version })
