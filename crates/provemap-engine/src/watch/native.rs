@@ -8,7 +8,7 @@ use crate::store::BackendCause;
 use crate::store::native::{Endpoint, NativeId};
 use crate::store::native::{Kind, Registration, Role};
 use notify::RecursiveMode;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -664,6 +664,8 @@ struct State {
     deadline: Option<Instant>,
     fatal: Option<Fatal>,
     leaked: usize,
+    /// Retirements whose read was never proven drained: they stay failed for the rest of the adapter.
+    unproven: BTreeSet<PathBuf>,
     #[cfg(test)]
     inject: Option<(usize, u32, u32)>,
 }
@@ -901,6 +903,10 @@ fn failure(code: u32) -> Fatal {
         Outcome::Unsupported(_) => Fatal::Unsupported,
         _ => Fatal::Failed(code),
     }
+}
+
+fn unproven_retirement(path: &Path) -> notify::Error {
+    notify::Error::generic("the retired registration's read was not proven drained").add_path(path.to_path_buf())
 }
 
 /// The completion-port worker: it owns no request; every request lives in the shared state.
@@ -1172,6 +1178,9 @@ impl NativeWatcher {
     pub(crate) fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
         let shared = &self.shared;
         let mut state = shared.lock();
+        if state.unproven.contains(path) {
+            return Err(unproven_retirement(path));
+        }
         let Some(Entry { key, .. }) = state.registry.remove(path) else {
             return Err(notify::Error::watch_not_found());
         };
@@ -1191,6 +1200,7 @@ impl NativeWatcher {
         if !suppress {
             shared.cancel(slot);
         }
+        let leaked_before = state.leaked;
         let deadline = Instant::now() + super::DRAIN;
         while state.slots.contains_key(&key) {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1199,7 +1209,6 @@ impl NativeWatcher {
                 state.leaked += 1;
                 #[cfg(test)]
                 shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
-                shared.fail(&mut state, Fatal::Failed(ERROR_OPERATION_ABORTED));
                 break;
             }
             state = shared
@@ -1208,7 +1217,15 @@ impl NativeWatcher {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        Ok(())
+        if state.leaked == leaked_before {
+            return Ok(()); // its own completion packet released it
+        }
+        // Leaked here or by the worker: no packet proves this read ended. The retirement stays failed, new native
+        // admission is refused now (lock order: state, then admission), and the session asks to be replaced.
+        state.unproven.insert(path.to_path_buf());
+        admission().poisoned = true;
+        shared.fail(&mut state, Fatal::Failed(ERROR_OPERATION_ABORTED));
+        Err(unproven_retirement(path))
     }
 
     pub(crate) fn fatal(&self) -> Option<Fatal> {
