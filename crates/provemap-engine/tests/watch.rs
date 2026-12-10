@@ -1004,13 +1004,13 @@ fn revision15_info_alias_cannot_supply_root_exclude_rules() {
 
     let base = common::temp_fixture("info-alias");
     let root = base.join("root");
-    put(&root, ".git/other/exclude", "x.toy\n");
+    put(&root, ".git/other-exclude-directory/exclude", "x.toy\n");
     put(&root, "x.toy", "def x\n");
-    common::set_short_name(&root.join(".git").join("other"), "INFO");
+    common::set_short_name(&root.join(".git").join("other-exclude-directory"), "INFO");
     let root_handle = Root::new(&root).unwrap();
     assert_eq!(
         root_handle.disk_rel(".git/INFO").as_deref(),
-        Some(".git/other")
+        Some(".git/other-exclude-directory")
     );
     let admission = Rules::new(&root_handle).admit("x.toy");
     drop(root_handle);

@@ -1704,12 +1704,15 @@ fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() 
 #[test]
 fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() {
     let f = failed_head("alias-different-entry", |root| {
-        put(root, "notgit/HEAD", "notgit\n");
-        common::set_short_name(&root.join("notgit"), "GITMETA");
+        put(root, "not-a-git-directory/HEAD", "notgit\n");
+        common::set_short_name(&root.join("not-a-git-directory"), "GITMETA");
     });
-    assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some("notgit"));
+    assert_eq!(
+        f.root_handle.disk_rel("GITMETA").as_deref(),
+        Some("not-a-git-directory")
+    );
     put(&f.root, ".git/HEAD", "changed\n");
-    std::fs::remove_file(f.root.join("notgit/HEAD")).unwrap();
+    std::fs::remove_file(f.root.join("not-a-git-directory/HEAD")).unwrap();
     let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
     assert_eq!(
         head.as_deref(),
@@ -1724,16 +1727,16 @@ fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() 
 fn revision15_rebinding_control_parent_aliases_both_ways() {
     let mut results = Vec::new();
     for (case, first, last) in [
-        ("rebind-git-to-other", ".git", "other"),
-        ("rebind-other-to-git", "other", ".git"),
+        ("rebind-git-to-other", ".git", "other-directory"),
+        ("rebind-other-to-git", "other-directory", ".git"),
     ] {
         let f = failed_head(case, |root| {
-            put(root, "other/HEAD", "other\n");
-            put(root, "other/gone.toy", "def gone\n");
+            put(root, "other-directory/HEAD", "other\n");
+            put(root, "other-directory/gone.toy", "def gone\n");
             common::set_short_name(&root.join(first), "GITMETA");
         });
         put(&f.root, ".git/HEAD", "changed\n");
-        std::fs::remove_file(f.root.join("other/gone.toy")).unwrap();
+        std::fs::remove_file(f.root.join("other-directory/gone.toy")).unwrap();
         common::set_short_name(&f.root.join(first), "");
         common::set_short_name(&f.root.join(last), "GITMETA");
         assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(last));
