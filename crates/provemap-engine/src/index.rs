@@ -512,6 +512,17 @@ struct Attempt {
     /// The identities whose duty an A1 verified absence covered (coverage kind *verified absence*).
     #[allow(dead_code)] // Read from I4.
     absent: BTreeSet<String>,
+    /// What A1's E2 and E3 read with `debt`, in the same read transaction.
+    inputs: AbsenceInputs,
+}
+
+/// A1 E2/E3 inputs of an attempt's debt load: each row's registration, `native_map_valid` as stored, and the reserving
+/// lookup's row count per eligible-shaped row (`None` is pressure).
+#[derive(Default)]
+struct AbsenceInputs {
+    registrations: BTreeMap<String, crate::store::native::Registration>,
+    map_valid: Option<String>,
+    rows: BTreeMap<String, Option<usize>>,
 }
 
 impl Attempt {
@@ -524,6 +535,34 @@ impl Attempt {
 }
 
 impl Attempt {
+    /// E1–E6 for the loaded duty at `identity` (logical path `path`) under the live context `live`. E5 holds by
+    /// construction: invariant W is enforced on every writer path (stage-4 A1 plan r2, S6).
+    #[allow(dead_code)] // Called from I5.
+    fn eligibility(
+        &self,
+        identity: &str,
+        path: &str,
+        trigger: absence::Trigger,
+        live: Option<crate::store::native::Registration>,
+    ) -> Result<(), absence::Ineligible> {
+        let (Some(debt), Some(registration)) = (
+            self.debt.get(identity),
+            self.inputs.registrations.get(identity),
+        ) else {
+            return Err(absence::Ineligible::Roles);
+        };
+        absence::eligible(&absence::Facts {
+            path,
+            debt,
+            registration: *registration,
+            live,
+            map_valid: self.inputs.map_valid.as_deref(),
+            rows: self.inputs.rows.get(identity).copied().unwrap_or(None),
+            writer: true,
+            trigger: Some(trigger),
+        })
+    }
+
     fn new(stored: &BTreeMap<String, StoredFile>) -> Self {
         let mut attempt = Self::default();
         if cfg!(windows) {
@@ -964,6 +1003,27 @@ impl<E: Extractor> Indexer<E> {
         Ok(report)
     }
 
+    /// The attempt's debt load with A1's E2/E3 inputs, from one read transaction.
+    fn debt_snapshot(
+        &self,
+    ) -> store::Result<(BTreeMap<String, crate::store::native::Debt>, AbsenceInputs)> {
+        let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
+        let snapshot = self.writer.native_debt_snapshot(root_bytes)?;
+        let (mut debt, mut registrations) = (BTreeMap::new(), BTreeMap::new());
+        for (identity, (row, registration)) in snapshot.debt {
+            debt.insert(identity.clone(), row);
+            registrations.insert(identity, registration);
+        }
+        Ok((
+            debt,
+            AbsenceInputs {
+                registrations,
+                map_valid: snapshot.map_valid,
+                rows: snapshot.rows,
+            },
+        ))
+    }
+
     fn sweep_with(
         &mut self,
         hash_every: bool,
@@ -980,9 +1040,9 @@ impl<E: Extractor> Indexer<E> {
                 .into_iter()
                 .map(|(p, r)| (p, r.as_str().to_string()))
                 .collect(),
-            debt: self.writer.native_debt()?,
             ..Attempt::new(stored)
         };
+        (attempt.debt, attempt.inputs) = self.debt_snapshot()?;
         let failed: BTreeSet<_> = old
             .failed_inputs
             .keys()
@@ -1348,9 +1408,9 @@ impl<E: Extractor> Indexer<E> {
         let mut attempt = Attempt {
             stats: std::mem::take(&mut self.read_stats),
             failed: old.failed_inputs.clone(),
-            debt: self.writer.native_debt()?,
             ..Attempt::new(stored)
         };
+        (attempt.debt, attempt.inputs) = self.debt_snapshot()?;
         for rel in rels {
             linked.extend(self.consider(&mut rules, rel, stored, &mut attempt, true)?);
         }

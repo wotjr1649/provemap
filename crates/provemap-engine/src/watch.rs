@@ -752,7 +752,7 @@ pub fn run_ready<E: Extractor>(
     run_with(ix, events, timing, stop, &mut || Coverage::INTACT, ready)
 }
 
-fn short_name_prefix(path: &[u8]) -> usize {
+pub(crate) fn short_name_prefix(path: &[u8]) -> usize {
     if !cfg!(windows) {
         return 0;
     }

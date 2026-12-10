@@ -315,14 +315,50 @@ pub(crate) enum Ineligible {
     Alias,
     Writer,
     Trigger,
-    /// Not implemented yet (stage-4 A1 stubs, removed at I2).
-    Stub,
 }
 
-/// E1–E6 for one loaded debt row.
+/// E4: no component of `path` is 8.3-shaped (the existing `short_name_prefix` rule) and its first component is not a
+/// literal `.git`.
+pub(crate) fn non_alias(path: &str) -> bool {
+    crate::watch::short_name_prefix(path.as_bytes()) == 0
+        && !path
+            .split('/')
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case(".git"))
+}
+
+/// E1–E6 for one loaded debt row (A1 §2), in that order; the first that fails is the reason.
 pub(crate) fn eligible(facts: &Facts<'_>) -> Result<(), Ineligible> {
-    let _ = facts;
-    Err(Ineligible::Stub)
+    use crate::store::native::{Kind, Role};
+    let duties = Role::Content as u8 | Role::FileTarget as u8;
+    let debt = facts.debt;
+    if debt.roles == 0 || debt.roles & !duties != 0 {
+        return Err(Ineligible::Roles);
+    }
+    if debt.kind != Kind::File {
+        return Err(Ineligible::Kind);
+    }
+    if facts.map_valid != Some("true") {
+        return Err(Ineligible::MapInvalid);
+    }
+    match facts.rows {
+        None => return Err(Ineligible::Pressure),
+        Some(0) => {}
+        Some(_) => return Err(Ineligible::Mapped),
+    }
+    if facts.live != Some(facts.registration) || debt.id.volume != facts.registration.volume {
+        return Err(Ineligible::Registration);
+    }
+    if !non_alias(facts.path) {
+        return Err(Ineligible::Alias);
+    }
+    if !facts.writer {
+        return Err(Ineligible::Writer);
+    }
+    if facts.trigger.is_none() {
+        return Err(Ineligible::Trigger);
+    }
+    Ok(())
 }
 
 /// Routing rule 4.3: the own-name candidate duty path for an exact `Refused(Missing)` of a File FileTarget, or of

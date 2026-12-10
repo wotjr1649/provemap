@@ -114,6 +114,16 @@ pub(crate) fn native_paths_reserved(
     Ok(Some(paths))
 }
 
+/// A watch attempt's debt load with A1's E2/E3 inputs, all from one read transaction.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DebtSnapshot {
+    /// Each debt row with the registration its tuple was reported under.
+    pub debt: std::collections::BTreeMap<String, (Debt, Registration)>,
+    pub map_valid: Option<String>,
+    /// The reserving lookup's row count for each File row owing only Content or FileTarget; `None` is pressure.
+    pub rows: std::collections::BTreeMap<String, Option<usize>>,
+}
+
 /// One WATCH row's expected native tuple and its uncovered role bits, as the attempt's debt reader returns it (§2.5).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Debt {
@@ -153,6 +163,71 @@ impl super::Writer {
             );
         }
         Ok(debt)
+    }
+
+    /// The debt load of a watch attempt with what A1's E2 and E3 read in the same read transaction (A1 §2): every debt
+    /// tuple, the registration it was reported under, `native_map_valid` exactly as stored (`None` when missing or
+    /// unreadable), and, for each File row owing only Content or FileTarget, the reserving identity lookup's row count
+    /// for its tuple (`None` is lookup pressure).
+    pub(crate) fn native_debt_snapshot(&self, root_bytes: usize) -> Result<DebtSnapshot> {
+        let tx = self.conn.unchecked_transaction()?;
+        let debt = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT identity, volume, file_id, parent_id, kind, roles, reg_volume, root_id, generation
+                 FROM native_debt",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut debt = std::collections::BTreeMap::new();
+            while let Some(row) = rows.next()? {
+                let bytes = |i| -> Result<Vec<u8>> { Ok(row.get(i)?) };
+                let corrupt = || StoreError::Corrupt("invalid native debt tuple".into());
+                let kind = match row.get::<_, i64>(4)? {
+                    0 => Kind::File,
+                    1 => Kind::Dir,
+                    _ => Kind::Unknown,
+                };
+                let identity: String = row.get(0)?;
+                debt.insert(
+                    identity,
+                    (
+                        Debt {
+                            id: NativeId {
+                                volume: bytes(1)?.try_into().map_err(|_| corrupt())?,
+                                file_id: bytes(2)?.try_into().map_err(|_| corrupt())?,
+                            },
+                            parent_id: bytes(3)?.try_into().map_err(|_| corrupt())?,
+                            kind,
+                            roles: row.get(5)?,
+                        },
+                        Registration {
+                            volume: bytes(6)?.try_into().map_err(|_| corrupt())?,
+                            root_id: bytes(7)?.try_into().map_err(|_| corrupt())?,
+                            generation: row.get::<_, i64>(8)? as u64,
+                        },
+                    ),
+                );
+            }
+            debt
+        };
+        let map_valid: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key = ?1", [MAP_VALID], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        let duties = Role::Content as u8 | Role::FileTarget as u8;
+        let mut rows = std::collections::BTreeMap::new();
+        for (identity, (row, _)) in &debt {
+            if row.kind == Kind::File && row.roles != 0 && row.roles & !duties == 0 {
+                let found = native_paths_reserved(&tx, row.id, Default::default(), root_bytes)?;
+                rows.insert(identity.clone(), found.map(|paths| paths.len()));
+            }
+        }
+        drop(tx);
+        Ok(DebtSnapshot {
+            debt,
+            map_valid,
+            rows,
+        })
     }
 
     /// [native_paths_reserved] on the writer's connection, one statement and so one snapshot.
