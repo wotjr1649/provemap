@@ -789,14 +789,52 @@ mod tests {
             .join();
         assert!(failed.is_err());
         let path = received.recv().unwrap();
-        let evidence = std::fs::read_to_string(path.join("evidence.txt"));
-        if path.exists() {
-            std::fs::remove_dir_all(&path).unwrap();
-        }
+        let evidence = std::fs::read_to_string(path.join("evidence.txt")).unwrap();
         assert!(
-            evidence.unwrap().contains("test: revision15-kept-fixture"),
+            evidence.contains("test: revision15-kept-fixture"),
             "the failing fixture was not kept"
         );
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    /// Review 47 B1: a failed padded-WAL setup keeps a copy of its database and WAL from before they close.
+    #[test]
+    fn revision15_failing_padded_setup_keeps_its_wal() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let failed = std::thread::Builder::new()
+            .name("revision15-kept-wal".into())
+            .spawn(move || {
+                let dir = TestStore::new();
+                sent.send(dir.0.clone()).unwrap();
+                // Two 1 MiB rounds cannot pass the 64 MiB threshold, so setup fails on its own assertion.
+                revision15_padded_in(dir, false, 2);
+            })
+            .unwrap()
+            .join();
+        assert!(failed.is_err());
+        let path = received.recv().unwrap();
+        let at = path.join("at-failure");
+        let copied = std::fs::read_to_string(at.join("copied.txt")).unwrap();
+        assert!(
+            copied.contains("graph.db: copied") && copied.contains("graph.db-wal: copied"),
+            "{copied}"
+        );
+        assert!(std::fs::metadata(at.join("graph.db-wal")).unwrap().len() > 2 << 20);
+        let copy = Connection::open(at.join("graph.db")).unwrap();
+        let padding: String = copy
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'revision15_padding'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Round 2 wrote 'c' (b'a' + 2) last.
+        assert!(
+            padding == "c".repeat(1 << 20),
+            "the copy lacks the last padding round"
+        );
+        drop(copy);
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     fn deny_sql(conn: &Connection, deny: bool) {
@@ -1373,6 +1411,84 @@ mod tests {
         }
     }
 
+    /// Review 47 B2: a metadata-only commit refuses an edge change, and rolls it back.
+    #[test]
+    fn revision15_metadata_only_commit_refuses_edge_changes() {
+        use crate::model::{Edge, EdgeKind, Site, SiteKey, Span, Status, Symbol, SymbolKey};
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let symbol = |name: &str, at: u32| Symbol {
+            kind: "function".into(),
+            name: name.into(),
+            qualified_name: name.into(),
+            name_span: Span {
+                start: at,
+                end: at + 2,
+            },
+            item_span: Span {
+                start: at,
+                end: at + 10,
+            },
+            signature: None,
+            visibility: None,
+            attributes: vec![],
+            parent: None,
+        };
+        let site = Span {
+            start: 100,
+            end: 102,
+        };
+        let mut facts = revision15_facts("a.toy");
+        facts.symbols = vec![symbol("t1", 0), symbol("t2", 20)];
+        facts.sites = vec![Site {
+            span: site,
+            kind: "call".into(),
+            name: "t1".into(),
+            qualifier: None,
+        }];
+        let edge = |target: &str| Edge {
+            site: SiteKey {
+                path: "a.toy".into(),
+                span: site,
+                kind: "call".into(),
+            },
+            kind: EdgeKind::Calls,
+            status: Status::Resolved,
+            reason: None,
+            decider: "test".into(),
+            count: None,
+            targets: vec![SymbolKey {
+                path: "a.toy".into(),
+                kind: "function".into(),
+                qualified_name: target.into(),
+                ordinal: 0,
+            }],
+        };
+        let target = |writer: &Writer| -> String {
+            writer
+                .conn
+                .query_row("SELECT qualified_name FROM edge_targets", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&facts).unwrap();
+        tx.set_edge(&edge("t1")).unwrap();
+        tx.commit().unwrap();
+        let version = writer.graph_version().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.set_edge(&edge("t2")).unwrap();
+        let refused = tx.finish_metadata();
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(writer.graph_version().unwrap(), version);
+        assert_eq!(
+            target(&writer),
+            "t1",
+            "the refused edge change was committed"
+        );
+    }
+
     /// A store whose WAL is past the real checkpoint threshold while `pin` holds a read snapshot taken first.
     struct Padded {
         writer: Writer,
@@ -1385,7 +1501,11 @@ mod tests {
     }
 
     fn revision15_padded(marker: bool) -> Padded {
-        let dir = TestStore::new();
+        revision15_padded_in(TestStore::new(), marker, 200)
+    }
+
+    /// Pads the WAL in `dir` past the threshold in at most `max_rounds` 1 MiB commits.
+    fn revision15_padded_in(dir: TestStore, marker: bool, max_rounds: u32) -> Padded {
         let mut writer = Writer::open(&dir.0).unwrap().unwrap();
         writer.conn.busy_timeout(Duration::ZERO).unwrap();
         let pin = Connection::open_with_flags(
@@ -1397,10 +1517,13 @@ mod tests {
         let _: i64 = pin
             .query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
             .unwrap();
-        let mut rounds = 0;
+        let mut rounds: u32 = 0;
         while revision15_wal_bytes(&dir) <= super::WAL_CHECKPOINT_BYTES + (4 << 20) {
             rounds += 1;
-            assert!(rounds <= 200, "the WAL did not grow past the threshold");
+            assert!(
+                rounds <= max_rounds,
+                "the WAL did not grow past the threshold"
+            );
             let mut tx = writer.begin().unwrap();
             // SQLite rewrites only the changed bytes of a same-size value, so every round changes all of them.
             let fill = char::from(b'a' + (rounds % 26) as u8);
