@@ -3761,3 +3761,19 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     - N22 is not built;
     - P1-eq's reachability under load.
   - No workspace run on this source yet. The gate has not been flipped. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1: corrections after the S9 pre-activation reviews (review 82, Codex and Claude, both HOLD). `VERIFIED_ABSENCE_ACTIVE` stays false.
+  - 82-B2 (`40b92a6` failing, `52b330d` fix): the B_SCAN count is now kept per outer attempt across an update-to-sweep promotion.
+  - 82-B3 (`d00306c` failing, `87f3cb3` fix): O1 and O4 check a root-level H's final path.
+  - 82-B4 (`d13c1be`, fixture only): P1/P4 AR rows are absent at routing by construction, and the shared collector witnesses the segment's absorption.
+  - 82-B5 (`ad71ef5`): the Effect rows assert the real `AbsenceCovered` emission and its absence on discard.
+  - N14(c) (`c40ad6e`): the persisted tuple after restart is collapsed at the startup loss mark and never observed.
+  - The S9 inventory and the 82-B1 file-binding diffs are recorded in the stage-4 ledger (outside the repository).
+  - Every run was predicted and run once:
+    - lib at `d13c1be`: 256 passed, 38 expected failures, 6 ignored;
+    - K0, K1, K2, C1 and E0 rerun at `c40ad6e`: all pass.
+  - The E0 record dump differs in record order and grouping for the ReplaceFileW variants. It goes back to P7 expectations review before S11.
+  - Open:
+    - N22 (source-excluded);
+    - K7/N21 timing after activation;
+    - re-review of the review-81 corrections.
+  - A new independent pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
