@@ -453,7 +453,35 @@ fn a1_x_loss_at_the_final_cut_discards_the_effect() {
     let (base, data, mut ix, duty) = effect_fixture("a1-x-loss", true);
     let result = run_effect(&mut ix, &duty, true);
     println!("result {result:?}");
-    assert_untouched(&data, &duty, "loss sampled at the final cut");
+    // The sampled loss marks full recovery, whose queue reset subsumes I's debt row (queue::set_recovery).
+    let after = state(&data, &duty.identity);
+    assert_eq!(
+        result.unwrap().absent,
+        Vec::<String>::new(),
+        "no A1 coverage at a lossy cut"
+    );
+    assert_eq!(
+        (after.0, after.1, after.3, after.4),
+        (2, 2, true, true),
+        "nothing retired"
+    );
+    let recovery = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT value FROM meta WHERE key = 'watch_recovery_pending'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok())
+        })
+        .unwrap()
+        .value;
+    assert_eq!(
+        recovery.as_deref(),
+        Some("true"),
+        "watch_recovery_pending set"
+    );
     drop(ix);
     crate::store::retire_test_dir(&base);
 }
