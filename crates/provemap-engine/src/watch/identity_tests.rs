@@ -656,10 +656,11 @@ fn revision15_cross_directory_atomic_save_keeps_the_target_branch() {
     assert!(left.is_empty(), "{report}");
 }
 
-/// C-B5 R5, documented gap G-1 (owner decision 2026-12-10): a same-directory atomic save (new bytes staged at tmp, then
-/// renamed over A) recovers in full, because the vanished tmp duty is not discharged; it turns GREEN only under an
-/// owner-approved verified-absence revision. Per case: the witness (route evidence, else inconclusive), then the
-/// correctness of the result, then the requirement, whose first mismatch is the recorded gap.
+/// C-B5 R5, documented gap G-1 (owner decision 2026-12-10), adapted to A1's witness (stage-4 A1 plan r2, S7b): a
+/// same-directory atomic save (new bytes staged at tmp, then renamed over A) must not recover in full: the vanished tmp
+/// duty is covered by a verified absence. Per case: the own-duty witness (else inconclusive), then the correctness of the
+/// result, then the requirement, whose first mismatch is reported; each case's outcome is reported separately.
+/// `g1_route` is diagnostic evidence only.
 #[test]
 fn revision15_same_directory_atomic_save_gap_g1() {
     const A: &str = "alpha-longname.toy";
@@ -672,11 +673,18 @@ fn revision15_same_directory_atomic_save_gap_g1() {
                     busy: false,
                     fits: true
                 }
+                | WatchTrace::AbsenceCovered { .. }
         )
     }
     let is_tmp = |e: &WatchTrace| matches!(e, WatchTrace::Absorbed { paths, .. } if paths.iter().any(|p| p.ends_with(TMP)));
+    let identity = crate::index::path_identity(TMP);
+    let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+    let owes = |rows: &[(String, i64, i64)]| {
+        rows.iter()
+            .any(|(id, _, roles)| *id == identity && roles & duty != 0)
+    };
     let mut report = String::new();
-    let mut gaps = vec![];
+    let mut outcomes = vec![];
     for case in ["absent-at-routing", "vanished-after-registration"] {
         let mut s = session(
             &format!("same-directory-save-{case}"),
@@ -689,37 +697,30 @@ fn revision15_same_directory_atomic_save_gap_g1() {
         let content = endpoint(&tmp, Role::Content);
         let (a_old, tmp_old) = (endpoint(&a, Role::Old), endpoint(&tmp, Role::Old));
         let mark = s.mark();
-        let (seen, held_debt, start) = if case == "absent-at-routing" {
+        let vanish = case == "vanished-after-registration";
+        if !vanish {
+            // AR: the name is gone before routing, by construction.
             std::fs::rename(&tmp, &a).unwrap();
+        }
+        s.send(create_file(), &[(TMP, added)]);
+        s.send(modify_data(), &[(TMP, content)]);
+        if !vanish {
             let new = endpoint(&a, Role::FileTarget);
-            s.send(create_file(), &[(TMP, added)]);
-            s.send(modify_data(), &[(TMP, content)]);
             s.send(remove_any(), &[(A, a_old)]);
             s.send(rename(RenameMode::From), &[(TMP, tmp_old)]);
             s.send(rename(RenameMode::To), &[(A, new)]);
-            let seen = s.quiet(5, "the coalesced save");
-            let start = seen.iter().position(is_tmp);
-            (seen, None, start)
-        } else {
-            s.send(create_file(), &[(TMP, added)]);
-            s.send(modify_data(), &[(TMP, content)]);
-            let (sim, reader) = (&s.sim, &mut s.reader);
-            let mut held_debt = None;
-            let seen = inconclusive(
-                "the save with a registered tmp duty",
-                s.watch.interval(
-                    |e, p| p.absorbed == 5 && crate::watch::revision15_tests::idle(e),
-                    &mut |e| {
-                        if held_debt.is_none()
-                            && matches!(
-                                e,
-                                WatchTrace::Registered {
-                                    busy: false,
-                                    fits: true
-                                }
-                            )
-                        {
-                            held_debt = Some(debt(reader));
+        }
+        let (sim, reader) = (&s.sim, &mut s.reader);
+        // The own-duty Registered snapshot, the removal after it (VR), and the held post-COMMIT snapshot.
+        let (mut own, mut removed, mut covered) = (None, false, None);
+        let seen = s.watch.interval(
+            |e, p| p.absorbed == 5 && crate::watch::revision15_tests::idle(e),
+            &mut |e| match e {
+                WatchTrace::Registered { .. } if own.is_none() => {
+                    let rows = debt(reader);
+                    if owes(&rows) {
+                        own = Some(rows);
+                        if vanish {
                             std::fs::rename(&tmp, &a).unwrap();
                             let new = endpoint(&a, Role::FileTarget);
                             for (kind, path, e) in [
@@ -729,20 +730,34 @@ fn revision15_same_directory_atomic_save_gap_g1() {
                             ] {
                                 sim.send_endpoints(kind, &[(path.clone(), e)]).unwrap();
                             }
+                            removed = true;
                         }
-                    },
-                ),
-            );
-            let start = seen.iter().position(|e| {
-                matches!(
-                    e,
-                    WatchTrace::Registered {
-                        busy: false,
-                        fits: true
                     }
-                )
-            });
-            (seen, held_debt, start)
+                }
+                WatchTrace::AbsenceCovered { identities } if covered.is_none() => {
+                    let tmp_facts = reader
+                        .read(|conn| {
+                            Ok(conn.query_row(
+                                "SELECT count(*) FROM files WHERE path = ?1",
+                                [TMP],
+                                |r| r.get::<_, i64>(0),
+                            )?)
+                        })
+                        .unwrap()
+                        .value;
+                    covered = Some((identities.clone(), debt(reader), tmp_facts));
+                }
+                _ => {}
+            },
+        );
+        let seen = match seen {
+            Ok(seen) => seen,
+            Err(inconclusive) => {
+                report += &format!("{case}: observer inconclusive: {inconclusive:?}\n");
+                outcomes.push(format!("{case}: observer inconclusive (interval)"));
+                s.close(&report);
+                continue;
+            }
         };
         let (snap, reads, rows, left) = (
             s.snap(),
@@ -750,30 +765,33 @@ fn revision15_same_directory_atomic_save_gap_g1() {
             s.native_rows(),
             debt(&mut s.reader),
         );
+        let start = if vanish {
+            seen.iter().position(|e| {
+                matches!(
+                    e,
+                    WatchTrace::Registered {
+                        busy: false,
+                        fits: true
+                    }
+                )
+            })
+        } else {
+            seen.iter().position(is_tmp)
+        };
         let route = start.and_then(|start| g1_route(&seen, start));
         let entry = format!(
-            "{case}: route {route:?}\nheld debt {held_debt:?}\n{seen:?}\nreads {reads:?}\nrows {rows:?}\ndebt {left:?}\n{}\n",
+            "{case}: diagnostic route {route:?}\nown-duty snapshot {own:?}\nremoved after it {removed}\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\nrows {rows:?}\ndebt {left:?}\n{}\n",
             snap.dump
         );
         report += &entry;
         let base = s.close(&report);
-        // 1. The witness.
-        if case == "vanished-after-registration" {
-            let identity = crate::index::path_identity(TMP);
-            let duty = (Role::Content as i64) | (Role::FileTarget as i64);
-            if !held_debt
-                .iter()
-                .flatten()
-                .any(|(id, _, roles)| *id == identity && roles & duty != 0)
-            {
-                panic!(
-                    "observer inconclusive: {case}: no tmp duty was registered at the hold\n{report}"
-                );
-            }
+        // 1. The own-duty witness.
+        if own.is_none() {
+            outcomes.push(format!(
+                "{case}: observer inconclusive: own-duty witness not reached"
+            ));
+            continue;
         }
-        let Some(route) = route else {
-            panic!("observer inconclusive: {case}: no recovery route was witnessed\n{report}");
-        };
         // 2. Correctness of the result.
         assert!(has_symbol(&snap.dump, A, "alphatwo"), "{case}: {report}");
         assert!(file_line(&snap.dump, TMP).is_none(), "{case}: {report}");
@@ -782,22 +800,32 @@ fn revision15_same_directory_atomic_save_gap_g1() {
             "{case}: {report}"
         );
         assert!(left.is_empty(), "{case}: {report}");
-        // 3. The requirement: the gap is its first mismatch.
+        // 3. The requirement, then A1's positive evidence: the first mismatch is reported.
+        let observed = seen.iter().any(|e| {
+            matches!(e, WatchTrace::AbsenceObserved { identity: i, absent: true } if *i == identity)
+        });
         let gap = if !recovery_route(&seen).is_empty() {
             Some("recovery_route is not empty")
         } else if !canary_quiet(&snap, &reads) {
             Some("the canary was read")
         } else if verified(&reads, A) != 1 {
             Some("A was not read exactly once through the verified handle")
+        } else if !observed {
+            Some("no AbsenceObserved { tmp, absent: true }")
+        } else if !covered
+            .as_ref()
+            .is_some_and(|(ids, rows, facts)| ids.contains(&identity) && !owes(rows) && *facts == 0)
+        {
+            Some("no held post-COMMIT snapshot with the tmp duty covered and its spellings retired")
         } else {
             None
         };
         match gap {
-            Some(gap) => gaps.push(format!("{case}: {gap} (route: {route})")),
+            Some(gap) => outcomes.push(format!("{case}: {gap}")),
             None => std::fs::remove_dir_all(base).unwrap(),
         }
     }
-    assert!(gaps.is_empty(), "G-1: {gaps:?}\n{report}");
+    assert!(outcomes.is_empty(), "G-1: {outcomes:?}\n{report}");
 }
 
 /// R3: a same-stat replacement at the same name is a new object: the target is read again and its identity recorded.
