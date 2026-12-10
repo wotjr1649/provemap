@@ -99,7 +99,7 @@ fn checksum(big: bool, data: &[u8], [mut s0, mut s1]: [u32; 2]) -> [u32; 2] {
             u32::from_le_bytes(b)
         }
     };
-    for pair in data.chunks_exact(8) {
+    for pair in data.as_chunks::<8>().0 {
         s0 = s0.wrapping_add(word(&pair[..4])).wrapping_add(s1);
         s1 = s1.wrapping_add(word(&pair[4..])).wrapping_add(s0);
     }
