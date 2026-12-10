@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: failure-first regressions 1-11 (plan amendment step 1) on `poc/watch-path-identity`, then stages 2-6. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
+| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: stage-1 failure-first regressions are committed with their recorded colours (Log); next, independent review of those commits, then stage 2 (seam commit 2.0) under stage-1 plan v3. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
 
 ## Open items
 
@@ -3319,3 +3319,36 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   9e7's ordinary-removal recovery is a work regression against main, not a pre-existing defect, so under the owner's
   two-track rule PR #32 is not refreshed to 9e7; work continues as the revision-15 single track. ParentAliasMoves
   staleness is a pre-existing main defect, which revision-15 regression 1-3 work must cover.
+- 2026-12-10 — Revision 15 stage 1 (plan amendment step 1), test-only commits on `poc/watch-path-identity` under
+  the stage-1 plan v3 (SHA-256 `a59792f4d22e84eb9b454260b375b67bd02c918be47a72c174e7ec5ad67ed2bc`; Codex reviews 21,
+  22 and 24, the last PASS with 0 open findings). Production source stays equal to `9e7bb23`. Each new test ran once
+  after its commit (Rust 1.100.1, debug, local Windows 11 Pro 10.0.26300, jobrun, `--locked`); fixtures under %TEMP%
+  on drive C:, where SetFileShortNameW through owned DELETE + FILE_FLAG_BACKUP_SEMANTICS handles succeeded without
+  privilege changes (an empty name removes). Colours, all against unchanged production code:
+  - 1.1 `1ed2f01` shared helpers; the moved short-name fixture `custom_short_name_without_tilde_...` GREEN (guard).
+  - 1.2 `3395d41` regression 9: admission-only and full-pending rows GREEN (guards); stat-only and zero-named-count
+    rows RED (raw minimum reached, snapshot ready).
+  - 1.3 `20ae1d2` regression 5 persisted marker: RED (snapshot ready with the marker).
+  - 1.4 `9407030` regression 8: schema-3 refusal, schema=4 label, schema-3 default path and pre-SQLite refusal all
+    RED on schema 3 (the schema-2 half of the last passed first).
+  - 1.5 `3d5ed25` regression 3: short-shaped removal canary RED (watch recovery observed), failed-HEAD deadline RED
+    (HEAD "changed" recorded early), Create(File) c.toy RED (no recovery); Both a.toy to b.toy, long-name rename and
+    olddir to newdir GREEN (guards, as allowed); long directory target GREEN although predicted RED: its child is a new
+    path to the store, so 9e7 reads it whatever its stat. Kept unchanged as a guard.
+  - 1.6 `c6ca74e` regression 6: HEAD alias, aliased-parent deletion, unresolvable parent, unrelated old path and
+    the crate-private nested marker/.gitignore rows RED; lexical HEAD deletion GREEN (guard). Three fixtures failed
+    in setup, not behaviour: `other` and `notgit` already had 8.3-valid long names, so SetFileShortNameW left no
+    distinct alias. Fix `6606e66` renames those directories only; the INFO alias, other-entry and both-ways rows
+    then ran once each, RED.
+  - 1.7 `b81c3fc` regression 1, four isolated name-only rebinding rows RED (A's same-stat bytes not reread),
+    regression 11 name-only fallback RED (no full recovery).
+  - 1.8 `bcbcb2c` regression 5: BUSY transfer RED (watch recovery observed), no-version clear RED (a version was
+    published); unrelated long-name edit GREEN although predicted RED: with the package scan failing, 9e7 keeps watch
+    recovery pending, which already leaves raw read_min unreached and current readers pending, and it never clears
+    the stat marker it does not read. Kept unchanged.
+  - 1.9 `96bb9fa` regression 2 replace/remove native rows: structural RED only (no such table: native_ids).
+  Whole-workspace `cargo clippy --locked --all-targets -- -D warnings` and `cargo fmt --check` passed at `96bb9fa`.
+  Logs, their SHA-256 and deviations (the 1.6 fixture fix; the resolution-hook method for observing recovery;
+  narrowed BUSY-barrier and lexical-HEAD assertions; the TypeScript fixture for the package-scan row) are kept
+  outside the repository with the stage-1 ledger. Static predictions remain predictions; nothing here is a stage-2
+  result, review or merge approval.
