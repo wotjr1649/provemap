@@ -49,8 +49,7 @@ pub(crate) fn a1_held(event: &WatchTrace) -> bool {
 /// batches. The counts are cumulative over the session; a kind's absorptions can never exceed its sends, so equality
 /// means every batch of the current segment was absorbed too.
 pub(crate) fn segment_absorbed(native: (usize, usize), name_only: (usize, usize)) -> bool {
-    // The predicate as it stood at d13c1be: name-only absorptions count towards the provider's sends.
-    native.1 + name_only.1 >= native.0
+    native.1 >= native.0 && name_only.1 >= name_only.0
 }
 
 /// Evaluator self-check (review 83-B2): one kind's absorptions never stand in for another's.
