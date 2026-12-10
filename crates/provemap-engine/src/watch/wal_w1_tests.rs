@@ -1,6 +1,7 @@
 //! A1 W1 (stage-4 A1 plan r2, delta for S7f answering review 77): the item-10 metadata-only WAL workload, written again
 //! as a lib test with the same constants and gates, where each held group's targets are replaced by fresh staging names
-//! renamed over them while the consumer is held at `Waiting`. Each staging name is an absence duty; the claim is
+//! renamed over them while the consumer is held at `Waiting`, in fixed held subphases of 8 targets settled one at a
+//! time (the owner-approved workload revision after review 92). Each staging name is an absence duty; the claim is
 //! committed verified-absence coverage per staging identity of each phase, read from the WAL audit at the consumer's
 //! `Written` holds, with zero content reads at any staging path. The unchanged `tests/wal_audit` and
 //! `tests/wal_observer` modules are included as they are. The workload runs in a child process of this test binary,
@@ -415,6 +416,9 @@ fn absence_phase(
 fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
     const WAVES: usize = 400;
     const GROUP: usize = 64;
+    // The owner-approved W1 workload revision (plan-r2-delta-w1, after review 92): each outer group's targets are held in
+    // fixed subphases of 8, each settled before the next.
+    const SUBPHASE: usize = 8;
     let names = metadata_names();
     let text = |i: usize| format!("def f{i}\n");
     for (i, name) in names.iter().enumerate() {
@@ -516,15 +520,26 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
         for start in (0..names.len()).step_by(GROUP) {
             let range = start..(start + GROUP).min(names.len());
             let what = format!("held wave {waves}, group at {start}");
-            let ids = absence_phase(
-                &session,
-                &mut audited,
-                sources,
-                &names[range.clone()],
-                start,
-                waves,
-                &what,
-            );
+            let mut ids = Vec::with_capacity(range.len());
+            for sub in range.clone().step_by(SUBPHASE) {
+                let part = sub..(sub + SUBPHASE).min(range.end);
+                let what = format!("{what}, subphase at {sub}");
+                let part_ids = absence_phase(
+                    &session,
+                    &mut audited,
+                    sources,
+                    &names[part.clone()],
+                    sub,
+                    waves,
+                    &what,
+                );
+                assert_eq!(
+                    wait(&names[part], Some(&part_ids), &what),
+                    version,
+                    "W1: a metadata-only wave moved the graph version"
+                );
+                ids.extend(part_ids);
+            }
             assert_eq!(
                 wait(&names[range.clone()], Some(&ids), &what),
                 version,
