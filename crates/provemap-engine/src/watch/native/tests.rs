@@ -385,12 +385,14 @@ fn revision15_zero_byte_completion_and_enum_dir_are_loss() {
             assert!(Instant::now() < deadline, "injection {i}: no sticky loss");
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Records of the previous write may still be queued; only a record for the new path proves the rearm.
+        let _ = receive_all(&events);
         let path = base.join(format!("after{i}.toy"));
         std::fs::write(&path, "def x\n").unwrap();
-        let batch = events
-            .receive(Duration::from_secs(5))
-            .unwrap_or_else(|_| panic!("injection {i}: the read was not armed again"));
-        assert_eq!(&*batch.paths[0], path.as_path());
+        assert!(
+            !endpoints_for(&events, &path, 1).is_empty(),
+            "injection {i}: the read was not armed again"
+        );
     }
     assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
     crate::store::retire_test_dir(&base);
