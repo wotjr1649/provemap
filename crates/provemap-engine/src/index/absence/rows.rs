@@ -367,7 +367,15 @@ fn traced<R>(run: impl FnOnce() -> R) -> (R, Vec<crate::watch::trace::WatchTrace
     let (send, trace) = std::sync::mpsc::channel();
     crate::watch::trace::install(crate::watch::trace::Tracer { send, hold: None });
     let result = run();
-    (result, trace.try_iter().collect())
+    // Non-vacuity (review 83, Claude N4): the tracer installed before `run` still captures after it.
+    crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::SweepPromoted);
+    let mut events: Vec<_> = trace.try_iter().collect();
+    assert_eq!(
+        events.pop(),
+        Some(crate::watch::trace::WatchTrace::SweepPromoted),
+        "the tracer did not capture the probe: {events:?}"
+    );
+    (result, events)
 }
 
 /// W1 delta, I4 rows: one `AbsenceCovered` naming exactly I, after the COMMIT and before `Written`.
@@ -509,6 +517,13 @@ fn a1_x_loss_at_the_final_cut_discards_the_effect() {
     let (base, data, mut ix, duty) = effect_fixture("a1-x-loss", true);
     let (result, events) = traced(|| run_effect(&mut ix, &duty, true));
     assert_not_covered(&events, "loss at the final cut");
+    // The run itself was traced: the re-commit without A1's effect reports its write.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, crate::watch::trace::WatchTrace::Written { .. })),
+        "loss at the final cut: no Written traced: {events:?}"
+    );
     println!("result {result:?}");
     // The sampled loss marks full recovery, whose queue reset subsumes I's debt row (queue::set_recovery).
     let after = state(&data, &duty.identity);
