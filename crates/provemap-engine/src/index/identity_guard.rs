@@ -184,11 +184,40 @@ fn revision15_unindexed_branch_negatives_recover() {
 
 /// C-B1 (reviews 65, 68): the unindexed Content branch and the FileTarget branch prove the event object at the name
 /// before classification may discard its duty. A record carrying admitted X's identity at an ignored name that holds
-/// another object, or nothing, is full recovery; a record carrying the ignored object's own identity stays ignored.
+/// another object is full recovery; a record carrying the ignored object's own identity stays ignored.
+/// Stage-4 A1 plan r2, S7c (review 76 R1 decision): when the ignored name is gone (`content-missing-ignored`,
+/// `target-missing-ignored`), the exact Missing on unmapped X under a valid map registers I's own candidate duty (A1
+/// §4.3, :173–177), which is eligible (:23–40) and covered by a verified absence (Effect of Absent, :67–68, :154–163;
+/// P10, :426): no recovery from that duty. X's own indexing is diagnostic only: this fixture omits X's record.
 #[test]
 fn revision15_unindexed_and_target_branches_prove_the_event_object_first() {
     const I: &str = "ignored-longname.toy";
     const X: &str = "admitted-longname.toy";
+    fn a1_held(event: &WatchTrace) -> bool {
+        matches!(
+            event,
+            WatchTrace::Registered {
+                busy: false,
+                fits: true
+            } | WatchTrace::AbsenceCovered { .. }
+        )
+    }
+    /// I's committed debt row: (generation, file ID, parent ID, roles).
+    type Row = (i64, Vec<u8>, Vec<u8>, i64);
+    fn i_row(reader: &mut Reader) -> Option<Row> {
+        reader
+            .read(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT generation, file_id, parent_id, roles FROM native_debt WHERE identity = ?1",
+                        [super::path_identity(I)],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .ok())
+            })
+            .unwrap()
+            .value
+    }
     let mut report = String::new();
     let mut failures = vec![];
     for case in [
@@ -198,13 +227,14 @@ fn revision15_unindexed_and_target_branches_prove_the_event_object_first() {
         "target-missing-ignored",
         "target-matching-ignored",
     ] {
+        let missing = case.contains("missing");
         let mut s = session(
             &format!("prove-event-object-{case}"),
             &[
                 (".gitignore", "ignored-longname.toy\n"),
                 (I, "def ignoredone\n"),
             ],
-            never,
+            if missing { a1_held } else { never },
         );
         let valid = s
             .reader
@@ -231,26 +261,110 @@ fn revision15_unindexed_and_target_branches_prove_the_event_object_first() {
         } else {
             endpoint(&s.path(X), role)
         };
-        if case.contains("missing") {
+        if missing {
             std::fs::remove_file(s.path(I)).unwrap();
         }
         let mark = s.mark();
         s.send(event, &[(I, carried)]);
-        let seen = s.quiet(1, "the record at the ignored name");
-        let (snap, reads) = (s.snap(), s.reads_since(mark));
-        report += &format!("{case}: {seen:?}\nreads {reads:?}\n");
-        let base = s.close(&report);
-        let ok = if case == "target-matching-ignored" {
-            recovery_route(&seen).is_empty()
-                && !read_of(&reads, I)
-                && file_line(&snap.dump, I).is_none()
-        } else {
-            !recovery_route(&seen).is_empty() && has_symbol(&snap.dump, X, "xray")
+        if !missing {
+            let seen = s.quiet(1, "the record at the ignored name");
+            let (snap, reads) = (s.snap(), s.reads_since(mark));
+            report += &format!("{case}: {seen:?}\nreads {reads:?}\n");
+            let base = s.close(&report);
+            let ok = if case == "target-matching-ignored" {
+                recovery_route(&seen).is_empty()
+                    && !read_of(&reads, I)
+                    && file_line(&snap.dump, I).is_none()
+            } else {
+                !recovery_route(&seen).is_empty() && has_symbol(&snap.dump, X, "xray")
+            };
+            if ok {
+                std::fs::remove_dir_all(base).unwrap();
+            } else {
+                failures.push(case.to_string());
+            }
+            continue;
+        }
+        // I's own-duty Registered witness with the debt-load facts, and the held post-COMMIT snapshot.
+        let live = s.sim.registration().generation as i64;
+        let (mut own, mut covered) = (None, None);
+        let reader = &mut s.reader;
+        let seen = s.watch.interval(
+            |e, p| p.absorbed == 1 && crate::watch::revision15_tests::idle(e),
+            &mut |e| match e {
+                WatchTrace::Registered { .. } if own.is_none() => {
+                    if let Some(row) = i_row(reader) {
+                        let (valid, x_rows) = reader
+                            .read(|conn| {
+                                let valid = meta(conn, "native_map_valid")?;
+                                let rows: i64 = conn.query_row(
+                                    "SELECT count(*) FROM native_ids WHERE volume = ?1 AND file_id = ?2",
+                                    rusqlite::params![carried.id.volume, carried.id.file_id],
+                                    |r| r.get(0),
+                                )?;
+                                Ok((valid, rows))
+                            })
+                            .unwrap()
+                            .value;
+                        own = Some((row, valid, x_rows));
+                    }
+                }
+                WatchTrace::AbsenceCovered { identities } if covered.is_none() => {
+                    covered = Some((identities.clone(), i_row(reader)));
+                }
+                _ => {}
+            },
+        );
+        let seen = match seen {
+            Ok(seen) => seen,
+            Err(inconclusive) => {
+                report += &format!("{case}: observer inconclusive: {inconclusive:?}\n");
+                s.close(&report);
+                failures.push(format!("{case}: observer inconclusive (interval)"));
+                continue;
+            }
         };
-        if ok {
-            std::fs::remove_dir_all(base).unwrap();
-        } else {
-            failures.push(case);
+        let (snap, reads) = (s.snap(), s.reads_since(mark));
+        report += &format!(
+            "{case}: own {own:?}\ncovered {covered:?}\n{seen:?}\nreads {reads:?}\nX indexed (diagnostic only) {}\n",
+            has_symbol(&snap.dump, X, "xray")
+        );
+        let base = s.close(&report);
+        let identity = super::path_identity(I);
+        let outcome = match &own {
+            None => Some("observer inconclusive: own-duty witness not reached"),
+            Some(((generation, file_id, parent_id, roles), valid, x_rows)) => {
+                if valid.as_deref() != Some("true") {
+                    Some("native_map_valid is not exactly \"true\" at I's registration")
+                } else if *x_rows != 0 {
+                    Some("a native_ids row for X's identity")
+                } else if *file_id != carried.id.file_id.to_vec()
+                    || *parent_id != carried.parent_id.to_vec()
+                    || *generation != live
+                    || roles & role as i64 == 0
+                {
+                    Some("I's duty does not carry X's live tuple, parent and role")
+                } else if !recovery_route(&seen).is_empty() {
+                    Some("recovery_route is not empty")
+                } else if !seen.iter().any(|e| {
+                    matches!(e, WatchTrace::AbsenceObserved { identity: i, absent: true } if *i == identity)
+                }) {
+                    Some("no AbsenceObserved { I, absent: true }")
+                } else if !covered
+                    .as_ref()
+                    .is_some_and(|(ids, row)| ids.contains(&identity) && row.is_none())
+                {
+                    Some("no held post-COMMIT snapshot with I's duty covered")
+                } else if !canary_quiet(&snap, &reads) {
+                    Some("the canary was read")
+                } else {
+                    None
+                }
+            }
+        };
+        match outcome {
+            Some(outcome) => failures.push(format!("{case}: {outcome}")),
+            None => std::fs::remove_dir_all(base).unwrap(),
         }
     }
     assert!(failures.is_empty(), "{failures:?}\n{report}");
