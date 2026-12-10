@@ -509,10 +509,18 @@ fn revision15_zero_byte_completion_and_enum_dir_are_loss() {
         .unwrap();
     let injector = watcher.injector();
     for (i, (error, bytes)) in [(0, 0), (ERROR_NOTIFY_ENUM_DIR, 0)].into_iter().enumerate() {
-        assert!(
-            injector.inject(&base, error, bytes),
-            "injection {i} reached a pending read"
-        );
+        // CancelIoEx finds no request when the kernel already completed the read and its packet waits on the port
+        // (a straggling record of the previous write): retry until the cancel reaches an outstanding read.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !injector.inject(&base, error, bytes) {
+            assert_eq!(injector.fatal(), None, "injection {i}: the adapter failed");
+            assert!(
+                Instant::now() < deadline,
+                "fixture precondition: injection {i} never reached a pending read"
+            );
+            let _ = receive_all(&events);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !events.take_loss() {
             assert!(Instant::now() < deadline, "injection {i}: no sticky loss");
