@@ -496,6 +496,51 @@ fn revision15_unicode_and_case_only_renames_retire_old_spelling_and_identity_ato
     assert!(recovery_route(&seen).is_empty(), "{report}");
 }
 
+/// C-B3 (review 65): a verified read that fails after a case-only rename forgets every committed spelling of the
+/// identity, not only the failure's own spelling, and the map is no longer valid. Separate old and new batches, as the
+/// adapter reports them; the rows are read while the new spelling is still locked.
+#[test]
+fn revision15_failed_read_after_case_only_rename_invalidates_every_spelling() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OLD: &str = "alpha-longname.toy";
+    const NEW: &str = "Alpha-LongName.toy";
+    let mut s = session("case-rename-failed-read", &[(OLD, "def alphaone\n")], never);
+    let valid = |s: &mut Session| {
+        s.reader
+            .read(|conn| meta(conn, "native_map_valid"))
+            .unwrap()
+            .value
+    };
+    let before = (s.native_rows(), valid(&mut s));
+    assert!(
+        before.1.is_some() && before.0.iter().any(|(path, _)| path == OLD),
+        "fixture precondition: no valid map with {OLD} after the attested startup: {before:?}"
+    );
+    let from = endpoint(&s.path(OLD), Role::Old);
+    std::fs::rename(s.path(OLD), s.path(NEW)).unwrap();
+    let to = endpoint(&s.path(NEW), Role::FileTarget);
+    let read_lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(s.path(NEW))
+        .unwrap();
+    s.send(rename(RenameMode::From), &[(OLD, from)]);
+    s.send(rename(RenameMode::To), &[(NEW, to)]);
+    let seen = s.quiet(2, "the separated case-only rename");
+    let (rows, map_valid) = (s.native_rows(), valid(&mut s));
+    drop(read_lock);
+    let report = format!("before {before:?}\nafter {rows:?}\nmap {map_valid:?}\n{seen:?}");
+    s.close(&report);
+    let identity = crate::index::path_identity(OLD);
+    assert!(
+        !rows
+            .iter()
+            .any(|(path, _)| crate::index::path_identity(path) == identity),
+        "a spelling of the failed identity survived: {report}"
+    );
+    assert_eq!(map_valid, None, "{report}");
+}
+
 /// R3: a same-stat replacement at the same name is a new object: the target is read again and its identity recorded.
 #[test]
 fn revision15_same_name_replacement_rereads_the_target() {
