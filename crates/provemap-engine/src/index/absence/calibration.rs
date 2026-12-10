@@ -229,12 +229,12 @@ fn a1_k2_enumeration_returns_a_stable_leaf_under_churn() {
     };
     let base = temp_fixture("a1-k2");
     std::fs::create_dir_all(&base).unwrap();
-    let name = |i: usize| format!("k2-entry-{i:06}-padding-to-forty-ch.toy");
+    let name = |i: usize| format!("k2-entry-{i:07}-padding-to-forty-ch.toy");
     assert_eq!(name(0).len(), 40);
     for i in 0..1_199 {
         std::fs::write(base.join(name(i)), "").unwrap();
     }
-    let stable = "k2-stable-leaf-padding-to-forty-chars.toy";
+    let stable = "k2-stable-leaf-padding-to-forty-char.toy";
     std::fs::write(base.join(stable), "").unwrap();
     let h = dir(&base);
     let mut fresh = 1_000_000usize;
