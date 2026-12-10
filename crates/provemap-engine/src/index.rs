@@ -679,6 +679,10 @@ impl<E: Extractor> Indexer<E> {
         self.writer.register(&work)?;
         let recorded = self.writer.head()?;
         let start_head = probe_head.then(|| self.head());
+        #[cfg(test)]
+        if let Some(read) = &start_head {
+            crate::watch::trace::head(crate::watch::trace::HeadRead::Start, read);
+        }
         // Unfinished discovery or scheduled HEAD work may hold an observation that never reached publication.
         // A routine watcher probe registers HEAD, but only an actual observation survives a rollback as hash debt.
         let must_hash = force_hash
@@ -769,6 +773,8 @@ impl<E: Extractor> Indexer<E> {
                 None
             } else {
                 let end = self.head();
+                #[cfg(test)]
+                crate::watch::trace::head(crate::watch::trace::HeadRead::End, &end);
                 if let Err(ReadError::Refused(reason)) = &end {
                     skipped.push((HEAD_PATH.into(), reason.as_str().into()));
                 }
@@ -1508,9 +1514,15 @@ impl<E: Extractor> Indexer<E> {
         if !versioned && old == &new && attempted.is_empty() && !full && !watch {
             return Ok(report);
         }
+        #[cfg(test)]
+        let mut traced_recovery = None;
         let cut = |conn: &Connection| -> store::Result<()> {
             let loss = watch_cut.is_some_and(|sample| sample());
             if loss {
+                #[cfg(test)]
+                {
+                    traced_recovery = Some(true);
+                }
                 queue::set_recovery(conn, true)?;
                 report.discovery_pending = true;
             } else if recovered
@@ -1518,6 +1530,10 @@ impl<E: Extractor> Indexer<E> {
                 && new.rehash_owed.is_none()
                 && !store::has_retryable_parse(conn)?
             {
+                #[cfg(test)]
+                {
+                    traced_recovery = Some(false);
+                }
                 queue::set_recovery(conn, false)?;
                 report.discovery_pending = new.discovery_pending;
             }
@@ -1534,6 +1550,11 @@ impl<E: Extractor> Indexer<E> {
         tx.clear_work(full, watch_paths, attempted, failed)?;
         if !versioned {
             tx.finish_with(cut)?;
+            #[cfg(test)]
+            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
+                version: None,
+                recovery: traced_recovery,
+            });
             return Ok(report);
         }
         if new_head {
@@ -1655,6 +1676,11 @@ impl<E: Extractor> Indexer<E> {
             tx.set_edge(edge)?;
         }
         report.version = Some(tx.publish_with(cut)?);
+        #[cfg(test)]
+        crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
+            version: report.version,
+            recovery: traced_recovery,
+        });
         report.changed = paths;
         report.resolved = edges.len();
         Ok(report)

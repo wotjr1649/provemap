@@ -3,6 +3,8 @@
 
 pub(crate) mod budget;
 mod ingress;
+#[cfg(test)]
+pub(crate) mod trace;
 
 use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
@@ -568,9 +570,13 @@ fn absorb_batch(
 ) -> Option<bool> {
     if !batch_fits(pending, &batch, root) {
         *pending = Pending::default();
+        #[cfg(test)]
+        trace::absorbed(&batch.paths, trace::Absorbed::Lost);
         return None;
     }
     let mut admission_pending = false;
+    #[cfg(test)]
+    let mut signals = 0;
     for path in &batch.paths {
         let signal = match (
             rules.as_mut(),
@@ -582,6 +588,8 @@ fn absorb_batch(
                 }
                 let Some(disk) = resolve_watch_rel(root, rel) else {
                     *pending = Pending::default();
+                    #[cfg(test)]
+                    trace::absorbed(&batch.paths, trace::Absorbed::Lost);
                     return None;
                 };
                 classify_relative(root, rules, disk, batch.modified)
@@ -589,6 +597,10 @@ fn absorb_batch(
             _ => ancestor(root.path(), path, batch.modified),
         };
         if let Some(mut signal) = signal {
+            #[cfg(test)]
+            {
+                signals += 1;
+            }
             if let Signal::Path(path) = &mut signal {
                 *path = std::mem::take(path).into_boxed_str().into_string();
             }
@@ -596,6 +608,15 @@ fn absorb_batch(
             pending.add(signal, Instant::now());
         }
     }
+    #[cfg(test)]
+    trace::absorbed(
+        &batch.paths,
+        if signals == 0 {
+            trace::Absorbed::Dropped
+        } else {
+            trace::Absorbed::Signals
+        },
+    );
     Some(admission_pending)
 }
 
@@ -630,12 +651,16 @@ fn run_with<E: Extractor>(
             if lost {
                 match ix.writer().mark_watch_loss() {
                     Ok(()) => {
+                        #[cfg(test)]
+                        trace::emit(|| trace::WatchTrace::LossMarked { busy: false });
                         lost = false;
                         immediate |= !recovering
                             || awaiting_root && ix.writer().progress()?.rehash_owed.is_none();
                         recovering = true;
                     }
                     Err(error) if error.is_busy() => {
+                        #[cfg(test)]
+                        trace::emit(|| trace::WatchTrace::LossMarked { busy: true });
                         ix.writer().confirm_cleanup()?;
                         blocked_until = Some(loss_retry_at(
                             Instant::now(),
@@ -677,12 +702,22 @@ fn run_with<E: Extractor>(
                 match ix.writer().register_watch(&pending.paths) {
                     Ok(true) => {}
                     Ok(false) => {
+                        #[cfg(test)]
+                        trace::emit(|| trace::WatchTrace::Registered {
+                            busy: false,
+                            fits: false,
+                        });
                         immediate = !recovering || recovery;
                         recovering = true;
                         pending = Pending::default();
                         continue;
                     }
                     Err(error) if error.is_busy() => {
+                        #[cfg(test)]
+                        trace::emit(|| trace::WatchTrace::Registered {
+                            busy: true,
+                            fits: false,
+                        });
                         ix.writer().confirm_cleanup()?;
                         finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
                         blocked_until = Some(next_sweep);
@@ -690,6 +725,11 @@ fn run_with<E: Extractor>(
                     }
                     Err(error) => return Err(error),
                 }
+                #[cfg(test)]
+                trace::emit(|| trace::WatchTrace::Registered {
+                    busy: false,
+                    fits: true,
+                });
                 let work = std::mem::take(&mut pending);
                 let (sweep, head, packages) = (work.sweep, work.head, work.packages);
                 let watch_paths = !work.paths.is_empty();
@@ -697,6 +737,14 @@ fn run_with<E: Extractor>(
                 if packages || recovery {
                     ix.packages_changed();
                 }
+                #[cfg(test)]
+                trace::emit(|| trace::WatchTrace::AttemptStarted {
+                    recovery,
+                    retry_head: recovery || (!recovering && (periodic || head)),
+                    force_hash: recovery,
+                    sweep: periodic || sweep || recovery,
+                    watch_paths,
+                });
                 let mut cut_loss = false;
                 let result = ix.run_attempt(
                     &[],
@@ -714,6 +762,12 @@ fn run_with<E: Extractor>(
                     &mut || std::mem::replace(&mut packages_current, true),
                 );
                 finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
+                #[cfg(test)]
+                if let Err(error) = &result {
+                    trace::emit(|| trace::WatchTrace::AttemptFailed {
+                        busy: error.is_busy(),
+                    });
+                }
                 rules = Some(Rules::for_watch(&root));
                 match result {
                     Ok(report) => {
@@ -742,6 +796,13 @@ fn run_with<E: Extractor>(
 
         let wake = blocked_until
             .unwrap_or_else(|| pending.due(timing).unwrap_or(next_sweep).min(next_sweep));
+        #[cfg(test)]
+        trace::emit(|| trace::WatchTrace::Waiting {
+            pending: !pending.is_empty(),
+            lost,
+            recovering,
+            blocked,
+        });
         match events.receive(wake.min(now + STOP_POLL).saturating_duration_since(now)) {
             Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules) {
                 None => lost = true,
