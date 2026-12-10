@@ -3885,3 +3885,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - W1 ran here beside the other lib tests. It had passed alone in act-w1c.
   - The cause is unproven. The evidence is kept; nothing is rerun or changed.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 100 (HOLD; 100-B1: the final workspace W1 made an interim recovery with an unreported refusal origin). A test-only failure-reporting commit is added (`7bbba95`).
+  - The refusal sites now tag their variant (WatchPayload or WatchUnverified), originating site and bounded counts or reasons. A validity read error that is erased is logged, and so is which native proof refused.
+  - After the session join, W1's report includes the first failed attempt's typed error with up to 60 diagnostic lines before it.
+  - Result, rollback and recovery behaviour are unchanged.
+  - Its forced-failure check passed once as predicted (d100-self).
+  - The workspace-lib parallel probe and its conditional W1-only control are preregistered and not run; they wait for review.
+  - Stage is not done and no approval entry changes.
