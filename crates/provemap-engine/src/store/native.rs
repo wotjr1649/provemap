@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use super::queue;
-use super::{Result, WriteTxn, read_version};
+use super::{Result, StoreError, WriteTxn, invalid, read_version};
 use crate::index::path_identity;
 use crate::model::FileFacts;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -180,14 +180,30 @@ impl WriteTxn<'_> {
         Ok(true)
     }
 
-    pub(crate) fn set_stat_pending(&mut self, _pending: bool) -> Result<()> {
-        Ok(())
+    /// Sets the stat-health marker to `"true"`, or clears it by deleting its row.
+    pub(crate) fn set_stat_pending(&mut self, pending: bool) -> Result<()> {
+        let sql = if pending {
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 'true')"
+        } else {
+            "DELETE FROM meta WHERE key = ?1"
+        };
+        let result = self
+            .conn()
+            .execute(sql, [STAT_PENDING])
+            .map(|_| ())
+            .map_err(StoreError::from);
+        self.track(result)
     }
 
-    /// Commits without a new graph version.
-    pub(crate) fn finish_metadata(self) -> Result<MetadataOutcome> {
+    /// Commits without a new graph version. A failed step or a pre-COMMIT error yields no outcome and rolls back.
+    pub(crate) fn finish_metadata(mut self) -> Result<MetadataOutcome> {
+        if self.failed {
+            return Err(invalid(
+                "a step of this transaction failed; it was rolled back",
+            ));
+        }
         let version = read_version(self.conn())?.1;
-        drop(self);
+        self.finish_inner()?;
         Ok(MetadataOutcome { version })
     }
 }
