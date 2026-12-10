@@ -749,3 +749,88 @@ pub(crate) fn dispose(handle: &std::fs::File, delete: bool) -> Result<(), std::i
     }
     Ok(())
 }
+
+/// Review 87-B2 diagnostic (K8 i/ii): whether any rename API moves an ancestor of a directory held open as O1 holds H.
+/// H is opened with O1's own options relative to the ancestor, whose handle is then closed, as `descend` leaves them. Each
+/// API's result is printed and nothing is asserted about it.
+#[test]
+#[ignore = "review 87 diagnostic"]
+fn a1_diag_ancestor_substitution_apis() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, FileRenameInfoEx, SetFileInformationByHandle,
+    };
+    let base = temp_fixture("a1-diag-substitution");
+    let (ancestor, away) = (
+        base.join("ancestor-longdir"),
+        base.join("ancestor-longdir-away"),
+    );
+    std::fs::create_dir_all(ancestor.join("parent-longdir")).unwrap();
+    let open = |access: u32| {
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(7)
+            .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+            .open(&ancestor)
+    };
+    let parent = open(nt::LIST_DIRECTORY | nt::READ_ATTRIBUTES | nt::SYNCHRONIZE).unwrap();
+    // O1's open of the next component: list and attributes, a directory (FILE_DIRECTORY_FILE).
+    let h = nt::open(
+        &parent,
+        &units("parent-longdir"),
+        nt::LIST_DIRECTORY | nt::READ_ATTRIBUTES | nt::SYNCHRONIZE,
+        0x1,
+    )
+    .unwrap();
+    drop(parent);
+    println!(
+        "MoveFileExW (std::fs::rename) with H open: {:?}",
+        std::fs::rename(&ancestor, &away)
+    );
+    let by_handle = |class, flags: u32| -> Result<(), std::io::Error> {
+        let delete = open(0x0001_0000 | nt::SYNCHRONIZE)?; // DELETE
+        let name = units("ancestor-longdir-away");
+        let at = offset_of!(FILE_RENAME_INFO, FileName);
+        let size = at + name.len() * 2 + 2;
+        let mut buffer = vec![0u64; size.div_ceil(8)];
+        let bytes = buffer.as_mut_ptr().cast::<u8>();
+        // SAFETY: every write is inside `buffer`, at FILE_RENAME_INFO's field offsets; RootDirectory stays null, so the
+        // new name is relative to the source's own directory.
+        unsafe {
+            bytes.cast::<u32>().write(flags);
+            bytes
+                .add(offset_of!(FILE_RENAME_INFO, FileNameLength))
+                .cast::<u32>()
+                .write((name.len() * 2) as u32);
+            std::ptr::copy_nonoverlapping(name.as_ptr(), bytes.add(at).cast::<u16>(), name.len());
+        }
+        // SAFETY: `buffer` holds a FILE_RENAME_INFO of `size` bytes.
+        let ok = unsafe {
+            SetFileInformationByHandle(delete.as_raw_handle(), class, bytes.cast(), size as u32)
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    println!(
+        "FileRenameInfo with H open: {:?}",
+        by_handle(FileRenameInfo, 0)
+    );
+    // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+    println!(
+        "FileRenameInfoEx POSIX semantics with H open: {:?}",
+        by_handle(FileRenameInfoEx, 0x1 | 0x2)
+    );
+    println!(
+        "remove_dir of the ancestor with H open: {:?}",
+        std::fs::remove_dir(&ancestor)
+    );
+    drop(h);
+    println!(
+        "std::fs::rename after H closed: {:?}",
+        std::fs::rename(&ancestor, &away)
+    );
+    crate::store::retire_test_dir(&base);
+}
