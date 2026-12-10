@@ -3555,6 +3555,70 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
     ))
 }
 
+/// The case verdict's common path (r4 §2(b)): the armed hold and the record correspondence are observer preconditions
+/// of every case, checked before the control's branch or a positive's premises (the delete positive's included).
+fn p7_case_verdict(
+    hold: &Option<Result<(), String>>,
+    _ev: &P7Evidence,
+    premises: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    match hold {
+        None => return Err("observer inconclusive: the armed Waiting hold was not reached".into()),
+        Some(Err(why)) => return Err(format!("observer inconclusive: {why}")),
+        Some(Ok(())) => {}
+    }
+    premises()
+}
+
+/// Review 85-B1 self-check: a broken record correspondence makes a case inconclusive before its premises run, however
+/// acceptable a positive's premises would be. The premises are opaque here, so this holds for every positive operation,
+/// the delete positive included.
+#[test]
+fn a1_p7_case_verdict_checks_correspondence_first() {
+    let evidence = |broken: Option<&str>| P7Evidence {
+        steps: vec![],
+        broken: broken.map(Into::into),
+        u: None,
+        usage: (0, 0),
+        stored: vec![],
+        t_id: [0; 16],
+    };
+    let held = Some(Ok(()));
+    assert_eq!(
+        p7_case_verdict(&held, &evidence(None), || Ok("GREEN".into())),
+        Ok("GREEN".into()),
+        "otherwise acceptable positive evidence is accepted"
+    );
+    for premises in [
+        Ok("GREEN".to_string()),
+        Err("observer inconclusive: own-duty witness not reached".to_string()),
+    ] {
+        let ran = std::cell::Cell::new(false);
+        let verdict = p7_case_verdict(
+            &held,
+            &evidence(Some("absorbed path differs from its tap")),
+            || {
+                ran.set(true);
+                premises.clone()
+            },
+        );
+        assert_eq!(
+            verdict,
+            Err("observer inconclusive: record correspondence broken (absorbed path differs from its tap)".into()),
+            "premises {premises:?}"
+        );
+        assert!(
+            !ran.get(),
+            "the premises ran before the correspondence check"
+        );
+    }
+    assert_eq!(
+        p7_case_verdict(&None, &evidence(Some("x")), || Ok("GREEN".into())),
+        Err("observer inconclusive: the armed Waiting hold was not reached".into()),
+        "the hold stays the first precondition"
+    );
+}
+
 /// Evaluator self-check (P7 expectations r4 §2, rows D1–D9).
 #[test]
 fn a1_p7_no_backup_discriminator_rows() {
@@ -3996,14 +4060,7 @@ fn p7_case(
         ev.usage, ev.stored, ev.u, ev.steps, ev.broken
     );
     evidence(&base, &report);
-    let verdict = (|| -> Result<String, String> {
-        match &hold {
-            None => {
-                return Err("observer inconclusive: the armed Waiting hold was not reached".into());
-            }
-            Some(Err(why)) => return Err(format!("observer inconclusive: {why}")),
-            Some(Ok(())) => {}
-        }
+    let verdict = p7_case_verdict(&hold, &ev, || {
         if control {
             let branch = p7_no_backup_branch(&ev, crate::index::absence::VERIFIED_ABSENCE_ACTIVE)?;
             if dump != full {
@@ -4120,7 +4177,7 @@ fn p7_case(
             return Err("RED: not equal to a full build".into());
         }
         Ok("GREEN".into())
-    })();
+    });
     match &verdict {
         Ok(_) => crate::store::retire_test_dir(&base),
         Err(why) => eprintln!("{op}: {why}\n{report}"),
