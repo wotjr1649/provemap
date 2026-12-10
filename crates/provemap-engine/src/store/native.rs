@@ -103,10 +103,9 @@ pub(crate) fn native_paths_reserved(
     let mut rows = stmt.query(params![id.volume, id.file_id])?;
     let mut paths = vec![];
     while let Some(row) = rows.next()? {
-        let path = row
-            .get_ref(0)?
-            .as_str()
-            .map_err(|error| StoreError::Corrupt(format!("invalid native identity path: {error}")))?;
+        let path = row.get_ref(0)?.as_str().map_err(|error| {
+            StoreError::Corrupt(format!("invalid native identity path: {error}"))
+        })?;
         if !budget.reserve_probe(path.as_bytes(), root_bytes) || !budget.add(0, path.len()) {
             return Ok(None);
         }
@@ -127,9 +126,9 @@ pub(crate) struct Debt {
 impl super::Writer {
     /// Every native debt tuple by identity, read on one snapshot.
     pub(crate) fn native_debt(&self) -> Result<std::collections::BTreeMap<String, Debt>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT identity, volume, file_id, parent_id, kind, roles FROM native_debt")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT identity, volume, file_id, parent_id, kind, roles FROM native_debt",
+        )?;
         let mut rows = stmt.query([])?;
         let mut debt = std::collections::BTreeMap::new();
         while let Some(row) = rows.next()? {
@@ -190,7 +189,11 @@ impl WriteTxn<'_> {
         let mut stmt = self.conn().prepare_cached("SELECT path FROM files")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            if !witnessed.contains_key(row.get_ref(0)?.as_str().map_err(|e| StoreError::Corrupt(e.to_string()))?) {
+            if !witnessed.contains_key(
+                row.get_ref(0)?
+                    .as_str()
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+            ) {
                 return Ok(());
             }
         }

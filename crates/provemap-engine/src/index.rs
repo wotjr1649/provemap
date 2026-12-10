@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const REPOSITORY: &str = "repository";
 const HEAD_PATH: &str = ".git/HEAD";
 /// The native debt roles only a verified read of the object covers: content and file target.
-const DUTIES: u8 = crate::store::native::Role::Content as u8 | crate::store::native::Role::FileTarget as u8;
+const DUTIES: u8 =
+    crate::store::native::Role::Content as u8 | crate::store::native::Role::FileTarget as u8;
 
 #[cfg(all(test, windows))]
 mod identity_guard;
@@ -737,7 +738,8 @@ impl<E: Extractor> Indexer<E> {
         let rels: Vec<String> = rels.into_iter().collect();
         let delayed_head = watch && !retry_head && self.watch_head_observed;
         // Stat work alone never observes HEAD: a failed HEAD keeps its deadline, and HEAD changes have their own signal.
-        let stat_only = watch && stat_reconcile && !recovery && !retry_head && !watch_paths && rels.is_empty();
+        let stat_only =
+            watch && stat_reconcile && !recovery && !retry_head && !watch_paths && rels.is_empty();
         let probe_head = !delayed_head
             && !stat_only
             && (!watch || !old.watch_recovery_pending || retry_head || old.rehash_owed.is_none());
@@ -1378,10 +1380,16 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
         };
-        let looked = match attempt.debt.get(&identity).copied().filter(|debt| debt.roles & DUTIES != 0) {
+        let looked = match attempt
+            .debt
+            .get(&identity)
+            .copied()
+            .filter(|debt| debt.roles & DUTIES != 0)
+        {
             Some(debt) => {
                 let rules = std::cell::RefCell::new(&mut *rules);
-                let admit = |path: &str| matches!(rules.borrow_mut().admit(path), Admission::Admitted);
+                let admit =
+                    |path: &str| matches!(rules.borrow_mut().admit(path), Admission::Admitted);
                 let expected = crate::confine::Expected::Native {
                     id: debt.id,
                     parent_id: Some(debt.parent_id),
@@ -1390,7 +1398,9 @@ impl<E: Extractor> Indexer<E> {
                 };
                 match self.root.read_verified(rel, &expected) {
                     Ok((f, _)) => {
-                        attempt.covered.insert(identity.clone(), debt.roles & DUTIES);
+                        attempt
+                            .covered
+                            .insert(identity.clone(), debt.roles & DUTIES);
                         if is_binary(&f.bytes) {
                             Look::Binary {
                                 size: f.size,
@@ -1726,7 +1736,9 @@ impl<E: Extractor> Indexer<E> {
                     recovery: traced_recovery,
                 });
                 if stat_cleared {
-                    crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::StatCleared { version: None });
+                    crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::StatCleared {
+                        version: None,
+                    });
                 }
             }
             return Ok(report);

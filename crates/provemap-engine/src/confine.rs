@@ -456,7 +456,9 @@ impl Root {
         expected: &Expected<'_>,
     ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
         match *expected {
-            Expected::Control(logical) => self.read_control(logical, MAX_FILE).map(|read| (read, None)),
+            Expected::Control(logical) => self
+                .read_control(logical, MAX_FILE)
+                .map(|read| (read, None)),
             Expected::Native {
                 id,
                 parent_id,
@@ -541,7 +543,10 @@ impl Root {
             None => true,
             Some(want) => {
                 let dir = final_path.parent().ok_or(Refusal::Unverified)?;
-                crate::watch::file_id_info(&platform::open_metadata(dir)?)?.FileId.Identifier == want
+                crate::watch::file_id_info(&platform::open_metadata(dir)?)?
+                    .FileId
+                    .Identifier
+                    == want
             }
         };
         if kind == crate::store::native::Kind::Dir
@@ -757,8 +762,8 @@ mod platform {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use std::path::{Component, Path, PathBuf, Prefix};
     use std::os::windows::io::FromRawHandle;
+    use std::path::{Component, Path, PathBuf, Prefix};
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, INVALID_HANDLE_VALUE,
     };
@@ -1180,7 +1185,11 @@ mod revision15_tests {
 
     fn outcome(read: &Result<(super::FileRead, Option<NativeId>), ReadError>) -> String {
         match read {
-            Ok((file, id)) => format!("ok {:?} {:?} {id:?}", file.rel, String::from_utf8_lossy(&file.bytes)),
+            Ok((file, id)) => format!(
+                "ok {:?} {:?} {id:?}",
+                file.rel,
+                String::from_utf8_lossy(&file.bytes)
+            ),
             Err(error) => format!("err {error:?}"),
         }
     }
@@ -1191,14 +1200,21 @@ mod revision15_tests {
     #[test]
     fn revision15_native_handles_separate_a_and_b_while_pinned() {
         let (base, root) = fixture("verified-pinned");
-        let (a, b) = (native_id(&root.join("a.toy")), native_id(&root.join("b.toy")));
+        let (a, b) = (
+            native_id(&root.join("a.toy")),
+            native_id(&root.join("b.toy")),
+        );
         let pinned = std::fs::File::open(root.join("a.toy")).unwrap();
         swap(&root);
         let r = Root::new(&root).unwrap();
         let as_a = r.read_verified("a.toy", &native(a));
         let as_b = r.read_verified("a.toy", &native(b));
         drop(pinned);
-        let report = format!("A {a:?} B {b:?}\nas A: {}\nas B: {}\n", outcome(&as_a), outcome(&as_b));
+        let report = format!(
+            "A {a:?} B {b:?}\nas A: {}\nas B: {}\n",
+            outcome(&as_a),
+            outcome(&as_b)
+        );
         evidence(&base, &report);
         assert!(as_a.is_err(), "B's bytes were admitted as A: {report}");
         let (file, witness) = as_b.unwrap_or_else(|e| panic!("B was refused: {e:?}\n{report}"));
@@ -1217,7 +1233,12 @@ mod revision15_tests {
         let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes)
         };
-        assert_ne!(ok, 0, "SetFileAttributesW({path:?}): {}", std::io::Error::last_os_error());
+        assert_ne!(
+            ok,
+            0,
+            "SetFileAttributesW({path:?}): {}",
+            std::io::Error::last_os_error()
+        );
     }
 
     /// R2: a namespace swap or an attribute change between the byte read and its recheck admits no bytes.
@@ -1253,7 +1274,10 @@ mod revision15_tests {
                 std::fs::remove_dir_all(&base).unwrap();
             }
         }
-        assert!(admitted.is_empty(), "bytes admitted across a change: {admitted:?}\n{report}");
+        assert!(
+            admitted.is_empty(),
+            "bytes admitted across a change: {admitted:?}\n{report}"
+        );
     }
 
     fn head_of(r: &Root, data: &Path) -> Result<Option<String>, ReadError> {
@@ -1277,9 +1301,19 @@ mod revision15_tests {
         let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
         crate::watch::trace::install_counters(counters.clone());
         let reads = || -> Vec<String> {
-            counters.reads.lock().unwrap().drain(..).map(|(rel, _, _)| rel).collect()
+            counters
+                .reads
+                .lock()
+                .unwrap()
+                .drain(..)
+                .map(|(rel, _, _)| rel)
+                .collect()
         };
-        let substitute = |root: &Path, from: &'static str, away: &'static str, other: &'static str, short: &'static str| {
+        let substitute = |root: &Path,
+                          from: &'static str,
+                          away: &'static str,
+                          other: &'static str,
+                          short: &'static str| {
             let ran = Rc::new(Cell::new(false));
             let (root, flag) = (root.to_path_buf(), ran.clone());
             super::BEFORE_VERIFIED_OPEN.set(Some(Box::new(move || {
@@ -1294,9 +1328,19 @@ mod revision15_tests {
         let root = base.join("head").join("root");
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(root.join(".git/substitute-longname"), "ref: refs/heads/evil\n").unwrap();
+        std::fs::write(
+            root.join(".git/substitute-longname"),
+            "ref: refs/heads/evil\n",
+        )
+        .unwrap();
         let r = Root::new(&root).unwrap();
-        let ran = substitute(&root, ".git/HEAD", ".git/head-moved-away", ".git/substitute-longname", "HEAD");
+        let ran = substitute(
+            &root,
+            ".git/HEAD",
+            ".git/head-moved-away",
+            ".git/substitute-longname",
+            "HEAD",
+        );
         let head = head_of(&r, &base.join("head").join("data"));
         let _ = super::BEFORE_VERIFIED_OPEN.take();
         let seen = reads();
@@ -1316,13 +1360,22 @@ mod revision15_tests {
         std::fs::write(root.join(".git/substitute-longdir/exclude"), "x.toy\n").unwrap();
         std::fs::write(root.join("x.toy"), "def x\n").unwrap();
         let r = Root::new(&root).unwrap();
-        let ran = substitute(&root, ".git/info", ".git/info-moved-away", ".git/substitute-longdir", "INFO");
+        let ran = substitute(
+            &root,
+            ".git/info",
+            ".git/info-moved-away",
+            ".git/substitute-longdir",
+            "INFO",
+        );
         let mut rules = Rules::new(&r);
         let _ = super::BEFORE_VERIFIED_OPEN.take();
         let text = rules.exclude_text().map(|t| t.map(str::to_owned));
         let admitted = rules.admit("x.toy");
         let seen = reads();
-        report += &format!("info: ran {} {text:?} {admitted:?} reads {seen:?}\n", ran.get());
+        report += &format!(
+            "info: ran {} {text:?} {admitted:?} reads {seen:?}\n",
+            ran.get()
+        );
         if !ran.get()
             || seen.iter().any(|rel| rel.contains("substitute"))
             || text != Some(None)
@@ -1345,13 +1398,19 @@ mod revision15_tests {
         let _ = super::BEFORE_VERIFIED_OPEN.take();
         let seen = reads();
         report += &format!("gitignore: ran {} {admitted:?} reads {seen:?}\n", ran.get());
-        if !ran.get() || seen.iter().any(|rel| rel.contains("substitute")) || admitted == Admission::Ignored {
+        if !ran.get()
+            || seen.iter().any(|rel| rel.contains("substitute"))
+            || admitted == Admission::Ignored
+        {
             failures.push("gitignore");
         }
 
         evidence(&base, &report);
         println!("{report}");
-        assert!(failures.is_empty(), "control read through a substituted entry: {failures:?}\n{report}");
+        assert!(
+            failures.is_empty(),
+            "control read through a substituted entry: {failures:?}\n{report}"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

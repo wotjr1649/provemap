@@ -439,7 +439,10 @@ mod tests {
         let (base, r) = nested_aliases("nested-marker-alias");
         let (marker, reads) = reads_during(|| Rules::new(&r).admit("MARKALS/x.toy"));
         drop(r);
-        evidence(&base, &format!("MARKALS/x.toy: {marker:?}\nreads: {reads:?}\n"));
+        evidence(
+            &base,
+            &format!("MARKALS/x.toy: {marker:?}\nreads: {reads:?}\n"),
+        );
         assert!(
             matches!(marker, Admission::Skipped(_)),
             "an aliased parent of another directory's nested repository marker was not refused before bytes: {marker:?}"
@@ -456,7 +459,10 @@ mod tests {
         let (base, r) = nested_aliases("gitignore-alias");
         let (ignore, reads) = reads_during(|| Rules::new(&r).admit("RULEALS/x.toy"));
         drop(r);
-        evidence(&base, &format!("RULEALS/x.toy: {ignore:?}\nreads: {reads:?}\n"));
+        evidence(
+            &base,
+            &format!("RULEALS/x.toy: {ignore:?}\nreads: {reads:?}\n"),
+        );
         assert!(
             matches!(ignore, Admission::Skipped(_)),
             "an aliased parent of another directory's .gitignore was not refused before bytes: {ignore:?}"
@@ -483,7 +489,10 @@ mod tests {
         (value, reads)
     }
 
-    fn head_of(r: &Root, data: &std::path::Path) -> Result<Option<String>, crate::confine::ReadError> {
+    fn head_of(
+        r: &Root,
+        data: &std::path::Path,
+    ) -> Result<Option<String>, crate::confine::ReadError> {
         let ix = crate::index::Indexer::new(
             r.clone(),
             crate::store::Writer::open(data).unwrap().unwrap(),
@@ -501,7 +510,12 @@ mod tests {
         let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes)
         };
-        assert_ne!(ok, 0, "SetFileAttributesW({path:?}): {}", std::io::Error::last_os_error());
+        assert_ne!(
+            ok,
+            0,
+            "SetFileAttributesW({path:?}): {}",
+            std::io::Error::last_os_error()
+        );
     }
 
     fn junction(link: &std::path::Path, target: &std::path::Path) {
@@ -533,7 +547,11 @@ mod tests {
 
         // HEAD alias: no literal HEAD; another file in .git carries the short name HEAD.
         let (root, data) = case("head-alias");
-        std::fs::write(root.join(".git/other-head-longname"), "ref: refs/heads/other\n").unwrap();
+        std::fs::write(
+            root.join(".git/other-head-longname"),
+            "ref: refs/heads/other\n",
+        )
+        .unwrap();
         set_short_name(&root.join(".git/other-head-longname"), "HEAD");
         let r = Root::new(&root).unwrap();
         let (head, reads) = reads_during(|| head_of(&r, &data));
@@ -552,7 +570,10 @@ mod tests {
         let r = Root::new(&root).unwrap();
         let ((text, admitted), reads) = reads_during(|| {
             let mut rules = Rules::new(&r);
-            (rules.exclude_text().map(|t| t.map(str::to_owned)), rules.admit("x.toy"))
+            (
+                rules.exclude_text().map(|t| t.map(str::to_owned)),
+                rules.admit("x.toy"),
+            )
         });
         report += &format!("info alias: {text:?} {admitted:?} reads {reads:?}\n");
         if reads.iter().any(|rel| rel.contains("info-longname"))
@@ -585,7 +606,9 @@ mod tests {
         let ((admitted, head), reads) =
             reads_during(|| (Rules::new(&r).admit("x.toy"), head_of(&r, &data)));
         report += &format!("offline: {admitted:?} {head:?} reads {reads:?}\n");
-        if reads.iter().any(|rel| rel.ends_with(".gitignore") || rel.ends_with("HEAD"))
+        if reads
+            .iter()
+            .any(|rel| rel.ends_with(".gitignore") || rel.ends_with("HEAD"))
             || matches!(head, Ok(Some(_)))
         {
             failures.push("offline");
@@ -609,7 +632,9 @@ mod tests {
             reads_during(|| (Rules::new(&r).admit("x.toy"), head_of(&r, &data)));
         drop(held);
         report += &format!("locked: {admitted:?} {head:?} reads {reads:?}\n");
-        if reads.iter().any(|rel| rel.ends_with(".gitignore") || rel.ends_with("HEAD"))
+        if reads
+            .iter()
+            .any(|rel| rel.ends_with(".gitignore") || rel.ends_with("HEAD"))
             || !matches!(head, Err(crate::confine::ReadError::Io(_)))
         {
             failures.push("locked");
@@ -617,7 +642,10 @@ mod tests {
 
         evidence(&base, &report);
         println!("{report}");
-        assert!(failures.is_empty(), "read or mistyped: {failures:?}\n{report}");
+        assert!(
+            failures.is_empty(),
+            "read or mistyped: {failures:?}\n{report}"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -634,17 +662,28 @@ mod tests {
         std::fs::write(root.join(".git/info/exclude"), "excluded.toy\n").unwrap();
         std::fs::write(root.join(".gitignore"), "rooted.toy\n").unwrap();
         std::fs::write(root.join("sub/.gitignore"), "nested.toy\n").unwrap();
-        for file in ["excluded.toy", "rooted.toy", "kept.toy", "sub/nested.toy", "sub/kept.toy"] {
+        for file in [
+            "excluded.toy",
+            "rooted.toy",
+            "kept.toy",
+            "sub/nested.toy",
+            "sub/kept.toy",
+        ] {
             std::fs::write(root.join(file), "def x\n").unwrap();
         }
         let r = Root::new(&root).unwrap();
         let (outcome, reads) = reads_during(|| {
             let mut rules = Rules::new(&r);
-            let admissions: Vec<(&str, Admission)> =
-                ["excluded.toy", "rooted.toy", "kept.toy", "sub/nested.toy", "sub/kept.toy"]
-                    .into_iter()
-                    .map(|rel| (rel, rules.admit(rel)))
-                    .collect();
+            let admissions: Vec<(&str, Admission)> = [
+                "excluded.toy",
+                "rooted.toy",
+                "kept.toy",
+                "sub/nested.toy",
+                "sub/kept.toy",
+            ]
+            .into_iter()
+            .map(|rel| (rel, rules.admit(rel)))
+            .collect();
             (
                 head_of(&r, &data).ok().flatten(),
                 rules.exclude_text().map(|t| t.map(str::to_owned)),

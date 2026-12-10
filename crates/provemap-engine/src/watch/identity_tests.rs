@@ -65,18 +65,23 @@ pub(crate) fn session_with<E: Extractor + Send + 'static>(
         put(&root, rel, text);
     }
     let handle = Root::new(&root).unwrap();
-    let ix = Indexer::new(handle.clone(), Writer::open(&data).unwrap().unwrap(), extractor);
+    let ix = Indexer::new(
+        handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        extractor,
+    );
     let attested: trace::Attested = Arc::new(Mutex::new(None));
     let (sims, sim) = mpsc::channel();
     let (shared, path) = (attested.clone(), root.clone());
-    let (watch, startup) = Watch::start_with(ix, Duration::from_secs(60), held, idle, move |sender| {
-        let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
-        if attest {
-            *shared.lock().unwrap() = Some(sim.registration());
-        }
-        trace::attest(shared);
-        sims.send(sim).unwrap();
-    });
+    let (watch, startup) =
+        Watch::start_with(ix, Duration::from_secs(60), held, idle, move |sender| {
+            let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
+            if attest {
+                *shared.lock().unwrap() = Some(sim.registration());
+            }
+            trace::attest(shared);
+            sims.send(sim).unwrap();
+        });
     let sim = sim.recv().unwrap();
     let seen = inconclusive("startup", startup);
     let reader = Reader::open(&data).unwrap();
@@ -94,7 +99,11 @@ pub(crate) fn session_with<E: Extractor + Send + 'static>(
     }
 }
 
-pub(crate) fn session(name: &str, files: &[(&str, &str)], held: fn(&WatchTrace) -> bool) -> Session {
+pub(crate) fn session(
+    name: &str,
+    files: &[(&str, &str)],
+    held: fn(&WatchTrace) -> bool,
+) -> Session {
     session_with(name, files, Toy, held, true)
 }
 
@@ -114,8 +123,10 @@ impl Session {
 
     /// Sends one S-T event whose paths carry `endpoints`.
     pub(crate) fn send(&self, kind: EventKind, endpoints: &[(&str, Endpoint)]) {
-        let endpoints: Vec<(PathBuf, Endpoint)> =
-            endpoints.iter().map(|(rel, e)| (self.path(rel), *e)).collect();
+        let endpoints: Vec<(PathBuf, Endpoint)> = endpoints
+            .iter()
+            .map(|(rel, e)| (self.path(rel), *e))
+            .collect();
         self.sim.send_endpoints(kind, &endpoints).unwrap();
     }
 
@@ -137,7 +148,8 @@ impl Session {
     pub(crate) fn native_rows(&mut self) -> Vec<(String, NativeId)> {
         self.reader
             .read(|conn| {
-                let mut stmt = conn.prepare("SELECT path, volume, file_id FROM native_ids ORDER BY path")?;
+                let mut stmt =
+                    conn.prepare("SELECT path, volume, file_id FROM native_ids ORDER BY path")?;
                 let rows = stmt
                     .query_map([], |row| {
                         let (volume, file_id): (Vec<u8>, Vec<u8>) = (row.get(1)?, row.get(2)?);
@@ -158,7 +170,12 @@ impl Session {
 
     /// Stops the loop and writes the evidence, before any assertion.
     pub(crate) fn close(self, report: &str) -> PathBuf {
-        let Session { base, watch, reader, .. } = self;
+        let Session {
+            base,
+            watch,
+            reader,
+            ..
+        } = self;
         drop(reader);
         let stopped = watch.finish();
         evidence(&base, &format!("{report}\nloop: {stopped:?}\n"));
@@ -170,8 +187,8 @@ impl Session {
 pub(crate) fn debt(reader: &mut Reader) -> Vec<(String, i64, i64)> {
     reader
         .read(|conn| {
-            let mut stmt =
-                conn.prepare("SELECT identity, generation, roles FROM native_debt ORDER BY identity")?;
+            let mut stmt = conn
+                .prepare("SELECT identity, generation, roles FROM native_debt ORDER BY identity")?;
             let rows = stmt
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -230,7 +247,10 @@ pub(crate) fn replace_same_stat(path: &Path, text: &str) {
         .unwrap();
     std::fs::rename(&staged, path).unwrap();
     let after = std::fs::metadata(path).unwrap();
-    assert_eq!((before.len(), before.modified().unwrap()), (after.len(), after.modified().unwrap()));
+    assert_eq!(
+        (before.len(), before.modified().unwrap()),
+        (after.len(), after.modified().unwrap())
+    );
 }
 
 /// R1: a native content record whose raw name is an alias now rebound to B resolves its sole mapped canonical path A
@@ -239,7 +259,11 @@ pub(crate) fn replace_same_stat(path: &Path, text: &str) {
 fn revision15_native_mapped_a_is_verified_before_rebound_raw_name_classification() {
     const A: &str = "alpha-longname.toy";
     const B: &str = "bravo-longname.toy";
-    let mut s = session("mapped-a-raw", &[(A, "def alphaone\n"), (B, "def bravoone\n")], never);
+    let mut s = session(
+        "mapped-a-raw",
+        &[(A, "def alphaone\n"), (B, "def bravoone\n")],
+        never,
+    );
     set_short_name(&s.path(A), "ALPHAS.TOY");
     let a = endpoint(&s.path(A), Role::Content);
     rewrite_same_stat(&s.path(A), "def alphatwo\n");
@@ -295,7 +319,8 @@ fn revision15_native_mapped_a_is_verified_before_a_rebound_package_or_ambient_na
         let (snap, reads) = (s.snap(), s.reads_since(mark));
         let after = file_line(&snap.dump, A);
         let canary = file_line(&snap.dump, TS_CANARY);
-        report += &format!("{case}: before {before:?} after {after:?}\n{seen:?}\nreads {reads:?}\n");
+        report +=
+            &format!("{case}: before {before:?} after {after:?}\n{seen:?}\nreads {reads:?}\n");
         let base = s.close(&report);
         if before == after
             || verified(&reads, A) != 1
@@ -353,7 +378,11 @@ fn revision15_verified_file_roles_keep_the_canary() {
     let mut failures = vec![];
     let mut report = String::new();
     for case in ["from-to", "both", "to-only"] {
-        let mut s = session(&format!("verified-roles-{case}"), &[(OLD, "def renamedone\n")], never);
+        let mut s = session(
+            &format!("verified-roles-{case}"),
+            &[(OLD, "def renamedone\n")],
+            never,
+        );
         let old = endpoint(&s.path(OLD), Role::Old);
         std::fs::rename(s.path(OLD), s.path(NEW)).unwrap();
         let new = endpoint(&s.path(NEW), Role::FileTarget);
@@ -415,10 +444,16 @@ fn revision15_target_does_not_cover_failing_content_in_the_same_batch() {
 /// R3: Unicode and case-only renames retire the old spelling and move the identity to the new one in one commit.
 #[test]
 fn revision15_unicode_and_case_only_renames_retire_old_spelling_and_identity_atomically() {
-    let pairs = [("alpha-longname.toy", "Alpha-LongName.toy"), ("beta-longname.toy", "béta-longname.toy")];
+    let pairs = [
+        ("alpha-longname.toy", "Alpha-LongName.toy"),
+        ("beta-longname.toy", "béta-longname.toy"),
+    ];
     let mut s = session(
         "unicode-case-renames",
-        &[(pairs[0].0, "def alphaone\n"), (pairs[1].0, "def betaone\n")],
+        &[
+            (pairs[0].0, "def alphaone\n"),
+            (pairs[1].0, "def betaone\n"),
+        ],
         never,
     );
     let before = s.native_rows();
@@ -452,7 +487,10 @@ fn revision15_same_name_replacement_rereads_the_target() {
     replace_same_stat(&s.path(A), "def alphatwo\n");
     let to = endpoint(&s.path(A), Role::FileTarget);
     let mark = s.mark();
-    s.send(rename(RenameMode::Both), &[("alpha-longname.staged-replacement", old), (A, to)]);
+    s.send(
+        rename(RenameMode::Both),
+        &[("alpha-longname.staged-replacement", old), (A, to)],
+    );
     let seen = s.quiet(1, "the replacement");
     let (snap, reads, rows) = (s.snap(), s.reads_since(mark), s.native_rows());
     let report = format!("{seen:?}\nreads {reads:?}\nrows {rows:?}\n{}", snap.dump);
@@ -470,7 +508,11 @@ fn revision15_same_name_replacement_rereads_the_target() {
 fn revision15_native_directory_target_covers_same_stat_descendants() {
     const OLD: &str = "dir-longname-old";
     const NEW: &str = "dir-longname-new";
-    let mut s = session("native-dir-target", &[("dir-longname-old/child.toy", "def childone\n")], never);
+    let mut s = session(
+        "native-dir-target",
+        &[("dir-longname-old/child.toy", "def childone\n")],
+        never,
+    );
     rewrite_same_stat(&s.path("dir-longname-old/child.toy"), "def childtwo\n");
     let from = Endpoint {
         role: Role::Old,
@@ -484,8 +526,14 @@ fn revision15_native_directory_target_covers_same_stat_descendants() {
     let report = format!("{seen:?}\n{}", snap.dump);
     s.close(&report);
     assert!(!recovery_route(&seen).is_empty(), "{report}");
-    assert!(has_symbol(&snap.dump, "dir-longname-new/child.toy", "childtwo"), "{report}");
-    assert!(file_line(&snap.dump, "dir-longname-old/child.toy").is_none(), "{report}");
+    assert!(
+        has_symbol(&snap.dump, "dir-longname-new/child.toy", "childtwo"),
+        "{report}"
+    );
+    assert!(
+        file_line(&snap.dump, "dir-longname-old/child.toy").is_none(),
+        "{report}"
+    );
 }
 
 /// R3: an endpoint of unknown kind takes safe recovery.
@@ -536,15 +584,30 @@ fn revision15_verified_directory_modify_reads_no_children() {
     s.send(modify_data(), &[(DIR, stale)]);
     let seen = s.quiet(1, "the unverified directory modification");
     let snap = s.snap();
-    let report = format!("stale: {stale:?}\ncurrent: {current:?}\n{seen:?}\n{}", snap.dump);
+    let report = format!(
+        "stale: {stale:?}\ncurrent: {current:?}\n{seen:?}\n{}",
+        snap.dump
+    );
     s.close(&report);
-    assert_ne!(stale.id, current.id, "fixture: the directory was not replaced: {report}");
-    assert!(!recovery_route(&seen).is_empty(), "an unverified directory modification was dismissed: {report}");
+    assert_ne!(
+        stale.id, current.id,
+        "fixture: the directory was not replaced: {report}"
+    );
+    assert!(
+        !recovery_route(&seen).is_empty(),
+        "an unverified directory modification was dismissed: {report}"
+    );
     assert!(has_symbol(&snap.dump, CHILD, "childmore"), "{report}");
 }
 
 fn registered(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::Registered { busy: false, fits: true })
+    matches!(
+        event,
+        WatchTrace::Registered {
+            busy: false,
+            fits: true
+        }
+    )
 }
 
 /// R4: native content debt survives a BUSY registration and a restart, and the restart's covering startup clears it.
@@ -560,7 +623,13 @@ fn revision15_native_debt_survives_busy_and_restart() {
     let busy = inconclusive(
         "the BUSY registration",
         s.watch.interval(
-            |e, _| matches!(e, WatchTrace::Registered { busy: true, .. } | WatchTrace::AttemptFailed { busy: true }),
+            |e, _| {
+                matches!(
+                    e,
+                    WatchTrace::Registered { busy: true, .. }
+                        | WatchTrace::AttemptFailed { busy: true }
+                )
+            },
             &mut |_| {},
         ),
     );
@@ -568,19 +637,17 @@ fn revision15_native_debt_survives_busy_and_restart() {
     drop(lock);
     let mut held_debt = None;
     let reader = &mut s.reader;
-    let registration = s.watch.interval(
-        |e, _| registered(e),
-        &mut |e| {
-            if registered(e) && held_debt.is_none() {
-                held_debt = Some(debt(reader));
-            }
-        },
-    );
+    let registration = s.watch.interval(|e, _| registered(e), &mut |e| {
+        if registered(e) && held_debt.is_none() {
+            held_debt = Some(debt(reader));
+        }
+    });
     let registration = inconclusive("the registration after BUSY", registration);
     let seen = s.quiet(0, "the covering attempt");
     let data = s.data.clone();
     let root = s.handle.clone();
-    let report = format!("busy {busy:?}\nregistration {registration:?}\ndebt {held_debt:?}\n{seen:?}");
+    let report =
+        format!("busy {busy:?}\nregistration {registration:?}\ndebt {held_debt:?}\n{seen:?}");
     let base = s.close(&report);
     let ix = Indexer::new(root, Writer::open(&data).unwrap().unwrap(), Toy);
     let (watch, startup) = Watch::start(ix, Duration::from_secs(60), never, idle);
@@ -589,11 +656,17 @@ fn revision15_native_debt_survives_busy_and_restart() {
     let (snap, after) = (snapshot(&mut reader), debt(&mut reader));
     drop(reader);
     watch.finish().unwrap();
-    let report = format!("{report}\nrestart {startup:?}\nafter {after:?}\n{}", snap.dump);
+    let report = format!(
+        "{report}\nrestart {startup:?}\nafter {after:?}\n{}",
+        snap.dump
+    );
     evidence(&base, &report);
     let held_debt = held_debt.unwrap_or_default();
     assert!(
-        held_debt.iter().any(|(id, _, roles)| id == &crate::index::path_identity(A) && roles & Role::Content as i64 != 0),
+        held_debt
+            .iter()
+            .any(|(id, _, roles)| id == &crate::index::path_identity(A)
+                && roles & Role::Content as i64 != 0),
         "no persisted content debt after BUSY: {report}"
     );
     assert!(after.is_empty(), "{report}");
@@ -610,20 +683,33 @@ fn revision15_stat_walk_completion_cannot_clear_unverified_content() {
     let mut writer = Writer::open(&base.join("data")).unwrap().unwrap();
     let mut tx = writer.begin().unwrap();
     assert!(
-        tx.register_native(&[("alpha-longname.toy".to_string(), registration_of(&root, 1), content)])
-            .unwrap()
+        tx.register_native(&[(
+            "alpha-longname.toy".to_string(),
+            registration_of(&root, 1),
+            content
+        )])
+        .unwrap()
     );
     tx.finish().unwrap();
     let mut tx = writer.begin().unwrap();
-    tx.clear_work(false, true, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    tx.clear_work(false, true, &BTreeSet::new(), &BTreeSet::new())
+        .unwrap();
     tx.finish().unwrap();
     drop(writer);
     let mut reader = Reader::open(&base.join("data")).unwrap();
     let left = debt(&mut reader);
     drop(reader);
     evidence(&base, &format!("{left:?}\n"));
-    assert_eq!(left.len(), 1, "a stat walk cleared unverified content debt: {left:?}");
-    assert_eq!(left[0].2 & Role::Content as i64, Role::Content as i64, "{left:?}");
+    assert_eq!(
+        left.len(),
+        1,
+        "a stat walk cleared unverified content debt: {left:?}"
+    );
+    assert_eq!(
+        left[0].2 & Role::Content as i64,
+        Role::Content as i64,
+        "{left:?}"
+    );
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -685,7 +771,17 @@ const FAILED: &str = r#"[["node_modules","scan_io_error"]]"#;
 
 /// One persisted native tuple: identity, registration volume, root ID, generation, volume, file ID, parent ID, kind
 /// and role bits.
-type Tuple = (String, Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, Vec<u8>, i64, i64);
+type Tuple = (
+    String,
+    Vec<u8>,
+    Vec<u8>,
+    i64,
+    Vec<u8>,
+    Vec<u8>,
+    Vec<u8>,
+    i64,
+    i64,
+);
 
 fn tuple_of(rel: &str, registration: &Registration, endpoint: &Endpoint) -> Tuple {
     (
@@ -703,10 +799,19 @@ fn tuple_of(rel: &str, registration: &Registration, endpoint: &Endpoint) -> Tupl
 
 /// Commits, in one transaction and as a previous session left them, a native tuple for `rel` and, with `extras`, an
 /// OTHER queue row and a failed input. No loss is marked. Returns the tuple the store should hold.
-fn seed(data: &Path, rel: &str, registration: Registration, endpoint: Endpoint, extras: bool) -> Tuple {
+fn seed(
+    data: &Path,
+    rel: &str,
+    registration: Registration,
+    endpoint: Endpoint,
+    extras: bool,
+) -> Tuple {
     let mut writer = Writer::open(data).unwrap().unwrap();
     let mut tx = writer.begin().unwrap();
-    assert!(tx.register_native(&[(rel.to_string(), registration, endpoint)]).unwrap());
+    assert!(
+        tx.register_native(&[(rel.to_string(), registration, endpoint)])
+            .unwrap()
+    );
     if extras {
         assert!(tx.register_other(&[OTHER]).unwrap());
         tx.set_meta("failed_inputs", FAILED).unwrap();
@@ -763,7 +868,10 @@ fn persisted(reader: &mut Reader) -> Persisted {
 }
 
 fn loss_or_registered(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::LossMarked { .. } | WatchTrace::Registered { .. })
+    matches!(
+        event,
+        WatchTrace::LossMarked { .. } | WatchTrace::Registered { .. }
+    )
 }
 
 /// A registration, an attempt or a commit: progress the startup barrier must hold back until the mark commits.
@@ -771,7 +879,9 @@ fn progressed(seen: &[WatchTrace]) -> bool {
     seen.iter().any(|event| {
         matches!(
             event,
-            WatchTrace::Registered { .. } | WatchTrace::AttemptStarted { .. } | WatchTrace::Written { .. }
+            WatchTrace::Registered { .. }
+                | WatchTrace::AttemptStarted { .. }
+                | WatchTrace::Written { .. }
         )
     })
 }
@@ -787,16 +897,30 @@ fn startup_case(name: &str, busy: bool) -> PathBuf {
     put(&root, A, "def alphaone\n");
     put(&root, OTHER, "def other\n");
     let registration = registration_of(&root, 5);
-    let expected = seed(&data, A, registration, endpoint(&root.join(A), Role::Content), true);
+    let expected = seed(
+        &data,
+        A,
+        registration,
+        endpoint(&root.join(A), Role::Content),
+        true,
+    );
     let mut reader = Reader::open(&data).unwrap();
     let before = persisted(&mut reader);
     let mut report = format!("case {name}\nbefore {before:?}\n");
     evidence(&base, &report);
-    assert_eq!(before.tuples, vec![expected.clone()], "fixture: the seeded tuple is not persisted: {report}");
+    assert_eq!(
+        before.tuples,
+        vec![expected.clone()],
+        "fixture: the seeded tuple is not persisted: {report}"
+    );
     assert_eq!(before.failed.as_deref(), Some(FAILED), "fixture: {report}");
     assert_eq!(before.other, 1, "fixture: {report}");
 
-    let ix = Indexer::new(Root::new(&root).unwrap(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let ix = Indexer::new(
+        Root::new(&root).unwrap(),
+        Writer::open(&data).unwrap().unwrap(),
+        Toy,
+    );
     let mut lock = busy.then(|| {
         let lock = Connection::open(data.join("graph.db")).unwrap();
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -805,18 +929,28 @@ fn startup_case(name: &str, busy: bool) -> PathBuf {
     let attested: trace::Attested = Arc::new(Mutex::new(Some(registration)));
     // The BUSY retry follows the sweep schedule (`loss_retry_at`): 2 s keeps it inside the observer deadline.
     let sweep = Duration::from_secs(if busy { 2 } else { 60 });
-    let watch = Watch::spawn(ix, sweep, loss_or_registered, move |_| trace::attest(attested));
+    let watch = Watch::spawn(ix, sweep, loss_or_registered, move |_| {
+        trace::attest(attested)
+    });
     let deadline = || Instant::now() + Duration::from_secs(20);
     let ready = watch.ready.clone();
     let (mut busy_seen, mut busy_waits, mut at_busy) = (None, None, None);
     if busy {
-        let seen = watch.until(deadline(), |e| matches!(e, WatchTrace::LossMarked { busy: true }), &mut |e| {
-            if matches!(e, WatchTrace::LossMarked { busy: true }) && at_busy.is_none() {
-                at_busy = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
-            }
-        });
+        let seen = watch.until(
+            deadline(),
+            |e| matches!(e, WatchTrace::LossMarked { busy: true }),
+            &mut |e| {
+                if matches!(e, WatchTrace::LossMarked { busy: true }) && at_busy.is_none() {
+                    at_busy = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
+                }
+            },
+        );
         if seen.is_ok() {
-            busy_waits = Some(watch.until(deadline(), |e| matches!(e, WatchTrace::Waiting { .. }), &mut |_| {}));
+            busy_waits = Some(watch.until(
+                deadline(),
+                |e| matches!(e, WatchTrace::Waiting { .. }),
+                &mut |_| {},
+            ));
         }
         busy_seen = Some(seen);
     }
@@ -825,13 +959,19 @@ fn startup_case(name: &str, busy: bool) -> PathBuf {
         drop(lock);
     }
     let (mut at_mark, mut at_registration) = (None, None);
-    let registered = watch.until(deadline(), |e| matches!(e, WatchTrace::Registered { .. }), &mut |e| match e {
-        WatchTrace::LossMarked { busy: false } if at_mark.is_none() => {
-            at_mark = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
-        }
-        WatchTrace::Registered { .. } if at_registration.is_none() => at_registration = Some(persisted(&mut reader)),
-        _ => {}
-    });
+    let registered = watch.until(
+        deadline(),
+        |e| matches!(e, WatchTrace::Registered { .. }),
+        &mut |e| match e {
+            WatchTrace::LossMarked { busy: false } if at_mark.is_none() => {
+                at_mark = Some((persisted(&mut reader), ready.load(Ordering::SeqCst)));
+            }
+            WatchTrace::Registered { .. } if at_registration.is_none() => {
+                at_registration = Some(persisted(&mut reader))
+            }
+            _ => {}
+        },
+    );
     drop(reader);
     let stopped = watch.finish();
     report += &format!(
@@ -846,26 +986,47 @@ fn startup_case(name: &str, busy: bool) -> PathBuf {
         before_mark.extend(inconclusive("the BUSY loss mark", busy_seen.unwrap()));
         let waits = inconclusive("the wait after the BUSY mark", busy_waits.unwrap());
         let (state, ready) = at_busy.unwrap();
-        assert_eq!(state.tuples, vec![expected.clone()], "the debt was not physically present at the BUSY mark: {report}");
-        assert!(!progressed(&before_mark), "progress before the BUSY mark: {report}");
+        assert_eq!(
+            state.tuples,
+            vec![expected.clone()],
+            "the debt was not physically present at the BUSY mark: {report}"
+        );
+        assert!(
+            !progressed(&before_mark),
+            "progress before the BUSY mark: {report}"
+        );
         assert!(!ready, "ready before the BUSY mark: {report}");
-        assert!(matches!(waits.last(), Some(WatchTrace::Waiting { lost: true, .. })), "{report}");
+        assert!(
+            matches!(waits.last(), Some(WatchTrace::Waiting { lost: true, .. })),
+            "{report}"
+        );
         before_mark.extend(waits);
     }
     let registered = inconclusive("the first registration", registered);
-    let mark = registered.iter().position(|e| matches!(e, WatchTrace::LossMarked { busy: false }));
+    let mark = registered
+        .iter()
+        .position(|e| matches!(e, WatchTrace::LossMarked { busy: false }));
     let Some(mark) = mark else {
         panic!("no committed loss mark before the first registration: {report}")
     };
     before_mark.extend(registered[..mark].iter().cloned());
-    assert!(!progressed(&before_mark), "registration, attempt or write before the committed mark: {report}");
+    assert!(
+        !progressed(&before_mark),
+        "registration, attempt or write before the committed mark: {report}"
+    );
     let (state, ready) = at_mark.unwrap();
-    assert!(state.tuples.is_empty(), "a persisted tuple survived the committed mark: {report}");
+    assert!(
+        state.tuples.is_empty(),
+        "a persisted tuple survived the committed mark: {report}"
+    );
     assert_eq!(state.recovery.as_deref(), Some("true"), "{report}");
     assert_eq!(state.failed.as_deref(), Some(FAILED), "{report}");
     assert_eq!(state.other, 1, "{report}");
     assert!(!ready, "ready before the committed mark: {report}");
-    assert!(at_registration.unwrap().tuples.is_empty(), "a persisted tuple at the first registration: {report}");
+    assert!(
+        at_registration.unwrap().tuples.is_empty(),
+        "a persisted tuple at the first registration: {report}"
+    );
     base
 }
 
@@ -880,7 +1041,10 @@ fn revision15_session_start_invalidates_persisted_generations() {
 }
 
 fn startup_commits(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::LossMarked { busy: false } | WatchTrace::Written { .. })
+    matches!(
+        event,
+        WatchTrace::LossMarked { busy: false } | WatchTrace::Written { .. }
+    )
 }
 
 /// O-12 generation restart (delta r2, 4.6c): on one database and root across two sessions, a tuple persisted under
@@ -893,16 +1057,29 @@ fn revision15_repeated_generation_never_makes_persisted_debt_current() {
     let registration = s.attested.lock().unwrap().unwrap();
     let ready = s.watch.ready.load(Ordering::SeqCst);
     let (root, data) = (s.root.clone(), s.data.clone());
-    let mut phases = vec![format!("phase session-1 reached: ready {ready}, registration {registration:?}\n{:?}", s.seen)];
+    let mut phases = vec![format!(
+        "phase session-1 reached: ready {ready}, registration {registration:?}\n{:?}",
+        s.seen
+    )];
     let base = s.close(&phases.join("\n"));
     assert!(ready, "fixture: session 1 never reached ready: {phases:?}");
 
-    let expected = seed(&data, A, registration, endpoint(&root.join(A), Role::Content), false);
+    let expected = seed(
+        &data,
+        A,
+        registration,
+        endpoint(&root.join(A), Role::Content),
+        false,
+    );
     let mut reader = Reader::open(&data).unwrap();
     let before = persisted(&mut reader);
     phases.push(format!("phase seed reached: {before:?}"));
     evidence(&base, &phases.join("\n"));
-    assert_eq!(before.tuples, vec![expected], "fixture: the seeded tuple is not persisted: {phases:?}");
+    assert_eq!(
+        before.tuples,
+        vec![expected],
+        "fixture: the seeded tuple is not persisted: {phases:?}"
+    );
     rewrite_same_stat(&root.join(A), "def alphatwo\n");
 
     let handle = Root::new(&root).unwrap();
@@ -910,20 +1087,31 @@ fn revision15_repeated_generation_never_makes_persisted_debt_current() {
     let attested: trace::Attested = Arc::new(Mutex::new(None));
     let (sims, sim) = mpsc::channel();
     let (shared, path) = (attested.clone(), root.clone());
-    let watch = Watch::spawn(ix, Duration::from_secs(60), startup_commits, move |sender| {
-        let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
-        *shared.lock().unwrap() = Some(sim.registration());
-        trace::attest(shared);
-        sims.send(sim).unwrap();
-    });
+    let watch = Watch::spawn(
+        ix,
+        Duration::from_secs(60),
+        startup_commits,
+        move |sender| {
+            let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
+            *shared.lock().unwrap() = Some(sim.registration());
+            trace::attest(shared);
+            sims.send(sim).unwrap();
+        },
+    );
     let sim = sim.recv().unwrap();
     let ready = watch.ready.clone();
     let (mut at_mark, mut writes) = (None, vec![]);
-    let startup = watch.until(Instant::now() + Duration::from_secs(20), idle, &mut |e| match e {
-        WatchTrace::LossMarked { busy: false } if at_mark.is_none() => at_mark = Some(persisted(&mut reader)),
-        WatchTrace::Written { .. } => writes.push((e.clone(), ready.load(Ordering::SeqCst))),
-        _ => {}
-    });
+    let startup = watch.until(
+        Instant::now() + Duration::from_secs(20),
+        idle,
+        &mut |e| match e {
+            WatchTrace::LossMarked { busy: false } if at_mark.is_none() => {
+                at_mark = Some(persisted(&mut reader))
+            }
+            WatchTrace::Written { .. } => writes.push((e.clone(), ready.load(Ordering::SeqCst))),
+            _ => {}
+        },
+    );
     let repeated = *attested.lock().unwrap();
     let mut s = Session {
         base,
@@ -945,20 +1133,45 @@ fn revision15_repeated_generation_never_makes_persisted_debt_current() {
     ));
     evidence(&s.base, &phases.join("\n"));
     let startup = inconclusive("the restart", startup);
-    assert_eq!(repeated, Some(registration), "fixture: session 2 does not repeat the registration: {phases:?}");
+    assert_eq!(
+        repeated,
+        Some(registration),
+        "fixture: session 2 does not repeat the registration: {phases:?}"
+    );
     let at_mark = at_mark.unwrap();
-    assert!(at_mark.tuples.is_empty(), "a persisted tuple survived the restart's mark: {phases:?}");
+    assert!(
+        at_mark.tuples.is_empty(),
+        "a persisted tuple survived the restart's mark: {phases:?}"
+    );
     assert_eq!(at_mark.recovery.as_deref(), Some("true"), "{phases:?}");
     assert!(
-        startup.iter().any(|e| matches!(e, WatchTrace::AttemptStarted { force_hash: true, .. })),
+        startup.iter().any(|e| matches!(
+            e,
+            WatchTrace::AttemptStarted {
+                force_hash: true,
+                ..
+            }
+        )),
         "{phases:?}"
     );
-    assert!(has_symbol(&snap.dump, A, "alphatwo"), "the startup hash missed the same-stat rewrite: {phases:?}");
     assert!(
-        writes.iter().any(|(e, ready)| matches!(e, WatchTrace::Written { recovery: Some(false), .. }) && !ready),
+        has_symbol(&snap.dump, A, "alphatwo"),
+        "the startup hash missed the same-stat rewrite: {phases:?}"
+    );
+    assert!(
+        writes.iter().any(|(e, ready)| matches!(
+            e,
+            WatchTrace::Written {
+                recovery: Some(false),
+                ..
+            }
+        ) && !ready),
         "ready before the covering attempt committed: {phases:?}"
     );
-    assert!(s.watch.ready.load(Ordering::SeqCst), "session 2 never reached ready: {phases:?}");
+    assert!(
+        s.watch.ready.load(Ordering::SeqCst),
+        "session 2 never reached ready: {phases:?}"
+    );
 
     let a = endpoint(&s.path(A), Role::Content);
     let mark = s.mark();
@@ -987,7 +1200,9 @@ fn revision15_native_stat_transfer_with_named_debt() {
     let mut held = None;
     let reader = &mut s.reader;
     let transfer = s.watch.interval(
-        |e, p| matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e)),
+        |e, p| {
+            matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e))
+        },
         &mut |_| {
             held = Some((snapshot(reader).stat, debt(reader)));
         },
@@ -997,7 +1212,9 @@ fn revision15_native_stat_transfer_with_named_debt() {
     let (stat, rows) = held.expect("no committed stat transfer");
     assert_eq!(stat.as_deref(), Some("true"), "{report}");
     assert!(
-        rows.iter().any(|(id, _, roles)| id == &crate::index::path_identity(A) && roles & Role::Old as i64 != 0),
+        rows.iter()
+            .any(|(id, _, roles)| id == &crate::index::path_identity(A)
+                && roles & Role::Old as i64 != 0),
         "{report}"
     );
 }
@@ -1016,14 +1233,39 @@ fn revision15_native_control_parent_identity_selects_head() {
         } else {
             std::fs::remove_file(s.path(".git/HEAD")).unwrap();
         }
-        let observed = s.watch.counters.control.lock().unwrap().iter().filter(|k| **k == "HEAD").count();
+        let observed = s
+            .watch
+            .counters
+            .control
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == "HEAD")
+            .count();
         s.send(remove_any(), &[(".git/HEAD", head)]);
         let seen = s.quiet(1, "the HEAD record");
-        let after = s.watch.counters.control.lock().unwrap().iter().filter(|k| **k == "HEAD").count();
-        let head_reads = seen.iter().filter(|e| matches!(e, WatchTrace::HeadObserved { .. })).count();
-        report += &format!("{case}: HEAD observations {observed} -> {after}, traced {head_reads}\n{seen:?}\n");
+        let after = s
+            .watch
+            .counters
+            .control
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == "HEAD")
+            .count();
+        let head_reads = seen
+            .iter()
+            .filter(|e| matches!(e, WatchTrace::HeadObserved { .. }))
+            .count();
+        report += &format!(
+            "{case}: HEAD observations {observed} -> {after}, traced {head_reads}\n{seen:?}\n"
+        );
         let base = s.close(&report);
-        let ok = if case == "git-parent" { head_reads > 0 } else { head_reads == 0 && after == observed };
+        let ok = if case == "git-parent" {
+            head_reads > 0
+        } else {
+            head_reads == 0 && after == observed
+        };
         if ok {
             std::fs::remove_dir_all(base).unwrap();
         } else {
@@ -1032,4 +1274,3 @@ fn revision15_native_control_parent_identity_selects_head() {
     }
     assert!(failures.is_empty(), "{failures:?}\n{report}");
 }
-

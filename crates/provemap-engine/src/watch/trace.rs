@@ -333,8 +333,8 @@ mod tests {
     use crate::watch::{Timing, event_channel, run_ready};
     use notify::event::{DataChange, ModifyKind};
     use notify::{Event, EventKind};
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -455,11 +455,7 @@ mod tests {
         });
         println!("before edit batch: {before:?}");
         println!("edit: {edit:?}");
-        assert!(
-            before[..before.len() - 1]
-                .iter()
-                .all(idle)
-        );
+        assert!(before[..before.len() - 1].iter().all(idle));
         assert_eq!(
             before.last(),
             Some(&WatchTrace::Absorbed {
@@ -550,7 +546,6 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
-
     /// A fresh fixture directory for a self-check.
     fn fixture(name: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()
@@ -590,8 +585,12 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let counters = Arc::new(Counters::default());
             let worker = {
-                let (root, data, stop, counters) =
-                    (root.clone(), data.to_path_buf(), stop.clone(), counters.clone());
+                let (root, data, stop, counters) = (
+                    root.clone(),
+                    data.to_path_buf(),
+                    stop.clone(),
+                    counters.clone(),
+                );
                 std::thread::spawn(move || {
                     install(Tracer {
                         send: traced,
@@ -775,8 +774,10 @@ mod tests {
         collect(&w.trace, idle, &mut pass);
         // An unrelated short-shaped old path: stat work, never full recovery (plan.md step 4).
         w.send
-            .send(Ok(Event::new(EventKind::Remove(notify::event::RemoveKind::Any))
-                .add_path(root.path().join("GONE~1.TOY"))))
+            .send(Ok(Event::new(EventKind::Remove(
+                notify::event::RemoveKind::Any,
+            ))
+            .add_path(root.path().join("GONE~1.TOY"))))
             .unwrap();
         let absorbed = Cell::new(false);
         let stat = collect(
@@ -810,10 +811,7 @@ mod tests {
             "owed stat work hidden behind an idle wait: {stat:?}"
         );
         assert!(
-            matches!(
-                head.last(),
-                Some(WatchTrace::Waiting { pending: true, .. })
-            ),
+            matches!(head.last(), Some(WatchTrace::Waiting { pending: true, .. })),
             "{head:?}"
         );
         std::fs::remove_dir_all(base).unwrap();
@@ -832,33 +830,42 @@ mod tests {
         let release = w.release.clone();
         // The collector must release exactly what the loop holds: every `Waiting`, not the default `held` set.
         let collect = |end: fn(&WatchTrace) -> bool, at_hold: &mut dyn FnMut(&WatchTrace)| {
-            super::collect(&w.trace, Instant::now() + Duration::from_secs(20), waiting, end, at_hold)
-                .unwrap_or_else(|inconclusive| panic!("observer inconclusive: {inconclusive:?}"))
+            super::collect(
+                &w.trace,
+                Instant::now() + Duration::from_secs(20),
+                waiting,
+                end,
+                at_hold,
+            )
+            .unwrap_or_else(|inconclusive| panic!("observer inconclusive: {inconclusive:?}"))
         };
         collect(idle, &mut |_| release.send(()).unwrap());
         std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
         let (mut before, mut while_held) = (None, None);
         let receive = || w.counters.receive_entered.load(Ordering::Relaxed);
-        let absorbed = collect(
-            |e| matches!(e, WatchTrace::Absorbed { .. }),
-            &mut |_| {
-                if before.is_none() {
-                    before = Some(receive());
-                    w.send.send(modify(root.path().join("a.toy"))).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
-                    while_held = Some(receive());
-                }
-                release.send(()).unwrap();
-            },
-        );
+        let absorbed = collect(|e| matches!(e, WatchTrace::Absorbed { .. }), &mut |_| {
+            if before.is_none() {
+                before = Some(receive());
+                w.send.send(modify(root.path().join("a.toy"))).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                while_held = Some(receive());
+            }
+            release.send(()).unwrap();
+        });
         let after = receive();
         std::thread::sleep(Duration::from_millis(300));
         let later = receive();
         drop(release);
         let before = before.unwrap();
         w.finish().unwrap();
-        println!("{absorbed:?}\nreceive entries: {before} held {while_held:?} after {after} later {later}");
-        assert_eq!(while_held, Some(before), "receive entered while Waiting was held");
+        println!(
+            "{absorbed:?}\nreceive entries: {before} held {while_held:?} after {after} later {later}"
+        );
+        assert_eq!(
+            while_held,
+            Some(before),
+            "receive entered while Waiting was held"
+        );
         assert_eq!(after, before + 1, "{absorbed:?}");
         assert_eq!(later, after, "receive entered without a preceding Waiting");
         std::fs::remove_dir_all(base).unwrap();

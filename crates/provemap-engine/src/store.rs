@@ -1386,17 +1386,36 @@ mod tests {
             .unwrap()
             .read(|conn| {
                 Ok((
-                    super::native::native_paths_reserved(conn, revision15_id(1, 2), budget, root_bytes)?,
-                    super::native::native_paths_reserved(conn, revision15_id(5, 6), budget, root_bytes)?,
+                    super::native::native_paths_reserved(
+                        conn,
+                        revision15_id(1, 2),
+                        budget,
+                        root_bytes,
+                    )?,
+                    super::native::native_paths_reserved(
+                        conn,
+                        revision15_id(5, 6),
+                        budget,
+                        root_bytes,
+                    )?,
                 ))
             })
             .unwrap()
             .value;
         let charges = counters.reserved.lock().unwrap().clone();
         assert_eq!(fitting, Some(vec![fits.clone()]), "charges {charges:?}");
-        assert_eq!(refused, None, "a path one byte over the bound was copied; charges {charges:?}");
-        assert!(charges.iter().any(|(bytes, _)| *bytes == fits.len()), "{charges:?}");
-        assert!(charges.iter().any(|(bytes, _)| *bytes == over.len()), "{charges:?}");
+        assert_eq!(
+            refused, None,
+            "a path one byte over the bound was copied; charges {charges:?}"
+        );
+        assert!(
+            charges.iter().any(|(bytes, _)| *bytes == fits.len()),
+            "{charges:?}"
+        );
+        assert!(
+            charges.iter().any(|(bytes, _)| *bytes == over.len()),
+            "{charges:?}"
+        );
     }
 
     #[test]
@@ -1568,10 +1587,22 @@ mod tests {
         let cases: Vec<(&str, Write)> = vec![
             ("set_head head", Box::new(|tx| tx.set_head(Some("abc")))),
             ("set_meta head", Box::new(|tx| tx.set_meta("head", "abc"))),
-            ("set_meta walk_inputs", Box::new(|tx| tx.set_meta("walk_inputs", "[]"))),
-            ("set_meta failed_inputs", Box::new(|tx| tx.set_meta("failed_inputs", "[]"))),
-            ("set_meta full_sweep_seen", Box::new(|tx| tx.set_meta("full_sweep_seen", "true"))),
-            ("set_meta rehash_owed", Box::new(|tx| tx.set_meta("rehash_owed", "null"))),
+            (
+                "set_meta walk_inputs",
+                Box::new(|tx| tx.set_meta("walk_inputs", "[]")),
+            ),
+            (
+                "set_meta failed_inputs",
+                Box::new(|tx| tx.set_meta("failed_inputs", "[]")),
+            ),
+            (
+                "set_meta full_sweep_seen",
+                Box::new(|tx| tx.set_meta("full_sweep_seen", "true")),
+            ),
+            (
+                "set_meta rehash_owed",
+                Box::new(|tx| tx.set_meta("rehash_owed", "null")),
+            ),
             (
                 "set_progress failed_inputs",
                 Box::new(move |tx| tx.set_progress(&Progress::default(), &failed)),
@@ -1591,13 +1622,21 @@ mod tests {
             let refused = tx.finish_metadata();
             assert!(refused.is_err(), "{case}: {refused:?}");
             assert_eq!(writer.graph_version().unwrap(), version, "{case}");
-            assert_eq!(meta(&writer), before, "{case}: the refused write was committed");
+            assert_eq!(
+                meta(&writer),
+                before,
+                "{case}: the refused write was committed"
+            );
         }
         let mut tx = writer.begin().unwrap();
         tx.set_progress(&Progress::default(), &Progress::default())
             .unwrap();
         let kept = tx.finish_metadata();
-        assert_eq!(kept.map(|o| o.version).ok(), Some(version), "no-op set_progress");
+        assert_eq!(
+            kept.map(|o| o.version).ok(),
+            Some(version),
+            "no-op set_progress"
+        );
     }
 
     /// Review 47 B2: a metadata-only commit refuses an edge change, and rolls it back.
@@ -2155,7 +2194,13 @@ pub struct WriteTxn<'a> {
 }
 
 /// The `meta` keys kept with a graph version, which only a versioned commit may write.
-const VERSIONED_KEYS: [&str; 5] = ["head", "walk_inputs", "failed_inputs", "full_sweep_seen", "rehash_owed"];
+const VERSIONED_KEYS: [&str; 5] = [
+    "head",
+    "walk_inputs",
+    "failed_inputs",
+    "full_sweep_seen",
+    "rehash_owed",
+];
 
 impl WriteTxn<'_> {
     /// The transaction's connection, for reads; writes go through the methods below.

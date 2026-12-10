@@ -198,7 +198,8 @@ impl Watch {
         let counters = Arc::new(trace::Counters::default());
         let ready = Arc::new(AtomicBool::new(false));
         let worker = {
-            let (stop, counters, sender, ready) = (stop.clone(), counters.clone(), send.clone(), ready.clone());
+            let (stop, counters, sender, ready) =
+                (stop.clone(), counters.clone(), send.clone(), ready.clone());
             std::thread::spawn(move || {
                 trace::install(Tracer {
                     send: traced,
@@ -211,7 +212,9 @@ impl Watch {
                     sweep_every,
                     ..Timing::default()
                 };
-                run_ready(&mut ix, events, &timing, &stop, move || ready.store(true, Ordering::SeqCst))
+                run_ready(&mut ix, events, &timing, &stop, move || {
+                    ready.store(true, Ordering::SeqCst)
+                })
             })
         };
         Watch {
@@ -285,7 +288,10 @@ pub(crate) fn idle(event: &WatchTrace) -> bool {
     idle_wait(event)
 }
 
-pub(crate) fn inconclusive(phase: &str, outcome: Result<Vec<WatchTrace>, Inconclusive>) -> Vec<WatchTrace> {
+pub(crate) fn inconclusive(
+    phase: &str,
+    outcome: Result<Vec<WatchTrace>, Inconclusive>,
+) -> Vec<WatchTrace> {
     outcome
         .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
 }
@@ -671,8 +677,12 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
         "an unrelated old path forced full recovery:\n{}",
         covered.dump
     );
-    let held = post_cover.expect("observer inconclusive: the idle wait after the covering commit was not held");
-    assert!(!held.dump.contains("\"removeda\""), "the removal was not kept: {held:?}");
+    let held = post_cover
+        .expect("observer inconclusive: the idle wait after the covering commit was not held");
+    assert!(
+        !held.dump.contains("\"removeda\""),
+        "the removal was not kept: {held:?}"
+    );
     assert_eq!(held.stat, None, "the stat marker row is present: {held:?}");
     assert_eq!(held.head.as_deref(), Some("original"), "{held:?}");
     assert_eq!(
@@ -1430,7 +1440,12 @@ fn stat_marked_indexer(root: &Root, data: &Path) -> Indexer<Toy> {
 fn markers(data: &Path) -> (Option<String>, Option<String>) {
     let mut reader = Reader::open(data).unwrap();
     reader
-        .read(|conn| Ok((meta(conn, "watch_recovery_pending")?, meta(conn, "watch_stat_pending")?)))
+        .read(|conn| {
+            Ok((
+                meta(conn, "watch_recovery_pending")?,
+                meta(conn, "watch_stat_pending")?,
+            ))
+        })
         .unwrap()
         .value
 }
@@ -1506,7 +1521,14 @@ fn revision15_loss_after_the_final_sample_is_next_pass_work() {
 }
 
 fn head_observations(watch: &Watch) -> usize {
-    watch.counters.control.lock().unwrap().iter().filter(|k| **k == "HEAD").count()
+    watch
+        .counters
+        .control
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|k| **k == "HEAD")
+        .count()
 }
 
 /// R6 (S-H): an ambiguous control record (an old path under an alias of `.git`) is full recovery with a deferred
@@ -1518,7 +1540,12 @@ fn revision15_deferred_control_makes_no_head_observation() {
     put(&root, ".git/HEAD", "original\n");
     put(&root, "a.toy", "def a\n");
     let root_handle = Root::new(&root).unwrap();
-    let (watch, startup) = Watch::start(toy_indexer(&root_handle, &data), Duration::from_secs(60), never, idle);
+    let (watch, startup) = Watch::start(
+        toy_indexer(&root_handle, &data),
+        Duration::from_secs(60),
+        never,
+        idle,
+    );
     inconclusive("startup", startup);
     // The alias is set before HEAD is locked: SetFileShortNameW on .git is denied while a child is held open.
     set_short_name(&root.join(".git"), "GITALS");
@@ -1530,7 +1557,13 @@ fn revision15_deferred_control_makes_no_head_observation() {
         .send(Ok(event(remove_any(), &root_handle, &["GITALS/HEAD"])))
         .unwrap();
     let seen = watch.interval(
-        |e, p| p.absorbed == 1 && matches!(e, WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }),
+        |e, p| {
+            p.absorbed == 1
+                && matches!(
+                    e,
+                    WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }
+                )
+        },
         &mut |_| {},
     );
     let after = head_observations(&watch);
@@ -1543,16 +1576,30 @@ fn revision15_deferred_control_makes_no_head_observation() {
     stopped.unwrap();
     assert!(!recovery_route(&seen).is_empty(), "{text}");
     assert!(
-        seen.iter().all(|e| !matches!(e, WatchTrace::AttemptStarted { retry_head: true, .. })),
+        seen.iter().all(|e| !matches!(
+            e,
+            WatchTrace::AttemptStarted {
+                retry_head: true,
+                ..
+            }
+        )),
         "{text}"
     );
-    assert!(!seen.iter().any(|e| matches!(e, WatchTrace::HeadObserved { .. })), "{text}");
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, WatchTrace::HeadObserved { .. })),
+        "{text}"
+    );
     assert_eq!(after, before, "{text}");
     std::fs::remove_dir_all(&base).unwrap();
 }
 
 fn absorbed_or_transfer(event: &WatchTrace) -> bool {
-    matches!(event, WatchTrace::Absorbed { .. } | WatchTrace::StatTransfer { busy: false })
+    matches!(
+        event,
+        WatchTrace::Absorbed { .. } | WatchTrace::StatTransfer { busy: false }
+    )
 }
 
 /// R10, review 57 N2: the stat-health transfer write goes through the indexer's checkpoint tail.
@@ -1576,7 +1623,9 @@ fn revision15_transfer_write_enters_the_checkpoint_protocol() {
     let (mut at_absorbed, mut at_transfer) = (None, None);
     let counters = watch.counters.clone();
     let seen = watch.interval(
-        |e, p| matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e)),
+        |e, p| {
+            matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e))
+        },
         &mut |e| {
             let calls = counters.checkpoints.load(Ordering::Relaxed);
             if matches!(e, WatchTrace::Absorbed { .. }) {
@@ -1587,7 +1636,8 @@ fn revision15_transfer_write_enters_the_checkpoint_protocol() {
         },
     );
     let stopped = watch.finish();
-    let text = format!("{seen:?}\ncheckpoint calls {at_absorbed:?} -> {at_transfer:?}\nloop {stopped:?}");
+    let text =
+        format!("{seen:?}\ncheckpoint calls {at_absorbed:?} -> {at_transfer:?}\nloop {stopped:?}");
     evidence(&base, &text);
     stopped.unwrap();
     assert!(at_transfer.is_some(), "no committed transfer: {text}");
@@ -1599,7 +1649,10 @@ fn absorbed_registered_or_transfer(event: &WatchTrace) -> bool {
     matches!(
         event,
         WatchTrace::Absorbed { .. }
-            | WatchTrace::Registered { busy: false, fits: true }
+            | WatchTrace::Registered {
+                busy: false,
+                fits: true
+            }
             | WatchTrace::StatTransfer { busy: false }
     )
 }
@@ -1614,7 +1667,11 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
     let mut report = String::new();
     let mut failures = vec![];
     for case in ["content", "old"] {
-        let mut s = session(&format!("registration-checkpoint-{case}"), &[(A, "def alphaone\n")], absorbed_registered_or_transfer);
+        let mut s = session(
+            &format!("registration-checkpoint-{case}"),
+            &[(A, "def alphaone\n")],
+            absorbed_registered_or_transfer,
+        );
         let counters = s.watch.counters.clone();
         if case == "content" {
             let a = endpoint(&s.path(A), Role::Content);
@@ -1629,9 +1686,9 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
         // The native half: the written registration or transfer holds A's native WATCH debt row.
         let mut native = None;
         let reader = &mut s.reader;
-        let seen = s.watch.interval(
-            |e, p| p.absorbed == 1 && idle(e),
-            &mut |e| {
+        let seen = s
+            .watch
+            .interval(|e, p| p.absorbed == 1 && idle(e), &mut |e| {
                 calls.push((e.clone(), counters.checkpoints.load(Ordering::Relaxed)));
                 if native.is_none()
                     && (matches!(e, WatchTrace::Registered { .. }) && case == "content"
@@ -1639,11 +1696,13 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
                 {
                     native = Some(super::identity_tests::debt(reader));
                 }
-            },
-        );
+            });
         report += &format!("{case}: {calls:?}\nnative debt at the write: {native:?}\n{seen:?}\n");
         let base = s.close(&report);
-        let absorbed = calls.iter().find(|(e, _)| matches!(e, WatchTrace::Absorbed { .. })).map(|c| c.1);
+        let absorbed = calls
+            .iter()
+            .find(|(e, _)| matches!(e, WatchTrace::Absorbed { .. }))
+            .map(|c| c.1);
         let written = calls
             .iter()
             .find(|(e, _)| {
@@ -1652,7 +1711,8 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
             })
             .map(|c| c.1);
         let identity = crate::index::path_identity(A);
-        let native_written = native.is_some_and(|rows| rows.iter().any(|(id, _, _)| *id == identity));
+        let native_written =
+            native.is_some_and(|rows| rows.iter().any(|(id, _, _)| *id == identity));
         if absorbed.is_none() || written != absorbed.map(|c| c + 1) || !native_written {
             failures.push(case);
         } else {

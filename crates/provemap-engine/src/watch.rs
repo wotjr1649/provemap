@@ -129,8 +129,8 @@ impl Pending {
     /// When the pending work is committed: `quick` after the last event while it is at most `few` paths and no
     /// sweep or `HEAD` change, else `quiet`; at most `max_delay` after the first event.
     pub fn due(&self, timing: &Timing) -> Option<Instant> {
-        let few =
-            self.paths.len() <= timing.few && !(self.head || self.sweep || self.packages || self.stat);
+        let few = self.paths.len() <= timing.few
+            && !(self.head || self.sweep || self.packages || self.stat);
         let wait = if few { timing.quick } else { timing.quiet };
         Some((self.last? + wait).min(self.first? + timing.max_delay))
     }
@@ -794,8 +794,12 @@ enum NameRole {
 fn name_role(kind: &EventKind, index: usize, paths: usize) -> NameRole {
     use notify::event::{ModifyKind, RenameMode};
     match kind {
-        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => NameRole::Old,
-        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => NameRole::Target,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
+            NameRole::Old
+        }
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
+            NameRole::Target
+        }
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths == 2 => {
             [NameRole::Old, NameRole::Target][index]
         }
@@ -826,7 +830,9 @@ fn name_only_route(
     let first = parts.next().unwrap_or_default();
     // Literal `.git` and `node_modules` spellings keep their lexical signals.
     if first.eq_ignore_ascii_case(".git")
-        || rel.split('/').any(|p| p.eq_ignore_ascii_case("node_modules"))
+        || rel
+            .split('/')
+            .any(|p| p.eq_ignore_ascii_case("node_modules"))
     {
         return Route::Signal(classify_relative(root, rules, rel, modified));
     }
@@ -849,7 +855,8 @@ fn name_only_route(
             })
         }
         NameRole::Content if alias => {
-            let dir = resolve_watch_rel(root, rel).is_some_and(|disk| root.is_dir(&disk).is_ok_and(|d| d));
+            let dir = resolve_watch_rel(root, rel)
+                .is_some_and(|disk| root.is_dir(&disk).is_ok_and(|d| d));
             if dir && modified {
                 Route::Signal(None)
             } else {
@@ -878,12 +885,24 @@ fn batch_budget(pending: &Pending, batch: &Batch, root: &Root) -> Option<Payload
         .map(|p| p.as_os_str().as_encoded_bytes().len())
         .sum::<usize>();
     // A native batch may retain one duty per path: its path copy and its tuple.
-    let duties = if batch.native.is_some() { batch.paths.len() } else { 0 };
+    let duties = if batch.native.is_some() {
+        batch.paths.len()
+    } else {
+        0
+    };
     let named = pending.paths.len() + pending.native.len() + batch.paths.len() + duties;
     let bytes = pending.paths.iter().map(String::capacity).sum::<usize>()
-        + pending.native.iter().map(|(p, ..)| p.capacity() + duty).sum::<usize>()
+        + pending
+            .native
+            .iter()
+            .map(|(p, ..)| p.capacity() + duty)
+            .sum::<usize>()
         + batch_bytes
-        + if duties == 0 { 0 } else { batch_bytes + duties * duty };
+        + if duties == 0 {
+            0
+        } else {
+            batch_bytes + duties * duty
+        };
     let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
     if !payload.add(named, bytes) {
         return None;
@@ -973,8 +992,16 @@ fn native_route(
 ) -> Result<(Vec<Signal>, Option<String>), bool> {
     // Control priority: the literal `.git` keeps its lexical signals; an old HEAD takes the HEAD branch only under the
     // checked `.git` of the root, and a parent proved different is ordinary old work.
-    if rel.split('/').next().is_some_and(|first| first.eq_ignore_ascii_case(".git")) {
-        let head = rel.split('/').skip(1).map(fold_case).eq(["HEAD".to_string()]);
+    if rel
+        .split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(".git"))
+    {
+        let head = rel
+            .split('/')
+            .skip(1)
+            .map(fold_case)
+            .eq(["HEAD".to_string()]);
         if head && endpoint.role == Role::Old {
             return match object_identity(&root.path().join(".git")) {
                 Some((git, _, true)) if git.volume == endpoint.id.volume => {
@@ -988,11 +1015,18 @@ fn native_route(
                 _ => Err(true),
             };
         }
-        return Ok((classify_relative(root, rules, rel, modified).into_iter().collect(), None));
+        return Ok((
+            classify_relative(root, rules, rel, modified)
+                .into_iter()
+                .collect(),
+            None,
+        ));
     }
     let resolved = resolve_watch_rel(root, rel);
     // The duty is taken before classification by the current name can discard it; that name's other work is separate.
-    let duty = |rules: &mut Rules<'_>, disk: String| match classify_relative(root, rules, disk, modified) {
+    let duty = |rules: &mut Rules<'_>, disk: String| match classify_relative(
+        root, rules, disk, modified,
+    ) {
         Some(Signal::Path(p)) => (vec![Signal::Path(p.clone())], Some(p)),
         other => (other.into_iter().collect(), None),
     };
@@ -1000,9 +1034,14 @@ fn native_route(
         (_, Kind::Unknown) | (Role::DirTarget, _) | (Role::FileTarget, Kind::Dir) => Err(false),
         (Role::Content, Kind::Dir) => {
             // Only a directory proved to be the recorded one reads no children.
-            let verified = object_identity(path)
-                .is_some_and(|(id, parent, dir)| dir && id == endpoint.id && parent == endpoint.parent_id);
-            if verified { Ok((vec![], None)) } else { Err(false) }
+            let verified = object_identity(path).is_some_and(|(id, parent, dir)| {
+                dir && id == endpoint.id && parent == endpoint.parent_id
+            });
+            if verified {
+                Ok((vec![], None))
+            } else {
+                Err(false)
+            }
         }
         (Role::Old, _) => {
             // Membership is stat work; the current occupant is read as a current observation only.
@@ -1016,22 +1055,24 @@ fn native_route(
             signals.push(Signal::Stat);
             Ok((signals, duty))
         }
-        (Role::Content, Kind::File) => match consumer.mapped(endpoint.id).ok_or(false)?.as_slice() {
-            [mapped] => {
-                let mut signals = vec![Signal::Path(mapped.clone())];
-                // The raw name's package or ambient refresh is separate work and never takes the content duty.
-                if let Some(disk) = resolved
-                    && let Some(signal) = classify_relative(root, rules, disk, modified)
-                    && !matches!(signal, Signal::Path(_))
-                {
-                    signals.push(signal);
+        (Role::Content, Kind::File) => {
+            match consumer.mapped(endpoint.id).ok_or(false)?.as_slice() {
+                [mapped] => {
+                    let mut signals = vec![Signal::Path(mapped.clone())];
+                    // The raw name's package or ambient refresh is separate work and never takes the content duty.
+                    if let Some(disk) = resolved
+                        && let Some(signal) = classify_relative(root, rules, disk, modified)
+                        && !matches!(signal, Signal::Path(_))
+                    {
+                        signals.push(signal);
+                    }
+                    Ok((signals, Some(mapped.clone())))
                 }
-                Ok((signals, Some(mapped.clone())))
+                // A complete map proves the object unindexed: the duty is the object at the reported name.
+                [] if consumer.map_valid => Ok(duty(rules, resolved.ok_or(false)?)),
+                _ => Err(false),
             }
-            // A complete map proves the object unindexed: the duty is the object at the reported name.
-            [] if consumer.map_valid => Ok(duty(rules, resolved.ok_or(false)?)),
-            _ => Err(false),
-        },
+        }
     }
 }
 
@@ -1085,7 +1126,10 @@ fn absorb(
         None => "name-only",
     });
     let mut native = native
-        .map(|consumer| NativeConsumer { payload, ..consumer })
+        .map(|consumer| NativeConsumer {
+            payload,
+            ..consumer
+        })
         .zip(batch.native.as_deref());
     // Every endpoint is classified before full recovery drops the batch.
     let mut full = false;
@@ -1124,7 +1168,9 @@ fn absorb(
                     }
                 }
             }
-            _ => ancestor(root.path(), path, batch.modified).into_iter().collect(),
+            _ => ancestor(root.path(), path, batch.modified)
+                .into_iter()
+                .collect(),
         };
         for mut signal in asked {
             #[cfg(test)]
@@ -1280,8 +1326,10 @@ fn run_with<E: Extractor>(
                 } else {
                     ix.commit_metadata(|tx| {
                         // The native duties register with their WATCH paths; a contradiction collapses to full recovery.
-                        let admitted = (pending.paths.is_empty() || tx.register_watch(&pending.paths)?)
-                            && (pending.native.is_empty() || tx.register_native(&pending.native)?);
+                        let admitted = (pending.paths.is_empty()
+                            || tx.register_watch(&pending.paths)?)
+                            && (pending.native.is_empty()
+                                || tx.register_native(&pending.native)?);
                         if stat {
                             tx.set_stat_pending(true)?;
                         }
@@ -1423,25 +1471,36 @@ fn run_with<E: Extractor>(
                 let map_valid = accepted && ix.writer().native_map_valid().unwrap_or(false);
                 let root_bytes = root.path().as_os_str().as_encoded_bytes().len();
                 let writer = ix.writer();
-                let mut lookup =
-                    |id, budget| writer.native_paths_reserved(id, budget, root_bytes).ok().flatten();
+                let mut lookup = |id, budget| {
+                    writer
+                        .native_paths_reserved(id, budget, root_bytes)
+                        .ok()
+                        .flatten()
+                };
                 let native = accepted.then_some(NativeConsumer {
                     lookup: &mut lookup,
                     map_valid,
                     payload: Payload::default(),
                 });
-                match absorb(&mut pending, batch, &root, &mut rules, &mut control_deferred, native) {
-                None => lost = true,
-                Some(true) => {
-                    ix.observe_discovery_pending();
-                    if !blocked && !lost {
-                        match ix.discovery_pending() {
-                            Err(error) if error.is_busy() => {}
-                            result => result?,
+                match absorb(
+                    &mut pending,
+                    batch,
+                    &root,
+                    &mut rules,
+                    &mut control_deferred,
+                    native,
+                ) {
+                    None => lost = true,
+                    Some(true) => {
+                        ix.observe_discovery_pending();
+                        if !blocked && !lost {
+                            match ix.discovery_pending() {
+                                Err(error) if error.is_busy() => {}
+                                result => result?,
+                            }
                         }
                     }
-                }
-                Some(false) => {}
+                    Some(false) => {}
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -1727,7 +1786,10 @@ mod tests {
         }
         send.send(Ok(rename())).unwrap();
         let batch = events.receive(Duration::ZERO).unwrap();
-        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules, &mut false), None);
+        assert_eq!(
+            absorb_batch(&mut pending, batch, &root, &mut rules, &mut false),
+            None
+        );
         assert!(pending.paths.is_empty());
 
         pending.add(
@@ -1736,7 +1798,10 @@ mod tests {
         );
         send.send(Ok(rename())).unwrap();
         let batch = events.receive(Duration::ZERO).unwrap();
-        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules, &mut false), None);
+        assert_eq!(
+            absorb_batch(&mut pending, batch, &root, &mut rules, &mut false),
+            None
+        );
         assert!(pending.is_empty());
 
         #[cfg(windows)]

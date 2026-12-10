@@ -8,8 +8,8 @@ use crate::store::{Reader, StoreError, Writer};
 use crate::test_fixtures::{evidence, rewrite_same_stat, temp_fixture};
 use crate::toy::Toy;
 use crate::watch::identity_tests::{
-    canary_quiet, debt, endpoint, file_line, has_symbol, read_of, replace_same_stat, session, session_with,
-    verified,
+    canary_quiet, debt, endpoint, file_line, has_symbol, read_of, replace_same_stat, session,
+    session_with, verified,
 };
 use crate::watch::revision15_tests::{meta, modify_data, never, put, recovery_route, remove_any};
 use crate::watch::trace::WatchTrace;
@@ -23,7 +23,11 @@ const A: &str = "alpha-longname.toy";
 #[test]
 fn revision15_simulated_reuse_at_a_different_path_fails_the_guard() {
     const C: &str = "charlie-longname.toy";
-    let mut s = session("reuse-other-path", &[(A, "def alphaone\n"), (C, "def charlieone\n")], never);
+    let mut s = session(
+        "reuse-other-path",
+        &[(A, "def alphaone\n"), (C, "def charlieone\n")],
+        never,
+    );
     let a = endpoint(&s.path(A), Role::Content);
     std::fs::remove_file(s.path(A)).unwrap();
     s.send(modify_data(), &[(C, a)]);
@@ -112,7 +116,11 @@ fn revision15_complete_map_without_a_row_reads_an_unindexed_single_link_target()
 #[test]
 fn revision15_complete_map_without_a_row_keeps_ignored_artifacts_ignored() {
     const I: &str = "ignored-longdir/build.toy";
-    let mut s = session("complete-map-ignored", &[(".gitignore", "ignored-longdir/\n")], never);
+    let mut s = session(
+        "complete-map-ignored",
+        &[(".gitignore", "ignored-longdir/\n")],
+        never,
+    );
     put(&s.root, I, "def built\n");
     let i = endpoint(&s.path(I), Role::Content);
     let mark = s.mark();
@@ -155,7 +163,9 @@ fn revision15_unindexed_branch_negatives_recover() {
         put(&s.root, D, "def deltaone\n");
         let mut d = endpoint(&s.path(D), Role::Content);
         match case {
-            "hard-link" => std::fs::hard_link(s.path(D), s.path("delta-link-longname.toy")).unwrap(),
+            "hard-link" => {
+                std::fs::hard_link(s.path(D), s.path("delta-link-longname.toy")).unwrap()
+            }
             "vanished" => std::fs::remove_file(s.path(D)).unwrap(),
             _ => d.kind = Kind::Dir,
         }
@@ -182,7 +192,10 @@ fn revision15_same_hash_with_changed_identity_commits_identity_only() {
     s.send(modify_data(), &[(A, a)]);
     let seen = s.quiet(1, "the copied source");
     let (snap, rows) = (s.snap(), s.native_rows());
-    let report = format!("{seen:?}\nrows {rows:?}\nversion {before} -> {}", snap.graph_version);
+    let report = format!(
+        "{seen:?}\nrows {rows:?}\nversion {before} -> {}",
+        snap.graph_version
+    );
     s.close(&report);
     assert_eq!(snap.graph_version, before, "{report}");
     assert!(rows.contains(&(A.to_string(), a.id)), "{report}");
@@ -201,7 +214,10 @@ fn revision15_replaced_source_at_the_old_name_is_current_observation_only() {
     let (snap, rows) = (s.snap(), s.native_rows());
     let report = format!("{seen:?}\nrows {rows:?}\n{}", snap.dump);
     s.close(&report);
-    assert!(seen.contains(&WatchTrace::StatTransfer { busy: false }), "{report}");
+    assert!(
+        seen.contains(&WatchTrace::StatTransfer { busy: false }),
+        "{report}"
+    );
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
     assert!(!rows.contains(&(A.to_string(), old.id)), "{report}");
     assert!(recovery_route(&seen).is_empty(), "{report}");
@@ -214,11 +230,19 @@ fn revision15_failed_read_or_parse_restores_no_identity() {
     let mut s = session("failed-read-identity", &[(A, "def alphaone\n")], never);
     rewrite_same_stat(&s.path(A), "def alphatwo\n");
     let a = endpoint(&s.path(A), Role::Content);
-    let lock = std::fs::File::options().read(true).share_mode(0).open(s.path(A)).unwrap();
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(s.path(A))
+        .unwrap();
     s.send(modify_data(), &[(A, a)]);
     let seen = s.quiet(1, "the locked source");
     let rows = s.native_rows();
-    let valid = s.reader.read(|conn| meta(conn, "native_map_valid")).unwrap().value;
+    let valid = s
+        .reader
+        .read(|conn| meta(conn, "native_map_valid"))
+        .unwrap()
+        .value;
     drop(lock);
     let report = format!("{seen:?}\nrows {rows:?}\nvalid {valid:?}");
     s.close(&report);
@@ -232,14 +256,22 @@ fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
     fn sweeping(event: &WatchTrace) -> bool {
         matches!(event, WatchTrace::AttemptStarted { sweep: true, .. })
     }
-    let mut s = session("promoted-sweep-debt", &[(A, "def alphaone\n"), (".gitignore", "x\n")], sweeping);
+    let mut s = session(
+        "promoted-sweep-debt",
+        &[(A, "def alphaone\n"), (".gitignore", "x\n")],
+        sweeping,
+    );
     let a = endpoint(&s.path(A), Role::Content);
     rewrite_same_stat(&s.path(A), "def alphatwo\n");
     std::fs::write(s.path(".gitignore"), "y\n").unwrap();
     s.send(modify_data(), &[(A, a)]);
     s.watch
         .send
-        .send(Ok(crate::watch::revision15_tests::event(modify_data(), &s.handle, &[".gitignore"])))
+        .send(Ok(crate::watch::revision15_tests::event(
+            modify_data(),
+            &s.handle,
+            &[".gitignore"],
+        )))
         .unwrap();
     let mut held = None;
     let reader = &mut s.reader;
@@ -251,9 +283,11 @@ fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
                 let rows = debt(reader);
                 let queued: i64 = reader
                     .read(|conn| {
-                        Ok(conn.query_row("SELECT count(*) FROM queue WHERE identity = ?1", [&identity], |r| {
-                            r.get(0)
-                        })?)
+                        Ok(conn.query_row(
+                            "SELECT count(*) FROM queue WHERE identity = ?1",
+                            [&identity],
+                            |r| r.get(0),
+                        )?)
                     })
                     .unwrap()
                     .value;
@@ -266,7 +300,11 @@ fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
     s.close(&report);
     let (rows, queued) = held.expect("no promoted sweep");
     assert_eq!(queued, 1, "{report}");
-    assert_eq!(rows.iter().filter(|(id, ..)| *id == identity).count(), 1, "{report}");
+    assert_eq!(
+        rows.iter().filter(|(id, ..)| *id == identity).count(),
+        1,
+        "{report}"
+    );
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
 }
 
@@ -278,7 +316,11 @@ fn indexer(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Indexer<Toy
     for (rel, text) in files {
         put(&root, rel, text);
     }
-    let mut ix = Indexer::new(Root::new(&root).unwrap(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let mut ix = Indexer::new(
+        Root::new(&root).unwrap(),
+        Writer::open(&data).unwrap().unwrap(),
+        Toy,
+    );
     ix.sweep().unwrap();
     (base, data, ix)
 }
@@ -296,7 +338,8 @@ fn pad_wal(ix: &mut Indexer<Toy>, data: &Path) -> Connection {
         // SQLite rewrites only the changed bytes of a same-size value, so every round changes all of them.
         let fill = char::from(b'a' + (rounds % 26) as u8);
         let mut tx = ix.writer().begin().unwrap();
-        tx.set_meta("revision15_padding", &fill.to_string().repeat(1 << 20)).unwrap();
+        tx.set_meta("revision15_padding", &fill.to_string().repeat(1 << 20))
+            .unwrap();
         tx.finish().unwrap();
     }
     held
@@ -312,13 +355,16 @@ fn set_stat(ix: &mut Indexer<Toy>) {
 fn pin(data: &Path) -> Connection {
     let pin = Connection::open(data.join("graph.db")).unwrap();
     pin.execute_batch("BEGIN").unwrap();
-    pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)).unwrap();
+    pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0))
+        .unwrap();
     pin
 }
 
 fn stat_marker(data: &Path) -> (Option<String>, u64) {
     let mut reader = Reader::open(data).unwrap();
-    let answer = reader.read(|conn| meta(conn, "watch_stat_pending")).unwrap();
+    let answer = reader
+        .read(|conn| meta(conn, "watch_stat_pending"))
+        .unwrap();
     (answer.value, answer.graph_version)
 }
 
@@ -355,13 +401,25 @@ fn revision15_stat_clear_without_version_enters_the_checkpoint_protocol() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
-type Authorizer =
-    unsafe extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
+type Authorizer = unsafe extern "C" fn(
+    *mut c_void,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+) -> c_int;
 
 /// Installs `authorizer` on the writer's connection (None removes it).
 fn authorize(handle: usize, authorizer: Option<Authorizer>) {
     // SAFETY: the handle is the open writer connection of this thread; the callbacks read only their arguments.
-    let code = unsafe { ffi::sqlite3_set_authorizer(handle as *mut ffi::sqlite3, authorizer, std::ptr::null_mut()) };
+    let code = unsafe {
+        ffi::sqlite3_set_authorizer(
+            handle as *mut ffi::sqlite3,
+            authorizer,
+            std::ptr::null_mut(),
+        )
+    };
     assert_eq!(code, ffi::SQLITE_OK);
 }
 
@@ -374,7 +432,10 @@ fn writer_handle(ix: &mut Indexer<Toy>) -> usize {
 /// Denies a statement whose action is `action` and whose first argument is `arg`.
 fn arg_is(arg: *const c_char, expected: &str) -> bool {
     // SAFETY: SQLite passes NUL-terminated strings or null.
-    !arg.is_null() && unsafe { CStr::from_ptr(arg) }.to_str().is_ok_and(|a| a.eq_ignore_ascii_case(expected))
+    !arg.is_null()
+        && unsafe { CStr::from_ptr(arg) }
+            .to_str()
+            .is_ok_and(|a| a.eq_ignore_ascii_case(expected))
 }
 
 unsafe extern "C" fn deny_checkpoint(
@@ -470,9 +531,14 @@ fn revision15_identity_only_commit_enters_the_checkpoint_protocol() {
     // The identity half: the committed row of A carries the replacement's identity.
     let id = endpoint(&root.join(A), Role::Content).id;
     let mut reader = Reader::open(&data).unwrap();
-    let mapped = reader.read(|conn| crate::store::native::native_paths(conn, id)).unwrap().value;
+    let mapped = reader
+        .read(|conn| crate::store::native::native_paths(conn, id))
+        .unwrap()
+        .value;
     drop(reader);
-    let text = format!("{report:?}\nowed {owed:?} version {version}\nreplacement {id:?} mapped to {mapped:?}");
+    let text = format!(
+        "{report:?}\nowed {owed:?} version {version}\nreplacement {id:?} mapped to {mapped:?}"
+    );
     drop(ix);
     evidence(&base, &text);
     assert!(report.is_ok(), "{text}");
@@ -480,4 +546,3 @@ fn revision15_identity_only_commit_enters_the_checkpoint_protocol() {
     assert_eq!(mapped, [A], "{text}");
     std::fs::remove_dir_all(base).unwrap();
 }
-
