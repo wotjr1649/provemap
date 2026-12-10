@@ -2405,7 +2405,7 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         "the atomic save",
         |event| {
             match event {
-                WatchTrace::Absorbed { paths, .. } if paths.iter().any(|p| *p == a) => {
+                WatchTrace::Absorbed { paths, .. } if paths.contains(&a) => {
                     saw_a.set(true);
                     written.set(false);
                 }
