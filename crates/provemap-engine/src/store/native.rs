@@ -202,6 +202,7 @@ impl WriteTxn<'_> {
         self.conn()
             .prepare_cached("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 'true')")?
             .execute([MAP_VALID])?;
+        self.map_attested = true;
         Ok(())
     }
 }
@@ -254,6 +255,7 @@ impl WriteTxn<'_> {
         self.conn()
             .prepare_cached("DELETE FROM meta WHERE key = ?1")?
             .execute([MAP_VALID])?;
+        (self.map_invalidated, self.map_attested) = (true, false);
         Ok(())
     }
 

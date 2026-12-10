@@ -764,14 +764,19 @@ impl Writer {
     pub fn begin(&mut self) -> Result<WriteTxn<'_>> {
         self.confirm_cleanup()?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        Ok(WriteTxn {
+        let mut tx = WriteTxn {
             failed: false,
             writer: self,
             touched: BTreeSet::new(),
             done: false,
             edges_written: false,
             versioned_written: false,
-        })
+            map_valid_at_begin: false,
+            map_attested: false,
+            map_invalidated: false,
+        };
+        tx.map_valid_at_begin = meta(tx.conn(), native::MAP_VALID)?.as_deref() == Some("true");
+        Ok(tx)
     }
 
     /// Replaces the writer's pending paths without changing the version.
@@ -2305,6 +2310,12 @@ pub struct WriteTxn<'a> {
     /// A key versioned with the graph (architecture §5) was written: HEAD, `walk_inputs`, `failed_inputs`,
     /// `full_sweep_seen` or `rehash_owed`. A metadata-only commit refuses it.
     versioned_written: bool,
+    /// `native_map_valid` was "true" when the transaction began.
+    map_valid_at_begin: bool,
+    /// The attested validation path marked the map valid in this transaction, after any invalidation.
+    map_attested: bool,
+    /// The map was invalidated in this transaction.
+    map_invalidated: bool,
 }
 
 /// The `meta` keys kept with a graph version, which only a versioned commit may write.
@@ -2617,11 +2628,15 @@ impl WriteTxn<'_> {
     /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
     /// next `graph_version` and returns it. A maintenance error names the already committed version.
     pub fn commit(mut self) -> Result<u64> {
+        // Review 80 B2: only the attested validation path may make the map valid; a public setter or raw write may not.
+        let attested = self.map_attested || (self.map_valid_at_begin && !self.map_invalidated);
         // A1 invariant W: this public commit resolves no WATCH native debt, so with debt present the map stops being valid.
         let version = self.commit_graph(|c| {
-            if c.query_row("SELECT EXISTS (SELECT 1 FROM native_debt)", [], |r| {
-                r.get::<_, bool>(0)
-            })? {
+            if !attested
+                || c.query_row("SELECT EXISTS (SELECT 1 FROM native_debt)", [], |r| {
+                    r.get::<_, bool>(0)
+                })?
+            {
                 c.execute("DELETE FROM meta WHERE key = ?1", [native::MAP_VALID])?;
             }
             Ok(())
