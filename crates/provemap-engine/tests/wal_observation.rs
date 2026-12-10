@@ -948,14 +948,17 @@ fn spill(conn: &Connection, prefix: &str) -> Result<(), String> {
     )))
 }
 
-/// State H by an owned sequence: TRUNCATE (so the checkpoint sequence is non-zero and a rewritten header keeps its
-/// salts), then a spilled transaction writes the header and non-commit frames and is rolled back.
+/// State H by an owned sequence on one connection: its TRUNCATE restarts the log (its checkpoint sequence becomes
+/// non-zero and the wal-index gets new salts), its spilled transaction writes the header from those values with valid
+/// non-commit frames and is rolled back, and its next commit rewrites the same header at frame 1 (pinned SQLite
+/// walRestartHdr, walFrames and sqlite3WalUndo; ledger). A spill on another connection, whose own checkpoint
+/// sequence is still 0, draws new random salts instead.
 fn audit_header_only(dir: &Path) -> Result<String, String> {
-    let (w, cmp, pin, mut fence, s) = (raw(dir), raw(dir), raw(dir), raw(dir), raw(dir));
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
     seed(&w)?;
     checkpoint(&w, "TRUNCATE")?;
-    spill(&s, "abandoned")?;
-    sql(s.execute_batch("ROLLBACK"))?;
+    spill(&w, "abandoned")?;
+    sql(w.execute_batch("ROLLBACK; PRAGMA cache_size = -2000"))?;
     let bytes = wal_bytes(dir);
     let h = wal_audit::header(&bytes)?;
     let (txns, frames) = wal_audit::transactions(&h, &bytes[32..], 32, header_sum(&bytes));
