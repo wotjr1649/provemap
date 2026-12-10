@@ -879,93 +879,99 @@ fn revision15_session_start_invalidates_persisted_generations() {
     std::fs::remove_dir_all(busy).unwrap();
 }
 
-/// Persists native debt for `rel` under generation `generation`, an OTHER queue row and a failed input, as a previous
-/// session left them.
-fn persist_debt(root: &Path, data: &Path, rel: &str, generation: u64) {
-    let mut writer = Writer::open(data).unwrap().unwrap();
-    let mut tx = writer.begin().unwrap();
-    let content = endpoint(&root.join(rel), Role::Content);
-    assert!(
-        tx.register_native(&[(rel.to_string(), registration_of(root, generation), content)])
-            .unwrap()
-    );
-    tx.set_meta(
-        "failed_inputs",
-        r#"[["node_modules","scan_io_error"]]"#,
-    )
-    .unwrap();
-    tx.finish().unwrap();
-    writer.register(&["other-longname.toy".to_string()]).unwrap();
-    writer.mark_watch_loss().unwrap();
+fn startup_commits(event: &WatchTrace) -> bool {
+    matches!(event, WatchTrace::LossMarked { busy: false } | WatchTrace::Written { .. })
 }
 
-/// What the store holds at the first registration of a session: fixture, report, debt rows, full-recovery marker,
-/// failed inputs and OTHER queue rows.
-type FirstRegistration = (PathBuf, String, Vec<(String, i64, i64)>, Option<String>, Option<String>, i64);
-
-fn at_first_registration(name: &str, generation: u64) -> FirstRegistration {
-    const A: &str = "alpha-longname.toy";
-    let base = temp_fixture(name);
-    let (root, data) = (base.join("root"), base.join("data"));
-    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
-    put(&root, A, "def alphaone\n");
-    put(&root, "other-longname.toy", "def other\n");
-    persist_debt(&root, &data, A, generation);
-    let handle = Root::new(&root).unwrap();
-    let ix = Indexer::new(handle, Writer::open(&data).unwrap().unwrap(), Toy);
-    let attested: trace::Attested = Arc::new(Mutex::new(Some(registration_of(&root, generation))));
-    let (watch, first) = Watch::start_with(ix, Duration::from_secs(60), registered, |_| true, move |_| {
-        trace::attest(attested)
-    });
-    let first = inconclusive("the first event", first);
-    let mut reader = Reader::open(&data).unwrap();
-    let mut held = None;
-    let until = watch.until(Instant::now() + Duration::from_secs(20), registered, &mut |_| {
-        let rows = debt(&mut reader);
-        let (recovery, failed, other) = reader
-            .read(|conn| {
-                Ok((
-                    meta(conn, "watch_recovery_pending")?,
-                    meta(conn, "failed_inputs")?,
-                    conn.query_row(
-                        "SELECT count(*) FROM queue WHERE path = 'other-longname.toy' AND origins & 2",
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )?,
-                ))
-            })
-            .unwrap()
-            .value;
-        held = Some((rows, recovery, failed, other));
-    });
-    drop(reader);
-    let stopped = watch.finish();
-    let report = format!("first {first:?}\nuntil {until:?}\nheld {held:?}\nloop {stopped:?}");
-    evidence(&base, &report);
-    let (rows, recovery, failed, other) = held.unwrap_or_default();
-    (base, report, rows, recovery, failed, other)
-}
-
-/// O-12 generation restart (4.6c): S-T batches that reuse a persisted generation number never make the persisted debt
-/// current: it is reset at session start, and a later record under that number is verified like any other.
+/// O-12 generation restart (delta r2, 4.6c): on one database and root across two sessions, a tuple persisted under
+/// session 1's generation-1 registration is gone after session 2 marks its loss, and a later S-T record under the
+/// repeated generation is verified like any other.
 #[test]
 fn revision15_repeated_generation_never_makes_persisted_debt_current() {
-    let (base, report, rows, ..) = at_first_registration("generation-repeat", 1);
-    assert!(rows.iter().all(|(_, generation, _)| *generation == 0), "{report}");
-    std::fs::remove_dir_all(base).unwrap();
-
     const A: &str = "alpha-longname.toy";
-    let mut s = session("generation-repeat-record", &[(A, "def alphaone\n")], never);
+    let s = session("generation-repeat", &[(A, "def alphaone\n")], never);
+    let registration = s.attested.lock().unwrap().unwrap();
+    let ready = s.watch.ready.load(Ordering::SeqCst);
+    let (root, data) = (s.root.clone(), s.data.clone());
+    let mut phases = vec![format!("phase session-1 reached: ready {ready}, registration {registration:?}\n{:?}", s.seen)];
+    let base = s.close(&phases.join("\n"));
+    assert!(ready, "fixture: session 1 never reached ready: {phases:?}");
+
+    let expected = seed(&data, A, registration, endpoint(&root.join(A), Role::Content), false);
+    let mut reader = Reader::open(&data).unwrap();
+    let before = persisted(&mut reader);
+    phases.push(format!("phase seed reached: {before:?}"));
+    evidence(&base, &phases.join("\n"));
+    assert_eq!(before.tuples, vec![expected], "fixture: the seeded tuple is not persisted: {phases:?}");
+    rewrite_same_stat(&root.join(A), "def alphatwo\n");
+
+    let handle = Root::new(&root).unwrap();
+    let ix = Indexer::new(handle.clone(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let attested: trace::Attested = Arc::new(Mutex::new(None));
+    let (sims, sim) = mpsc::channel();
+    let (shared, path) = (attested.clone(), root.clone());
+    let watch = Watch::spawn(ix, Duration::from_secs(60), startup_commits, move |sender| {
+        let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
+        *shared.lock().unwrap() = Some(sim.registration());
+        trace::attest(shared);
+        sims.send(sim).unwrap();
+    });
+    let sim = sim.recv().unwrap();
+    let ready = watch.ready.clone();
+    let (mut at_mark, mut writes) = (None, vec![]);
+    let startup = watch.until(Instant::now() + Duration::from_secs(20), idle, &mut |e| match e {
+        WatchTrace::LossMarked { busy: false } if at_mark.is_none() => at_mark = Some(persisted(&mut reader)),
+        WatchTrace::Written { .. } => writes.push((e.clone(), ready.load(Ordering::SeqCst))),
+        _ => {}
+    });
+    let repeated = *attested.lock().unwrap();
+    let mut s = Session {
+        base,
+        root,
+        handle,
+        data,
+        watch,
+        sim,
+        reader,
+        attested,
+        seen: vec![],
+    };
+    let snap = s.snap();
+    phases.push(format!(
+        "phase restart reached: registration {repeated:?}\nat mark {at_mark:?}\nwrites (ready at each) {writes:?}\n\
+         ready {}\nalphatwo {}\n{startup:?}",
+        s.watch.ready.load(Ordering::SeqCst),
+        has_symbol(&snap.dump, A, "alphatwo")
+    ));
+    evidence(&s.base, &phases.join("\n"));
+    let startup = inconclusive("the restart", startup);
+    assert_eq!(repeated, Some(registration), "fixture: session 2 does not repeat the registration: {phases:?}");
+    let at_mark = at_mark.unwrap();
+    assert!(at_mark.tuples.is_empty(), "a persisted tuple survived the restart's mark: {phases:?}");
+    assert_eq!(at_mark.recovery.as_deref(), Some("true"), "{phases:?}");
+    assert!(
+        startup.iter().any(|e| matches!(e, WatchTrace::AttemptStarted { force_hash: true, .. })),
+        "{phases:?}"
+    );
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "the startup hash missed the same-stat rewrite: {phases:?}");
+    assert!(
+        writes.iter().any(|(e, ready)| matches!(e, WatchTrace::Written { recovery: Some(false), .. }) && !ready),
+        "ready before the covering attempt committed: {phases:?}"
+    );
+    assert!(s.watch.ready.load(Ordering::SeqCst), "session 2 never reached ready: {phases:?}");
+
     let a = endpoint(&s.path(A), Role::Content);
-    rewrite_same_stat(&s.path(A), "def alphatwo\n");
     let mark = s.mark();
+    rewrite_same_stat(&s.path(A), "def alphanew\n");
     s.send(modify_data(), &[(A, a)]);
     let seen = s.quiet(1, "the record under the repeated generation");
     let (snap, reads) = (s.snap(), s.reads_since(mark));
-    let report = format!("{seen:?}\nreads {reads:?}");
-    s.close(&report);
+    phases.push(format!("phase record reached: {seen:?}\nreads {reads:?}"));
+    let report = phases.join("\n");
+    let base = s.close(&report);
     assert_eq!(verified(&reads, A), 1, "{report}");
-    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphanew"), "{report}");
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// R5: a native old endpoint transfers stat health together with its named WATCH and native debt, in one commit.
