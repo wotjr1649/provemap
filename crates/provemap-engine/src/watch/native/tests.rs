@@ -3170,3 +3170,503 @@ fn a1_e0_real_adapter_record_dump() {
     }
     assert!(problems.is_empty(), "E0 inconclusive: {problems:#?}");
 }
+
+/// The P7 Waiting hold (A1 P7 expectations r3, §2): armed by the case, taken by the emitter on the first `Waiting` it
+/// emits after arming, and acknowledged by the collector only on that same event (both sides count `Waiting` events from
+/// the session's start), so the hold the test acts in is one the loop actually held.
+static P7_ARMED: AtomicBool = AtomicBool::new(false);
+static P7_EMITTED: AtomicUsize = AtomicUsize::new(0);
+static P7_COLLECTED: AtomicUsize = AtomicUsize::new(0);
+static P7_HELD_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+fn p7_held(event: &WatchTrace) -> bool {
+    match event {
+        WatchTrace::Waiting { .. } => {
+            if trace::installed() {
+                let n = P7_EMITTED.fetch_add(1, Ordering::SeqCst) + 1;
+                let armed = P7_ARMED.swap(false, Ordering::SeqCst);
+                if armed {
+                    P7_HELD_AT.store(n, Ordering::SeqCst);
+                }
+                armed
+            } else {
+                let n = P7_COLLECTED.fetch_add(1, Ordering::SeqCst) + 1;
+                P7_HELD_AT.load(Ordering::SeqCst) == n
+            }
+        }
+        WatchTrace::Registered {
+            busy: false,
+            fits: true,
+        }
+        | WatchTrace::AbsenceCovered { .. }
+        | WatchTrace::AttemptStarted { .. } => true,
+        _ => false,
+    }
+}
+
+/// One native_debt row: (reg_volume, root_id, generation, file_id, parent_id, roles).
+type P7Debt = (Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, i64);
+
+fn p7_debt(reader: &mut Reader, rel: &str) -> Option<P7Debt> {
+    reader
+        .read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT reg_volume, root_id, generation, file_id, parent_id, roles FROM native_debt
+                     WHERE identity = ?1",
+                    [crate::index::path_identity(rel)],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .ok())
+        })
+        .unwrap()
+        .value
+}
+
+fn p7_native_rows(reader: &mut Reader, id: [u8; 16]) -> i64 {
+    reader
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM native_ids WHERE file_id = ?1",
+                [id.to_vec()],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value
+}
+
+fn p7_meta(reader: &mut Reader, key: &str) -> Option<String> {
+    reader
+        .read(|conn| crate::watch::revision15_tests::meta(conn, key))
+        .unwrap()
+        .value
+}
+
+fn p7_wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn p7_id(path: &Path) -> [u8; 16] {
+    let handle = open_for_identity(path).unwrap();
+    let id = file_id_info(&handle).unwrap().FileId.Identifier;
+    drop(handle);
+    id
+}
+
+/// Runs E0's operation `op` from the staging name `f` onto `t` (or deletes `f`); its success return.
+fn p7_operation(op: &str, root: &Path, t: &Path, f: &Path) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, DELETE, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_EXISTING,
+        ReplaceFileW, SetFileInformationByHandle,
+    };
+    const REPLACE_IF_EXISTS: u32 = 0x1;
+    const POSIX_SEMANTICS: u32 = 0x2;
+    // SAFETY: each call gets NUL-terminated paths that outlive it; the rename buffer is 8-byte aligned and holds the
+    // header and the name with its terminator.
+    unsafe {
+        match op {
+            "movefileex-replace-existing" => {
+                MoveFileExW(
+                    p7_wide(f).as_ptr(),
+                    p7_wide(t).as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING,
+                ) != 0
+            }
+            "renameinfoex-replace-posix" => {
+                let name: Vec<u16> = p7_wide(t).into_iter().take_while(|&u| u != 0).collect();
+                let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+                let size = header + name.len() * 2 + 2;
+                let mut buffer = vec![0u64; size.div_ceil(8)];
+                let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+                (*info).Anonymous.Flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
+                (*info).RootDirectory = std::ptr::null_mut();
+                (*info).FileNameLength = (name.len() * 2) as u32;
+                std::ptr::copy_nonoverlapping(
+                    name.as_ptr(),
+                    (&raw mut (*info).FileName).cast::<u16>(),
+                    name.len(),
+                );
+                let handle = CreateFileW(
+                    p7_wide(f).as_ptr(),
+                    DELETE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                );
+                if handle == INVALID_HANDLE_VALUE {
+                    return false;
+                }
+                let ok = SetFileInformationByHandle(
+                    handle,
+                    FileRenameInfoEx,
+                    buffer.as_ptr().cast(),
+                    size as u32,
+                ) != 0;
+                CloseHandle(handle);
+                ok
+            }
+            "replacefile-no-backup"
+            | "replacefile-backup-not-admitted"
+            | "replacefile-backup-admitted" => {
+                let backup = match op {
+                    "replacefile-backup-not-admitted" => Some(p7_wide(&root.join("a.toy.bak"))),
+                    "replacefile-backup-admitted" => Some(p7_wide(&root.join("a-backup.toy"))),
+                    _ => None,
+                };
+                ReplaceFileW(
+                    p7_wide(t).as_ptr(),
+                    p7_wide(f).as_ptr(),
+                    backup.as_ref().map_or(std::ptr::null(), |b| b.as_ptr()),
+                    0,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ) != 0
+            }
+            _ => std::fs::remove_file(f).is_ok(),
+        }
+    }
+}
+
+/// P7 (A1 §10; P7 expectations r3, SHA-256 a7fcc50e…f97b): each E0 operation through the real adapter under the held
+/// AR construction. The loop is held at an armed `Waiting`; the case performs the whole operation including F's
+/// creation, waits for its terminal record, checks that F is gone and releases. The five positives are A1+ (witness:
+/// F's own-duty registration with F's ID; the observing attempt's debt-load snapshot with a valid map, no row for F's
+/// ID, the live registration and parent; then no recovery, `AbsenceObserved { F, absent: true }`, `AbsenceCovered`
+/// naming F before its `Written`, the held post-COMMIT snapshot, the canary unread and unchanged, zero reads at F, the
+/// case's target assertions, EQ). ReplaceFileW without backup is the recovery control with its pre-registered
+/// discriminator. Each case is reported separately.
+#[test]
+fn a1_p7_real_adapter_operations() {
+    use crate::watch::revision15_tests::{CANARY, OLD_CANARY, OLD_CANARY_SYMBOL, recovery_route};
+    let ops = [
+        "movefileex-replace-existing",
+        "renameinfoex-replace-posix",
+        "replacefile-backup-not-admitted",
+        "replacefile-backup-admitted",
+        "create-write-delete",
+        "replacefile-no-backup",
+    ];
+    let mut outcomes = vec![];
+    for op in ops {
+        let outcome = p7_case(op, CANARY, OLD_CANARY, OLD_CANARY_SYMBOL, recovery_route);
+        outcomes.push(format!(
+            "{op}: {}",
+            outcome.as_ref().map_or_else(|e| e.clone(), |ok| ok.clone())
+        ));
+    }
+    let report = outcomes.join("\n");
+    println!("P7 outcomes\n{report}");
+    assert!(
+        outcomes.iter().all(|o| o.contains(": GREEN")),
+        "P7:\n{report}"
+    );
+}
+
+type Route = fn(&[WatchTrace]) -> Vec<&WatchTrace>;
+
+fn p7_case(
+    op: &str,
+    canary: &str,
+    old_canary: &str,
+    canary_symbol: &str,
+    recovery_route: Route,
+) -> Result<String, String> {
+    let control = op == "replacefile-no-backup";
+    let delete = op == "create-write-delete";
+    let (base, root, data) = fixture(&format!("a1-p7-{op}"));
+    std::fs::write(root.path().join(canary), old_canary).unwrap();
+    for counter in [&P7_EMITTED, &P7_COLLECTED] {
+        counter.store(0, Ordering::SeqCst);
+    }
+    P7_HELD_AT.store(usize::MAX, Ordering::SeqCst);
+    P7_ARMED.store(false, Ordering::SeqCst);
+    let session = Session::start(&root, &data, Hooks::default(), recording, p7_held, false);
+    ready_and_idle(&session);
+    let (t, f) = (root.path().join("a.toy"), root.path().join("a.toy.tmp"));
+    let root_id = p7_id(root.path());
+    let volume = file_id_info(&open_for_identity(root.path()).unwrap())
+        .unwrap()
+        .VolumeSerialNumber
+        .to_le_bytes()
+        .to_vec();
+    let t_id = p7_id(&t);
+    TAPS.lock()
+        .unwrap()
+        .push((root.path().to_path_buf(), Vec::new()));
+    let mark = session.counters.reads.lock().unwrap().len();
+    let mut reader = Reader::open(&data).unwrap();
+    let mut f_id = [0u8; 16];
+    let mut hold: Option<Result<(), String>> = None;
+    let mut released_taps: Vec<(Action, PathBuf)> = vec![];
+    let (mut own, mut load, mut covered) = (None, None, None);
+    let mut written_after_cover = None;
+    let (mut attempt_since_release, mut branch1, mut branch2_load) = (false, None, None);
+    let f_rel = "a.toy.tmp";
+    let last = if delete { f.clone() } else { t.clone() };
+    let saw_last = std::cell::Cell::new(false);
+    P7_ARMED.store(true, Ordering::SeqCst);
+    let seen = session.until(
+        Duration::from_secs(30),
+        op,
+        |event| {
+            if matches!(event, WatchTrace::Absorbed { paths, .. } if paths.contains(&last)) {
+                saw_last.set(true);
+            }
+            saw_last.get() && crate::watch::revision15_tests::idle(event)
+        },
+        &mut |event| match event {
+            WatchTrace::Waiting { .. } => {
+                std::fs::write(&f, "def b\n").unwrap();
+                f_id = p7_id(&f);
+                let ok = p7_operation(op, root.path(), &t, &f);
+                let error = if ok {
+                    String::new()
+                } else {
+                    std::io::Error::last_os_error().to_string()
+                };
+                let terminal = |tap: &Tap| {
+                    file_id_bytes(tap.file_id) == f_id
+                        && if delete {
+                            tap.path == f && tap.action == Action::Removed
+                        } else {
+                            tap.path == t
+                        }
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let mut complete = false;
+                while ok && !complete && Instant::now() < deadline {
+                    complete = TAPS
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(under, seen)| under == root.path() && seen.iter().any(terminal));
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                released_taps = TAPS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(under, _)| under == root.path())
+                    .flat_map(|(_, seen)| seen.iter().map(|tap| (tap.action, tap.path.clone())))
+                    .collect();
+                hold = Some(if !ok {
+                    Err(format!("the operation failed: {error}"))
+                } else if !complete {
+                    Err("the terminal record did not arrive before the release".into())
+                } else if f.exists() {
+                    Err("F still exists at the release".into())
+                } else {
+                    Ok(())
+                });
+            }
+            WatchTrace::Registered { .. } if hold.is_some() => {
+                if own.is_none()
+                    && let Some(row) = p7_debt(&mut reader, f_rel)
+                {
+                    let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+                    if row.5 & duty != 0 && row.3 == f_id.to_vec() {
+                        own = Some(row);
+                    }
+                }
+                if control && branch1.is_none() {
+                    let u = released_taps
+                        .iter()
+                        .find(|(action, p)| {
+                            *action == Action::Added && p.to_string_lossy().contains("a.toy~RF")
+                        })
+                        .map(|(_, p)| {
+                            p.strip_prefix(root.path())
+                                .unwrap()
+                                .to_string_lossy()
+                                .replace('\\', "/")
+                        });
+                    let recovery = p7_meta(&mut reader, "watch_recovery_pending");
+                    branch1 = Some((
+                        u.clone(),
+                        recovery,
+                        u.and_then(|u| p7_debt(&mut reader, &u)),
+                        attempt_since_release,
+                    ));
+                }
+            }
+            WatchTrace::AttemptStarted { .. } if hold.is_some() => {
+                attempt_since_release = true;
+                if own.is_some() && load.is_none() {
+                    load = Some((
+                        p7_meta(&mut reader, "native_map_valid"),
+                        p7_native_rows(&mut reader, f_id),
+                    ));
+                }
+                if control && branch2_load.is_none() {
+                    let u_debt = reader
+                        .read(|conn| {
+                            Ok(conn.query_row(
+                                "SELECT count(*) FROM native_debt WHERE file_id = ?1",
+                                [t_id.to_vec()],
+                                |r| r.get::<_, i64>(0),
+                            )?)
+                        })
+                        .unwrap()
+                        .value;
+                    branch2_load = Some((u_debt, p7_native_rows(&mut reader, t_id)));
+                }
+            }
+            WatchTrace::AbsenceCovered { identities } if covered.is_none() => {
+                let facts = reader
+                    .read(|conn| {
+                        Ok(conn.query_row(
+                            "SELECT count(*) FROM files WHERE path = ?1",
+                            [f_rel],
+                            |r| r.get::<_, i64>(0),
+                        )?)
+                    })
+                    .unwrap()
+                    .value;
+                covered = Some((identities.clone(), p7_debt(&mut reader, f_rel), facts));
+                written_after_cover = Some(false);
+            }
+            _ => {}
+        },
+    );
+    let reads = session.counters.reads.lock().unwrap()[mark..].to_vec();
+    let dump = Reader::open(&data)
+        .unwrap()
+        .read(store::dump)
+        .unwrap()
+        .value;
+    drop(reader);
+    TAPS.lock()
+        .unwrap()
+        .retain(|(under, _)| under != root.path());
+    session.finish().unwrap();
+    let f_identity = crate::index::path_identity(f_rel);
+    let cover_at = seen.iter().position(|e| matches!(e, WatchTrace::AbsenceCovered { identities } if identities.contains(&f_identity)));
+    if let Some(at) = cover_at {
+        written_after_cover = Some(
+            seen[at..]
+                .iter()
+                .any(|e| matches!(e, WatchTrace::Written { .. })),
+        );
+    }
+    let full = crate::watch::revision15_tests::full_dump(root.path(), &base.join("full"), Toy);
+    let report = format!(
+        "P7 {op}\nhold {hold:?}\ntaps before release {released_taps:?}\nT {t_id:02x?}\nF {f_id:02x?}\nroot {root_id:02x?}\nown {own:?}\nload {load:?}\ncovered {covered:?}\nbranch 1 {branch1:?}\nbranch 2 load {branch2_load:?}\n{seen:?}\nreads {reads:?}\n{dump}"
+    );
+    evidence(&base, &report);
+    let verdict = (|| -> Result<String, String> {
+        match &hold {
+            None => {
+                return Err("observer inconclusive: the armed Waiting hold was not reached".into());
+            }
+            Some(Err(why)) => return Err(format!("observer inconclusive: {why}")),
+            Some(Ok(())) => {}
+        }
+        if control {
+            let ids_u = |u: &Option<String>| u.as_deref().map(crate::index::path_identity);
+            let route = recovery_route(&seen);
+            let branch = if let Some((u, recovery, u_debt, attempt)) = &branch1
+                && u.is_some()
+                && recovery.as_deref() == Some("true")
+                && u_debt.is_none()
+                && !attempt
+                && released_taps.iter().any(|(a, p)| *a == Action::RenamedNew && p.to_string_lossy().contains("a.toy~RF"))
+            {
+                "branch 1 (collapse at registration)"
+            } else if let Some((u_debt, t_rows)) = branch2_load
+                && u_debt > 0
+                && t_rows > 0
+                && !route.is_empty()
+                && !seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserving { identity } if Some(identity.clone()) == ids_u(&branch1.as_ref().and_then(|b| b.0.clone()))))
+            {
+                "branch 2 (E2 defeat)"
+            } else {
+                return Err("observer inconclusive: no discriminator branch witnessed".into());
+            };
+            if dump != full {
+                return Err(format!("RED: not equal to a full build ({branch})"));
+            }
+            return Ok(format!("GREEN, {branch}"));
+        }
+        let Some((reg_volume, reg_root, generation, _, parent, _)) = &own else {
+            return Err("observer inconclusive: own-duty witness not reached".into());
+        };
+        if *reg_volume != volume
+            || *reg_root != root_id.to_vec()
+            || *generation != 1
+            || *parent != root_id.to_vec()
+        {
+            return Err(
+                "observer inconclusive: the own duty is not under the live registration and parent"
+                    .into(),
+            );
+        }
+        match &load {
+            Some((Some(valid), 0)) if valid == "true" => {}
+            other => {
+                return Err(format!(
+                    "observer inconclusive: debt-load snapshot precondition {other:?}"
+                ));
+            }
+        }
+        if !recovery_route(&seen).is_empty() {
+            return Err("RED: recovery_route is not empty".into());
+        }
+        if !seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserved { identity, absent: true } if *identity == f_identity)) {
+            return Err("RED: no AbsenceObserved { F, absent: true }".into());
+        }
+        if written_after_cover != Some(true) {
+            return Err("RED: no AbsenceCovered naming F before its Written".into());
+        }
+        let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+        if !covered.as_ref().is_some_and(|(ids, row, facts)| {
+            ids.contains(&f_identity) && row.as_ref().is_none_or(|r| r.5 & duty == 0) && *facts == 0
+        }) {
+            return Err(
+                "RED: no held post-COMMIT snapshot with F covered and no spelling of F".into(),
+            );
+        }
+        if !dump.contains(canary_symbol) || reads.iter().any(|(rel, _, _)| rel == canary) {
+            return Err("RED: the canary was read or changed".into());
+        }
+        if reads.iter().any(|(rel, _, _)| rel == f_rel) {
+            return Err("RED: a content read at F".into());
+        }
+        let a_reads = reads
+            .iter()
+            .filter(|(rel, label, verified)| rel == "a.toy" && *label == "native" && *verified)
+            .count();
+        let target_ok = if delete {
+            !reads.iter().any(|(rel, _, _)| rel == "a.toy")
+                && dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"a\"")
+        } else {
+            a_reads == 1 && dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\"")
+        };
+        let backup_ok = match op {
+            "replacefile-backup-not-admitted" => !dump.contains("\"a.toy.bak\""),
+            "replacefile-backup-admitted" => {
+                dump.contains("symbol\t\"a-backup.toy\"\t\"toy_def\"\t\"a\"")
+            }
+            _ => true,
+        };
+        if !target_ok || !backup_ok {
+            return Err(format!(
+                "RED: target assertions (target {target_ok}, backup {backup_ok}, native reads of a.toy {a_reads})"
+            ));
+        }
+        if dump != full {
+            return Err("RED: not equal to a full build".into());
+        }
+        Ok("GREEN".into())
+    })();
+    match &verdict {
+        Ok(_) => crate::store::retire_test_dir(&base),
+        Err(why) => eprintln!("{op}: {why}\n{report}"),
+    }
+    verdict
+}

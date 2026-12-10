@@ -263,6 +263,12 @@ pub(crate) fn install(tracer: Tracer) {
     TRACER.set(Some(tracer));
 }
 
+/// Whether this thread emits a trace (the loop's thread), as opposed to a test thread collecting it.
+#[cfg(test)]
+pub(crate) fn installed() -> bool {
+    TRACER.with_borrow(|tracer| tracer.is_some())
+}
+
 pub(crate) fn emit(event: impl FnOnce() -> WatchTrace) {
     TRACER.with_borrow(|tracer| {
         let Some(tracer) = tracer else { return };
