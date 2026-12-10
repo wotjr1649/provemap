@@ -1300,6 +1300,61 @@ mod tests {
         );
     }
 
+    /// Review 46 F3: an unwitnessed replace after the map was marked valid again in the same transaction still
+    /// invalidates it.
+    #[test]
+    fn revision15_replace_after_revalidation_in_one_transaction_invalidates_the_map() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.set_meta("native_map_valid", "true").unwrap();
+        tx.replace_file(&revision15_facts("b.toy")).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            super::meta(&writer.conn, "native_map_valid").unwrap(),
+            None,
+            "the map stayed valid after an unwitnessed replace"
+        );
+    }
+
+    /// Review 46 F4: a metadata-only commit refuses a transaction that changed facts, and rolls it back.
+    #[test]
+    fn revision15_metadata_only_commit_refuses_fact_changes() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.commit().unwrap();
+        let version = writer.graph_version().unwrap();
+        let files = |writer: &Writer| -> i64 {
+            writer
+                .conn
+                .query_row("SELECT count(*) FROM files", [], |row| row.get(0))
+                .unwrap()
+        };
+        for (case, change) in [
+            (
+                "replace",
+                (|tx| tx.replace_file(&revision15_facts("b.toy")))
+                    as fn(&mut super::WriteTxn) -> super::Result<()>,
+            ),
+            ("remove", |tx| tx.remove_file("a.toy")),
+        ] {
+            let mut tx = writer.begin().unwrap();
+            change(&mut tx).unwrap();
+            let refused = tx.finish_metadata();
+            assert!(refused.is_err(), "{case}: {refused:?}");
+            assert_eq!(writer.graph_version().unwrap(), version, "{case}");
+            assert_eq!(
+                files(&writer),
+                1,
+                "{case}: the refused fact change was committed"
+            );
+        }
+    }
+
     /// A store whose WAL is past the real checkpoint threshold while `pin` holds a read snapshot taken first.
     struct Padded {
         writer: Writer,
