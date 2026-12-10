@@ -3,9 +3,14 @@
 // The stage-4 indexer is the first production caller; until then only tests use these.
 #![allow(dead_code)]
 
+use super::queue;
 use super::{Result, WriteTxn, read_version};
+use crate::index::path_identity;
 use crate::model::FileFacts;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Registration volume, root ID, generation, volume, file ID, parent ID and kind, compared byte for byte.
+type Tuple = (Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, Vec<u8>, i64);
 
 /// A volume serial and a file ID, both full width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,10 +111,72 @@ impl WriteTxn<'_> {
     }
 
     /// Registers WATCH paths with their expected native tuples; `false` when the debt collapsed to full recovery.
+    /// A compatible tuple merges its role; any other difference collapses WATCH debt as an overflow does.
     pub(crate) fn register_native(
         &mut self,
-        _entries: &[(String, Registration, Endpoint)],
+        entries: &[(String, Registration, Endpoint)],
     ) -> Result<bool> {
+        let result = self.register_native_inner(entries);
+        self.track(result)
+    }
+
+    fn register_native_inner(
+        &mut self,
+        entries: &[(String, Registration, Endpoint)],
+    ) -> Result<bool> {
+        if !queue::register(self, entries.iter().map(|(path, ..)| path.as_str()), true)? {
+            return Ok(false);
+        }
+        let conn = self.conn();
+        let mut stored = conn.prepare_cached(
+            "SELECT reg_volume, root_id, generation, volume, file_id, parent_id, kind FROM native_debt
+             WHERE identity = ?1",
+        )?;
+        let mut merge = conn.prepare_cached(
+            "INSERT INTO native_debt VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (identity) DO UPDATE SET roles = roles | excluded.roles",
+        )?;
+        for (path, registration, endpoint) in entries {
+            let identity = path_identity(path);
+            let expected: Tuple = (
+                registration.volume.to_vec(),
+                registration.root_id.to_vec(),
+                registration.generation as i64,
+                endpoint.id.volume.to_vec(),
+                endpoint.id.file_id.to_vec(),
+                endpoint.parent_id.to_vec(),
+                endpoint.kind as i64,
+            );
+            let current: Option<Tuple> = stored
+                .query_row([&identity], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })
+                .optional()?;
+            if current.is_some_and(|current| current != expected) {
+                queue::set_recovery(conn, true)?;
+                return Ok(false);
+            }
+            let (reg_volume, root_id, generation, volume, file_id, parent_id, kind) = expected;
+            merge.execute(params![
+                identity,
+                reg_volume,
+                root_id,
+                generation,
+                volume,
+                file_id,
+                parent_id,
+                kind,
+                endpoint.role as i64
+            ])?;
+        }
         Ok(true)
     }
 

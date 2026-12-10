@@ -303,6 +303,12 @@ CREATE TABLE native_debt (
     kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 2),
     roles INTEGER NOT NULL CHECK (roles BETWEEN 1 AND 15)
 ) WITHOUT ROWID;
+CREATE TRIGGER native_debt_dequeued AFTER DELETE ON queue BEGIN
+    DELETE FROM native_debt WHERE identity = old.identity;
+END;
+CREATE TRIGGER native_debt_unwatched AFTER UPDATE OF origins ON queue WHEN new.origins & 1 = 0 BEGIN
+    DELETE FROM native_debt WHERE identity = new.identity;
+END;
 ";
 
 fn db_path(dir: &Path) -> PathBuf {
