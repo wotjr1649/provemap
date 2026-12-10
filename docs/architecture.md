@@ -283,7 +283,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   registration), and subsumed by the startup forced full hash.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
-  short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
+  short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB. A RESTART waits for readers
+  through the writer's 5 s busy timeout and is deferred while one still holds an older snapshot. While a reader holds
+  one, every commit above 64 MiB pays that wait (about 5.5 s per checkpoint in stage 4's W1 run), so commit throughput
+  falls until the reader ends. After a reset the WAL file is truncated to 64 MiB (`journal_size_limit`).
   A query error or ordinary unwind ends the read transaction. If rollback cannot be confirmed, the reader drops
   the connection before it can be reused; an unwind still propagates to the caller. A later read reconnects.
 - **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
@@ -940,6 +943,26 @@ clauses its section 9 lists.
   existing checkpoint/deferred protocol. Effective health (admission OR stat OR full) is read in the same snapshot.
   Amendment A1 lets an eligible duty be covered only by the typed absence of its own name, never by another path's read;
   its scans are bounded by B_scan.
+- A1 as implemented (stage 4): the observation is active (`VERIFIED_ABSENCE_ACTIVE`). Details the applied A1 text
+  leaves open:
+  - The root handle H_0 is opened by the root's pathname, as the adapter's install opens it. O1's properties are
+    checked on that handle: a directory, not a reparse point or placeholder, the volume and root ID of L_A, and a final
+    path equal to the root's. The descent and O2 are single-component handle-relative opens; no lookup builds a
+    pathname.
+  - L_A is the live registration of a non-stale, non-retiring slot whose path equals the root's exactly, at its
+    greatest generation. A spelling mismatch yields no L_A, so E3 leaves A1 inert (fail closed); the greatest
+    generation can only make older tuples ineligible.
+  - E2's reserving identity lookup follows the existing whole-batch pressure rule. When the probe reservation for a
+    committed name fails, the debt load fails with `StoreError::WatchPayload`, which fails the attempt; the watch
+    loop turns it into a loss and full recovery. The reservation fails for more than 2,040 path components, or for
+    bytes beyond the probe bound, which a Windows path cannot reach.
+  - The debt load runs in every attempt, so the public `Indexer::sweep` and `Indexer::rehash` return `WatchPayload`
+    as an error in that condition. That is reachable only when native debt survives into a non-watch attempt; the
+    provemap binary calls neither.
+- The retained ingress holds at most 256 batches, each at most 16 paths and 16 KiB of path bytes, and the native
+  adapter sends one batch per record. When more than 256 batches wait for the consumer, a new one is refused at
+  reservation and raises the sticky loss, so full recovery follows. This is the contract's pressure behaviour, not a
+  silent drop. Stage 4's W1 workload met it: 64 renames held behind a paused consumer offered about 450 batches.
 - The native adapter (stage 3): admitted only by the positive local-NTFS predicate of §4; one I/O completion-port
   worker per watcher, one outstanding `ReadDirectoryChangesExW` extended-information read per registration (64 KiB,
   notify's filter set), records decoded with bounds checks (a malformed completion is a loss) and sent with the
