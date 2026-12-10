@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`5e0bc10`, with the review-55 corrections after it (Log); its evidence is in the stage-3 ledger outside the repository. It awaits a follow-up review of those corrections and their final-source diagnostic. The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`5e0bc10`, with the review-55 corrections after it (Log); its evidence is in the stage-3 ledger outside the repository. Its gate is recorded (Log). Stage 4 (native consumer) is in progress on the same branch per stage-4 plan v3 (Codex review 59 PASS): seams `b2fb9aa`, failure-first tests `2e74f44` and their corrections `a3e9aa4` (Log); its evidence is in the stage-4 ledger outside the repository. Next: commit 4.2 (control identity). The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3623,3 +3623,17 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   blocking findings. The rule's condition is therefore met and stage 4 planning starts. Their non-blocking items are
   recorded in O-12 and architecture §10/§14 wording was corrected. This is not the owner's acceptance; Stage is not done
   and no approval entry changes.
+- 2026-12-10 — Revision 15 stage 4 started per stage-4 plan v3 (Codex review 59 PASS, outside the repository).
+  - `b2fb9aa` adds the seams: the stat attempt flag, an inert verified-read stub, test counters and wait reasons. Its
+    run showed exactly the 26 stage-1 REDs, as predicted.
+  - `2e74f44` adds the plan's failure-first tests (§4) and their test-only seams. Its first run was stopped after
+    about 23 min, because three R10 tests hung in a padding helper that never pinned a reader. That was a fixture
+    defect, and the stopped run is kept in the ledger.
+  - `a3e9aa4` corrects four tests. The pad helper now pins first and has a round cap. The Waiting-hold test's
+    collector now releases what the loop holds. The post-handoff loss control asserts the established recovering
+    state instead of an idle wait. The directory-modify row gains the unverified case that a name-only implementation
+    fails. The ledger records each conclusion.
+  - Each corrected case and the watch and watch_queue targets ran once. Every result matched its prediction. Two
+    colour targets moved from 4.3b to 4.4 (`scheduled_follow_up_is_visible_in_waiting`,
+    `transfer_write_enters_the_checkpoint_protocol`), because no in-session stat writer exists before 4.4.
+  - No completion or acceptance is claimed. Stage is not done and no approval entry changes.
