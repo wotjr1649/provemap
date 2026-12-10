@@ -412,10 +412,14 @@ unsafe extern "C" fn deny_commit(
 fn revision15_metadata_only_post_commit_maintenance_keeps_the_commit() {
     let (base, data, mut ix) = indexer("stat-clear-maintenance", &[(A, "def alphaone\n")]);
     set_stat(&mut ix);
-    // No reader is held during the attempt: the WAL stays past the threshold once the pin is gone.
-    drop(pad_wal(&mut ix, &data));
+    // The pin holds until the attempt's cut, so the attempt's earlier commits cannot checkpoint and reset the WAL (whose
+    // reset truncates it to journal_size_limit, the threshold itself); released there, no reader defers maintenance.
+    let held = pad_wal(&mut ix, &data);
     let handle = writer_handle(&mut ix);
-    super::AFTER_WATCH_CUT.set(Some(Box::new(move || authorize(handle, Some(deny_checkpoint)))));
+    super::AFTER_WATCH_CUT.set(Some(Box::new(move || {
+        drop(held);
+        authorize(handle, Some(deny_checkpoint));
+    })));
     let report = stat_attempt(&mut ix);
     authorize(handle, None);
     let _ = super::AFTER_WATCH_CUT.take();
