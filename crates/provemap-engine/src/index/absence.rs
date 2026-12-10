@@ -1,8 +1,6 @@
 //! Amendment A1: verified absence of a non-mapped native duty (docs/changes/0001-poc/watch-path-identity-revision15-a1.md).
 //! Every piece here is private and tested directly; only the three run sites (routing rule 4.3, the verified-read arm
 //! 4.1 and the missing-duty guard 4.2) read [VERIFIED_ABSENCE_ACTIVE].
-// The run sites are wired behind the switch at I5; until then the pieces are reached only by their tests.
-#![allow(dead_code)]
 
 #[cfg(all(test, windows))]
 pub(crate) mod calibration;
@@ -67,6 +65,7 @@ pub(crate) enum Reason {
     /// The probe buffers could not be reserved.
     Reservation,
     /// No observation on this platform.
+    #[cfg_attr(windows, allow(dead_code))] // Constructed only off Windows.
     Unsupported,
 }
 
@@ -247,6 +246,7 @@ pub(crate) struct Duty {
 }
 
 /// The typed absence observation O1–O6 of `duty` under `root`.
+#[cfg(test)]
 pub(crate) fn observe(
     root: &crate::confine::Root,
     duty: &Duty,
@@ -411,8 +411,13 @@ pub(crate) fn candidate(
     unmapped_under_valid_map: bool,
     rel: &str,
 ) -> Option<String> {
-    let _ = (role, kind, missing, unmapped_under_valid_map, rel);
-    None
+    use crate::store::native::{Kind, Role};
+    let own = match role {
+        Role::Content => unmapped_under_valid_map,
+        Role::FileTarget => true,
+        Role::DirTarget | Role::Old => false,
+    };
+    (missing && own && kind == Kind::File && non_alias(rel)).then(|| rel.to_string())
 }
 
 /// A step inside an observation where a test may act (A1 §10 hook points).

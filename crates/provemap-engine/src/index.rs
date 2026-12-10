@@ -47,6 +47,8 @@ pub(crate) struct AttemptOptions<'a> {
     /// A1 §6.1: the live registration context L_A the watch loop took from the live registration, never from persisted
     /// rows; `None` outside a native session.
     pub live: Option<crate::store::native::Registration>,
+    /// The watch loop's stop flag, checked by A1 observations after each enumeration buffer.
+    pub stop: Option<&'a std::sync::atomic::AtomicBool>,
     pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
 }
 
@@ -515,6 +517,8 @@ struct Attempt {
     inputs: AbsenceInputs,
     /// Directory entries this attempt's observations examined, against B_SCAN (A1 O3).
     scanned: usize,
+    /// Eligible duties whose verified read returned exactly `Refused(Missing)` (A1 4.1), observed after the reads.
+    missing: Vec<(String, String, absence::Trigger)>,
 }
 
 /// A1 E2/E3 inputs of an attempt's debt load: each row's registration, `native_map_valid` as stored, and the reserving
@@ -546,7 +550,6 @@ impl Attempt {
 impl Attempt {
     /// E1–E6 for the loaded duty at `identity` (logical path `path`) under the live context `live`. E5 holds by
     /// construction: invariant W is enforced on every writer path (stage-4 A1 plan r2, S6).
-    #[allow(dead_code)] // Called from I5.
     fn eligibility(
         &self,
         identity: &str,
@@ -779,6 +782,7 @@ impl<E: Extractor> Indexer<E> {
             stat_reconcile,
             native_session,
             live,
+            stop,
             watch_cut,
         } = options;
         self.live = live;
@@ -895,10 +899,10 @@ impl<E: Extractor> Indexer<E> {
                     .values()
                     .any(|f| *f == InputFailure::ScanIoError);
             let (attempt, inputs, packages) =
-                self.sweep_with(hash_every, &old, &stored, retry_scans)?;
+                self.sweep_with(hash_every, &old, &stored, retry_scans, stop)?;
             (attempt, inputs, Some(packages), true)
         } else {
-            let (attempt, inputs) = self.update_with(&rels, &stored, &old, watch_paths)?;
+            let (attempt, inputs) = self.update_with(&rels, &stored, &old, watch_paths, stop)?;
             if attempt
                 .skipped
                 .iter()
@@ -906,7 +910,8 @@ impl<E: Extractor> Indexer<E> {
             {
                 resync();
                 self.packages_changed();
-                let (attempt, inputs, packages) = self.sweep_with(false, &old, &stored, true)?;
+                let (attempt, inputs, packages) =
+                    self.sweep_with(false, &old, &stored, true, stop)?;
                 (attempt, inputs, Some(packages), true)
             } else {
                 (attempt, inputs, None, false)
@@ -1015,7 +1020,6 @@ impl<E: Extractor> Indexer<E> {
     /// A1 observation wiring: each (identity, logical path, trigger) must be eligible (E1–E6) and is observed with the
     /// others, grouped by expected parent, under the attempt's remaining scan budget; each Absent one takes the Effect
     /// of Absent. An ineligible duty (before any observation) or a result other than Absent is full recovery.
-    #[allow(dead_code)] // Called from the run sites at I5.
     fn observe_absence(
         &self,
         attempt: &mut Attempt,
@@ -1060,6 +1064,21 @@ impl<E: Extractor> Indexer<E> {
         }
     }
 
+    /// A1 4.1: observes the duties whose verified read returned exactly Missing, once each.
+    fn observe_missing(
+        &self,
+        attempt: &mut Attempt,
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> store::Result<()> {
+        let mut duties = std::mem::take(&mut attempt.missing);
+        duties.sort_by(|a, b| a.0.cmp(&b.0));
+        duties.dedup_by(|a, b| a.0 == b.0);
+        if duties.is_empty() {
+            return Ok(());
+        }
+        self.observe_absence(attempt, &duties, stop)
+    }
+
     /// The attempt's debt load with A1's E2/E3 inputs, from one read transaction.
     fn debt_snapshot(
         &self,
@@ -1087,6 +1106,7 @@ impl<E: Extractor> Indexer<E> {
         old: &Progress,
         stored: &BTreeMap<String, StoredFile>,
         retry_scans: bool,
+        stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<(Attempt, String, PackageScans)> {
         let root = self.root.clone();
         let mut rules = Rules::new(&root);
@@ -1142,16 +1162,33 @@ impl<E: Extractor> Indexer<E> {
             let watch_only = !independent && origins == queue::WATCH;
             scheduled.push((entry.rel.as_str(), watch_only));
         }
-        // A content or target duty whose object the walk no longer finds cannot be discharged by a read: full recovery.
-        if attempt
+        // A content or target duty whose object the walk no longer finds cannot be discharged by a read: full recovery,
+        // unless A1 (4.2) observes each such eligible duty Absent; an Absent identity is retired here, before any read.
+        let undiscovered: Vec<String> = attempt
             .debt
             .iter()
-            .any(|(identity, debt)| debt.roles & DUTIES != 0 && !seen.contains(identity))
-        {
-            return Err(StoreError::WatchUnverified);
+            .filter(|(identity, debt)| debt.roles & DUTIES != 0 && !seen.contains(*identity))
+            .map(|(identity, _)| identity.clone())
+            .collect();
+        if !undiscovered.is_empty() {
+            if !absence::VERIFIED_ABSENCE_ACTIVE {
+                return Err(StoreError::WatchUnverified);
+            }
+            let mut duties = Vec::new();
+            for identity in undiscovered {
+                let path = self
+                    .writer
+                    .queued_path(&identity)?
+                    .ok_or(StoreError::WatchUnverified)?;
+                duties.push((identity, path, absence::Trigger::NotDiscovered));
+            }
+            self.observe_absence(&mut attempt, &duties, stop)?;
         }
         // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
-        for rel in stored.keys().filter(|r| !seen.contains(&path_identity(r))) {
+        for rel in stored.keys().filter(|r| {
+            let identity = path_identity(r);
+            !seen.contains(&identity) && !attempt.absent.contains(&identity)
+        }) {
             other.push(rel.clone());
             attempt.changes.insert(rel.clone(), None);
         }
@@ -1176,6 +1213,7 @@ impl<E: Extractor> Indexer<E> {
                 self.consider(&mut rules, rel, stored, &mut attempt, true)?;
             }
         }
+        self.observe_missing(&mut attempt, stop)?;
         self.extract_reads(stored, &mut attempt)?;
         let mut dirs = hidden;
         let known: BTreeSet<&str> = dirs.iter().map(|(d, _)| d.as_str()).collect();
@@ -1454,6 +1492,7 @@ impl<E: Extractor> Indexer<E> {
         stored: &BTreeMap<String, StoredFile>,
         old: &Progress,
         watch: bool,
+        stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<(Attempt, String)> {
         let root = self.root.clone();
         let mut rules = if watch {
@@ -1490,6 +1529,7 @@ impl<E: Extractor> Indexer<E> {
                 self.consider(&mut rules, rel, stored, &mut attempt, true)?;
             }
         }
+        self.observe_missing(&mut attempt, stop)?;
         self.extract_reads(stored, &mut attempt)?;
         let skipped = attempt
             .skipped
@@ -1600,6 +1640,25 @@ impl<E: Extractor> Indexer<E> {
                     }
                     // An unreadable object is the ordinary per-path failure; its duty stays uncovered.
                     Err(ReadError::Io(_)) => Look::Unavailable,
+                    // A1 4.1: exactly Missing for an eligible duty is observed after the attempt's reads.
+                    Err(ReadError::Refused(Refusal::Missing))
+                        if absence::VERIFIED_ABSENCE_ACTIVE
+                            && attempt
+                                .eligibility(
+                                    &identity,
+                                    rel,
+                                    absence::Trigger::ReadMissing,
+                                    self.live,
+                                )
+                                .is_ok() =>
+                    {
+                        attempt.missing.push((
+                            identity.clone(),
+                            rel.to_string(),
+                            absence::Trigger::ReadMissing,
+                        ));
+                        return Ok(vec![]);
+                    }
                     // Another object, a vanished one, a second link or an unadmitted path: full recovery (§2.2).
                     Err(ReadError::Refused(_)) => return Err(StoreError::WatchUnverified),
                 }
@@ -2374,7 +2433,7 @@ mod watch_origins {
         let old = ix.writer.progress().unwrap();
         let stored = ix.writer.files().unwrap();
         ix.extractor.armed.store(true, Ordering::Relaxed);
-        let (attempt, _, _) = ix.sweep_with(false, &old, &stored, false).unwrap();
+        let (attempt, _, _) = ix.sweep_with(false, &old, &stored, false, None).unwrap();
         let blocked = matches!(ix.writer.begin(), Err(error) if error.is_busy());
         drop(ix.extractor.lock.lock().unwrap().take().unwrap());
         assert!(blocked);

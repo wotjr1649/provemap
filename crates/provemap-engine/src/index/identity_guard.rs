@@ -630,7 +630,7 @@ fn revision15_obligation_identity_binds_the_duty_read() {
         let stored = ix.writer().files().unwrap();
         let old = ix.writer().progress().unwrap();
         counters.reads.lock().unwrap().clear();
-        let result = ix.update_with(&[], &stored, &old, true).map(|_| ());
+        let result = ix.update_with(&[], &stored, &old, true, None).map(|_| ());
         let _ = crate::confine::BEFORE_VERIFIED_OPEN.take();
         let reads = std::mem::take(&mut *counters.reads.lock().unwrap());
         report += &format!(

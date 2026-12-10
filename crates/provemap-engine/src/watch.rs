@@ -22,7 +22,7 @@ mod wal_w1_tests;
 
 use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
-use crate::index::{AttemptOptions, Extractor, Indexer};
+use crate::index::{AttemptOptions, Extractor, Indexer, absence};
 use crate::store::native::{Endpoint, Kind, NativeId, Role};
 use crate::store::{self, BackendCause, StoreError};
 use budget::Payload;
@@ -1076,17 +1076,47 @@ fn native_route(
         Some(Signal::Path(p)) => (vec![Signal::Path(p.clone())], Some(p)),
         other => (other.into_iter().collect(), None),
     };
-    // The event object proved at the name on one handle, before its classification may discard the duty; any refusal,
-    // including absence, is full recovery.
+    // The event object proved at the name on one handle, before its classification may discard the duty; any refusal
+    // is full recovery, except A1 4.3 below. The exact refusal is kept for it.
     let verify = |disk: &str, kind: Kind| {
         root.verify_native(disk, endpoint.id, Some(endpoint.parent_id), kind)
-            .map_err(|_| false)
+    };
+    // A1 4.3: an exact Missing at an E4 spelling registers the own-name candidate duty with the record's tuple and role,
+    // before ignore, admission or package classification; the raw name's other signals are unchanged.
+    let missing = |rules: &mut Rules<'_>,
+                   disk: String,
+                   error: ReadError,
+                   unmapped_under_valid_map: bool|
+     -> Result<(Vec<Signal>, Option<String>), bool> {
+        let exact = matches!(error, ReadError::Refused(crate::confine::Refusal::Missing));
+        let candidate = absence::VERIFIED_ABSENCE_ACTIVE
+            .then(|| {
+                absence::candidate(
+                    endpoint.role,
+                    endpoint.kind,
+                    exact,
+                    unmapped_under_valid_map,
+                    &disk,
+                )
+            })
+            .flatten()
+            .ok_or(false)?;
+        let mut signals = vec![Signal::Path(candidate.clone())];
+        if let Some(signal) = classify_relative(root, rules, disk, modified)
+            && !matches!(signal, Signal::Path(_))
+        {
+            signals.push(signal);
+        }
+        if endpoint.role == Role::FileTarget {
+            signals.push(Signal::Stat);
+        }
+        Ok((signals, Some(candidate)))
     };
     match (endpoint.role, endpoint.kind) {
         (_, Kind::Unknown) | (Role::DirTarget, _) | (Role::FileTarget, Kind::Dir) => Err(false),
         (Role::Content, Kind::Dir) => {
             // Only a directory proved to be the recorded one reads no children.
-            verify(&resolved.ok_or(false)?, Kind::Dir)?;
+            verify(&resolved.ok_or(false)?, Kind::Dir).map_err(|_| false)?;
             Ok((vec![], None))
         }
         (Role::Old, _) => {
@@ -1097,7 +1127,11 @@ fn native_route(
             Ok((signals, None))
         }
         (Role::FileTarget, Kind::File) => {
-            let actual = verify(&resolved.ok_or(false)?, Kind::File)?;
+            let disk = resolved.ok_or(false)?;
+            let actual = match verify(&disk, Kind::File) {
+                Ok(actual) => actual,
+                Err(error) => return missing(rules, disk, error, false),
+            };
             let (mut signals, duty) = duty(rules, actual);
             signals.push(Signal::Stat);
             Ok((signals, duty))
@@ -1118,7 +1152,11 @@ fn native_route(
                 // A complete map proves the object unindexed: the duty is the object proved at the reported name, and
                 // an admitted one is also stat work.
                 [] if consumer.map_valid => {
-                    let actual = verify(&resolved.ok_or(false)?, Kind::File)?;
+                    let disk = resolved.ok_or(false)?;
+                    let actual = match verify(&disk, Kind::File) {
+                        Ok(actual) => actual,
+                        Err(error) => return missing(rules, disk, error, true),
+                    };
                     let (mut signals, duty) = duty(rules, actual);
                     if duty.is_some() {
                         signals.push(Signal::Stat);
@@ -1466,6 +1504,7 @@ fn run_with<E: Extractor>(
                         stat_reconcile,
                         native_session,
                         live,
+                        stop: Some(stop),
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
                             cut_loss

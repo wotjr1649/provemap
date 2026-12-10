@@ -265,7 +265,7 @@ fn a1_w_c_completion_keeps_a_duty_registered_after_the_load() {
     );
     let old = ix.writer.progress().unwrap();
     let stored = ix.writer.files().unwrap();
-    let (attempt, inputs) = ix.update_with(&[], &stored, &old, true).unwrap();
+    let (attempt, inputs) = ix.update_with(&[], &stored, &old, true, None).unwrap();
     // A duty registered after the attempt's debt load.
     let mut tx = ix.writer.begin().unwrap();
     assert!(
