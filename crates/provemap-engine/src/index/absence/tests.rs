@@ -790,13 +790,17 @@ fn a1_diag_ancestor_substitution_apis() {
     );
     let by_handle = |class, flags: u32| -> Result<(), std::io::Error> {
         let delete = open(0x0001_0000 | nt::SYNCHRONIZE)?; // DELETE
-        let name = units("ancestor-longdir-away");
+        // The full NT path of the new name (a bare name is taken as another volume: d88-k8diag, error 17).
+        let full = away.to_str().unwrap();
+        let name = units(&match full.strip_prefix(r"\\?\") {
+            Some(rest) => format!(r"\??\{rest}"),
+            None => format!(r"\??\{full}"),
+        });
         let at = offset_of!(FILE_RENAME_INFO, FileName);
         let size = at + name.len() * 2 + 2;
         let mut buffer = vec![0u64; size.div_ceil(8)];
         let bytes = buffer.as_mut_ptr().cast::<u8>();
-        // SAFETY: every write is inside `buffer`, at FILE_RENAME_INFO's field offsets; RootDirectory stays null, so the
-        // new name is relative to the source's own directory.
+        // SAFETY: every write is inside `buffer`, at FILE_RENAME_INFO's field offsets; RootDirectory stays null.
         unsafe {
             bytes.cast::<u32>().write(flags);
             bytes
@@ -828,9 +832,10 @@ fn a1_diag_ancestor_substitution_apis() {
         std::fs::remove_dir(&ancestor)
     );
     drop(h);
+    // The control: the same by-handle rename succeeds once H is closed.
     println!(
-        "std::fs::rename after H closed: {:?}",
-        std::fs::rename(&ancestor, &away)
+        "FileRenameInfo after H closed: {:?}",
+        by_handle(FileRenameInfo, 0)
     );
     crate::store::retire_test_dir(&base);
 }
