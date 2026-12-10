@@ -519,8 +519,7 @@ struct Assessment {
     /// `watch_recovery_pending` is "true": a loss was marked and its full recovery is owed.
     recovery: bool,
     debt: i64,
-    /// Names whose committed file ID matches, is missing, or differs from the expected one.
-    matched: usize,
+    /// Names whose committed file ID is missing, or differs from the expected one.
     missing: usize,
     mismatched: usize,
     report: String,
@@ -623,51 +622,10 @@ fn assess(
         ready,
         recovery,
         debt,
-        matched,
         missing,
         mismatched,
         report,
     })
-}
-
-/// Read-only forensics of a retained metadata-only fixture (review 64): `PROVEMAP_WAL_FORENSICS` names
-/// `<directory holding a copy of graph.db>|<retained source directory>`. The copy opens immutable, so nothing is
-/// written; the sources are opened only for their file IDs.
-#[test]
-#[ignore = "forensics of a retained fixture: run explicitly with PROVEMAP_WAL_FORENSICS"]
-fn metadata_only_forensics() {
-    let spec = std::env::var("PROVEMAP_WAL_FORENSICS").expect("PROVEMAP_WAL_FORENSICS");
-    let (copy, sources) = spec.split_once('|').expect("<copy>|<sources>");
-    let db = Path::new(copy).join("graph.db");
-    let uri = format!(
-        "file:///{}?immutable=1",
-        db.to_string_lossy().replace('\\', "/")
-    );
-    let conn = fixture_sqlite(
-        Connection::open_with_flags(
-            uri,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        ),
-        "open the copied database immutable",
-    );
-    let names = metadata_names();
-    let ids: Vec<[u8; 16]> = names
-        .iter()
-        .map(|name| object_id(&Path::new(sources).join(name)))
-        .collect();
-    let version: String = fixture_sqlite(
-        conn.query_row(
-            "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'graph_version'",
-            [],
-            |r| r.get(0),
-        ),
-        "read the graph version",
-    );
-    let state = store_support::fixture_store(assess(&conn, &names, Some(&ids)), "assess the copy");
-    println!(
-        "forensics: graph version {version}, ready {}, debt {}, ids matched {} missing {} mismatched {}\n{}",
-        state.ready, state.debt, state.matched, state.missing, state.mismatched, state.report
-    );
 }
 
 /// The file ID of the object now at `path`.
