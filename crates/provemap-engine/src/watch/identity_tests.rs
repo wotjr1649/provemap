@@ -762,6 +762,8 @@ fn revision15_same_directory_atomic_save_gap_g1() {
 }
 
 /// R3: a same-stat replacement at the same name is a new object: the target is read again and its identity recorded.
+/// The batch is a consumer two-path shape (old and target endpoints at one name), not an adapter sequence: the adapter
+/// reports a same-name replacement as separate records (see the atomic-save tests).
 #[test]
 fn revision15_same_name_replacement_rereads_the_target() {
     const A: &str = "alpha-longname.toy";
@@ -1493,7 +1495,8 @@ fn revision15_repeated_generation_never_makes_persisted_debt_current() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
-/// R5: a native old endpoint transfers stat health together with its named WATCH and native debt, in one commit.
+/// R5: a native old endpoint transfers stat health together with its named WATCH debt, in one commit, and registers no
+/// native tuple (review 66 F5a, amendment :185-187).
 #[test]
 fn revision15_native_stat_transfer_with_named_debt() {
     const A: &str = "alpha-longname.toy";
@@ -1510,19 +1513,34 @@ fn revision15_native_stat_transfer_with_named_debt() {
             matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e))
         },
         &mut |_| {
-            held = Some((snapshot(reader).stat, debt(reader)));
+            held = Some((snapshot(reader).stat, debt(reader), watch_rows(reader, A)));
         },
     );
     let report = format!("{transfer:?}\nheld {held:?}");
     s.close(&report);
-    let (stat, rows) = held.expect("no committed stat transfer");
+    let (stat, rows, watch) = held.expect("no committed stat transfer");
     assert_eq!(stat.as_deref(), Some("true"), "{report}");
+    assert_eq!(watch, 1, "{report}");
     assert!(
-        rows.iter()
-            .any(|(id, _, roles)| id == &crate::index::path_identity(A)
-                && roles & Role::Old as i64 != 0),
+        !rows
+            .iter()
+            .any(|(id, _, _)| id == &crate::index::path_identity(A)),
         "{report}"
     );
+}
+
+/// The committed WATCH queue rows of `rel`'s identity.
+pub(crate) fn watch_rows(reader: &mut Reader, rel: &str) -> i64 {
+    reader
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM queue WHERE identity = ?1 AND origins & 1",
+                [crate::index::path_identity(rel)],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value
 }
 
 /// R6: native old input takes the HEAD branch only when its parent is the checked `.git` of the root; a parent proved

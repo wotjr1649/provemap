@@ -1683,8 +1683,10 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
             s.send(remove_any(), &[(A, a)]);
         }
         let mut calls = vec![];
-        // The native half: the written registration or transfer holds A's native WATCH debt row.
+        // The native half: the written registration holds A's native debt row; the written transfer of an old endpoint
+        // holds A's named WATCH row and no native debt row for A (review 66 F5a).
         let mut native = None;
+        let mut watch = None;
         let reader = &mut s.reader;
         let seen = s
             .watch
@@ -1695,9 +1697,12 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
                         || matches!(e, WatchTrace::StatTransfer { .. }) && case == "old")
                 {
                     native = Some(super::identity_tests::debt(reader));
+                    watch = Some(super::identity_tests::watch_rows(reader, A));
                 }
             });
-        report += &format!("{case}: {calls:?}\nnative debt at the write: {native:?}\n{seen:?}\n");
+        report += &format!(
+            "{case}: {calls:?}\nnative debt at the write: {native:?}\nwatch rows {watch:?}\n{seen:?}\n"
+        );
         let base = s.close(&report);
         let absorbed = calls
             .iter()
@@ -1711,8 +1716,14 @@ fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
             })
             .map(|c| c.1);
         let identity = crate::index::path_identity(A);
-        let native_written =
-            native.is_some_and(|rows| rows.iter().any(|(id, _, _)| *id == identity));
+        let has_debt = native
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|(id, _, _)| *id == identity));
+        let native_written = if case == "content" {
+            has_debt
+        } else {
+            native.is_some() && !has_debt && watch == Some(1)
+        };
         if absorbed.is_none() || written != absorbed.map(|c| c + 1) || !native_written {
             failures.push(case);
         } else {

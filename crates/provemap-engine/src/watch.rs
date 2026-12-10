@@ -1043,10 +1043,11 @@ fn native_route(
             Ok((vec![], None))
         }
         (Role::Old, _) => {
-            // Membership is stat work; the current occupant is read as a current observation only.
-            let (mut signals, duty) = resolved.map_or((vec![], None), |disk| duty(rules, disk));
+            // Membership is stat work; the current occupant is ordinary named work, and the old object leaves no
+            // tuple: a same-name replacement's target is then the only identity at the name (review 66 F5a).
+            let mut signals = resolved.map_or(vec![], |disk| duty(rules, disk).0);
             signals.push(Signal::Stat);
-            Ok((signals, duty))
+            Ok((signals, None))
         }
         (Role::FileTarget, Kind::File) => {
             let actual = verify(&resolved.ok_or(false)?, Kind::File)?;
