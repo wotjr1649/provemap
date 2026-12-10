@@ -1218,6 +1218,17 @@ struct Session {
     stats: Option<Arc<Stats>>,
     injector: Option<Injector>,
     worker: std::thread::JoinHandle<store::Result<()>>,
+    _stop_on_drop: StopOnDrop,
+}
+
+/// Stops a session's loop when the session is dropped, also on a failed assertion, so it adds no traffic and changes
+/// no retained state afterwards; the dropped release sender frees a held event.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Session {
@@ -1276,6 +1287,7 @@ impl Session {
             held,
             release,
             ready,
+            _stop_on_drop: StopOnDrop(stop.clone()),
             stop,
             sender: tx,
             stats,
@@ -1325,8 +1337,22 @@ impl Session {
     }
 }
 
+/// A fixture in an owned venue under the workspace's `target` directory instead of the shared temporary directory:
+/// the name-only producer watches every ancestor of the root, and other tests and processes writing in the
+/// temporary directory reach a session there through that ancestor watch (run 3.11-workspace).
 fn fixture(name: &str) -> (PathBuf, Root, PathBuf) {
-    let base = temp_fixture(name);
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crates/<name> sits in the workspace");
+    let venue = workspace.join("target").join("r15-native-venue");
+    std::fs::create_dir_all(&venue).unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = venue.join(format!("{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&base).unwrap();
     let (root, data) = (base.join("root"), base.join("data"));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("a.toy"), "def a\n").unwrap();
