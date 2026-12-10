@@ -293,6 +293,16 @@ impl Default for Invalidation {
     }
 }
 
+/// An attempt's native outcome for its COMMIT: witnessed identities, covered debt roles, map completeness, paths
+/// whose identity is forgotten, and the identities observed absent (A1).
+type NativeOutcome = (
+    BTreeMap<String, crate::store::native::NativeId>,
+    BTreeMap<String, u8>,
+    bool,
+    BTreeSet<String>,
+    BTreeSet<String>,
+);
+
 /// What one sweep or update did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -853,6 +863,7 @@ impl<E: Extractor> Indexer<E> {
             witnesses,
             covered,
             spellings,
+            absent,
             ..
         } = attempt;
         skipped.extend(attempted_skips);
@@ -913,7 +924,7 @@ impl<E: Extractor> Indexer<E> {
         let map_complete = native_session && full && hash_every && new.failed_inputs.is_empty();
         let report = self.apply(
             changes,
-            (witnesses, covered, map_complete, unidentified),
+            (witnesses, covered, map_complete, unidentified, absent),
             skipped,
             head,
             inputs,
@@ -1652,12 +1663,7 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
-        (witnesses, native_covered, map_complete, unidentified): (
-            BTreeMap<String, crate::store::native::NativeId>,
-            BTreeMap<String, u8>,
-            bool,
-            BTreeSet<String>,
-        ),
+        (witnesses, native_covered, map_complete, unidentified, _absent): NativeOutcome,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
