@@ -227,6 +227,23 @@ pub(crate) enum WatchTrace {
     /// An attempt that would not otherwise sweep became one because a queued path changes what discovery admits
     /// (`rules_sweep`): emitted after that decision and before the walk can cover any queued work.
     SweepPromoted,
+    /// A1: an observation of `identity` starts.
+    #[allow(dead_code)] // The three A1 events are emitted from I3 and I4.
+    AbsenceObserving {
+        identity: String,
+    },
+    /// A1: an observation's result, before the attempt's COMMIT; not evidence of committed coverage.
+    #[allow(dead_code)]
+    AbsenceObserved {
+        identity: String,
+        absent: bool,
+    },
+    /// A1: after the attempt's COMMIT succeeded and before its `Written`, every identity whose coverage in that COMMIT
+    /// has the kind verified absence.
+    #[allow(dead_code)]
+    AbsenceCovered {
+        identities: Vec<String>,
+    },
 }
 
 /// Which events block the loop, and the channel the test releases them through.

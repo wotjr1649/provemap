@@ -20,6 +20,7 @@ const HEAD_PATH: &str = ".git/HEAD";
 const DUTIES: u8 =
     crate::store::native::Role::Content as u8 | crate::store::native::Role::FileTarget as u8;
 
+pub(crate) mod absence;
 #[cfg(all(test, windows))]
 mod identity_guard;
 
@@ -311,6 +312,8 @@ pub struct Report {
     pub stat_pending: bool,
     /// The current graph version, only after a successful commit that published no new version.
     pub committed: Option<u64>,
+    /// The identities whose watch duty this attempt's COMMIT covered by an A1 verified absence.
+    pub absent: Vec<String>,
 }
 
 /// A path's content as discovery and the confined read decide it.
@@ -489,6 +492,18 @@ struct Attempt {
     debt: BTreeMap<String, crate::store::native::Debt>,
     /// The roles a verified read covered, by identity.
     covered: BTreeMap<String, u8>,
+    /// The identities whose duty an A1 verified absence covered (coverage kind *verified absence*).
+    #[allow(dead_code)] // Read from I4.
+    absent: BTreeSet<String>,
+}
+
+impl Attempt {
+    /// A1 Effect of Absent for an eligible `duty`: retire its committed spellings, cover its roles and record the
+    /// coverage kind, all for this attempt's single COMMIT. Stage-4 stub until I4: the result is ignored.
+    #[allow(dead_code)]
+    fn apply_absent(&mut self, duty: &absence::Duty, observation: absence::Observation) {
+        let _ = (duty, observation);
+    }
 }
 
 impl Attempt {
