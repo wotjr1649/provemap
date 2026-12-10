@@ -331,3 +331,88 @@ fn a1_hro_smoke() {
     drop(dir);
     crate::store::retire_test_dir(&base);
 }
+
+/// Review 82-B2: one attempt's observations share B_SCAN across its named phase and the sweep it is promoted to. The
+/// named phase observes I in a parent of more than half of B_SCAN entries; the promotion discards that phase's
+/// attempt, and the sweep observes the still-owed I again in the same parent. Both scans together exceed B_SCAN, so the
+/// second must stop with the budget reason and commit no absence. (With the switch off no run site observes, so the two
+/// phases are driven directly, each on a fresh `Attempt` as `update_with` and `sweep_with` build them.)
+#[test]
+fn a1_scan_budget_spans_the_named_to_sweep_promotion() {
+    use crate::index::{Attempt, Indexer};
+    use crate::store::native::{Debt, Kind, Role};
+    let base = temp_fixture("a1-budget-promotion");
+    let (root_path, data) = (base.join("root"), base.join("data"));
+    let parent = root_path.join("promotion-longdir");
+    std::fs::create_dir_all(&parent).unwrap();
+    let entries = B_SCAN / 2 + 1;
+    for i in 0..entries {
+        std::fs::File::create(parent.join(format!("e-{i:05}-promotion.toy"))).unwrap();
+    }
+    let (root_id, root_file) = ids(&root_path);
+    let (_, q) = ids(&parent);
+    let path = "promotion-longdir/gone-longname.toy".to_string();
+    let identity = crate::index::path_identity(&path);
+    let registration = crate::store::native::Registration {
+        volume: root_id.volume,
+        root_id: root_file,
+        generation: 1,
+    };
+    let debt = Debt {
+        id: crate::store::native::NativeId {
+            volume: root_id.volume,
+            file_id: [0x5a; 16],
+        },
+        parent_id: q,
+        kind: Kind::File,
+        roles: Role::Content as u8,
+    };
+    let writer = crate::store::Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(Root::new(&root_path).unwrap(), writer, crate::toy::Toy);
+    ix.live = Some(registration);
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Observations::new()));
+    record_observations(sink.clone());
+    let phase = |ix: &mut Indexer<crate::toy::Toy>, trigger: Trigger| {
+        let mut attempt = Attempt::default();
+        attempt.debt.insert(identity.clone(), debt);
+        attempt
+            .inputs
+            .registrations
+            .insert(identity.clone(), registration);
+        attempt.inputs.map_valid = Some("true".into());
+        attempt.inputs.rows.insert(identity.clone(), Some(0));
+        let result = ix.observe_absence(
+            &mut attempt,
+            &[(identity.clone(), path.clone(), trigger)],
+            None,
+        );
+        (result, attempt.absent)
+    };
+    let (named, named_absent) = phase(&mut ix, Trigger::ReadMissing);
+    let (swept, swept_absent) = phase(&mut ix, Trigger::NotDiscovered);
+    let observed = sink.lock().unwrap().clone();
+    println!(
+        "entries {entries}; named {named:?} {named_absent:?}; swept {swept:?} {swept_absent:?}; observed {observed:?}"
+    );
+    assert_eq!(observed.len(), 2, "both phases observed I");
+    assert_eq!(
+        observed[0].1,
+        Observation::Absent,
+        "fixture: the named phase's scan fits B_SCAN"
+    );
+    assert_eq!(
+        observed[1].1,
+        Observation::NotAbsent(Some(Reason::Budget)),
+        "the promoted sweep's scan exceeds the attempt's B_SCAN"
+    );
+    assert!(
+        matches!(swept, Err(crate::store::StoreError::WatchUnverified)),
+        "an over-budget observation is full recovery"
+    );
+    assert!(
+        swept_absent.is_empty(),
+        "no absence from an over-budget scan"
+    );
+    drop(ix);
+    crate::store::retire_test_dir(&base);
+}
