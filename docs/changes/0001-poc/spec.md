@@ -143,6 +143,9 @@ order, committed identity map and actual read, queue debt/publication/readers, b
 clauses of [watch-path-identity-revision15.md](watch-path-identity-revision15.md) are normative A2/A4/A10 criteria, reflected in the
 [queue contract](watch-queue-contract.md). Completion, Report, current structural reads and `read_fresh` read
 effective health (admission OR stat OR full) in the same SQLite snapshot as their facts and version.
+Amendment A1, [watch-path-identity-revision15-a1.md](watch-path-identity-revision15-a1.md), is normative for the clauses
+its section 9 lists, and its regression 12 is an A2/A4/A10 criterion. Its new bound B_scan (65,536 entries per attempt)
+adds a limit and relaxes none.
 `Reader::read_min` keeps admission-only pending out of its reached result, as before, and reports reached = false
 while stat or full recovery is pending, read in its final snapshot with epoch/version unchanged. Formal precision,
 latency, A1/A2, seed budgets, corpus pins, the original physical-WAL workload (2,000 versions, four readers, strict

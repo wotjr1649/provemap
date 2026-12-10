@@ -376,6 +376,10 @@ Follow [watch-path-identity-revision15.md](watch-path-identity-revision15.md) wi
 Stages may land as separate pull requests; the owner selected two tracks on 2026-12-10, so PR #32's own merge
 remains a separate exact-head decision.
 
+Apply amendment A1 ([watch-path-identity-revision15-a1.md](watch-path-identity-revision15-a1.md)) with these records and
+independently review the applied result before its code. A1 regression 12 is written failure-first and run on final
+source.
+
 1. Retain both failed production corrections (`04729a8`, `9e7bb23`), the held design `d2126c0`/`15f54b6`, every
    probe failure and its raw inputs. Add the amendment's failure-first regressions 1–11 before the code they cover;
    change a fixture input only where the amendment allows it and name it for review.

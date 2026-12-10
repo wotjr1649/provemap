@@ -192,32 +192,35 @@ test fails, the rule is widened, never the test.
   covering recovery. If the adapter cannot prove its reads drained, or the replacement cannot be built, no
   producer runs and `watch` returns `WatchBackend` with the cause, the loop error and the marker error kept apart.
   One producer runs at a time.
-- **Endpoint classification (revision 15).** Every path of a batch has an endpoint role: content (the bytes now at
-  the name), file target or directory target (the new name of a rename), old (a name that may no longer exist) or
-  unknown. Lexical drops come first, then control priority: a literal `.git` first component keeps its signals (an
-  old `.git/HEAD` takes the HEAD branch only when its reported parent is the checked `.git` directory, otherwise it
-  is stat work). For a name-only producer, a spelling with any 8.3-shaped component may name another entry, so its
-  content or target duty is full recovery, an old path under it is stat work, and an old control path behind an
-  ambiguous `.git` spelling is full recovery whose HEAD check waits for the failed-HEAD (periodic) deadline; a
-  verified modification of an existing directory reads no children. For a native producer whose batch carries the
-  registration of this session, and only after the startup loss mark has committed: a content record first looks up
-  the reported file ID in the committed `native_ids` map (the reserving lookup of §10); a sole mapped path is the
-  duty, read through the verified handle, and the raw name's own package or ambient signal stays separate; an object
-  the map does not know is admitted only while `native_map_valid` holds and only after its reported name, opened
-  without following reparse points, proves to be the reported object (file ID, parent, volume, a file with one link);
-  the spelling found on disk is then classified and also owes stat work, otherwise full recovery. A file target is the
-  separate target branch: its name must first prove to be the reported object in the same way, the verified spelling
-  is the duty and the old name's membership stat work. Directory targets, unknown kinds and records whose guard fails
-  are full recovery; a directory modification whose identity (directory, file ID, parent, volume) verifies reads no
-  children. An old record is stat work and registers no native tuple; the current occupant of the resolved name is an
-  ordinary read, never under the old identity. An old `HEAD` record under an 8.3-shaped first component takes the
-  HEAD branch when that alias resolves to the checked `.git` on the reported volume and the reported parent is that
-  `.git`; an alias proved to name a different directory is ordinary old work, and an unresolvable alias, another
-  volume or an unproved identity is full recovery. Each duty is registered as native debt (§5) with its WATCH path in
-  one metadata-only commit; a contradiction with a persisted tuple collapses to full recovery. Open gap (G-1): a
-  content record whose object is already absent at routing, or vanishes after its registration (the temporary file of
-  an atomic save), is full recovery, which is correct but not the bounded work of a verified absence; that revision
-  is pending.
+- **Endpoint classification (revision 15).** Every path of a batch has an endpoint role: content (the bytes now at the
+  name), file target or directory target (the new name of a rename), old (a name that may no longer exist) or unknown.
+  Lexical drops come first, then control priority: a literal `.git` first component keeps its signals (an old
+  `.git/HEAD` takes the HEAD branch only when its reported parent is the checked `.git` directory, otherwise it is stat
+  work). For a name-only producer, a spelling with any 8.3-shaped component may name another entry, so its content or
+  target duty is full recovery, an old path under it is stat work, and an old control path behind an ambiguous `.git`
+  spelling is full recovery whose HEAD check waits for the failed-HEAD (periodic) deadline; a verified modification of
+  an existing directory reads no children. For a native producer whose batch carries the registration of this session,
+  and only after the startup loss mark has committed: a content record first looks up the reported file ID in the
+  committed `native_ids` map (the reserving lookup of §10); a sole mapped path is the duty, read through the verified
+  handle, and the raw name's own package or ambient signal stays separate; an object the map does not know is admitted
+  only while `native_map_valid` holds and only after its reported name, opened without following reparse points, proves
+  to be the reported object (file ID, parent, volume, a file with one link); the spelling found on disk is then
+  classified and also owes stat work, otherwise full recovery; a content record for an unknown object, or a file-target
+  record, whose reported name is already gone registers a duty at that name only when amendment A1's routing rule admits
+  it, otherwise full recovery. A file target is the separate target branch: its name must first prove to be the reported
+  object in the same way, the verified spelling is the duty and the old name's membership stat work. Directory targets,
+  unknown kinds and records whose guard fails are full recovery; a content or file-target duty that A1 makes eligible
+  (complete map, no committed row for its object, live registration, no 8.3 component) and whose name is gone is covered
+  by A1's typed absence observation, or else is full recovery; a directory modification whose identity (directory, file
+  ID, parent, volume) verifies reads no children. An old record is stat work and registers no native tuple; the current
+  occupant of the resolved name is an ordinary read, never under the old identity. An old `HEAD` record under an
+  8.3-shaped first component takes the HEAD branch when that alias resolves to the checked `.git` on the reported volume
+  and the reported parent is that `.git`; an alias proved to name a different directory is ordinary old work, and an
+  unresolvable alias, another volume or an unproved identity is full recovery. Each duty is registered as native debt
+  (§5) with its WATCH path in one metadata-only commit; a contradiction with a persisted tuple collapses to full
+  recovery. Gap G-1 (a content record whose object is already absent at routing, or vanishes after its registration,
+  such as the temporary file of an atomic save) is closed by amendment A1 only for A1-eligible duties; every other such
+  record stays full recovery.
 - **Stat health.** Old paths whose membership only a stat reconciliation proves set `watch_stat_pending` in the
   metadata commit that registers the batch, before anything is published; the stat reconciliation that proves them
   clears it in its own COMMIT. Startup and every recovery reconcile stat health too, and the startup forced full hash
@@ -259,21 +262,25 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   to the writer's checkpoint. `Report.stat_pending` is `watch_stat_pending` as the attempt committed it (or, with
   nothing committed, as read).
 - **Native provenance (revision 15).** On Windows every content read records the file ID it read (its witness), and a
-  commit stores the witness of each file it replaced in `native_ids`; equal bytes under a new identity commit only
-  the identity, in a metadata-only commit. `native_map_valid` is set only by an attested native full read (a native
-  session's full, hash-every attempt with no failed input that witnessed every `files` row in the same COMMIT) and
-  is deleted by any unwitnessed replacement and with any forgotten identity. Each attempt loads the `native_debt` of its WATCH rows; a
-  content or target duty is read through the verified handle under the recorded tuple. A debt binds the path identity
-  of its obligation: a name whose spelling on disk now has another path identity (a redirected 8.3 or case spelling)
-  is refused, and the read admits only a file whose path has the obligation's identity. A verified read covers the
-  content and target roles of its tuple, an old role is covered by the row's completion (no current code registers
-  one; an old record's stat obligation is carried by `watch_stat_pending`), and a full recovery covers all; coverage
-  clears in the same COMMIT. A refused verified read, or a sweep that no longer finds a duty's object, is full
+  commit stores the witness of each file it replaced in `native_ids`; equal bytes under a new identity commit only the
+  identity, in a metadata-only commit. `native_map_valid` is set only by an attested native full read (a native
+  session's full, hash-every attempt with no failed input that witnessed every `files` row in the same COMMIT) and is
+  deleted by any unwitnessed replacement and with any forgotten identity. Each attempt loads the `native_debt` of its
+  WATCH rows; a content or target duty is read through the verified handle under the recorded tuple, except that an
+  A1-eligible duty whose name is gone takes A1's typed absence observation instead (no bytes, no open by ID; a
+  handle-bound descent to an identity-checked parent, handle-relative leaf lookups without reparse following, a complete
+  fold scan and a re-check, within the B_scan bound). A debt binds the path identity of its obligation: a name whose
+  spelling on disk now has another path identity (a redirected 8.3 or case spelling) is refused, and the read admits
+  only a file whose path has the obligation's identity. A verified read covers the content and target roles of its
+  tuple; a committed A1 absence covers the content and target roles of that duty only and retires its name; an old role
+  is covered by the row's completion (no current code registers one; an old record's stat obligation is carried by
+  `watch_stat_pending`); and a full recovery covers all. Coverage clears in the same COMMIT. Any other refused verified
+  read, a sweep that no longer finds an ineligible duty, and an absence observation that proves no absence are full
   recovery; an I/O failure is the ordinary failed input, and the identity rows of the path and of every committed
-  spelling of the same path identity (case-only variants) are deleted with its failed read, so a later read must
-  witness it again (an interpretation disclosed for review). Persisted native tuples are
-  invalidated by the startup loss collapse (deleted in the transaction that persists full-recovery health, before any
-  registration; BUSY holds registration), and subsumed by the startup forced full hash.
+  spelling of the same path identity (case-only variants) are deleted with its failed read, so a later read must witness
+  it again (an interpretation disclosed for review). Persisted native tuples are invalidated by the startup loss
+  collapse (deleted in the transaction that persists full-recovery health, before any registration; BUSY holds
+  registration), and subsumed by the startup forced full hash.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
@@ -917,6 +924,8 @@ O-5 recovery, schema-2 isolation and formal acceptance rules remain unchanged.
 The owner approved path identity revision-15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19` on 2026-12-10 (0001-poc status.md).
 Its complete [watcher identity and reconciliation amendment](changes/0001-poc/watch-path-identity-revision15.md)
 is normative for §§4/5/8/10/13 and this section. Independently review all applied records before its code.
+Amendment A1 ([watch-path-identity-revision15-a1.md](changes/0001-poc/watch-path-identity-revision15-a1.md)) is normative for the
+clauses its section 9 lists.
 
 - A private Windows adapter over pinned windows-sys reports file ID, parent ID and endpoint role bound to the
   checked registration's volume, root and generation. Without the extended API the existing name-only live
@@ -929,6 +938,8 @@ is normative for §§4/5/8/10/13 and this section. Independently review all appl
 - Native WATCH debt and a separate `watch_stat_pending` marker persist across BUSY, partial scans, unrelated
   commits and restart; coverage clears in the same COMMIT, including no-version commits, whose WAL growth enters the
   existing checkpoint/deferred protocol. Effective health (admission OR stat OR full) is read in the same snapshot.
+  Amendment A1 lets an eligible duty be covered only by the typed absence of its own name, never by another path's read;
+  its scans are bounded by B_scan.
 - The native adapter (stage 3): admitted only by the positive local-NTFS predicate of §4; one I/O completion-port
   worker per watcher, one outstanding `ReadDirectoryChangesExW` extended-information read per registration (64 KiB,
   notify's filter set), records decoded with bounds checks (a malformed completion is a loss) and sent with the

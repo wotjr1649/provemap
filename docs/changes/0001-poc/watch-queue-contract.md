@@ -17,6 +17,9 @@ The owner approved exact path identity revision-15 proposal `3b06cc3d34d9d444ba1
 The complete [identity amendment](watch-path-identity-revision15.md) is normative and supersedes this contract's
 schema component 3 (now 4, with a separate cache directory and label; explicit schema-2/3 directories are refused
 before SQLite), the producer/role and stat-health clauses it names, and adds its native metadata bound and proof.
+Amendment A1 ([watch-path-identity-revision15-a1.md](watch-path-identity-revision15-a1.md)) adds verified-absence
+coverage of an eligible duty's own name and its scan bound; transactional completion still removes only work covered by
+that attempt.
 Other revision-13/14 clauses remain in force. Independent review of the applied revision-15 records precedes code.
 
 ## Exact intended amendments
@@ -211,10 +214,11 @@ the approved records before code. During implementation require:
    Test stop/disconnect, reservation release and successful teardown.
 5. Counters proving payload/row bounds and no unfinished task-owned threads/handles after successful recovery.
    A bounded long-run memory/handle diagnostic is report-only and does not establish a universal leak-free claim.
-6. Revision 15's failure-first regressions 1–11 (alias rebinding, ID reuse and hard links, verified roles and
-   canaries, persisted native debt, stat-health transfer cuts, control precedence, native buffer/teardown, schema-4
-   admission, raw minimum semantics, metadata-only physical WAL and the name-only live fallback), with every
-   existing timing, cut, canary and health assertion retained.
+6. Revision 15's failure-first regressions 1–11 and amendment A1's regression 12 (alias rebinding, ID reuse and hard
+   links, verified roles and canaries, persisted native debt, stat-health transfer cuts, control precedence, native
+   buffer/teardown, schema-4 admission, raw minimum semantics, metadata-only physical WAL and the name-only live
+   fallback), with every existing timing, cut, canary and health assertion retained; regression 4 reads as amended by
+   A1.
 
 The owner approved the capacities and conservative recovery/visibility policy at the exact proposal named above.
 Implementation begins only after independent post-approval review of the applied records. This approval does not

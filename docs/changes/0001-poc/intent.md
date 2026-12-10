@@ -115,3 +115,9 @@ equal file ID alone is not historical identity. An ordinary verified file remova
 stat/target handling without silently forcing every file's bytes. Unknown content identity, including name-only
 input that could be an 8.3 alias, keeps conservative recovery and claims no native guarantee. Every existing
 correctness and performance gate remains. Revisions 13 and 14 stay in force except where this amendment says so.
+
+Amendment A1, [watch-path-identity-revision15-a1.md](watch-path-identity-revision15-a1.md), approved by the owner on
+2026-12-10 (status.md, with its exact file SHA-256), amends revision 15 only in the clauses its section 9 lists.
+Revision 15's file stays byte-for-byte frozen. Under A1, a non-mapped native duty whose own name is proved absent by its
+typed observation is covered by that absence. Any doubt remains full recovery, and no duty is covered by another path's
+read.
