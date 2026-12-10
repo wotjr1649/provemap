@@ -76,6 +76,27 @@ fn session_timed<E: Extractor + Send + 'static>(
     attest: bool,
     sweep_every: Duration,
 ) -> Session {
+    session_built(name, files, extractor, held, attest, sweep_every, true)
+}
+
+/// An attested S-T session for A1's EQ fixtures: the canary is written once and never modified (A1 §10).
+pub(crate) fn session_eq(
+    name: &str,
+    files: &[(&str, &str)],
+    held: fn(&WatchTrace) -> bool,
+) -> Session {
+    session_built(name, files, Toy, held, true, Duration::from_secs(60), false)
+}
+
+fn session_built<E: Extractor + Send + 'static>(
+    name: &str,
+    files: &[(&str, &str)],
+    extractor: E,
+    held: fn(&WatchTrace) -> bool,
+    attest: bool,
+    sweep_every: Duration,
+    rewrite_canary: bool,
+) -> Session {
     let base = temp_fixture(name);
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, ".git/HEAD", "ref: refs/heads/main\n");
@@ -103,7 +124,9 @@ fn session_timed<E: Extractor + Send + 'static>(
     let sim = sim.recv().unwrap();
     let seen = inconclusive("startup", startup);
     let reader = Reader::open(&data).unwrap();
-    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    if rewrite_canary {
+        rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    }
     Session {
         base,
         root,

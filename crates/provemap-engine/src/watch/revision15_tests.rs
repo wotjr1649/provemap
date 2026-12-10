@@ -83,7 +83,7 @@ pub(crate) fn meta(conn: &Connection, key: &str) -> store::Result<Option<String>
 }
 
 /// The dump of a fresh full build of `root` in its own data directory.
-fn full_dump<E: Extractor>(root: &Path, data: &Path, extractor: E) -> String {
+pub(crate) fn full_dump<E: Extractor>(root: &Path, data: &Path, extractor: E) -> String {
     let mut ix = Indexer::new(
         Root::new(root).unwrap(),
         Writer::open(data).unwrap().unwrap(),
