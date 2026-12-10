@@ -1542,7 +1542,7 @@ mod tests {
         let meta = |writer: &Writer| -> Vec<(String, String)> {
             let mut stmt = writer
                 .conn
-                .prepare("SELECT key, value FROM meta ORDER BY key")
+                .prepare("SELECT key, CAST(value AS TEXT) FROM meta ORDER BY key")
                 .unwrap();
             stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .unwrap()
