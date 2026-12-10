@@ -360,7 +360,6 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// A random 64-bit identifier: SipHash with the process's random keys over the time and process id.
 /// Removes a test's directory, or keeps it with an `evidence.txt` while its test is failing (panicking).
 #[cfg(test)]
 pub(crate) fn retire_test_dir(dir: &Path) {
@@ -394,6 +393,7 @@ pub(crate) fn retire_test_dir(dir: &Path) {
     }
 }
 
+/// A random 64-bit identifier: SipHash with the process's random keys over the time and process id.
 fn new_epoch() -> String {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
@@ -1350,6 +1350,11 @@ mod tests {
         tx.replace_file_witnessed(&changed("rolled back"), witnessed)
             .unwrap();
         drop(tx);
+        assert_eq!(
+            revision15_native_row(&writer.conn, "a.toy"),
+            Some((vec![7; 8], vec![8; 16])),
+            "a rolled-back witnessed replace is visible on the writer connection"
+        );
         assert_eq!(
             committed(&dir),
             ("witnessed".into(), Some((vec![7; 8], vec![8; 16]))),
