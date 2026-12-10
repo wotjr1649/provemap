@@ -477,6 +477,8 @@ struct Attempt {
     paths: BTreeSet<String>,
     failed: FailedInputs,
     spellings: BTreeMap<String, Vec<String>>,
+    /// The identity each path's latest read was taken from (§2.4), for the commit of its facts or an identity-only write.
+    witnesses: BTreeMap<String, crate::store::native::NativeId>,
 }
 
 impl Attempt {
@@ -817,6 +819,7 @@ impl<E: Extractor> Indexer<E> {
             stats,
             paths: attempted,
             failed,
+            witnesses,
             ..
         } = attempt;
         skipped.extend(attempted_skips);
@@ -865,6 +868,7 @@ impl<E: Extractor> Indexer<E> {
         }
         let report = self.apply(
             changes,
+            witnesses,
             skipped,
             head,
             inputs,
@@ -1339,6 +1343,7 @@ impl<E: Extractor> Indexer<E> {
         });
         // A record describes the latest read only.
         attempt.stats.remove(rel);
+        attempt.witnesses.remove(rel);
         let remove_spellings = |path: &str, changes: &mut Changes| {
             let id = path_identity(path);
             if stored.contains_key(path) {
@@ -1372,6 +1377,10 @@ impl<E: Extractor> Indexer<E> {
                     vec![]
                 };
                 let h = hash(&f.bytes);
+                match f.witness {
+                    Some(id) => attempt.witnesses.insert(f.rel.clone(), id),
+                    None => attempt.witnesses.remove(&f.rel),
+                };
                 if let Some(s) = stored.get(&f.rel).filter(|s| {
                     s.hash == h && InputFailure::from_parse_status(&s.parse_status).is_none()
                 }) {
@@ -1452,6 +1461,7 @@ impl<E: Extractor> Indexer<E> {
                     .push((file.path.clone(), file.parse_status.clone()));
             }
             if let Some(failure) = InputFailure::from_parse_status(&file.parse_status) {
+                attempt.witnesses.remove(&file.path);
                 attempt.failed.insert(file.path.clone(), failure);
                 if stored
                     .get(&file.path)
@@ -1537,6 +1547,7 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
+        witnesses: BTreeMap<String, crate::store::native::NativeId>,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
@@ -1624,6 +1635,21 @@ impl<E: Extractor> Indexer<E> {
         let mut tx = self.writer.begin()?;
         tx.set_progress(old, &new)?;
         tx.clear_work(full, watch_paths, attempted, failed)?;
+        // Equal bytes read from another object: an identity-only write in this COMMIT (§2.4).
+        for (path, id) in &witnesses {
+            if !changes.contains_key(path)
+                && store::native::native_id(tx.conn(), path)? != Some(*id)
+            {
+                tx.put_native_id(path, *id)?;
+            }
+        }
+        // A path whose current bytes were not read or parsed keeps no identity.
+        // shortcut: the row is matched by the failure's spelling; fold through path_identity if spellings diverge.
+        for (path, failure) in &new.failed_inputs {
+            if *failure != InputFailure::ScanIoError {
+                tx.forget_native_id(path)?;
+            }
+        }
         if !versioned {
             let outcome = tx.finish_metadata_with(cut)?;
             report.committed = Some(outcome.version);
@@ -1660,7 +1686,10 @@ impl<E: Extractor> Indexer<E> {
         }
         for (path, change) in &changes {
             match change {
-                Some(facts) => tx.replace_file(facts)?,
+                Some(facts) => match witnesses.get(path) {
+                    Some(id) => tx.replace_file_witnessed(facts, *id)?,
+                    None => tx.replace_file(facts)?,
+                },
                 None => tx.remove_file(path)?,
             }
         }

@@ -29,6 +29,8 @@ pub enum Refusal {
     Missing,
     /// A control path component that resolves through an 8.3 alias to a differently named entry.
     ShortName,
+    /// A verified read whose object, link count, parent or admission is not the one it expected.
+    Unverified,
 }
 
 impl Refusal {
@@ -46,6 +48,7 @@ impl Refusal {
             Refusal::NotAFile => "not_a_file",
             Refusal::Missing => "missing",
             Refusal::ShortName => "short_name",
+            Refusal::Unverified => "unverified",
         }
     }
 }
@@ -106,6 +109,8 @@ pub struct FileRead {
     pub mtime_ns: i64,
     /// Hard links to the file; another name's directory entry is not refreshed when the file changes through one.
     pub links: u32,
+    /// The identity of the object the bytes were read from, taken on the reading handle (Windows; §2.4).
+    pub(crate) witness: Option<crate::store::native::NativeId>,
 }
 
 /// One-to-one simple upper-casing, close to NTFS's case table (no "ß" → "SS" expansion).
@@ -440,27 +445,127 @@ impl Root {
     }
 
     /// The verified read of revision 15 (S-V). The Control form is [Root::read_control] of the logical path, with no
-    /// admission and no witness. The Native form is still an inert seam until the stage-4 guard: it performs
-    /// [Root::read], with no witness.
+    /// admission and no witness. The Native form opens `rel` as a metadata handle, proves on that handle that the
+    /// object is the expected one (final path in the root, attributes, type, volume, file ID, one live link, the parent
+    /// when given) and that its actual path is admitted, reads through `ReOpenFile` on it and checks the same object
+    /// again after the read; any mismatch is `unverified` (or the attribute refusal) with no bytes. It returns the
+    /// witnessed identity. Off Windows the Native form is [Root::read], with no witness.
     #[allow(dead_code)] // The Native form's first production caller comes with the stage-4 guard.
     pub(crate) fn read_verified(
         &self,
         rel: &str,
         expected: &Expected<'_>,
     ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
-        if let Expected::Control(logical) = expected {
-            return self.read_control(logical, MAX_FILE).map(|read| (read, None));
+        match *expected {
+            Expected::Control(logical) => self.read_control(logical, MAX_FILE).map(|read| (read, None)),
+            Expected::Native {
+                id,
+                parent_id,
+                kind,
+                admit,
+            } => self.read_native(rel, id, parent_id, kind, admit),
         }
+    }
+
+    #[cfg(windows)]
+    fn read_native(
+        &self,
+        rel: &str,
+        id: crate::store::native::NativeId,
+        parent_id: Option<[u8; 16]>,
+        kind: crate::store::native::Kind,
+        admit: &dyn Fn(&str) -> bool,
+    ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
+        let parts = check_rel(rel)?;
+        self.check_dirs(&parts)?;
         #[cfg(test)]
         if let Some(hook) = BEFORE_VERIFIED_OPEN.take() {
             hook();
         }
-        let read = self.read(rel)?;
+        let file = platform::open_metadata(&self.join(&parts))?;
+        let actual = self.check_native(&file, id, parent_id, kind)?;
+        if !admit(&actual) {
+            return Err(Refusal::Unverified.into());
+        }
+        let reader = platform::reopen_read(&file)?;
+        let meta = reader.metadata()?;
+        if meta.len() > MAX_FILE {
+            return Err(Refusal::TooLarge.into());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        reader.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(Refusal::TooLarge.into());
+        }
         #[cfg(test)]
         if let Some(hook) = AFTER_VERIFIED_READ.take() {
             hook();
         }
-        Ok((read, None))
+        let again = self.check_native(&file, id, parent_id, kind)?;
+        if crate::index::path_identity(&again) != crate::index::path_identity(&actual) {
+            return Err(Refusal::Unverified.into());
+        }
+        #[cfg(test)]
+        crate::watch::trace::byte_read(&actual, true);
+        let read = FileRead {
+            rel: actual,
+            size: bytes.len() as u64,
+            bytes,
+            mtime_ns: mtime_ns(&meta),
+            links: 1,
+            witness: Some(id),
+        };
+        Ok((read, Some(id)))
+    }
+
+    /// On the opened handle: no reparse point or placeholder, a file, inside the root, the expected volume and file
+    /// ID, one live link and, when given, the expected parent. Returns the object's canonical root-relative path.
+    #[cfg(windows)]
+    fn check_native(
+        &self,
+        file: &std::fs::File,
+        id: crate::store::native::NativeId,
+        parent_id: Option<[u8; 16]>,
+        kind: crate::store::native::Kind,
+    ) -> Result<String, ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        let (final_path, attributes, tag) = platform::handle_state(file)?;
+        if let Some(r) = attribute_refusal(attributes, tag) {
+            return Err(r.into());
+        }
+        if attributes & DIRECTORY != 0 {
+            return Err(Refusal::NotAFile.into());
+        }
+        let actual = self.rel_of(&final_path)?;
+        let info = crate::watch::file_id_info(file)?;
+        let parent = match parent_id {
+            None => true,
+            Some(want) => {
+                let dir = final_path.parent().ok_or(Refusal::Unverified)?;
+                crate::watch::file_id_info(&platform::open_metadata(dir)?)?.FileId.Identifier == want
+            }
+        };
+        if kind == crate::store::native::Kind::Dir
+            || info.VolumeSerialNumber.to_le_bytes() != id.volume
+            || info.FileId.Identifier != id.file_id
+            || platform::links(file)? != 1
+            || !parent
+        {
+            return Err(Refusal::Unverified.into());
+        }
+        Ok(actual)
+    }
+
+    #[cfg(not(windows))]
+    fn read_native(
+        &self,
+        rel: &str,
+        _: crate::store::native::NativeId,
+        _: Option<[u8; 16]>,
+        _: crate::store::native::Kind,
+        _: &dyn Fn(&str) -> bool,
+    ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
+        self.read(rel).map(|read| (read, None))
     }
 
     /// The entry `rel` names when its last component is an 8.3 alias of a differently named entry: `short_name`.
@@ -575,6 +680,7 @@ impl Root {
             bytes,
             mtime_ns: mtime_ns(&meta),
             links,
+            witness: None,
         })
     }
 
@@ -594,7 +700,7 @@ impl Root {
             return Err(Refusal::TooLarge.into());
         }
         let mut bytes = Vec::with_capacity(meta.len() as usize);
-        file.take(max + 1).read_to_end(&mut bytes)?;
+        (&file).take(max + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > max {
             return Err(Refusal::TooLarge.into());
         }
@@ -606,6 +712,7 @@ impl Root {
             bytes,
             mtime_ns: mtime_ns(&meta),
             links,
+            witness: platform::witness(&file),
         })
     }
 }
@@ -823,6 +930,15 @@ mod platform {
         out
     }
 
+    /// The identity of the object behind the reading handle; `None` when it cannot be read.
+    pub fn witness(file: &File) -> Option<crate::store::native::NativeId> {
+        let info = crate::watch::file_id_info(file).ok()?;
+        Some(crate::store::native::NativeId {
+            volume: info.VolumeSerialNumber.to_le_bytes(),
+            file_id: info.FileId.Identifier,
+        })
+    }
+
     pub fn links(file: &File) -> io::Result<u32> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: `info` is a valid BY_HANDLE_FILE_INFORMATION; the handle is open.
@@ -1010,6 +1126,10 @@ mod platform {
 
     pub fn reopen_read(file: &File) -> io::Result<File> {
         file.try_clone()
+    }
+
+    pub fn witness(_: &File) -> Option<crate::store::native::NativeId> {
+        None
     }
 }
 

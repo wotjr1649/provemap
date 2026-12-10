@@ -75,6 +75,20 @@ pub(crate) fn native_paths(conn: &Connection, id: NativeId) -> Result<Vec<String
     Ok(paths)
 }
 
+/// The committed identity of `path`, if it has one.
+pub(crate) fn native_id(conn: &Connection, path: &str) -> Result<Option<NativeId>> {
+    let row: Option<(Vec<u8>, Vec<u8>)> = conn
+        .prepare_cached("SELECT volume, file_id FROM native_ids WHERE path = ?1")?
+        .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    Ok(row.and_then(|(volume, file_id)| {
+        Some(NativeId {
+            volume: volume.try_into().ok()?,
+            file_id: file_id.try_into().ok()?,
+        })
+    }))
+}
+
 /// The reserving form of [native_paths] for the consumer (plan v3 §2.4, 4.6b): each path's encoded length is charged
 /// to `budget` before its owned copy, and `None` reports budget pressure. Scaffold until 4.6b: it charges nothing.
 pub(crate) fn native_paths_reserved(
@@ -100,6 +114,24 @@ impl WriteTxn<'_> {
     pub(crate) fn put_native_id(&mut self, path: &str, id: NativeId) -> Result<()> {
         let result = self.put_native_id_inner(path, id);
         self.track(result)
+    }
+
+    /// Forgets the identity of a path whose current bytes could not be read or parsed, since the row no longer
+    /// supports its facts; the map is invalidated with it.
+    pub(crate) fn forget_native_id(&mut self, path: &str) -> Result<()> {
+        let result = self.forget_native_id_inner(path);
+        self.track(result)
+    }
+
+    fn forget_native_id_inner(&mut self, path: &str) -> Result<()> {
+        let removed = self
+            .conn()
+            .prepare_cached("DELETE FROM native_ids WHERE path = ?1")?
+            .execute([path])?;
+        if removed > 0 {
+            self.invalidate_native_map()?;
+        }
+        Ok(())
     }
 
     fn put_native_id_inner(&mut self, path: &str, id: NativeId) -> Result<()> {

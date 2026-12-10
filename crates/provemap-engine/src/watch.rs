@@ -5,8 +5,10 @@ pub(crate) mod budget;
 mod ingress;
 #[cfg(windows)]
 mod native;
+#[cfg(windows)]
+pub(crate) use native::file_id_info;
 #[cfg(all(test, windows))]
-pub(crate) use native::{file_id_info, open_for_identity};
+pub(crate) use native::open_for_identity;
 #[cfg(all(test, windows))]
 pub(crate) mod identity_tests;
 #[cfg(all(test, windows))]
