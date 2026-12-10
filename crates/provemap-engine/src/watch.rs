@@ -882,6 +882,12 @@ fn run_with<E: Extractor>(
     let mut handoff_due = false;
     let hand_off = |backend: &mut dyn Backend, marker: Option<StoreError>| {
         let result = backend.handoff();
+        if result.is_ok() {
+            // The adapter is joined and the replacement has no registrations yet, so the latch can only hold losses
+            // the adapter raised before it stopped (possibly after this pass took the latch); `lost`, the marker
+            // and the immediate covering recovery already answer them.
+            let _ = events.take_loss();
+        }
         #[cfg(test)]
         trace::emit(|| trace::WatchTrace::HandedOff { ok: result.is_ok() });
         result.map_err(|cause| {
