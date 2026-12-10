@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`ccca79c`, with its evidence in the stage-3 ledger outside the repository (Log). Its final-source workspace diagnostic has one unexpected RED (`revision15_unsupported_read_at_an_idle_cut_hands_off_promptly`, a post-handoff idle wait under parallel `%TEMP%` churn), kept and not re-run; it awaits review and a decision on that case. The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS) with the review-46, 47 and 48 corrections (Log). Stage 3 (producer) is implemented on the same branch per stage-3 plan v4 and its delta (Codex review 54 PASS), local commits `5c92484`..`5e0bc10`, with the review-55 corrections after it (Log); its evidence is in the stage-3 ledger outside the repository. It awaits a follow-up review of those corrections and their final-source diagnostic. The owner's acceptance is not recorded and Stage is not done. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3584,6 +3584,32 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   its own commit after a first check listed differences). `cargo test --workspace --locked --no-fail-fast`, run once at
   `ccca79c`, exits 101: the 26 stage-1 REDs and the four administrator-only `confine` rows as predicted, plus one
   unexpected RED, `revision15_unsupported_read_at_an_idle_cut_hands_off_promptly` (GREEN alone earlier): its handoff
-  phase passed, but the post-handoff idle wait saw continuous ancestor `%TEMP%` events from the parallel run keep the
-  loop busy without a recovery retry inside its 20 s window. It is kept with its fixture and not re-run. It is diagnostic
+  phase passed, but the first recovery after the handoff sampled an ingress loss at its final cut (`recovery: Some(true)`),
+  so the next recovery waited for the 60 s periodic sweep, past the 20 s idle wait (cause corrected after review 55;
+  see the next entry). It is kept with its fixture and not re-run. It is diagnostic
   coverage, not a gate. No completion or acceptance is claimed; Stage is not done and no approval entry changes.
+- 2026-12-10 — Revision 15 stage 3, review 55 corrections (first adversarial round, outside the repository; blocking:
+  an unproven retirement reported success, and the final-source RED of
+  `revision15_unsupported_read_at_an_idle_cut_hands_off_promptly`), local commits `6713774`..`d3041f6`.
+  - Failure-first cases, all RED first: two isolated children (a retirement whose read never completes; a panicking
+    worker) and a deterministic loop case in which the adapter raises the loss after the pass took the latch and
+    before it reads the fatal status.
+  - That case reproduced the final-source RED's trace (`recovery: Some(true)` at the first post-handoff cut), so the
+    race is real. Whether it caused the earlier RED cannot be told from that trace.
+  - Fixes:
+    - a retirement succeeds only when its own completion released the read; otherwise it stays failed, poisons native
+      admission at once and raises the loss and the fatal status;
+    - a worker panic raises the loss and a fatal status, and shutdown reports `DrainTimeout` and poisons admission;
+    - after a successful handoff the loop clears the ingress latch, which can then hold only the joined adapter's own
+      losses, already covered by the marker and the immediate covering recovery.
+  - Native session fixtures moved to an owned venue under `target`, outside the shared temporary directory, and a
+    dropped session stops its loop. No assertion, deadline or sweep period changed.
+  - The cause of the earlier RED recorded in the previous entry was corrected.
+  - Each fix GREEN in one predicted run at its commit, and the native module once at the last commit changing its
+    cases (same platform and toolchain).
+  - clippy `-D warnings` and `cargo fmt --check` pass at `d3041f6` (formatting applied in its own commit).
+  - `cargo test --workspace --locked --no-fail-fast`, run once at `d3041f6`, exits 101 with every target as predicted:
+    the 26 stage-1 REDs and the four administrator-only `confine` rows; the idle-cut case is GREEN. It is diagnostic
+    coverage, not a gate.
+  - Not changed and disclosed in the ledger: review 55 non-blocking items N2 and N3.
+  - No completion or acceptance is claimed; Stage is not done and no approval entry changes.
