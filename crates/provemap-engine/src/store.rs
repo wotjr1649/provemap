@@ -699,6 +699,7 @@ impl Writer {
             writer: self,
             touched: BTreeSet::new(),
             done: false,
+            edges_written: false,
         })
     }
 
@@ -1958,6 +1959,8 @@ pub struct WriteTxn<'a> {
     /// A step failed: its partial writes stay in the transaction, so `commit` refuses it.
     failed: bool,
     done: bool,
+    /// An edge was set: a graph change that `touched` (file paths) does not record.
+    edges_written: bool,
 }
 
 impl WriteTxn<'_> {
@@ -1989,6 +1992,7 @@ impl WriteTxn<'_> {
 
     /// Sets (or replaces) the edge of an existing site; every target must be an existing symbol.
     pub fn set_edge(&mut self, edge: &Edge) -> Result<()> {
+        self.edges_written = true;
         let result = self.set_edge_inner(edge);
         self.track(result)
     }

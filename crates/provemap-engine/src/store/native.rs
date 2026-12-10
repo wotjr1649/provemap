@@ -193,15 +193,15 @@ impl WriteTxn<'_> {
         self.track(result)
     }
 
-    /// Commits without a new graph version. A failed step, a fact change or a pre-COMMIT error yields no outcome
-    /// and rolls back.
+    /// Commits without a new graph version. A failed step, a replaced or removed file, a set edge or a pre-COMMIT
+    /// error yields no outcome and rolls back.
     pub(crate) fn finish_metadata(mut self) -> Result<MetadataOutcome> {
         if self.failed {
             return Err(invalid(
                 "a step of this transaction failed; it was rolled back",
             ));
         }
-        if !self.touched.is_empty() {
+        if !self.touched.is_empty() || self.edges_written {
             return Err(invalid(
                 "a metadata-only commit cannot carry fact changes; it was rolled back",
             ));
