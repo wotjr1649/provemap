@@ -1252,13 +1252,14 @@ mod tests {
         let _: i64 = pin
             .query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
             .unwrap();
-        let padding = "p".repeat(1 << 20);
         let mut rounds = 0;
         while revision15_wal_bytes(&dir) <= super::WAL_CHECKPOINT_BYTES + (4 << 20) {
             rounds += 1;
             assert!(rounds <= 200, "the WAL did not grow past the threshold");
             let mut tx = writer.begin().unwrap();
-            tx.set_meta("revision15_padding", &format!("{rounds}{padding}"))
+            // SQLite rewrites only the changed bytes of a same-size value, so every round changes all of them.
+            let fill = char::from(b'a' + (rounds % 26) as u8);
+            tx.set_meta("revision15_padding", &fill.to_string().repeat(1 << 20))
                 .unwrap();
             tx.finish().unwrap();
         }
