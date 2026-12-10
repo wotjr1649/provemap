@@ -1355,7 +1355,7 @@ fn revision15_pausing_toy_reports_an_expired_hold_only_on_expiry() {
         }
     };
     let edit = |symbol: &str| {
-        put(&root, "user.toy", &format!("use item\ndef {symbol}\n"));
+        put(&root, "user.toy", format!("use item\ndef {symbol}\n"));
         send.send(Ok(event(modify_data(), &root_handle, &["user.toy"])))
             .unwrap();
     };
