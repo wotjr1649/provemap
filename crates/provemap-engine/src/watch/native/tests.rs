@@ -3559,13 +3559,18 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
 /// of every case, checked before the control's branch or a positive's premises (the delete positive's included).
 fn p7_case_verdict(
     hold: &Option<Result<(), String>>,
-    _ev: &P7Evidence,
+    ev: &P7Evidence,
     premises: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
     match hold {
         None => return Err("observer inconclusive: the armed Waiting hold was not reached".into()),
         Some(Err(why)) => return Err(format!("observer inconclusive: {why}")),
         Some(Ok(())) => {}
+    }
+    if let Some(why) = &ev.broken {
+        return Err(format!(
+            "observer inconclusive: record correspondence broken ({why})"
+        ));
     }
     premises()
 }
