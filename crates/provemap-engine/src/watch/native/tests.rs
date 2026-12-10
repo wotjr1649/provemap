@@ -4016,7 +4016,7 @@ fn p7_case(
         };
         if *reg_volume != volume
             || *reg_root != root_id.to_vec()
-            || *generation != 1
+            || Some(*generation as u64) != root_reg.get().map(|r| r.generation)
             || *parent != root_id.to_vec()
         {
             return Err(
