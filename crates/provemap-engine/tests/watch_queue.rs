@@ -1820,3 +1820,228 @@ fn revision15_unrelated_short_shaped_old_path_never_probes_head() {
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// Regression 1: A's alias moves to another owner after A's same-stat rewrite; one name-only batch then names the
+/// alias spelling and the sentinel. Returns the cut, an independent full build and, with a hook, whether full
+/// recovery ran.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn rebinding(
+    case: &str,
+    files: &[(&str, &str)],
+    owner: &str,
+    alias: &str,
+    a: (&str, &str),
+    rebind: impl FnOnce(&Path, &Root),
+    event_rel: &str,
+    hook: Option<&Hook>,
+) -> (Cut, String, bool) {
+    let base = common::temp_fixture(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (rel, text) in files {
+        put(&root, rel, text);
+    }
+    put(&root, SENTINEL, "def initial\n");
+    common::set_short_name(&root.join(owner), alias);
+    let root_handle = Root::new(&root).unwrap();
+    assert_eq!(root_handle.disk_rel(alias).as_deref(), Some(owner));
+    let (send, stop, worker) = match hook {
+        Some(hook) => paused_watch(&root_handle, &data, hook, Duration::from_secs(30)),
+        None => toy_watch(&root_handle, &data, Duration::from_secs(30)),
+    };
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join(a.0), a.1);
+    rebind(&root, &root_handle);
+    put(&root, SENTINEL, "def published\n");
+    let batch = || {
+        send.send(Ok(event(
+            modify_data(),
+            &root_handle,
+            &[event_rel, SENTINEL],
+        )))
+        .unwrap()
+    };
+    let recovery = match hook {
+        Some(hook) => recovery_during_graph_work(&mut reader, hook, batch),
+        None => {
+            batch();
+            false
+        }
+    };
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    let full = full_dump(&root, &base.join("full"));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+    (cut, full, recovery)
+}
+
+#[cfg(windows)]
+fn move_short_name(root: &Path, root_handle: &Root, from: &str, to: &str, alias: &str) {
+    common::set_short_name(&root.join(from), "");
+    common::set_short_name(&root.join(to), alias);
+    assert_eq!(root_handle.disk_rel(alias).as_deref(), Some(to));
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_alias_rebound_to_ignored_b_recovers_same_stat_a() {
+    let (cut, full, _) = rebinding(
+        "rebound-ignored-b",
+        &[
+            (".gitignore", "ignored_b.toy\n"),
+            ("longfilename_a.toy", "def aold\n"),
+            ("ignored_b.toy", "def bignored\n"),
+        ],
+        "longfilename_a.toy",
+        "SHORT.TOY",
+        ("longfilename_a.toy", "def anew\n"),
+        |root, root_handle| {
+            move_short_name(
+                root,
+                root_handle,
+                "longfilename_a.toy",
+                "ignored_b.toy",
+                "SHORT.TOY",
+            )
+        },
+        "SHORT.TOY",
+        None,
+    );
+    assert!(
+        cut.dump.contains("\"anew\""),
+        "A was not reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_alias_rebound_to_admitted_b_recovers_same_stat_a() {
+    let (cut, full, _) = rebinding(
+        "rebound-admitted-b",
+        &[
+            ("longfilename_a.toy", "def aold\n"),
+            ("admitted_b.toy", "def bseed\n"),
+        ],
+        "longfilename_a.toy",
+        "SHORT.TOY",
+        ("longfilename_a.toy", "def anew\n"),
+        |root, root_handle| {
+            move_short_name(
+                root,
+                root_handle,
+                "longfilename_a.toy",
+                "admitted_b.toy",
+                "SHORT.TOY",
+            )
+        },
+        "SHORT.TOY",
+        None,
+    );
+    assert!(
+        cut.dump.contains("\"anew\""),
+        "A was not reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_literal_short_toy_takes_the_alias_and_a_is_recovered() {
+    let (cut, full, _) = rebinding(
+        "rebound-literal",
+        &[("longfilename_a.toy", "def aold\n")],
+        "longfilename_a.toy",
+        "SHORT.TOY",
+        ("longfilename_a.toy", "def anew\n"),
+        |root, root_handle| {
+            common::set_short_name(&root.join("longfilename_a.toy"), "");
+            put(root, "SHORT.TOY", "def literal\n");
+            assert_eq!(
+                root_handle.disk_rel("SHORT.TOY").as_deref(),
+                Some("SHORT.TOY")
+            );
+        },
+        "SHORT.TOY",
+        None,
+    );
+    assert!(
+        cut.dump.contains("\"anew\""),
+        "A was not reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_parent_alias_moves_recovers_the_same_stat_child() {
+    let (cut, full, _) = rebinding(
+        "rebound-parent",
+        &[
+            ("longdirectory_a/item.toy", "def itemaold\n"),
+            ("otherdir_b/item.toy", "def itembseed\n"),
+        ],
+        "longdirectory_a",
+        "SHORTDIR",
+        ("longdirectory_a/item.toy", "def itemanew\n"),
+        |root, root_handle| {
+            move_short_name(
+                root,
+                root_handle,
+                "longdirectory_a",
+                "otherdir_b",
+                "SHORTDIR",
+            )
+        },
+        "SHORTDIR/item.toy",
+        None,
+    );
+    assert!(
+        cut.dump.contains("\"itemanew\""),
+        "A's child was not reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_fallback_applies_conservative_identity_policy() {
+    let hook = Hook::default();
+    let (cut, full, recovery) = rebinding(
+        "name-only-fallback",
+        &[
+            (".gitignore", "ignored_b.toy\n"),
+            ("longfilename_a.toy", "def aold\n"),
+            ("ignored_b.toy", "def bignored\n"),
+        ],
+        "longfilename_a.toy",
+        "SHORT.TOY",
+        ("longfilename_a.toy", "def anew\n"),
+        |root, root_handle| {
+            move_short_name(
+                root,
+                root_handle,
+                "longfilename_a.toy",
+                "ignored_b.toy",
+                "SHORT.TOY",
+            )
+        },
+        "SHORT.TOY",
+        Some(&hook),
+    );
+    assert!(
+        recovery,
+        "name-only alias-capable content did not take full recovery"
+    );
+    assert!(
+        cut.dump.contains("\"anew\""),
+        "A was not reread:\n{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full);
+}
