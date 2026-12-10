@@ -240,15 +240,55 @@ pub(crate) fn spawn_child(
     }
 }
 
-/// Accepts a child run only as proof that `case` ran and passed.
+/// Accepts a child run only as proof that `case` ran and passed: exit 0, libtest reporting exactly that one test run
+/// and passed, and a completion record naming the case, this invocation's nonce, another process and the parent's
+/// source commit.
 pub(crate) fn validate(case: &ChildCase, run: &ChildRun) -> Result<(), String> {
-    // Stage-3 seam: the exit status alone, until the validator checks the completion record.
-    let _ = case;
-    if run.exit == Some(0) {
-        Ok(())
-    } else {
-        Err(format!("exit {:?}", run.exit))
+    if run.timed_out {
+        return Err("the child overran its wait and was killed".into());
     }
+    if run.exit != Some(0) {
+        return Err(format!("exit {:?}", run.exit));
+    }
+    let passed = format!("test {} ... ok", case.name);
+    if !run.stdout.lines().any(|line| line == "running 1 test")
+        || run.stdout.lines().filter(|line| line.starts_with("test ")).count() != 1
+        || !run.stdout.lines().any(|line| line == passed)
+        || !run.stdout.contains("test result: ok. 1 passed; 0 failed")
+    {
+        return Err("libtest did not report exactly this one test run and passed".into());
+    }
+    let record = std::fs::read_to_string(&run.evidence)
+        .map_err(|e| format!("no completion record at {}: {e}", run.evidence.display()))?;
+    let field = |key: &str| {
+        record
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let source = std::fs::read_to_string(run.dir.join("parent.txt"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("source: ").map(str::to_owned))
+        })
+        .unwrap_or_default();
+    let pid = field("pid").parse::<u32>().ok();
+    if field("case") != case.name
+        || field("nonce") != run.nonce
+        || pid.is_none_or(|pid| pid == std::process::id())
+        || field("source") != source
+    {
+        return Err(format!("the completion record does not prove this run: {record:?}"));
+    }
+    if run.filter != case.name || run.selector != case.name {
+        return Err(format!(
+            "filter {} and selector {} do not both name {}",
+            run.filter, run.selector, case.name
+        ));
+    }
+    Ok(())
 }
 
 /// The crate-relative form of a `module_path!()`-based name: the crate component and its `::` removed.
