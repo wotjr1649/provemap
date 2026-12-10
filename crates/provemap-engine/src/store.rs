@@ -742,6 +742,31 @@ mod tests {
         }
     }
 
+    /// A failing (panicking) test keeps its store directory, with an `evidence.txt` naming the test.
+    #[test]
+    fn revision15_failing_fixture_is_kept_with_evidence() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let failed = std::thread::Builder::new()
+            .name("revision15-kept-fixture".into())
+            .spawn(move || {
+                let dir = TestStore::new();
+                sent.send(dir.0.clone()).unwrap();
+                panic!("deliberate failure");
+            })
+            .unwrap()
+            .join();
+        assert!(failed.is_err());
+        let path = received.recv().unwrap();
+        let evidence = std::fs::read_to_string(path.join("evidence.txt"));
+        if path.exists() {
+            std::fs::remove_dir_all(&path).unwrap();
+        }
+        assert!(
+            evidence.unwrap().contains("test: revision15-kept-fixture"),
+            "the failing fixture was not kept"
+        );
+    }
+
     fn deny_sql(conn: &Connection, deny: bool) {
         unsafe extern "C" fn deny_all(
             _: *mut c_void,
