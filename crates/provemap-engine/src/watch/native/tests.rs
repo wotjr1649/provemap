@@ -3447,9 +3447,13 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
                 P7Step::Record(rel, action, id, parent, kind, lost) => {
                     paths.insert(ident(rel), rel.len());
                     let target = matches!(action, Action::Added | Action::RenamedNew);
-                    if *kind == Kind::File && !lost && (target || *action == Action::Modified) {
-                        tuples.entry(ident(rel)).or_default().insert((*id, *parent));
-                        if target && Some(ident(rel)) == u {
+                    // r4 1.3: the tuple is (file ID, parent ID, kind), over records of every kind.
+                    if !lost && (target || *action == Action::Modified) {
+                        tuples
+                            .entry(ident(rel))
+                            .or_default()
+                            .insert((*id, *parent, *kind as u8));
+                        if *kind == Kind::File && target && Some(ident(rel)) == u {
                             u_targets.insert(*id);
                         }
                     }
