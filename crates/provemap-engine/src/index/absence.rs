@@ -455,6 +455,10 @@ pub(crate) type Rechecks = Vec<(bool, [u8; 16])>;
 #[cfg(test)]
 pub(crate) type Opened = Vec<(Vec<u16>, [u8; 16], u32, u32)>;
 
+/// Each eligible duty an observation was entered for on a thread, with its trigger (4.1 or 4.2; review 87-B6).
+#[cfg(test)]
+pub(crate) type Triggers = Vec<(String, Trigger)>;
+
 #[cfg(test)]
 type Sink<T> = std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Vec<T>>>>>;
 
@@ -479,6 +483,17 @@ pub(crate) fn record_opened(sink: std::sync::Arc<std::sync::Mutex<Opened>>) {
     OPENED.set(Some(sink));
 }
 
+/// Records every duty this thread enters an observation for, with its trigger, into `sink`.
+#[cfg(test)]
+pub(crate) fn record_triggers(sink: std::sync::Arc<std::sync::Mutex<Triggers>>) {
+    TRIGGERS.set(Some(sink));
+}
+
+#[cfg(test)]
+pub(crate) fn trigger_made(identity: &str, trigger: Trigger) {
+    sink_push(&TRIGGERS, || (identity.to_string(), trigger));
+}
+
 /// Records every observation this thread makes into `sink`, which another thread may read.
 #[cfg(test)]
 pub(crate) fn record_observations(sink: std::sync::Arc<std::sync::Mutex<Observations>>) {
@@ -492,6 +507,7 @@ std::thread_local! {
     static OBSERVATIONS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Observations>>>> = const { std::cell::RefCell::new(None) };
     static RECHECKS: Sink<(bool, [u8; 16])> = const { std::cell::RefCell::new(None) };
     static OPENED: Sink<(Vec<u16>, [u8; 16], u32, u32)> = const { std::cell::RefCell::new(None) };
+    static TRIGGERS: Sink<(String, Trigger)> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

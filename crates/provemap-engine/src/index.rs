@@ -1051,6 +1051,8 @@ impl<E: Extractor> Indexer<E> {
             ) else {
                 return Err(StoreError::WatchUnverified);
             };
+            #[cfg(test)]
+            absence::trigger_made(identity, *trigger);
             observed.push(absence::Duty {
                 registration: live,
                 identity: identity.clone(),

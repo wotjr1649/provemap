@@ -778,6 +778,68 @@ fn a1_p10_ignored_name_gone_at_routing() {
     });
 }
 
+/// V1-EQ's operations through the named pipeline (review 87-B6): the single Content record carries no Stat signal, so the
+/// observing attempt is not a sweep (`AttemptStarted { sweep: false }` and no `SweepPromoted` before the observation),
+/// and D's observation is entered with the trigger ReadMissing, which only the verified read's exact Missing enqueues
+/// (4.1); then A1+ as V1-EQ.
+#[test]
+fn a1_v1_eq_observed_through_the_named_read() {
+    const D: &str = "delta-longname.toy";
+    let triggers: std::sync::Arc<std::sync::Mutex<crate::index::absence::Triggers>> =
+        Default::default();
+    let sink = triggers.clone();
+    let s = super::identity_tests::session_hooked(
+        "a1-v1-eq-named",
+        &[],
+        a1_held,
+        Box::new(move || crate::index::absence::record_triggers(sink)),
+    );
+    put(&s.root, D, "def deltaone\n");
+    let d = endpoint(&s.path(D), Role::Content);
+    std::fs::remove_file(s.path(D)).unwrap();
+    let mark = s.mark();
+    s.send(modify_data(), &[(D, d)]);
+    let run = observe(s, mark, D, &[D], 1, None, None, &mut none, &mut no_more);
+    let identity = path_identity(D);
+    let triggers = triggers.lock().unwrap().clone();
+    a1_plus(run, D, Class::Eq, |run| {
+        let Some(at) = run.seen.iter().position(
+            |e| matches!(e, WatchTrace::AbsenceObserving { identity: x } if *x == identity),
+        ) else {
+            return Some("no AbsenceObserving for D".into());
+        };
+        let Some(start) = run.seen[..at]
+            .iter()
+            .rposition(|e| matches!(e, WatchTrace::AttemptStarted { .. }))
+        else {
+            return Some("no attempt before the observation".into());
+        };
+        let named = matches!(
+            run.seen[start],
+            WatchTrace::AttemptStarted {
+                sweep: false,
+                recovery: false,
+                ..
+            }
+        ) && !run.seen[start..at].contains(&WatchTrace::SweepPromoted);
+        let mine: Vec<_> = triggers
+            .iter()
+            .filter(|(x, _)| *x == identity)
+            .map(|(_, t)| *t)
+            .collect();
+        if !named {
+            Some(format!(
+                "the observing attempt is not named: {:?}",
+                run.seen[start]
+            ))
+        } else if mine != [crate::index::absence::Trigger::ReadMissing] {
+            Some(format!("D's observation triggers: {mine:?}"))
+        } else {
+            file_line(&run.snap.dump, D).map(|line| format!("D has a line: {line}"))
+        }
+    });
+}
+
 /// V1-EQ: the operations of V1 (create D, capture its tuple, delete D, then send the record) with an unmodified canary.
 #[test]
 fn a1_v1_eq_vanished_unindexed_record() {
