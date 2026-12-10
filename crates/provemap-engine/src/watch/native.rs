@@ -10,11 +10,24 @@ use super::{Directory, Fatal, Registrar};
 use crate::store::BackendCause;
 use crate::store::native::{Kind, Registration, Role};
 use notify::RecursiveMode;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io;
-use std::path::Path;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_OPERATION_ABORTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+    PostQueuedCompletionStatus,
+};
 
 /// The documented `ReadDirectoryChangesExW` signature, resolved at run time (as pinned notify 9.0.0 does).
 pub(crate) type ReadDirectoryChangesExFn = unsafe extern "system" fn(
@@ -58,6 +71,8 @@ pub(crate) enum Step {
     FileSystem,
     VolumePath,
     FileId,
+    /// Creating the completion port or its worker.
+    Start,
 }
 
 /// The capability probe's OS calls, one per step, so each answer can be injected with every other step real.
@@ -457,15 +472,26 @@ pub(crate) enum Packet {
     Completed { key: usize, bytes: u32, error: u32 },
 }
 
-/// Classifies `GetQueuedCompletionStatus`'s answer.
+/// Classifies `GetQueuedCompletionStatus`'s answer: without an OVERLAPPED nothing was dequeued (or it is a wake);
+/// with one, that read completed, successfully or with `error`.
 pub(crate) fn classify_completion(
-    _dequeued: bool,
-    _overlapped: bool,
-    _key: usize,
-    _bytes: u32,
-    _error: u32,
+    dequeued: bool,
+    overlapped: bool,
+    key: usize,
+    bytes: u32,
+    error: u32,
 ) -> Packet {
-    Packet::Timeout
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    match (dequeued, overlapped) {
+        (_, true) => Packet::Completed {
+            key,
+            bytes,
+            error: if dequeued { 0 } else { error },
+        },
+        (true, false) => Packet::Wake,
+        (false, false) if error == WAIT_TIMEOUT => Packet::Timeout,
+        (false, false) => Packet::PortFailed(error),
+    }
 }
 
 /// What `CancelIoEx` answered: never a completion of the read.
@@ -476,8 +502,13 @@ pub(crate) enum Cancel {
     Failed(u32),
 }
 
-pub(crate) fn cancel_outcome(_ok: bool, _error: u32) -> Cancel {
-    Cancel::Requested
+pub(crate) fn cancel_outcome(ok: bool, error: u32) -> Cancel {
+    use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
+    match (ok, error) {
+        (true, _) => Cancel::Requested,
+        (false, ERROR_NOT_FOUND) => Cancel::NotFound,
+        (false, error) => Cancel::Failed(error),
+    }
 }
 
 /// What a completed read means for its registration.
@@ -497,8 +528,20 @@ pub(crate) enum Outcome {
     Failed(u32),
 }
 
-pub(crate) fn completion_outcome(_error: u32, _bytes: u32) -> Outcome {
-    Outcome::Records
+pub(crate) fn completion_outcome(error: u32, bytes: u32) -> Outcome {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        ERROR_NOTIFY_ENUM_DIR,
+    };
+    match error {
+        0 if bytes == 0 => Outcome::Overflow,
+        0 => Outcome::Records,
+        ERROR_NOTIFY_ENUM_DIR => Outcome::Overflow,
+        ERROR_OPERATION_ABORTED => Outcome::Aborted,
+        ERROR_ACCESS_DENIED => Outcome::Denied,
+        ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER => Outcome::Unsupported(error),
+        _ => Outcome::Failed(error),
+    }
 }
 
 /// Why an install failed.
@@ -527,19 +570,374 @@ pub(crate) struct Hooks {
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct Stats {
-    pub armed: std::sync::atomic::AtomicUsize,
-    pub completions: std::sync::atomic::AtomicUsize,
-    pub cancels: std::sync::atomic::AtomicUsize,
-    pub pending: std::sync::atomic::AtomicUsize,
-    pub leaked: std::sync::atomic::AtomicUsize,
-    pub sent: std::sync::atomic::AtomicUsize,
-    pub stale: std::sync::atomic::AtomicUsize,
+    pub armed: AtomicUsize,
+    pub completions: AtomicUsize,
+    pub cancels: AtomicUsize,
+    pub pending: AtomicUsize,
+    pub leaked: AtomicUsize,
+    pub sent: AtomicUsize,
+    pub stale: AtomicUsize,
     pub joined: std::sync::atomic::AtomicBool,
+}
+
+/// One read's buffer size: 64 KiB, the largest a network directory supports, DWORD-aligned.
+const BUFFER_WORDS: usize = 16 * 1024;
+
+/// The memory the OS owns while a read is pending: reached only through raw pointers, and freed or reused only after
+/// that read's own completion packet.
+#[repr(C)]
+struct Io {
+    overlapped: OVERLAPPED,
+    buffer: [u32; BUFFER_WORDS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Pending,
+    Completed,
+}
+
+/// One registration's request: its own overlapped handle, its `Io` and its state; at most one read outstanding.
+struct Slot {
+    io: NonNull<Io>,
+    handle: File,
+    path: PathBuf,
+    registration: Registration,
+    recursive: bool,
+    phase: Phase,
+    /// A newer install replaced this registration: its records are dropped and it is not armed again.
+    stale: bool,
+    /// `unwatch` waits for this read's packet.
+    retiring: bool,
+}
+
+// SAFETY: `io` is only dereferenced under the state lock or by the OS; the slot moves between threads as a whole.
+unsafe impl Send for Slot {}
+
+impl Slot {
+    fn overlapped(&self) -> *mut OVERLAPPED {
+        // SAFETY: `io` is a live allocation until `release`.
+        unsafe { &raw mut (*self.io.as_ptr()).overlapped }
+    }
+
+    /// Frees the request: only when no read is pending.
+    fn release(self) {
+        assert_ne!(self.phase, Phase::Pending, "a pending read's memory is never freed");
+        // SAFETY: `io` came from `Box::into_raw` and the OS no longer owns it.
+        drop(unsafe { Box::from_raw(self.io.as_ptr()) });
+    }
+
+    /// Keeps an unproven request's memory and handle for the rest of the process.
+    fn leak(self) {
+        std::mem::forget(self);
+    }
+}
+
+struct Entry {
+    key: usize,
+    mode: RecursiveMode,
+}
+
+#[derive(Default)]
+struct State {
+    slots: HashMap<usize, Slot>,
+    registry: BTreeMap<PathBuf, Entry>,
+    stopping: bool,
+    deadline: Option<Instant>,
+    fatal: Option<Fatal>,
+    leaked: usize,
+    #[cfg(test)]
+    inject: Option<(usize, u32, u32)>,
+}
+
+impl State {
+    fn pending(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|slot| slot.phase == Phase::Pending)
+            .count()
+    }
+}
+
+struct Port(HANDLE);
+
+// SAFETY: a completion port handle may be used from any thread.
+unsafe impl Send for Port {}
+// SAFETY: as above; the port's own calls are thread-safe.
+unsafe impl Sync for Port {}
+
+struct Shared {
+    port: Port,
+    api: Api,
+    state: Mutex<State>,
+    /// Signalled whenever a slot is released or leaked.
+    released: Condvar,
+    sender: EventSender,
+    #[cfg(test)]
+    stats: Arc<Stats>,
+}
+
+impl Drop for Shared {
+    /// The port closes with its last user, unless a read it serves was never proven drained.
+    fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.leaked == 0 {
+            // SAFETY: the worker has exited and every handle associated with the port was closed after its read
+            // drained, so no packet can arrive any more.
+            unsafe { CloseHandle(self.port.0) };
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wake(&self) {
+        // SAFETY: the port is open while any `Shared` exists; a null OVERLAPPED marks a control packet.
+        unsafe { PostQueuedCompletionStatus(self.port.0, 0, WAKE, std::ptr::null()) };
+    }
+
+    /// Records a failure the session cannot recover from: sticky ingress loss first, then the status, then a wake.
+    fn fail(&self, state: &mut State, fatal: Fatal) {
+        self.sender.raise_loss();
+        state.fatal.get_or_insert(fatal);
+        self.wake();
+    }
+
+    fn arm(&self, state: &mut State, key: usize) -> Result<(), u32> {
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
+            FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
+            FILE_NOTIFY_CHANGE_SIZE, ReadDirectoryNotifyExtendedInformation,
+        };
+        // notify 9.0.0's filter (src/windows.rs 650-656).
+        const FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_ATTRIBUTES
+            | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE
+            | FILE_NOTIFY_CHANGE_CREATION
+            | FILE_NOTIFY_CHANGE_SECURITY;
+        let slot = state.slots.get_mut(&key).expect("armed slot exists");
+        assert_ne!(slot.phase, Phase::Pending);
+        let overlapped = slot.overlapped();
+        // SAFETY: no read is pending on this slot, so its `Io` is ours: reset the OVERLAPPED (hEvent null) and pass
+        // the buffer, which stays allocated until this read's own completion packet.
+        let ok = unsafe {
+            overlapped.write(std::mem::zeroed());
+            (self.api.0)(
+                slot.handle.as_raw_handle(),
+                (&raw mut (*slot.io.as_ptr()).buffer).cast(),
+                (BUFFER_WORDS * 4) as u32,
+                windows_sys::core::BOOL::from(slot.recursive),
+                FILTER,
+                std::ptr::null_mut(),
+                overlapped,
+                None,
+                ReadDirectoryNotifyExtendedInformation,
+            )
+        };
+        if ok == 0 {
+            // SAFETY: reads the calling thread's last error.
+            return Err(unsafe { GetLastError() });
+        }
+        slot.phase = Phase::Pending;
+        #[cfg(test)]
+        {
+            self.stats.armed.fetch_add(1, Ordering::SeqCst);
+            self.stats.pending.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn cancel(&self, slot: &Slot) -> Cancel {
+        // SAFETY: the handle is open and the OVERLAPPED belongs to its pending read; cancelling is only a request.
+        let ok = unsafe { CancelIoEx(slot.handle.as_raw_handle(), slot.overlapped()) } != 0;
+        // SAFETY: reads the calling thread's last error.
+        let outcome = cancel_outcome(ok, if ok { 0 } else { unsafe { GetLastError() } });
+        #[cfg(test)]
+        self.stats.cancels.fetch_add(1, Ordering::SeqCst);
+        outcome
+    }
+
+    fn free(&self, state: &mut State, key: usize) {
+        if let Some(slot) = state.slots.remove(&key) {
+            slot.release();
+        }
+        self.released.notify_all();
+    }
+
+    /// One read's own completion packet.
+    fn completed(&self, state: &mut State, key: usize, bytes: u32, error: u32) {
+        let Some(slot) = state.slots.get_mut(&key) else {
+            return; // a leaked request's late packet: its memory stays leaked
+        };
+        slot.phase = Phase::Completed;
+        #[cfg(test)]
+        {
+            self.stats.completions.fetch_add(1, Ordering::SeqCst);
+            self.stats.pending.fetch_sub(1, Ordering::SeqCst);
+        }
+        #[cfg(test)]
+        let (bytes, error) = match state.inject.take() {
+            Some((at, injected, injected_bytes))
+                if at == key && error == ERROR_OPERATION_ABORTED && !state.stopping =>
+            {
+                (injected_bytes, injected)
+            }
+            other => {
+                state.inject = other;
+                (bytes, error)
+            }
+        };
+        let slot = state.slots.get_mut(&key).expect("slot still present");
+        if state.stopping || slot.retiring {
+            self.free(state, key);
+            return;
+        }
+        if slot.stale {
+            #[cfg(test)]
+            if bytes != 0 {
+                self.stats.stale.fetch_add(1, Ordering::SeqCst);
+            }
+            self.free(state, key);
+            return;
+        }
+        match completion_outcome(error, bytes) {
+            Outcome::Records => {
+                let size = (bytes as usize).min(BUFFER_WORDS * 4);
+                // SAFETY: the read completed: the OS wrote `bytes` bytes and no longer owns the buffer.
+                let completion = unsafe {
+                    std::slice::from_raw_parts((&raw const (*slot.io.as_ptr()).buffer).cast::<u8>(), size)
+                };
+                let _sent = deliver(&self.sender, &slot.path, slot.registration, completion);
+                #[cfg(test)]
+                if let Ok(sent) = _sent {
+                    self.stats.sent.fetch_add(sent, Ordering::SeqCst);
+                }
+            }
+            Outcome::Overflow => self.sender.raise_loss(),
+            Outcome::Denied if gone(slot) => {
+                // As notify: the watched directory is gone; report it and end this registration.
+                let path = slot.path.clone();
+                let _ = self.sender.send(Ok(notify::Event::new(notify::EventKind::Remove(
+                    notify::event::RemoveKind::Folder,
+                ))
+                .add_path(path.clone())));
+                if state.registry.get(&path).is_some_and(|entry| entry.key == key) {
+                    state.registry.remove(&path);
+                }
+                self.free(state, key);
+                return;
+            }
+            Outcome::Denied => {}
+            Outcome::Aborted => return self.fail(state, Fatal::Failed(error)),
+            Outcome::Unsupported(_) => return self.fail(state, Fatal::Unsupported),
+            Outcome::Failed(code) => return self.fail(state, Fatal::Failed(code)),
+        }
+        if let Err(code) = self.arm(state, key) {
+            self.fail(state, failure(code));
+        }
+    }
+}
+
+/// Whether the watched directory was removed (or is being removed) under its open handle.
+fn gone(slot: &Slot) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx};
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: the handle is open and `info` is writable storage of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            slot.handle.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    } != 0;
+    matches!(slot.path.try_exists(), Ok(false)) || (ok && info.DeletePending)
+}
+
+fn failure(code: u32) -> Fatal {
+    match completion_outcome(code, 0) {
+        Outcome::Unsupported(_) => Fatal::Unsupported,
+        _ => Fatal::Failed(code),
+    }
+}
+
+/// The completion-port worker: it owns no request; every request lives in the shared state.
+fn worker(shared: Arc<Shared>) {
+    use windows_sys::Win32::System::Threading::INFINITE;
+    loop {
+        let wait = match shared.lock().deadline {
+            Some(deadline) => deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(u128::from(INFINITE - 1)) as u32,
+            None => INFINITE,
+        };
+        let (mut bytes, mut key, mut overlapped) = (0u32, 0usize, std::ptr::null_mut());
+        // SAFETY: the port is open; every out pointer is valid local storage.
+        let dequeued =
+            unsafe { GetQueuedCompletionStatus(shared.port.0, &mut bytes, &mut key, &mut overlapped, wait) } != 0;
+        // SAFETY: reads this thread's last error.
+        let error = if dequeued { 0 } else { unsafe { GetLastError() } };
+        let packet = classify_completion(dequeued, !overlapped.is_null(), key, bytes, error);
+        let mut state = shared.lock();
+        match packet {
+            Packet::Completed { key, bytes, error } => {
+                debug_assert!(
+                    state.slots.get(&key).is_none_or(|slot| slot.overlapped() == overlapped)
+                );
+                shared.completed(&mut state, key, bytes, error);
+            }
+            Packet::Wake => {}
+            Packet::Timeout | Packet::PortFailed(_) => {
+                let expired = state.deadline.is_some_and(|deadline| Instant::now() >= deadline);
+                if expired || matches!(packet, Packet::PortFailed(_)) {
+                    // No packet proves these reads ended: keep their memory, handles and the port for good.
+                    let unproven: Vec<usize> = state
+                        .slots
+                        .iter()
+                        .filter(|(_, slot)| slot.phase == Phase::Pending)
+                        .map(|(&key, _)| key)
+                        .collect();
+                    for key in unproven {
+                        state.slots.remove(&key).expect("listed").leak();
+                        state.leaked += 1;
+                        #[cfg(test)]
+                        shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if let Packet::PortFailed(code) = packet {
+                        shared.fail(&mut state, Fatal::Failed(code));
+                    }
+                    break;
+                }
+            }
+        }
+        if state.stopping && state.pending() == 0 {
+            break;
+        }
+    }
+    let mut state = shared.lock();
+    for key in state.slots.keys().copied().collect::<Vec<_>>() {
+        shared.free(&mut state, key);
+    }
+    shared.released.notify_all();
 }
 
 /// The adapter: one completion-port worker and one outstanding read per registration.
 pub(crate) struct NativeWatcher {
+    shared: Arc<Shared>,
+    worker: Option<std::thread::JoinHandle<()>>,
     sender: Option<EventSender>,
+    generation: u64,
+    next_key: usize,
+    hooks: Hooks,
+    /// The first shutdown's outcome: `Err` holds the number of unproven reads.
+    outcome: Option<Result<(), usize>>,
 }
 
 /// Whether an unproven teardown in this process has refused every later native admission.
@@ -549,33 +947,194 @@ pub(crate) fn admission_poisoned() -> bool {
 
 impl NativeWatcher {
     /// Admits the adapter unless an earlier teardown in this process could not prove its reads drained.
-    pub(crate) fn start(_sender: EventSender, _hooks: Hooks) -> Result<Self, Reason> {
-        Err(Reason::MissingApi)
+    pub(crate) fn start(sender: EventSender, hooks: Hooks) -> Result<Self, Reason> {
+        #[cfg(test)]
+        let api = hooks.steps.as_ref().map_or(Steps::OS.api, |steps| steps.api);
+        #[cfg(not(test))]
+        let api = Steps::OS.api;
+        let api = api().ok_or(Reason::MissingApi)?;
+        // SAFETY: creates a new completion port not yet associated with any handle.
+        let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
+        if port.is_null() {
+            return Err(Reason::ProbeFailed(Step::Start, io::Error::last_os_error()));
+        }
+        let shared = Arc::new(Shared {
+            port: Port(port),
+            api,
+            state: Mutex::default(),
+            released: Condvar::new(),
+            sender: sender.clone(),
+            #[cfg(test)]
+            stats: Arc::default(),
+        });
+        let worker = {
+            let shared = shared.clone();
+            std::thread::Builder::new()
+                .name("provemap-native-watch".into())
+                .spawn(move || worker(shared))
+                .map_err(|error| Reason::ProbeFailed(Step::Start, error))?
+        };
+        #[cfg(test)]
+        let generation = hooks.generation.unwrap_or(0);
+        #[cfg(not(test))]
+        let generation = 0;
+        Ok(Self {
+            shared,
+            worker: Some(worker),
+            sender: Some(sender),
+            generation,
+            next_key: WAKE + 1,
+            hooks,
+            outcome: None,
+        })
     }
 
-    /// Installs a registration for the checked `dir`, opening and checking its own handle.
+    /// Installs a registration for the checked `dir`, opening and checking its own handle. A newer install at the
+    /// same path makes the older read stale: its records are dropped.
     pub(crate) fn install(
         &mut self,
-        _path: &Path,
-        _dir: &Directory,
-        _mode: RecursiveMode,
+        path: &Path,
+        dir: &Directory,
+        mode: RecursiveMode,
     ) -> Result<Registration, InstallError> {
-        Err(InstallError::Unsupported(Reason::MissingApi))
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let _ = &self.hooks;
+        if self.outcome.is_some() {
+            return Err(InstallError::Unavailable(io::Error::other("the adapter was shut down")));
+        }
+        let handle = File::options()
+            .access_mode(FILE_LIST_DIRECTORY)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED)
+            .open(path)
+            .map_err(InstallError::Unavailable)?;
+        let info = file_id_info(&handle).map_err(InstallError::Unavailable)?;
+        if (info.VolumeSerialNumber, u128::from_ne_bytes(info.FileId.Identifier)) != dir.id {
+            return Err(InstallError::Unavailable(io::Error::other(
+                "the directory at the path is not the checked one",
+            )));
+        }
+        let Some(generation) = self.generation.checked_add(1) else {
+            let mut state = self.shared.lock();
+            self.shared.fail(&mut state, Fatal::GenerationOverflow);
+            return Err(InstallError::GenerationOverflow);
+        };
+        self.generation = generation;
+        let key = self.next_key;
+        self.next_key += 1;
+        // SAFETY: associates this open handle with the open port under `key`.
+        if unsafe { CreateIoCompletionPort(handle.as_raw_handle(), self.shared.port.0, key, 0) }.is_null() {
+            // SAFETY: reads this thread's last error.
+            return Err(InstallError::Failed(unsafe { GetLastError() }));
+        }
+        let registration = registration(info.VolumeSerialNumber, info.FileId.Identifier, generation);
+        // SAFETY: OVERLAPPED and u32 are valid when zeroed.
+        let io = unsafe { Box::<Io>::new_zeroed().assume_init() };
+        let slot = Slot {
+            io: NonNull::from(Box::leak(io)),
+            handle,
+            path: path.to_path_buf(),
+            registration,
+            recursive: mode == RecursiveMode::Recursive,
+            phase: Phase::Idle,
+            stale: false,
+            retiring: false,
+        };
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        state.slots.insert(key, slot);
+        if let Err(code) = shared.arm(&mut state, key) {
+            shared.free(&mut state, key);
+            shared.fail(&mut state, failure(code));
+            return Err(InstallError::Failed(code));
+        }
+        if let Some(old) = state.registry.insert(path.to_path_buf(), Entry { key, mode }) {
+            let slot = state.slots.get_mut(&old.key).expect("registered slot exists");
+            slot.stale = true;
+            if slot.phase != Phase::Pending {
+                shared.free(&mut state, old.key);
+            }
+        }
+        Ok(registration)
     }
 
-    /// Retires one registration after its read drained.
-    pub(crate) fn unwatch(&mut self, _path: &Path) -> notify::Result<()> {
-        Err(notify::Error::watch_not_found())
+    /// Retires one registration after its read drained; a read that does not drain by the deadline is kept for good.
+    pub(crate) fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+        let shared = &self.shared;
+        let mut state = shared.lock();
+        let Some(Entry { key, .. }) = state.registry.remove(path) else {
+            return Err(notify::Error::watch_not_found());
+        };
+        let Some(slot) = state.slots.get_mut(&key) else {
+            return Ok(());
+        };
+        if slot.phase != Phase::Pending {
+            shared.free(&mut state, key);
+            return Ok(());
+        }
+        slot.retiring = true;
+        let slot = state.slots.get(&key).expect("present");
+        shared.cancel(slot);
+        let deadline = Instant::now() + super::DRAIN;
+        while state.slots.contains_key(&key) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.slots.remove(&key).expect("present").leak();
+                state.leaked += 1;
+                #[cfg(test)]
+                shared.stats.leaked.fetch_add(1, Ordering::SeqCst);
+                shared.fail(&mut state, Fatal::Failed(ERROR_OPERATION_ABORTED));
+                break;
+            }
+            state = shared
+                .released
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        Ok(())
     }
 
     pub(crate) fn fatal(&self) -> Option<Fatal> {
-        None
+        self.shared.lock().fatal
     }
 
     /// Stops rearming, cancels, drains every owned read until `deadline` and joins the worker. Terminal: a later
     /// call returns the first outcome without waiting again.
-    pub(crate) fn shutdown(&mut self, _deadline: Instant) -> Result<(), BackendCause> {
-        Ok(())
+    pub(crate) fn shutdown(&mut self, deadline: Instant) -> Result<(), BackendCause> {
+        if self.outcome.is_none() {
+            {
+                let mut state = self.shared.lock();
+                state.stopping = true;
+                state.deadline = Some(deadline);
+                #[cfg(test)]
+                let suppress = self.hooks.suppress_cancel;
+                #[cfg(not(test))]
+                let suppress = false;
+                if !suppress {
+                    for slot in state.slots.values().filter(|slot| slot.phase == Phase::Pending) {
+                        self.shared.cancel(slot);
+                    }
+                }
+            }
+            self.shared.wake();
+            if let Some(worker) = self.worker.take() {
+                // The worker returns by the deadline: its waits are bounded by it.
+                let _ = worker.join();
+            }
+            #[cfg(test)]
+            self.shared.stats.joined.store(true, Ordering::SeqCst);
+            let leaked = self.shared.lock().leaked;
+            self.outcome = Some(if leaked == 0 { Ok(()) } else { Err(leaked) });
+        }
+        match self.outcome {
+            Some(Err(unproven)) => Err(BackendCause::DrainTimeout { unproven }),
+            _ => Ok(()),
+        }
     }
 
     /// The retained ingress sender, for the name-only replacement after a proven shutdown.
@@ -584,29 +1143,45 @@ impl NativeWatcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn stats(&self) -> std::sync::Arc<Stats> {
-        std::sync::Arc::default()
+    pub(crate) fn stats(&self) -> Arc<Stats> {
+        self.shared.stats.clone()
     }
 
     /// Makes the next completion of `path`'s read report `error` and `bytes` instead of its cancellation.
     #[cfg(test)]
     pub(crate) fn injector(&self) -> Injector {
-        Injector
+        Injector(self.shared.clone())
+    }
+}
+
+impl Drop for NativeWatcher {
+    /// On unwinding (or any path that skipped `shutdown`), the same stop, cancel, drain and join.
+    fn drop(&mut self) {
+        let _ = self.shutdown(Instant::now() + super::DRAIN);
     }
 }
 
 #[cfg(test)]
 #[derive(Clone)]
-pub(crate) struct Injector;
+pub(crate) struct Injector(Arc<Shared>);
 
 #[cfg(test)]
 impl Injector {
-    pub(crate) fn inject(&self, _path: &Path, _error: u32, _bytes: u32) -> bool {
-        false
+    pub(crate) fn inject(&self, path: &Path, error: u32, bytes: u32) -> bool {
+        let mut state = self.0.lock();
+        let Some(&Entry { key, .. }) = state.registry.get(path) else {
+            return false;
+        };
+        if state.slots.get(&key).is_none_or(|slot| slot.phase != Phase::Pending) {
+            return false;
+        }
+        state.inject = Some((key, error, bytes));
+        let slot = state.slots.get(&key).expect("present");
+        self.0.cancel(slot) == Cancel::Requested
     }
 
     pub(crate) fn fatal(&self) -> Option<Fatal> {
-        None
+        self.0.lock().fatal
     }
 }
 
@@ -626,7 +1201,12 @@ impl Registrar for NativeWatcher {
     }
 
     fn registered(&self) -> Vec<notify::WatchedPath> {
-        vec![]
+        self.shared
+            .lock()
+            .registry
+            .iter()
+            .map(|(path, entry)| notify::WatchedPath::new(path.clone(), entry.mode))
+            .collect()
     }
 }
 

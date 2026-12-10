@@ -304,6 +304,8 @@ enum Fatal {
     Unsupported,
     /// A read failed with this OS error, or could not be re-armed.
     Failed(u32),
+    /// The registration generation counter cannot advance.
+    GenerationOverflow,
 }
 
 impl<F: FnMut() -> Coverage> Backend for F {
