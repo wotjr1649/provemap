@@ -416,3 +416,61 @@ fn a1_scan_budget_spans_the_named_to_sweep_promotion() {
     drop(ix);
     crate::store::retire_test_dir(&base);
 }
+
+/// Review 82-B3: a root-level duty's H is H_0, and O1/O4 check its final path like any other H (A1 O1, O4). After O1
+/// the owned root directory is renamed away, with the open H_0 kept, and a replacement directory is created at the old
+/// path: the original object is unchanged and still lacks the leaf, but its final path is no longer the root's, so the
+/// observation is not Absent.
+#[test]
+fn a1_o4_refuses_a_root_level_parent_renamed_during_the_observation() {
+    let base = temp_fixture("a1-root-rename");
+    let root_path = base.join("root");
+    std::fs::create_dir_all(&root_path).unwrap();
+    let (root_id, root_file) = ids(&root_path);
+    let path = "gone-longname.toy".to_string();
+    let duty = Duty {
+        registration: crate::store::native::Registration {
+            volume: root_id.volume,
+            root_id: root_file,
+            generation: 0,
+        },
+        identity: crate::index::path_identity(&path),
+        path,
+        spellings: vec![],
+        id: crate::store::native::NativeId {
+            volume: root_id.volume,
+            file_id: [0x5a; 16],
+        },
+        parent_id: root_file,
+    };
+    let root = Root::new(&root_path).unwrap();
+    let renamed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (from, to, done) = (
+        root_path.clone(),
+        base.join("root-moved-away"),
+        renamed.clone(),
+    );
+    install_hook(Box::new(move |step| {
+        if step == Step::AfterO1 && done.get().is_none() {
+            let moved = std::fs::rename(&from, &to).map_err(|e| e.raw_os_error());
+            if moved.is_ok() {
+                std::fs::create_dir(&from).unwrap();
+            }
+            done.set(Some(moved));
+        }
+    }));
+    let observed = observe(&root, &duty, &mut budget(), &mut || false);
+    install_hook(Box::new(|_| {}));
+    println!("rename after O1 {:?}; observed {observed:?}", renamed.get());
+    assert!(
+        matches!(renamed.get(), Some(Ok(()))),
+        "observer inconclusive: the root was not renamed after O1: {:?}",
+        renamed.get()
+    );
+    assert_eq!(
+        observed,
+        Observation::NotAbsent(Some(Reason::ParentChanged)),
+        "a root-level H whose final path changed is not Absent"
+    );
+    crate::store::retire_test_dir(&base);
+}
