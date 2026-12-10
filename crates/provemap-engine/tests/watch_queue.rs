@@ -1210,23 +1210,49 @@ fn cut_at(reader: &mut Reader, symbol: &str, ready: bool) -> Cut {
     }
 }
 
-/// Sends a batch while the first resolution of any attempt is held, and reports whether that attempt ran with
-/// watch recovery persisted. No paused attempt within 5 s counts as no recovery.
+/// What the first attempt to resolve a site after a batch ran under.
 #[cfg(windows)]
-fn recovery_during_graph_work(reader: &mut Reader, hook: &Hook, send: impl FnOnce()) -> bool {
+#[derive(Debug, PartialEq)]
+enum Observed {
+    /// It paused with watch recovery persisted: positive evidence of full recovery.
+    Recovering,
+    /// It paused without watch recovery persisted.
+    OrdinaryFirst,
+    /// No resolution paused within 5 s: the observer saw nothing, which is no evidence either way.
+    Inconclusive,
+}
+
+/// Sends a batch while the first resolution of any attempt is held, and reports what that attempt ran under. The pause
+/// needs a resolution site, so the graph must hold one (each user rewrites a site's file with the same stat).
+#[cfg(windows)]
+fn recovery_during_graph_work(reader: &mut Reader, hook: &Hook, send: impl FnOnce()) -> Observed {
+    let sites: i64 = reader
+        .read(|conn| Ok(conn.query_row("SELECT count(*) FROM sites", [], |row| row.get(0))?))
+        .unwrap()
+        .value;
+    assert!(
+        sites > 0,
+        "observer prerequisite: the graph has no resolution site"
+    );
     let (arrived, proceed) = arm(hook);
     send();
-    let paused = arrived.recv_timeout(Duration::from_secs(5)).is_ok();
-    let recovering = paused
-        && reader
-            .read(|conn| meta_value(conn, "watch_recovery_pending"))
-            .unwrap()
-            .value
-            .as_deref()
-            == Some("true");
+    let observed = match arrived.recv_timeout(Duration::from_secs(5)) {
+        Err(_) => Observed::Inconclusive,
+        Ok(()) => {
+            let recovery = reader
+                .read(|conn| meta_value(conn, "watch_recovery_pending"))
+                .unwrap()
+                .value;
+            if recovery.as_deref() == Some("true") {
+                Observed::Recovering
+            } else {
+                Observed::OrdinaryFirst
+            }
+        }
+    };
     hook.lock().unwrap().take();
     let _ = proceed.send(());
-    recovering
+    observed
 }
 
 #[cfg(windows)]
@@ -1408,8 +1434,9 @@ fn revision15_name_only_alias_capable_create_target_uses_full_recovery() {
     });
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
-    assert!(
+    assert_eq!(
         recovery,
+        Observed::Recovering,
         "the unverified alias-capable target took named ordinary work"
     );
     assert!(cut.dump.contains("\"cnew\""));
@@ -1442,8 +1469,9 @@ fn revision15_name_only_alias_capable_rename_target_uses_full_recovery() {
     });
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
-    assert!(
+    assert_eq!(
         recovery,
+        Observed::Recovering,
         "the unverified alias-capable target took named work"
     );
     assert!(!cut.dump.contains("\"a.toy\""), "{}", cut.dump);
@@ -1515,7 +1543,11 @@ fn revision15_name_only_alias_capable_directory_target_recovers() {
     });
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
-    assert!(recovery, "the unverified directory target took named work");
+    assert_eq!(
+        recovery,
+        Observed::Recovering,
+        "the unverified directory target took named work"
+    );
     assert!(cut.dump.contains("\"itemnew\""), "{}", cut.dump);
     assert!(!cut.dump.contains("\"olddir/item.toy\""), "{}", cut.dump);
     assert_ne!(cut.recovery.as_deref(), Some("true"));
@@ -1669,7 +1701,7 @@ fn failed_head(case: &str, setup: impl FnOnce(&Path)) -> FailedHead {
 fn remove_old_endpoints(
     mut f: FailedHead,
     rels: &[&str],
-) -> (bool, Option<String>, std::path::PathBuf) {
+) -> (Observed, Option<String>, std::path::PathBuf) {
     use notify::event::RemoveKind;
 
     rewrite_same_stat(&f.root.join(CANARY), NEW_CANARY);
@@ -1695,7 +1727,7 @@ fn remove_old_endpoints(
     common::evidence(
         &f.base,
         &format!(
-            "recovery observed: {recovery}
+            "recovery observed: {recovery:?}
 event paths: {aliases:?}
 cut: {cut:?}
 "
@@ -1718,8 +1750,9 @@ fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() 
         Some("original"),
         "the aliased HEAD deletion was probed before the periodic deadline"
     );
-    assert!(
+    assert_eq!(
         recovery,
+        Observed::Recovering,
         "the aliased control endpoint did not take full recovery"
     );
     std::fs::remove_dir_all(base).unwrap();
@@ -1744,7 +1777,11 @@ fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() 
         Some("original"),
         "an alias for another entry retried HEAD before the periodic deadline"
     );
-    assert!(recovery, "an alias-spelled control endpoint was dismissed");
+    assert_eq!(
+        recovery,
+        Observed::Recovering,
+        "an alias-spelled control endpoint was dismissed"
+    );
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -1767,8 +1804,9 @@ fn control_parent_rebinding(case: &str, first: &str, last: &str) {
         Some("original"),
         "{case}: HEAD was probed before the periodic deadline"
     );
-    assert!(
+    assert_eq!(
         recovery,
+        Observed::Recovering,
         "{case}: a plausible control endpoint completed without full recovery"
     );
     std::fs::remove_dir_all(base).unwrap();
@@ -1801,8 +1839,9 @@ fn revision15_unresolvable_old_control_parent_escalates_with_deferred_check() {
         Some("original"),
         "the deferred control check ran before the periodic deadline"
     );
-    assert!(
+    assert_eq!(
         recovery,
+        Observed::Recovering,
         "an unresolvable control parent did not take full recovery"
     );
     std::fs::remove_dir_all(base).unwrap();
@@ -1866,7 +1905,7 @@ fn rebinding(
     rebind: impl FnOnce(&Path, &Root),
     event_rel: &str,
     hook: Option<&Hook>,
-) -> (Cut, String, bool, std::path::PathBuf) {
+) -> (Cut, String, Option<Observed>, std::path::PathBuf) {
     let base = common::temp_fixture(case);
     let (root, data) = (base.join("root"), base.join("data"));
     for (rel, text) in files {
@@ -1893,10 +1932,10 @@ fn rebinding(
         .unwrap()
     };
     let recovery = match hook {
-        Some(hook) => recovery_during_graph_work(&mut reader, hook, batch),
+        Some(hook) => Some(recovery_during_graph_work(&mut reader, hook, batch)),
         None => {
             batch();
-            false
+            None
         }
     };
     let cut = cut_at(&mut reader, "published", true);
@@ -1906,7 +1945,7 @@ fn rebinding(
     common::evidence(
         &base,
         &format!(
-            "alias {alias} -> {:?}\nevent {event_rel} -> {:?}\nrecovery observed: {recovery}\ncut: {cut:?}\nfull:\n{full}\n",
+            "alias {alias} -> {:?}\nevent {event_rel} -> {:?}\nrecovery observed: {recovery:?}\ncut: {cut:?}\nfull:\n{full}\n",
             root_handle.disk_rel(alias),
             root_handle.disk_rel(event_rel)
         ),
@@ -2044,45 +2083,6 @@ fn revision15_name_only_parent_alias_moves_recovers_the_same_stat_child() {
     assert!(
         cut.dump.contains("\"itemanew\""),
         "A's child was not reread:\n{}",
-        cut.dump
-    );
-    assert_eq!(cut.dump, full);
-    std::fs::remove_dir_all(base).unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-fn revision15_name_only_fallback_applies_conservative_identity_policy() {
-    let hook = Hook::default();
-    let (cut, full, recovery, base) = rebinding(
-        "name-only-fallback",
-        &[
-            (".gitignore", "ignored_b.toy\n"),
-            ("longfilename_a.toy", "def aold\n"),
-            ("ignored_b.toy", "def bignored\n"),
-        ],
-        "longfilename_a.toy",
-        "SHORT.TOY",
-        ("longfilename_a.toy", "def anew\n"),
-        |root, root_handle| {
-            move_short_name(
-                root,
-                root_handle,
-                "longfilename_a.toy",
-                "ignored_b.toy",
-                "SHORT.TOY",
-            )
-        },
-        "SHORT.TOY",
-        Some(&hook),
-    );
-    assert!(
-        recovery,
-        "name-only alias-capable content did not take full recovery"
-    );
-    assert!(
-        cut.dump.contains("\"anew\""),
-        "A was not reread:\n{}",
         cut.dump
     );
     assert_eq!(cut.dump, full);

@@ -22,6 +22,25 @@ pub(crate) fn evidence(base: &Path, text: &str) {
     let _ = std::fs::write(base.join("evidence.txt"), text);
 }
 
+/// Sets a file's content while keeping its size and modification time, and checks that both were kept.
+pub(crate) fn rewrite_same_stat(path: &Path, text: &str) {
+    let before = std::fs::metadata(path).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(before.modified().unwrap())
+        .unwrap();
+    let after = std::fs::metadata(path).unwrap();
+    assert_eq!(before.len(), after.len(), "{path:?}");
+    assert_eq!(
+        before.modified().unwrap(),
+        after.modified().unwrap(),
+        "{path:?}"
+    );
+}
+
 /// The final component of the 8.3 short form of `path`, or its long name when it has none.
 pub(crate) fn short_name(path: &Path) -> String {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};

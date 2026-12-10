@@ -3,6 +3,8 @@
 
 pub(crate) mod budget;
 mod ingress;
+#[cfg(all(test, windows))]
+mod revision15_tests;
 #[cfg(test)]
 pub(crate) mod trace;
 
