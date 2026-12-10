@@ -2,6 +2,7 @@
 //! dump (docs/architecture.md §2, §5, §11).
 
 mod format;
+pub(crate) mod native;
 pub(crate) mod queue;
 
 use crate::data_dir::{COMPONENTS, Lease};
