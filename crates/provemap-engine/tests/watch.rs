@@ -141,9 +141,12 @@ fn reflected_hashes(conn: &Connection, paths: &[String], hashes: &[String]) -> s
     Ok(true)
 }
 
-/// Waits until the index dump equals `want`; returns how long that took.
+/// Waits until the index dump equals `want` in a ready snapshot; returns how long that took. Pending health, stat
+/// health included, is a state to wait out, not an error.
 fn wait_for(data: &Path, want: &str, limit: Duration) -> Duration {
-    wait_for_graph(data, want, limit, ready_after_work)
+    wait_for_graph(data, want, limit, |completion| {
+        Ok(completion.index_state() == "ready")
+    })
 }
 
 fn wait_for_graph(
@@ -157,12 +160,7 @@ fn wait_for_graph(
         if let Ok(mut reader) = Reader::open(data) {
             let current = reader
                 .read(|conn| {
-                    let recovering: bool = conn.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'watch_recovery_pending')",
-                        [],
-                        |row| row.get(0),
-                    )?;
-                    if !recovering && ready(store::completion(conn)?)? {
+                    if ready(store::completion(conn)?)? {
                         Ok(Some(store::dump(conn)?))
                     } else {
                         Ok(None)
@@ -190,7 +188,7 @@ fn wait_built(data: &Path) {
             && let Ok(answer) = reader.read(store::completion)
             && answer.value.full_sweep_seen
             && !answer.value.discovery_pending
-            && ready_after_work(answer.value).unwrap()
+            && answer.value.index_state() == "ready"
         {
             return;
         }
