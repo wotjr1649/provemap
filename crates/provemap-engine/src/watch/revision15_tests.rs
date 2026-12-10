@@ -154,6 +154,8 @@ pub(crate) struct Watch {
     pub(crate) counters: Arc<trace::Counters>,
     /// Set by the `ready` callback the loop was given (test observation of `run_ready`).
     pub(crate) ready: Arc<AtomicBool>,
+    /// `Absorbed` events read so far, by every collector of this watch.
+    absorbed: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) fn never(_: &WatchTrace) -> bool {
@@ -226,6 +228,7 @@ impl Watch {
             worker,
             counters,
             ready,
+            absorbed: Default::default(),
         }
     }
 
@@ -237,6 +240,12 @@ impl Watch {
         end: impl Fn(&WatchTrace) -> bool,
         at_hold: &mut dyn FnMut(&WatchTrace),
     ) -> Result<Vec<WatchTrace>, Inconclusive> {
+        let end = |event: &WatchTrace| {
+            if matches!(event, WatchTrace::Absorbed { .. }) {
+                self.absorbed.fetch_add(1, Ordering::SeqCst);
+            }
+            end(event)
+        };
         trace::collect(&self.trace, deadline, self.held, end, &mut |event| {
             at_hold(event);
             let _ = self.release.send(());
@@ -267,6 +276,11 @@ impl Watch {
             },
             at_hold,
         )
+    }
+
+    /// `Absorbed` events read so far; one is counted after its hold, so at a held event it counts those before it.
+    pub(crate) fn absorbed(&self) -> usize {
+        self.absorbed.load(Ordering::SeqCst)
     }
 
     /// Stops and joins the loop; a held event is released by dropping the release channel.

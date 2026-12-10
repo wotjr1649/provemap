@@ -1504,6 +1504,8 @@ pub(crate) struct SimulatedNative {
     pub label: &'static str,
     sender: EventSender,
     registration: Registration,
+    /// Batches sent so far, so a test can tell whether all of them were absorbed at a witness (review 82-B4).
+    sent: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -1519,7 +1521,13 @@ impl SimulatedNative {
                 root_id: info.FileId.Identifier,
                 generation,
             },
+            sent: Default::default(),
         })
+    }
+
+    /// The number of batches this provider has sent.
+    pub(crate) fn sent(&self) -> usize {
+        self.sent.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The registration every batch of this provider is reported under.
@@ -1564,6 +1572,8 @@ impl SimulatedNative {
         };
         self.sender
             .send_native(event, native)
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?;
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 }

@@ -72,7 +72,9 @@ pub(crate) struct Run {
 
 /// Reads the case until the first idle wait after `batches` batches. `first` runs under the hold of the first
 /// `Absorbed` (when the session holds it), so what it sends is pending for the same attempt. At the first held
-/// registration that owes I's duty the witness is taken and `vr` (the VR removal and its records) runs under the hold;
+/// registration that owes I's duty, once every batch the provider has sent so far was absorbed before it (the segment's
+/// batches; review 82-B4), the witness is taken and `vr` (the VR removal and its records) runs under the hold; an
+/// owing registration before that is counted as premature in the report and is not the witness;
 /// `hook` sees every held event; `then` runs further segments before the evidence is taken.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn observe(
@@ -90,13 +92,15 @@ pub(crate) fn observe(
     let (mut own, mut own_mark, mut covered) = (None, None, None);
     let (mut observing_mark, mut observed_mark) = (None, None);
     let sent = std::cell::Cell::new(0);
+    let mut premature = 0;
     let spelling_list = spellings
         .iter()
         .map(|p| format!("'{}'", p.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
     let (sim, reader, counters) = (&s.sim, &mut s.reader, s.watch.counters.clone());
-    let outcome = s.watch.interval(
+    let watch = &s.watch;
+    let outcome = watch.interval(
         |e, p| p.absorbed == batches + sent.get() && idle(e),
         &mut |e| {
             match e {
@@ -105,7 +109,11 @@ pub(crate) fn observe(
                 }
                 WatchTrace::Registered { .. } if own.is_none() => {
                     let rows = debt(reader);
-                    if owes(&rows, &identity) {
+                    // shortcut: name-only batches count as absorbed too, so for a row that sends one (P6) this checks
+                    // only that as many batches were absorbed as the provider sent; exact for provider-only rows.
+                    if owes(&rows, &identity) && watch.absorbed() < sim.sent() {
+                        premature += 1;
+                    } else if owes(&rows, &identity) {
                         own = Some(rows);
                         own_mark = Some(counters.reads.lock().unwrap().len());
                         if let Some(vr) = vr.take() {
@@ -154,7 +162,7 @@ pub(crate) fn observe(
         .zip(observed_mark)
         .map(|(from, to)| s.reads_since(from)[..to - from].to_vec());
     let report = format!(
-        "own-duty snapshot {own:?}\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\ndebt {left:?}\n{}",
+        "own-duty snapshot {own:?} (premature owing registrations {premature})\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\ndebt {left:?}\n{}",
         snap.dump
     );
     let root = s.root.clone();
@@ -293,9 +301,12 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
     let (f_old, t_old) = (endpoint(&f, Role::Old), endpoint(&t, Role::Old));
     let mark = s.mark();
     let (t2, f2) = (t.clone(), f.clone());
-    let rest = move |sim: &SimulatedNative| {
-        std::fs::rename(&t2, &f2).unwrap();
-        let new = endpoint(&f2, Role::FileTarget);
+    let (t3, f3) = (t.clone(), f.clone());
+    let operate = move || {
+        std::fs::rename(&t3, &f3).unwrap();
+        endpoint(&f3, Role::FileTarget)
+    };
+    let send_rest = move |sim: &SimulatedNative, new| {
         for (kind, path, e) in [
             (remove_any(), &f2, f_old),
             (rename(RenameMode::From), &t2, t_old),
@@ -304,6 +315,7 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
             sim.send_endpoints(kind, &[(path.clone(), e)]).unwrap();
         }
     };
+    let rest = |sim: &SimulatedNative| send_rest(sim, operate());
     let records = move |sim: &SimulatedNative| {
         sim.send_endpoints(create_file(), &[(t.clone(), added)])
             .unwrap();
@@ -311,9 +323,9 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
             .unwrap();
     };
     let Some(sweep) = sweep else {
-        records(&s.sim);
-        return if vr {
-            observe(
+        if vr {
+            records(&s.sim);
+            return observe(
                 s,
                 mark,
                 T,
@@ -323,11 +335,14 @@ fn same_directory_save(name: &str, class: Class, vr: bool, sweep: Option<Sweep>)
                 Some(Box::new(rest)),
                 &mut none,
                 &mut no_more,
-            )
-        } else {
-            rest(&s.sim);
-            observe(s, mark, T, &[T], 5, None, None, &mut none, &mut no_more)
-        };
+            );
+        }
+        // AR: the disappearance precedes routing by construction (review 82-B4). T is renamed over F (every endpoint was
+        // captured before), and only then is every record sent, in the same order.
+        let new = operate();
+        records(&s.sim);
+        send_rest(&s.sim, new);
+        return observe(s, mark, T, &[T], 5, None, None, &mut none, &mut no_more);
     };
     let trigger = match sweep {
         Sweep::Stat => super::revision15_tests::event(remove_any(), &s.handle, &["GONE~1.TOY"]),
@@ -459,14 +474,27 @@ fn create_write_delete(name: &str, vr: bool) -> Run {
         endpoint(&t, Role::Old),
     );
     let mark = s.mark();
-    let rest = move |sim: &SimulatedNative| {
-        std::fs::remove_file(&t).unwrap();
-        sim.send_endpoints(remove_any(), &[(t.clone(), old)])
+    let t2 = t.clone();
+    let send_removed = move |sim: &SimulatedNative| {
+        sim.send_endpoints(remove_any(), &[(t2.clone(), old)])
             .unwrap();
     };
+    let rest = |sim: &SimulatedNative| {
+        std::fs::remove_file(&t).unwrap();
+        send_removed(sim);
+    };
+    if !vr {
+        // AR: the disappearance precedes routing by construction (review 82-B4): T is deleted (its endpoints were
+        // captured before), and only then are Added, Modified and Removed sent, in that order.
+        std::fs::remove_file(s.path(T)).unwrap();
+        s.send(create_file(), &[(T, added)]);
+        s.send(modify_data(), &[(T, content)]);
+        send_removed(&s.sim);
+        return observe(s, mark, T, &[T], 3, None, None, &mut none, &mut no_more);
+    }
     s.send(create_file(), &[(T, added)]);
     s.send(modify_data(), &[(T, content)]);
-    if vr {
+    {
         observe(
             s,
             mark,
@@ -478,9 +506,6 @@ fn create_write_delete(name: &str, vr: bool) -> Run {
             &mut none,
             &mut no_more,
         )
-    } else {
-        rest(&s.sim);
-        observe(s, mark, T, &[T], 3, None, None, &mut none, &mut no_more)
     }
 }
 
