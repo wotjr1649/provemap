@@ -530,7 +530,7 @@ fn revision15_name_only_short_shaped_removal_never_marks_recovery() {
 }
 
 /// Locks HEAD and reports it, then reads until the failed read is committed and the loop is idle. Returns the lock.
-fn fail_head(watch: &Watch, root: &Root, reader: &mut Reader) -> std::fs::File {
+pub(crate) fn fail_head(watch: &Watch, root: &Root, reader: &mut Reader) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
 
     let held = std::fs::File::options()
@@ -1520,7 +1520,7 @@ fn revision15_loss_after_the_final_sample_is_next_pass_work() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-fn head_observations(watch: &Watch) -> usize {
+pub(crate) fn head_observations(watch: &Watch) -> usize {
     watch
         .counters
         .control

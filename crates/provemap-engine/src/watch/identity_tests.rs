@@ -1568,6 +1568,120 @@ fn revision15_native_stat_transfer_with_named_debt() {
     );
 }
 
+/// L-B2 (review 65): a native old HEAD record under a short-shaped first component takes the HEAD branch only when that
+/// component resolves to the checked `.git` of the root with the record's parent ID; another directory is ordinary old
+/// work, and an alias that resolves to nothing is deferred full recovery that neither observes HEAD nor advances the
+/// failed-HEAD retry (amendment :92-101). A failed HEAD read is pending before each record, as in the removal twin.
+#[test]
+fn revision15_native_old_head_under_an_aliased_parent() {
+    use super::revision15_tests::{fail_head, head_observations};
+    use crate::test_fixtures::short_name;
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in ["alias-git", "alias-other", "unresolvable"] {
+        let mut s = session(&format!("aliased-head-{case}"), &[], never);
+        let git_alias = short_name(&s.path(".git"));
+        if git_alias.eq_ignore_ascii_case(".git") {
+            panic!("fixture precondition: {case}: .git has no 8.3 alias");
+        }
+        let (rel, head) = match case {
+            "alias-other" => {
+                put(&s.root, "gitother-longname/HEAD", "original\n");
+                let dir = s.path("gitother-longname");
+                if std::panic::catch_unwind(|| set_short_name(&dir, "GITOTH~1")).is_err() {
+                    panic!("fixture precondition: {case}: the alias GITOTH~1 could not be set");
+                }
+                (
+                    "GITOTH~1/HEAD".to_string(),
+                    endpoint(&s.path("gitother-longname/HEAD"), Role::Old),
+                )
+            }
+            "alias-git" => (
+                format!("{git_alias}/HEAD"),
+                endpoint(&s.path(".git/HEAD"), Role::Old),
+            ),
+            _ => {
+                if s.root.join("GITZZZ~9").exists() {
+                    panic!("fixture precondition: {case}: GITZZZ~9 resolves");
+                }
+                (
+                    "GITZZZ~9/HEAD".to_string(),
+                    endpoint(&s.path(".git/HEAD"), Role::Old),
+                )
+            }
+        };
+        let lock = fail_head(&s.watch, &s.handle, &mut s.reader);
+        drop(lock);
+        match case {
+            "alias-other" => std::fs::remove_file(s.path("gitother-longname/HEAD")).unwrap(),
+            "alias-git" => std::fs::remove_file(s.path(".git/HEAD")).unwrap(),
+            _ => {}
+        }
+        let before = head_observations(&s.watch);
+        s.send(remove_any(), &[(rel.as_str(), head)]);
+        let seen = if case == "unresolvable" {
+            inconclusive(
+                "the unresolvable HEAD record",
+                s.watch.interval(
+                    |e, p| {
+                        p.absorbed == 1
+                            && matches!(
+                                e,
+                                WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }
+                            )
+                    },
+                    &mut |_| {},
+                ),
+            )
+        } else {
+            s.quiet(1, "the aliased HEAD record")
+        };
+        let after = head_observations(&s.watch);
+        let owed = s.snap().completion.rehash_owed;
+        let traced = seen
+            .iter()
+            .filter(|e| matches!(e, WatchTrace::HeadObserved { .. }))
+            .count();
+        report += &format!(
+            "{case}: {rel} HEAD observations {before} -> {after}, traced {traced}, owed {owed:?}\n{seen:?}\n"
+        );
+        let base = s.close(&report);
+        let failed_kept = owed == Some(crate::store::RehashOwed::Unavailable);
+        let ok = match case {
+            "alias-git" => traced > 0 && after == before + 1,
+            "alias-other" => {
+                seen.iter()
+                    .any(|e| matches!(e, WatchTrace::StatTransfer { busy: false }))
+                    && traced == 0
+                    && after == before
+                    && recovery_route(&seen).is_empty()
+                    && failed_kept
+            }
+            _ => {
+                !recovery_route(&seen).is_empty()
+                    && traced == 0
+                    && after == before
+                    && !seen.iter().any(|e| {
+                        matches!(
+                            e,
+                            WatchTrace::AttemptStarted {
+                                retry_head: true,
+                                ..
+                            }
+                        )
+                    })
+                    && failed_kept
+            }
+        };
+        if ok {
+            std::fs::remove_dir_all(base).unwrap();
+        } else {
+            failures.push(case);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
+}
+
 /// The committed WATCH queue rows of `rel`'s identity.
 pub(crate) fn watch_rows(reader: &mut Reader, rel: &str) -> i64 {
     reader
