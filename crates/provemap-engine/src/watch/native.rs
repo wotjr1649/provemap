@@ -450,7 +450,15 @@ pub(crate) fn deliver(
     bytes: &[u8],
 ) -> Result<usize, DecodeError> {
     use std::os::windows::ffi::OsStringExt;
-    let records = decode(bytes).inspect_err(|_| sender.raise_loss())?;
+    let records = decode(bytes).inspect_err(|_| {
+        #[cfg(test)]
+        super::loss_provenance::raised(
+            super::loss_provenance::Cause::NativeDecode,
+            bytes.len() as u64,
+            0,
+        );
+        sender.raise_loss()
+    })?;
     #[cfg(test)]
     let completion = COMPLETIONS.fetch_add(1, Ordering::SeqCst);
     // The index is read only by the test tap.
@@ -779,7 +787,14 @@ impl Shared {
     }
 
     /// Records a failure the session cannot recover from: sticky ingress loss first, then the status, then a wake.
+    #[cfg_attr(test, track_caller)]
     fn fail(&self, state: &mut State, fatal: Fatal) {
+        #[cfg(test)]
+        super::loss_provenance::raised(
+            super::loss_provenance::Cause::NativeFatal,
+            super::loss_provenance::fatal(fatal),
+            u64::from(std::panic::Location::caller().line()),
+        );
         self.sender.raise_loss();
         state.fatal.get_or_insert(fatal);
         self.wake();
@@ -875,6 +890,15 @@ impl Shared {
         #[cfg(test)]
         assert_ne!(error, PANIC, "injected worker panic");
         let slot = state.slots.get_mut(&key).expect("slot still present");
+        #[cfg(test)]
+        let capture = super::loss_provenance::completion(
+            key,
+            slot.registration.generation,
+            bytes,
+            error,
+            state.stopping || slot.retiring,
+            slot.stale,
+        );
         if state.stopping || slot.retiring {
             self.free(state, key);
             return;
@@ -899,11 +923,21 @@ impl Shared {
                 };
                 let _sent = deliver(&self.sender, &slot.path, slot.registration, completion);
                 #[cfg(test)]
+                super::loss_provenance::decoded(capture, _sent.as_ref().ok().copied());
+                #[cfg(test)]
                 if let Ok(sent) = _sent {
                     self.stats.sent.fetch_add(sent, Ordering::SeqCst);
                 }
             }
-            Outcome::Overflow => self.sender.raise_loss(),
+            Outcome::Overflow => {
+                #[cfg(test)]
+                super::loss_provenance::raised(
+                    super::loss_provenance::Cause::NativeOverflow,
+                    u64::from(error),
+                    u64::from(bytes),
+                );
+                self.sender.raise_loss()
+            }
             Outcome::Denied if gone(slot) => {
                 // As notify: the watched directory is gone; report it and end this registration.
                 let path = slot.path.clone();

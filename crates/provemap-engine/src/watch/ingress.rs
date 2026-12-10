@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::loss_provenance::Cause;
 use crate::store::native::{Endpoint, Registration};
 use notify::{Event, EventKind, event::ModifyKind};
 use std::path::Path;
@@ -21,12 +23,14 @@ struct Reservation(Arc<Ingress>);
 
 impl Reservation {
     fn try_acquire(ingress: &Arc<Ingress>) -> Option<Self> {
-        ingress
+        let _previous = ingress
             .retained
             .try_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
                 (retained < BATCHES).then_some(retained + 1)
             })
             .ok()?;
+        #[cfg(test)]
+        super::loss_provenance::occupancy(_previous + 1);
         Some(Self(ingress.clone()))
     }
 }
@@ -117,11 +121,24 @@ impl EventSender {
         if self.ingress.closed.load(Ordering::Acquire) {
             return Err(Disconnected);
         }
+        #[cfg(test)]
+        super::loss_provenance::attempted(native.is_some());
         let Ok(event) = incoming else {
+            #[cfg(test)]
+            self.provenance(Cause::BackendError, 0);
             self.lost();
             return Ok(());
         };
         if event.need_rescan() || event.paths.len() > PATHS {
+            #[cfg(test)]
+            self.provenance(
+                if event.need_rescan() {
+                    Cause::Rescan
+                } else {
+                    Cause::TooManyPaths
+                },
+                event.paths.len(),
+            );
             self.lost();
             return Ok(());
         }
@@ -129,6 +146,8 @@ impl EventSender {
         if let Some(native) = &native
             && (native.endpoints.len() != event.paths.len() || native.endpoints.len() > PATHS)
         {
+            #[cfg(test)]
+            self.provenance(Cause::EndpointMismatch, native.endpoints.len());
             self.lost();
             return Ok(());
         }
@@ -136,12 +155,16 @@ impl EventSender {
         for path in &event.paths {
             let len = path.as_os_str().as_encoded_bytes().len();
             if len > BYTES - bytes {
+                #[cfg(test)]
+                self.provenance(Cause::TooManyBytes, event.paths.len());
                 self.lost();
                 return Ok(());
             }
             bytes += len;
         }
         let Some(reservation) = Reservation::try_acquire(&self.ingress) else {
+            #[cfg(test)]
+            self.provenance(Cause::ReservationExhausted, 0);
             self.lost();
             return Ok(());
         };
@@ -161,8 +184,14 @@ impl EventSender {
             _reservation: reservation,
         };
         match self.send.try_send(batch) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                #[cfg(test)]
+                super::loss_provenance::accepted();
+                Ok(())
+            }
             Err(TrySendError::Full(_)) => {
+                #[cfg(test)]
+                self.provenance(Cause::ChannelFull, 0);
                 self.lost();
                 Ok(())
             }
@@ -172,6 +201,16 @@ impl EventSender {
 
     fn lost(&self) {
         self.ingress.lost.store(true, Ordering::Release);
+    }
+
+    /// Review 92 §4: records an ingress loss's cause with the retained reservations at that moment.
+    #[cfg(test)]
+    fn provenance(&self, cause: Cause, count: usize) {
+        super::loss_provenance::raised(
+            cause,
+            self.ingress.retained.load(Ordering::Acquire) as u64,
+            count as u64,
+        );
     }
 }
 

@@ -6,6 +6,7 @@
 //! `tests/wal_observer` modules are included as they are. The workload runs in a child process of this test binary,
 //! because the observer registers a default VFS process-wide.
 
+use super::loss_provenance;
 use super::native::tests::{Session, fixture, ready_and_idle, recording};
 use super::native::{Hooks, file_id_info, open_for_identity};
 use super::trace::{self, WatchTrace};
@@ -352,6 +353,7 @@ fn absence_phase(
                     PHASE.store(false, Ordering::SeqCst);
                     done.set(true);
                 }
+                *AT_RELEASE.lock().unwrap() = Some(loss_provenance::snapshot());
                 released = Some(check);
             }
             WatchTrace::Written { recovery, .. } => {
@@ -647,6 +649,169 @@ fn a1_w1_metadata_only_absence() {
             .filter(|l| l.starts_with("W1 ") || l.starts_with("observer inconclusive"))
             .collect();
         panic!("{}\n(child: {reason})\n{run:?}", lines.join("\n"));
+    }
+}
+
+/// Review 92 §4: the loss provenance at an absence phase's release, after its operations and checks.
+static AT_RELEASE: Mutex<Option<loss_provenance::Snapshot>> = Mutex::new(None);
+
+/// Review 92 §4 (diagnostic, never W1 evidence): W1's unchanged prefix up to its first absence phase. That is the
+/// 1,024-source startup, the audit baseline, and wave 1's first group of 64 under the same hold, operations and
+/// checks. The loss provenance is snapshot before the phase, at its release and after it, and reported whether or not
+/// the discriminator fails; a failure is then re-raised.
+fn first_phase(sources: &Path, data: &Path, vfs: usize) {
+    const GROUP: usize = 64; // W1's
+    let names = metadata_names();
+    for (i, name) in names.iter().enumerate() {
+        fs::write(sources.join(name), format!("def f{i}\n")).unwrap();
+    }
+    let root = Root::new(sources).unwrap();
+    let session = Session::start(&root, data, Hooks::default(), recording, w1_held, false);
+    ready_and_idle(&session);
+    let mut reader = Reader::open(data).unwrap();
+    let t0 = Instant::now();
+    while !reader
+        .read(|conn| {
+            wal_observer::check_connection(conn, vfs);
+            assess(conn, &[], None)
+        })
+        .unwrap()
+        .value
+        .settled()
+    {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "W1 diag: the startup build did not settle in 60 s"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut fence = open_db(data, vfs);
+    let pin = open_db(data, vfs);
+    let (audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, data, || {})
+        .unwrap_or_else(|e| panic!("observer inconclusive: {e}"));
+    drop(fence);
+    assert!(
+        base == pinned && audit.baseline != "H",
+        "observer inconclusive: the audit baseline"
+    );
+    let mut audited = Audited {
+        audit,
+        last: base,
+        registrations: 0,
+        coverings: 0,
+        debt_bytes: 0,
+        phases: 0,
+    };
+    let armed = loss_provenance::arm();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        absence_phase(
+            &session,
+            &mut audited,
+            sources,
+            &names[..GROUP],
+            0,
+            1,
+            "held wave 1, group at 0",
+        )
+    }));
+    let end = loss_provenance::snapshot();
+    let release = AT_RELEASE.lock().unwrap().take();
+    let losses = loss_provenance::losses_after(armed.seq);
+    let completions = loss_provenance::completions_after(armed.seq);
+    let producer = |c: loss_provenance::Cause| {
+        !matches!(
+            c,
+            loss_provenance::Cause::TakeLoss
+                | loss_provenance::Cause::FatalPoll
+                | loss_provenance::Cause::Coverage
+                | loss_provenance::Cause::AbsorbNone
+                | loss_provenance::Cause::AttemptPayload
+                | loss_provenance::Cause::CutLoss
+                | loss_provenance::Cause::HandoffDiscard
+        )
+    };
+    let released_at = release.map_or(u64::MAX, |r| r.seq);
+    let records: usize = completions.iter().filter_map(|c| c.records).sum();
+    eprintln!(
+        "W1 diag phase: {}\nW1 diag first producer cause after arm: {:?}\nW1 diag first consumer transition after arm: {:?}\nW1 diag causes arm..release {:?}; release..end {:?}\nW1 diag ingress arm..end: native records offered {}, name-only offered {}, accepted {}; retained high-water in the phase {} (at release {:?}), process {}\nW1 diag completions arm..end: {} ({} before the release), {} decoded records, {} undecoded, {} with an error, {} with zero bytes\nW1 diag snapshot arm {armed:?}\nW1 diag snapshot release {release:?}\nW1 diag snapshot end {end:?}\nW1 diag losses after arm {losses:?}\nW1 diag completions after arm {completions:?}",
+        if result.is_ok() {
+            "passed (no loss reached check 1)"
+        } else {
+            "failed (the W1 RED above)"
+        },
+        losses.iter().find(|l| producer(l.cause)),
+        losses.iter().find(|l| !producer(l.cause)),
+        loss_provenance::delta(&armed, &release.unwrap_or(end)),
+        release.map(|r| loss_provenance::delta(&r, &end)),
+        end.attempted_native - armed.attempted_native,
+        end.attempted_name_only - armed.attempted_name_only,
+        end.accepted - armed.accepted,
+        end.phase_high_water,
+        release.map(|r| r.phase_high_water),
+        end.high_water,
+        completions.len(),
+        completions.iter().filter(|c| c.seq <= released_at).count(),
+        records,
+        completions.iter().filter(|c| c.records.is_none()).count(),
+        completions.iter().filter(|c| c.error != 0).count(),
+        completions.iter().filter(|c| c.bytes == 0).count(),
+    );
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    drop(reader);
+    session.finish().unwrap();
+}
+
+/// The diagnostic child: the same fixture and observer as W1's `observed`, with only the prefix workload; its fixture is
+/// kept.
+fn diagnosed() {
+    for counter in [&EMITTED, &COLLECTED] {
+        counter.store(0, Ordering::SeqCst);
+    }
+    HELD.lock().unwrap().clear();
+    ARMED.store(false, Ordering::SeqCst);
+    PHASE.store(false, Ordering::SeqCst);
+    let (base, root, _) = fixture("a1-w1");
+    let sources = root.path().to_path_buf();
+    fs::remove_file(sources.join("a.toy")).unwrap();
+    let data = base.join("metadata-only");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(base.join("staging")).unwrap();
+    let installation = wal_observer::Installation::install();
+    let vfs = installation.address();
+    wal_observer::start(&data);
+    let result = catch_unwind(AssertUnwindSafe(|| first_phase(&sources, &data, vfs)));
+    let proof = wal_observer::finish();
+    eprintln!(
+        "W1 diag WAL: peak {} bytes, {:?}",
+        proof.peak(),
+        proof.counts()
+    );
+    installation.finish();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+const W1_DIAG_CHILD: &str = "watch::wal_w1_tests::a1_w1_diag_child_first_phase";
+
+child_test!(a1_w1_diag_child_first_phase, W1_DIAG_CHILD, { diagnosed() });
+
+/// Review 92 §4 loss-provenance diagnostic: W1's first absence phase alone in a child, bounded at 15 minutes, its whole
+/// output printed. It fails when the child fails; neither outcome is W1 evidence.
+#[test]
+#[ignore = "review 92 diagnostic"]
+fn a1_w1_diag_loss_provenance() {
+    let case = ChildCase {
+        name: W1_DIAG_CHILD,
+        id: "a1-w1-diag",
+    };
+    let run = run_child_within(&case, Duration::from_secs(15 * 60));
+    let verdict = validate(&case, &run);
+    println!("=== child a1-w1-diag: {verdict:?}\n{}", run.report());
+    if let Err(reason) = verdict {
+        panic!("W1 diag child: {reason}");
     }
 }
 

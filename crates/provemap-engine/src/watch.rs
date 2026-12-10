@@ -13,6 +13,8 @@ pub(crate) use native::open_for_identity;
 pub(crate) mod a1_matrix;
 #[cfg(all(test, windows))]
 pub(crate) mod identity_tests;
+#[cfg(test)]
+pub(crate) mod loss_provenance;
 #[cfg(all(test, windows))]
 pub(crate) mod revision15_tests;
 #[cfg(test)]
@@ -1340,7 +1342,11 @@ fn run_with<E: Extractor>(
             // The adapter is joined and the replacement has no registrations yet, so the latch can only hold losses
             // the adapter raised before it stopped (possibly after this pass took the latch); `lost`, the marker
             // and the immediate covering recovery already answer them.
-            let _ = events.take_loss();
+            let _taken = events.take_loss();
+            #[cfg(test)]
+            if _taken {
+                loss_provenance::raised(loss_provenance::Cause::HandoffDiscard, 0, 0);
+            }
         }
         #[cfg(test)]
         trace::emit(|| trace::WatchTrace::HandedOff { ok: result.is_ok() });
@@ -1350,10 +1356,18 @@ fn run_with<E: Extractor>(
     };
     while !stop.load(Ordering::Relaxed) {
         if events.take_loss() {
+            #[cfg(test)]
+            loss_provenance::raised(loss_provenance::Cause::TakeLoss, 0, 0);
             lost = true;
             pending = Pending::default();
         }
-        if !handoff_due && backend.poll_fatal().is_some() {
+        if !handoff_due && let Some(_fatal) = backend.poll_fatal() {
+            #[cfg(test)]
+            loss_provenance::raised(
+                loss_provenance::Cause::FatalPoll,
+                loss_provenance::fatal(_fatal),
+                0,
+            );
             handoff_due = true;
             lost = true;
             pending = Pending::default();
@@ -1408,6 +1422,15 @@ fn run_with<E: Extractor>(
                         || coverage.root_replaced
                         || (periodic && coverage.poll_root))
                 {
+                    #[cfg(test)]
+                    loss_provenance::raised(
+                        loss_provenance::Cause::Coverage,
+                        u64::from(coverage.root_available)
+                            | u64::from(coverage.root_replaced) << 1
+                            | u64::from(coverage.poll_root) << 2
+                            | u64::from(periodic) << 3,
+                        0,
+                    );
                     lost = true;
                     pending = Pending::default();
                     continue;
@@ -1527,6 +1550,10 @@ fn run_with<E: Extractor>(
                         stop: Some(stop),
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
+                            #[cfg(test)]
+                            if cut_loss {
+                                loss_provenance::raised(loss_provenance::Cause::CutLoss, 0, 0);
+                            }
                             cut_loss
                         }),
                     },
@@ -1563,7 +1590,11 @@ fn run_with<E: Extractor>(
                             blocked_until = Some(next_sweep);
                         }
                     }
-                    Err(StoreError::WatchPayload | StoreError::WatchUnverified) => lost = true,
+                    Err(StoreError::WatchPayload | StoreError::WatchUnverified) => {
+                        #[cfg(test)]
+                        loss_provenance::raised(loss_provenance::Cause::AttemptPayload, 0, 0);
+                        lost = true
+                    }
                     Err(error) => return Err(error),
                 }
                 continue;
@@ -1614,7 +1645,11 @@ fn run_with<E: Extractor>(
                     &mut control_deferred,
                     native,
                 ) {
-                    None => lost = true,
+                    None => {
+                        #[cfg(test)]
+                        loss_provenance::raised(loss_provenance::Cause::AbsorbNone, 0, 0);
+                        lost = true
+                    }
                     Some(true) => {
                         ix.observe_discovery_pending();
                         if !blocked && !lost {
