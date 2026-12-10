@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: stage-1 failure-first regressions are committed with their recorded colours (Log); next, independent review of those commits, then stage 2 (seam commit 2.0) under stage-1 plan v3. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
+| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: stage-1 failure-first regressions and the corrections for Codex review 27 (1.11–1.17) are committed with their recorded colours (Log); stage 1 is not complete or accepted. Next, independent review of 1.13–1.18; stage 2 waits for that review and the owner. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
 
 ## Open items
 
@@ -3352,3 +3352,47 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   narrowed BUSY-barrier and lexical-HEAD assertions; the TypeScript fixture for the package-scan row) are kept
   outside the repository with the stage-1 ledger. Static predictions remain predictions; nothing here is a stage-2
   result, review or merge approval.
+- 2026-12-10 — Revision 15 stage 1, corrections after Codex review 27 (HOLD, findings F1–F6 on the stage-1 test
+  oracles), test-only commits on `poc/watch-path-identity` under correction delta v4 r2 (SHA-256
+  `81949cc6b2acd664091570e0dd70d1767316357778393bb2b4b6efadbc96cec3`; Codex reviews 29, 31 and 33, the last with 0
+  open findings). Production source stays equal to `9e7bb23`: every source change is a `#[cfg(test)]` addition or a
+  test module. Each new, moved or changed case ran once at its commit (Rust 1.100.1, debug, local Windows 11 Pro
+  10.0.26300, jobrun, `--locked`). The earlier results keep their recorded meaning, with these qualifications from
+  review 27:
+  - The 1.7 name-only fallback failure (5.17 s) is observer-inconclusive, not RED: its fixture had no resolution site
+    for the observer.
+  - The 1.8 package-scan GREEN holds only for that add-under-failed-startup input, gated by the coexisting full-recovery
+    marker.
+  - Polled "no recovery" checks only detect presence.
+  - Combined tests proved only their first failing branch.
+  - Several failing native fixtures were deleted before their assertions and are lost.
+
+  Corrections:
+  - 1.11 `be4d25b` test-only watch trace (S-W: batch absorption, loss marks, attempts, post-COMMIT writes, both HEAD
+    reads, waits); self-check GREEN. N2 `29e51df` bounds each trace observation by one deadline: its self-check failed
+    once on a mislabelled timeout reason; fix `ae2affb`, then GREEN.
+  - 1.12 `f3ff1ce` run-unique fixtures kept until assertions pass, with an evidence file; combined control-parent and
+    nested-alias tests split per case. The four isolated rebinding rows, HEAD alias, INFO alias, nested marker and
+    .gitignore halves each ran once to keep their inputs: all RED as before. The .gitignore branch is observed alone
+    for the first time.
+  - 1.13 `6763b03` recovery observer reports Recovering, OrdinaryFirst or Inconclusive and checks for a resolution
+    site.
+    - Control parts (aliased parent, different entry, git→other, other→git, unresolvable parent) are RED on their HEAD
+      assertion, before the observer is reached.
+    - Create(File) target RED (OrdinaryFirst). Rename and directory targets GREEN (Recovering).
+    - The name-only fallback moved crate-private: RED (alias batch absorbed as signals, no recovery attempt).
+    - New traced twins RED: short-shaped removals took the full-recovery route; an unrelated old path took it too.
+  - 1.14 `0ba2d11` traced BUSY stat transfer: RED, because the removal was absorbed as a watch loss. The 1.8 BUSY
+    integration test stays as weaker coverage.
+  - 1.15 `7d74169` no-version stat clear moved crate-private, its integration copy removed: RED, because gone.toy was
+    absorbed as a watch loss.
+  - 1.16 `1a5ed4a` lexical HEAD retry across unrelated stat work: RED although predicted GUARD. The unrelated
+    long-name removal attempt read the failing HEAD (Start, Io), because 9e7 clears its observed-HEAD flag after every
+    committed attempt. Kept as observed.
+  - 1.17 `0f174d6` edit of an indexed unrelated long-name file after a package-scan failure: RED, because the
+    unaliased removal completed as ordinary named work with no stat transfer.
+
+  Clippy `-D warnings` and `cargo fmt --check` passed before each commit. Failing fixtures, evidence files, logs and
+  their SHA-256 stay outside the repository with the stage-1 ledger. Observer-inconclusive results, if any later
+  occur, are kept apart from behavioural REDs. This records results only: no review of 1.13–1.18 yet, no stage-1
+  acceptance and no stage-2 change.
