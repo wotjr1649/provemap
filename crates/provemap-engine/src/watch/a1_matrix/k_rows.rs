@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 const L: &str = "tmp-longname.toy";
 
 /// Holds for K rows: the A1 witnesses, the observation's trace and the attempt's write.
-fn k_held(event: &WatchTrace) -> bool {
+pub(super) fn k_held(event: &WatchTrace) -> bool {
     a1_held(event)
         || matches!(
             event,
@@ -25,12 +25,12 @@ fn k_held(event: &WatchTrace) -> bool {
         )
 }
 
-type Steps = Arc<Mutex<Vec<Step>>>;
+pub(super) type Steps = Arc<Mutex<Vec<Step>>>;
 /// Sends held records; returns how many batches.
 type HeldRecords = Box<dyn FnOnce(&SimulatedNative) -> usize>;
 
 /// Runs on the loop thread: records every observation step and the HROs, and runs `act` once at `at`.
-fn installer(
+pub(super) fn installer(
     steps: &Steps,
     hros: &Arc<Mutex<Hros>>,
     at: Option<Step>,
@@ -52,7 +52,7 @@ fn installer(
 }
 
 /// Create, write and delete `rel` before any record is sent (AR): Added, Modified, Removed. Returns the batch count.
-fn create_write_delete_ar(s: &Session, rel: &str) -> usize {
+pub(super) fn create_write_delete_ar(s: &Session, rel: &str) -> usize {
     put(&s.root, rel, "def gonebody\n");
     let path = s.path(rel);
     let (added, content, old) = (
@@ -207,13 +207,13 @@ fn reached(steps: &Steps, at: Step) -> bool {
 }
 
 /// `count` non-admitted entries of 40 characters in `dir`, so its enumeration takes several buffers.
-fn many(dir: &str, count: usize) -> Vec<(String, &'static str)> {
+pub(super) fn many(dir: &str, count: usize) -> Vec<(String, &'static str)> {
     (0..count)
         .map(|n| (format!("{dir}/{n:0>36}.bin"), ""))
         .collect()
 }
 
-fn files<'a>(owned: &'a [(String, &'static str)]) -> Vec<(&'a str, &'a str)> {
+pub(super) fn files<'a>(owned: &'a [(String, &'static str)]) -> Vec<(&'a str, &'a str)> {
     owned.iter().map(|(p, t)| (p.as_str(), *t)).collect()
 }
 
