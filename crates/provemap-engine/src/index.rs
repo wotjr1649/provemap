@@ -1027,6 +1027,7 @@ impl<E: Extractor> Indexer<E> {
         &mut self,
         attempt: &mut Attempt,
         duties: &[(String, String, absence::Trigger)],
+        _reservation: Payload,
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<()> {
         let mut observed = Vec::new();
@@ -1071,6 +1072,7 @@ impl<E: Extractor> Indexer<E> {
     fn observe_missing(
         &mut self,
         attempt: &mut Attempt,
+        reservation: Payload,
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<()> {
         let mut duties = std::mem::take(&mut attempt.missing);
@@ -1079,15 +1081,17 @@ impl<E: Extractor> Indexer<E> {
         if duties.is_empty() {
             return Ok(());
         }
-        self.observe_absence(attempt, &duties, stop)
+        self.observe_absence(attempt, &duties, reservation, stop)
     }
 
-    /// The attempt's debt load with A1's E2/E3 inputs, from one read transaction.
+    /// The attempt's debt load with A1's E2/E3 inputs, from one read transaction; each reserving lookup is charged to
+    /// the attempt's existing probe-buffer `reservation`.
     fn debt_snapshot(
         &self,
+        reservation: Payload,
     ) -> store::Result<(BTreeMap<String, crate::store::native::Debt>, AbsenceInputs)> {
         let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
-        let snapshot = self.writer.native_debt_snapshot(root_bytes)?;
+        let snapshot = self.writer.native_debt_snapshot(reservation, root_bytes)?;
         let (mut debt, mut registrations) = (BTreeMap::new(), BTreeMap::new());
         for (identity, (row, registration)) in snapshot.debt {
             debt.insert(identity.clone(), row);
@@ -1122,7 +1126,9 @@ impl<E: Extractor> Indexer<E> {
                 .collect(),
             ..Attempt::new(stored)
         };
-        (attempt.debt, attempt.inputs) = self.debt_snapshot()?;
+        // The attempt's probe-buffer reservation, charged by its debt load, its WATCH probes and its observations.
+        let mut payload = Payload::default();
+        (attempt.debt, attempt.inputs) = self.debt_snapshot(payload)?;
         let failed: BTreeSet<_> = old
             .failed_inputs
             .keys()
@@ -1185,7 +1191,7 @@ impl<E: Extractor> Indexer<E> {
                     .ok_or(StoreError::WatchUnverified)?;
                 duties.push((identity, path, absence::Trigger::NotDiscovered));
             }
-            self.observe_absence(&mut attempt, &duties, stop)?;
+            self.observe_absence(&mut attempt, &duties, payload, stop)?;
         }
         // A case-only rename keeps the old spelling's facts until the new spelling has a known outcome.
         for rel in stored.keys().filter(|r| {
@@ -1197,7 +1203,6 @@ impl<E: Extractor> Indexer<E> {
         }
         self.writer.register(&other)?;
         let mut linked = Vec::new();
-        let mut payload = Payload::default();
         for &(path, watch_only) in &scheduled {
             let additional = if watch_only {
                 self.consider_watch(&mut rules, path, stored, &mut attempt, &mut payload)?
@@ -1216,7 +1221,7 @@ impl<E: Extractor> Indexer<E> {
                 self.consider(&mut rules, rel, stored, &mut attempt, true)?;
             }
         }
-        self.observe_missing(&mut attempt, stop)?;
+        self.observe_missing(&mut attempt, payload, stop)?;
         self.extract_reads(stored, &mut attempt)?;
         let mut dirs = hidden;
         let known: BTreeSet<&str> = dirs.iter().map(|(d, _)| d.as_str()).collect();
@@ -1509,12 +1514,13 @@ impl<E: Extractor> Indexer<E> {
             failed: old.failed_inputs.clone(),
             ..Attempt::new(stored)
         };
-        (attempt.debt, attempt.inputs) = self.debt_snapshot()?;
+        // The attempt's probe-buffer reservation, charged by its debt load, its WATCH probes and its observations.
+        let mut payload = Payload::default();
+        (attempt.debt, attempt.inputs) = self.debt_snapshot(payload)?;
         for rel in rels {
             linked.extend(self.consider(&mut rules, rel, stored, &mut attempt, true)?);
         }
         if watch {
-            let mut payload = Payload::default();
             self.writer.visit_watch(|rel| {
                 linked.extend(self.consider_watch(
                     &mut rules,
@@ -1532,7 +1538,7 @@ impl<E: Extractor> Indexer<E> {
                 self.consider(&mut rules, rel, stored, &mut attempt, true)?;
             }
         }
-        self.observe_missing(&mut attempt, stop)?;
+        self.observe_missing(&mut attempt, payload, stop)?;
         self.extract_reads(stored, &mut attempt)?;
         let skipped = attempt
             .skipped

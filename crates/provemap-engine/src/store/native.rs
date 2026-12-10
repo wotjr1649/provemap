@@ -169,7 +169,11 @@ impl super::Writer {
     /// tuple, the registration it was reported under, `native_map_valid` exactly as stored (`None` when missing or
     /// unreadable), and, for each File row owing only Content or FileTarget, the reserving identity lookup's row count
     /// for its tuple (`None` is lookup pressure).
-    pub(crate) fn native_debt_snapshot(&self, root_bytes: usize) -> Result<DebtSnapshot> {
+    pub(crate) fn native_debt_snapshot(
+        &self,
+        budget: crate::watch::budget::Payload,
+        root_bytes: usize,
+    ) -> Result<DebtSnapshot> {
         let tx = self.conn.unchecked_transaction()?;
         let debt = {
             let mut stmt = tx.prepare_cached(
@@ -218,7 +222,7 @@ impl super::Writer {
         let mut rows = std::collections::BTreeMap::new();
         for (identity, (row, _)) in &debt {
             if row.kind == Kind::File && row.roles != 0 && row.roles & !duties == 0 {
-                let found = native_paths_reserved(&tx, row.id, Default::default(), root_bytes)?;
+                let found = native_paths_reserved(&tx, row.id, budget, root_bytes)?;
                 rows.insert(identity.clone(), found.map(|paths| paths.len()));
             }
         }

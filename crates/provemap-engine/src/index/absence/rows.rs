@@ -595,3 +595,40 @@ fn a1_x_error_before_commit_discards_the_effect() {
     drop(ix);
     crate::store::retire_test_dir(&base);
 }
+
+/// Review 85-B2 (A1 E2, R15:150–154): pressure in the debt load's reserving lookup follows the existing whole-batch
+/// rule: the attempt fails with `WatchPayload`, which the watch loop turns into full recovery, instead of one duty
+/// becoming ineligible. The committed name mapped to X is too long for the lookup's reservation.
+#[test]
+fn a1_e2_lookup_pressure_is_whole_batch_pressure() {
+    use crate::watch::budget::Payload;
+    let (base, _data, mut ix, duty) = effect_fixture("a1-e2-pressure", false);
+    let mut attempt = Attempt::default();
+    (attempt.debt, attempt.inputs) = ix.debt_snapshot(Payload::default()).unwrap();
+    assert_eq!(
+        attempt.eligibility(&duty.identity, &duty.path, Trigger::ReadMissing, Some(LIVE)),
+        Ok(()),
+        "fixture: X is unmapped and eligible before the long name"
+    );
+    let long = "p".repeat(200_000);
+    assert!(
+        !Payload::default().reserve_probe(long.as_bytes(), ix.root.path().as_os_str().len()),
+        "fixture: the name exceeds an empty reservation"
+    );
+    let tx = ix.writer.begin().unwrap();
+    tx.conn()
+        .execute(
+            "INSERT INTO native_ids (path, volume, file_id) VALUES (?1, ?2, ?3)",
+            rusqlite::params![long, X.volume, X.file_id],
+        )
+        .unwrap();
+    tx.finish().unwrap();
+    let loaded = ix.debt_snapshot(Payload::default());
+    assert!(
+        matches!(loaded, Err(crate::store::StoreError::WatchPayload)),
+        "lookup pressure: {:?}",
+        loaded.as_ref().map(|_| ())
+    );
+    drop(ix);
+    crate::store::retire_test_dir(&base);
+}

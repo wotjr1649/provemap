@@ -384,6 +384,7 @@ fn a1_scan_budget_spans_the_named_to_sweep_promotion() {
         let result = ix.observe_absence(
             &mut attempt,
             &[(identity.clone(), path.clone(), trigger)],
+            crate::watch::budget::Payload::default(),
             None,
         );
         (result, attempt.absent)
@@ -413,6 +414,90 @@ fn a1_scan_budget_spans_the_named_to_sweep_promotion() {
         swept_absent.is_empty(),
         "no absence from an over-budget scan"
     );
+    drop(ix);
+    crate::store::retire_test_dir(&base);
+}
+
+/// Review 85-B2 (A1 O6): the scan's buffer, decode and fold copies are charged to the attempt's existing probe-buffer
+/// reservation before allocation. With that reservation depleted the scan cannot reserve its buffer, so the duty is not
+/// Absent and the attempt is full recovery; the same duty under an empty reservation is Absent.
+#[test]
+fn a1_o6_scan_charges_the_attempt_reservation() {
+    use crate::index::{Attempt, Indexer};
+    use crate::store::native::{Debt, Kind, Role};
+    use crate::watch::budget::Payload;
+    let base = temp_fixture("a1-o6-reservation");
+    let (root_path, data) = (base.join("root"), base.join("data"));
+    let parent = root_path.join("reserved-longdir");
+    std::fs::create_dir_all(&parent).unwrap();
+    let (root_id, root_file) = ids(&root_path);
+    let (_, q) = ids(&parent);
+    let path = "reserved-longdir/gone-longname.toy".to_string();
+    let identity = crate::index::path_identity(&path);
+    let registration = crate::store::native::Registration {
+        volume: root_id.volume,
+        root_id: root_file,
+        generation: 1,
+    };
+    let debt = Debt {
+        id: crate::store::native::NativeId {
+            volume: root_id.volume,
+            file_id: [0x5a; 16],
+        },
+        parent_id: q,
+        kind: Kind::File,
+        roles: Role::Content as u8,
+    };
+    let writer = crate::store::Writer::open(&data).unwrap().unwrap();
+    let mut ix = Indexer::new(Root::new(&root_path).unwrap(), writer, crate::toy::Toy);
+    ix.live = Some(registration);
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Observations::new()));
+    record_observations(sink.clone());
+    let observe = |ix: &mut Indexer<crate::toy::Toy>, reservation: Payload| {
+        let mut attempt = Attempt::default();
+        attempt.debt.insert(identity.clone(), debt);
+        attempt
+            .inputs
+            .registrations
+            .insert(identity.clone(), registration);
+        attempt.inputs.map_valid = Some("true".into());
+        attempt.inputs.rows.insert(identity.clone(), Some(0));
+        let result = ix.observe_absence(
+            &mut attempt,
+            &[(identity.clone(), path.clone(), Trigger::ReadMissing)],
+            reservation,
+            None,
+        );
+        (result, attempt.absent)
+    };
+    let mut depleted = Payload::default();
+    assert!(
+        depleted.add(crate::store::queue::MAX_PATHS, 0),
+        "fixture: the reservation's entries are used up"
+    );
+    let (empty, empty_absent) = observe(&mut ix, Payload::default());
+    let (full, full_absent) = observe(&mut ix, depleted);
+    let observed = sink.lock().unwrap().clone();
+    println!(
+        "empty {empty:?} {empty_absent:?}; depleted {full:?} {full_absent:?}; observed {observed:?}"
+    );
+    assert_eq!(observed.len(), 2, "both observations ran");
+    assert_eq!(
+        observed[0].1,
+        Observation::Absent,
+        "fixture: an empty reservation admits the scan"
+    );
+    assert!(empty.is_ok(), "fixture: the Absent duty is not recovery");
+    assert_eq!(
+        observed[1].1,
+        Observation::NotAbsent(Some(Reason::Reservation)),
+        "the depleted reservation refuses the scan's buffer"
+    );
+    assert!(
+        matches!(full, Err(crate::store::StoreError::WatchUnverified)),
+        "a refused observation is full recovery"
+    );
+    assert!(full_absent.is_empty(), "no absence without a scan");
     drop(ix);
     crate::store::retire_test_dir(&base);
 }
