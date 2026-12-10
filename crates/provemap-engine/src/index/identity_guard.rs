@@ -390,6 +390,130 @@ fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
 }
 
+/// C-B2 (reviews 65, 68), a direct guard regression: a named watch update (`update_with`, the function a watch attempt
+/// runs, entered here on the test thread without the watcher, `run_attempt` or a sweep) binds a Content duty's read to
+/// the identity of the spelling the duty names. A persisted spelling that an 8.3 alias now redirects to another object,
+/// before the lookup or inside the verified read's window, is a guard failure with no bytes read; a case-only spelling
+/// and a target duty whose ID maps to an older path still read once.
+#[test]
+fn revision15_obligation_identity_binds_the_duty_read() {
+    use crate::test_fixtures::{set_short_name, short_name};
+    use crate::watch::identity_tests::registration_of;
+    const LITERAL: &str = "ALPHAL~1.TOY";
+    const MOVED: &str = "alphalongname-moved.toy";
+    const NEW: &str = "alphalongname-new.toy";
+    fn alias(path: &Path, name: &str) {
+        if std::panic::catch_unwind(|| set_short_name(path, name)).is_err() {
+            panic!("fixture precondition: the 8.3 alias {name:?} could not be set on {path:?}");
+        }
+    }
+    let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
+    crate::watch::trace::install_counters(counters.clone());
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in [
+        "redirected-before",
+        "redirected-in-window",
+        "case-only",
+        "target-rename",
+    ] {
+        let (committed, duty, role) = match case {
+            "case-only" => ("Alpha-LongName.toy", "alpha-longname.toy", Role::Content),
+            "target-rename" => (
+                "alpha-old-longname.toy",
+                "alpha-new-longname.toy",
+                Role::FileTarget,
+            ),
+            _ => (LITERAL, LITERAL, Role::Content),
+        };
+        let (base, data, mut ix) = indexer(
+            &format!("obligation-identity-{case}"),
+            &[(committed, "def xone\n")],
+        );
+        let root = base.join("root");
+        if case == "target-rename" {
+            std::fs::rename(root.join(committed), root.join(duty)).unwrap();
+        }
+        let tuple = endpoint(
+            &root.join(if case == "case-only" { committed } else { duty }),
+            role,
+        );
+        let mut tx = ix.writer().begin().unwrap();
+        assert!(
+            tx.register_native(&[(duty.to_string(), registration_of(&root, 1), tuple)])
+                .unwrap()
+        );
+        tx.finish().unwrap();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        match case {
+            "redirected-before" => {
+                std::fs::rename(root.join(LITERAL), root.join(MOVED)).unwrap();
+                alias(&root.join(MOVED), "");
+                put(&root, NEW, "def yone\n");
+                alias(&root.join(NEW), LITERAL);
+                assert_eq!(short_name(&root.join(NEW)), LITERAL, "fixture precondition");
+            }
+            "redirected-in-window" => {
+                let (root, ran) = (root.clone(), ran.clone());
+                crate::confine::BEFORE_VERIFIED_OPEN.set(Some(Box::new(move || {
+                    ran.set(true);
+                    std::fs::rename(root.join(LITERAL), root.join(MOVED)).unwrap();
+                    alias(&root.join(MOVED), LITERAL);
+                    assert_eq!(
+                        short_name(&root.join(MOVED)),
+                        LITERAL,
+                        "fixture precondition"
+                    );
+                })));
+            }
+            _ => {}
+        }
+        let stored = ix.writer().files().unwrap();
+        let old = ix.writer().progress().unwrap();
+        counters.reads.lock().unwrap().clear();
+        let result = ix.update_with(&[], &stored, &old, true).map(|_| ());
+        let _ = crate::confine::BEFORE_VERIFIED_OPEN.take();
+        let reads = std::mem::take(&mut *counters.reads.lock().unwrap());
+        report += &format!(
+            "{case}: {result:?}, hook ran {}, reads {reads:?}\n",
+            ran.get()
+        );
+        evidence(&base, &report);
+        drop((ix, data));
+        let read = |names: &[&str]| {
+            reads
+                .iter()
+                .filter(|(rel, _, _)| names.iter().any(|n| rel.eq_ignore_ascii_case(n)))
+                .count()
+        };
+        let ok = match case {
+            "redirected-before" => {
+                matches!(result, Err(StoreError::WatchUnverified))
+                    && read(&[LITERAL, MOVED, NEW]) == 0
+            }
+            "redirected-in-window" => {
+                ran.get()
+                    && matches!(result, Err(StoreError::WatchUnverified))
+                    && read(&[LITERAL, MOVED]) == 0
+            }
+            _ => {
+                result.is_ok()
+                    && reads
+                        .iter()
+                        .filter(|(rel, _, verified)| *verified && rel.eq_ignore_ascii_case(duty))
+                        .count()
+                        == 1
+            }
+        };
+        if ok {
+            std::fs::remove_dir_all(base).unwrap();
+        } else {
+            failures.push(case);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
+}
+
 /// A Toy indexer over a fresh fixture holding `files`, built once.
 fn indexer(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Indexer<Toy>) {
     let base = temp_fixture(name);

@@ -580,6 +580,45 @@ fn absorbed_before_registration(seen: &[WatchTrace], batches: usize, report: &st
     }
 }
 
+/// C-B2 realistic sequence (not failure-first; it does not discriminate the defect): a literal short-shaped file X is
+/// moved, a new file Y takes X's old spelling as its 8.3 alias and X is edited; the records arrive back-to-back. Only
+/// the final graph is asserted, recovery allowed: X's new symbol at its new name, Y indexed, no line for the old
+/// spelling, no native debt left.
+#[test]
+fn revision15_alias_redirect_sequence_ends_correct() {
+    use crate::test_fixtures::short_name;
+    const LITERAL: &str = "ALPHAL~1.TOY";
+    const MOVED: &str = "alpha-moved-longname.toy";
+    const NEW: &str = "alphalongname-new.toy";
+    let mut s = session("alias-redirect-sequence", &[(LITERAL, "def xone\n")], never);
+    let x_old = endpoint(&s.path(LITERAL), Role::Old);
+    std::fs::rename(s.path(LITERAL), s.path(MOVED)).unwrap();
+    let x_new = endpoint(&s.path(MOVED), Role::FileTarget);
+    put(&s.root, NEW, "def yone\n");
+    let new = s.path(NEW);
+    if std::panic::catch_unwind(|| set_short_name(&new, LITERAL)).is_err()
+        || short_name(&new) != LITERAL
+    {
+        panic!("fixture precondition: {NEW} did not take the alias {LITERAL}");
+    }
+    let y = endpoint(&s.path(NEW), Role::FileTarget);
+    rewrite_same_stat(&s.path(MOVED), "def xtwo\n");
+    let x_content = endpoint(&s.path(MOVED), Role::Content);
+    s.send(rename(RenameMode::From), &[(LITERAL, x_old)]);
+    s.send(rename(RenameMode::To), &[(MOVED, x_new)]);
+    s.send(create_file(), &[(NEW, y)]);
+    s.send(modify_data(), &[(MOVED, x_content)]);
+    let seen = s.quiet(4, "the alias redirect sequence");
+    let (snap, left) = (s.snap(), debt(&mut s.reader));
+    let report = format!("{seen:?}\ndebt {left:?}\n{}", snap.dump);
+    s.close(&report);
+    absorbed_before_registration(&seen, 4, &report);
+    assert!(left.is_empty(), "{report}");
+    assert!(has_symbol(&snap.dump, MOVED, "xtwo"), "{report}");
+    assert!(has_symbol(&snap.dump, NEW, "yone"), "{report}");
+    assert!(file_line(&snap.dump, LITERAL).is_none(), "{report}");
+}
+
 /// C-B5 R5 (review 66): a cross-directory atomic save over A (old object removed, new object added at A) keeps the
 /// target branch: the old endpoint is stat work and registers no tuple, so the new object is read once through the
 /// verified handle, without the contradiction recovery.
