@@ -533,8 +533,10 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     let (mut covered, mut full_at) = (None, vec![]);
     let interval = watch.interval(
         |e, p| {
+            // Past the covering commit, the interval runs to the first idle wait, so a HEAD read right after the
+            // stat work is still seen.
             p.absorbed == 1
-                && (covering.get()
+                && (covering.get() && *e == IDLE
                     || forbidden.get()
                     || full_route(e)
                     || matches!(e, WatchTrace::HeadObserved { .. }))
@@ -1175,6 +1177,25 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         if last != Some(WatchTrace::StatTransfer { busy: false }) {
             return Err(format!(
                 "the unaliased long-name removal took no committed stat transfer; the interval reached {last:?}"
+            ));
+        }
+        // Phase boundary: the stat work after the transfer finishes and the loop waits with nothing pending, so no
+        // attempt in flight can read the edit's bytes before the edit's own event is absorbed.
+        let settled = watch.interval(|e, _| quiet(e), &mut |e| {
+            if full_marked(&mut reader) {
+                full_at.push(e.clone());
+            }
+        });
+        let settled =
+            settled.map_err(|i| format!("observer inconclusive at the stat work's wait: {i:?}"))?;
+        seen.extend(settled);
+        let boundary = snapshot(&mut reader);
+        if boundary.stat.as_deref() != Some("true")
+            || boundary.completion.failed_inputs.get("node_modules")
+                != Some(&InputFailure::ScanIoError)
+        {
+            return Err(format!(
+                "stat health or the package failure did not stay pending before the edit: {boundary:?}"
             ));
         }
         std::fs::write(root.join(edited), "export const fresh = 1;\n").unwrap();
