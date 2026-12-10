@@ -3369,7 +3369,6 @@ type Route = fn(&[WatchTrace]) -> Vec<&WatchTrace>;
 
 /// One step after P7's release, as the no-backup discriminator reads it (P7 expectations r4 §2).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Read by the r4 predicate, which replaces r3's after the failure-first run.
 enum P7Step {
     /// A native absorption matched to its tap: rel, action, file ID, parent ID, kind, and whether it was Lost.
     Record(
@@ -3389,12 +3388,11 @@ enum P7Step {
         recovery: Option<String>,
         u_row: bool,
     },
-    /// A held `AttemptStarted`; in its one snapshot, U's own row (file ID, roles), the `native_ids` count for T's ID
-    /// and the debt rows carrying T's ID at any identity (r3's input); and the reads-counter length.
+    /// A held `AttemptStarted`; in its one snapshot, U's own row (file ID, roles) and the `native_ids` count for T's
+    /// ID; and the reads-counter length.
     Attempt {
         u_row: Option<(Vec<u8>, i64)>,
         t_mapped: i64,
-        t_debt_any: i64,
         reads: usize,
     },
     /// An event on the recovery route.
@@ -3404,15 +3402,12 @@ enum P7Step {
 }
 
 /// What the no-backup discriminator decides on (P7 expectations r4 §2).
-#[allow(dead_code)] // Read by the r4 predicate, which replaces r3's after the failure-first run.
 struct P7Evidence {
     steps: Vec<P7Step>,
     /// The first broken record correspondence, if any.
     broken: Option<String>,
     /// U's rel: the first Added tap at `a.toy~RF…`.
     u: Option<String>,
-    /// The taps recorded before the release (r3's input).
-    taps_before: Vec<(Action, String)>,
     /// The WATCH queue's (count, bytes) and the identities with `native_debt` rows, at the release hold.
     usage: (i64, i64),
     stored: Vec<String>,
@@ -3421,53 +3416,143 @@ struct P7Evidence {
 
 /// The reached branch of the no-backup discriminator, or `observer inconclusive:` with the reached phase.
 fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, String> {
-    // r3's predicate over the r4 evidence, kept for the failure-first self-check (review 83-B3).
-    let _ = gate;
-    let u = ev.u.as_deref().map(crate::index::path_identity);
-    let first = ev
+    use crate::store::native::Kind;
+    use crate::store::queue::{MAX_BYTES, MAX_PATHS};
+    use std::collections::{BTreeMap, BTreeSet};
+    let ident = crate::index::path_identity;
+    if let Some(why) = &ev.broken {
+        return Err(format!(
+            "observer inconclusive: record correspondence broken ({why})"
+        ));
+    }
+    let u = ev.u.as_deref().map(ident);
+    let lossy = |s: &P7Step| {
+        matches!(
+            s,
+            P7Step::Record(.., true) | P7Step::NameOnly(_, true) | P7Step::LossMarked
+        )
+    };
+    let mut reached = vec![];
+    // Branch 1 (r4 §2, 1.1–1.6): the first collapse at registration, caused by U's two FileTarget tuples.
+    if let Some(c) = ev
         .steps
         .iter()
-        .position(|s| matches!(s, P7Step::Registered { fits: true, .. }));
-    if let Some(at) = first
-        && let P7Step::Registered {
-            recovery, u_row, ..
-        } = &ev.steps[at]
-        && u.is_some()
-        && recovery.as_deref() == Some("true")
-        && !u_row
-        && !ev.steps[..at]
-            .iter()
-            .any(|s| matches!(s, P7Step::Attempt { .. }))
-        && ev
-            .taps_before
-            .iter()
-            .any(|(a, p)| *a == Action::Added && p.contains("a.toy~RF"))
-        && ev
-            .taps_before
-            .iter()
-            .any(|(a, p)| *a == Action::RenamedNew && p.contains("a.toy~RF"))
+        .position(|s| matches!(s, P7Step::Registered { fits: false, .. }))
     {
-        return Ok("branch 1 (collapse at registration)");
-    }
-    if let Some(P7Step::Attempt {
-        t_debt_any,
-        t_mapped,
-        ..
-    }) = ev
-        .steps
-        .iter()
-        .find(|s| matches!(s, P7Step::Attempt { .. }))
-        && *t_debt_any > 0
-        && *t_mapped > 0
-        && ev.steps.iter().any(|s| matches!(s, P7Step::Recovery))
-        && !ev
-            .steps
+        let before = &ev.steps[..c];
+        let (mut tuples, mut u_targets) = (BTreeMap::<String, BTreeSet<_>>::new(), BTreeSet::new());
+        let mut paths = BTreeMap::<String, usize>::new();
+        for step in before {
+            match step {
+                P7Step::Record(rel, action, id, parent, kind, lost) => {
+                    paths.insert(ident(rel), rel.len());
+                    let target = matches!(action, Action::Added | Action::RenamedNew);
+                    if *kind == Kind::File && !lost && (target || *action == Action::Modified) {
+                        tuples.entry(ident(rel)).or_default().insert((*id, *parent));
+                        if target && Some(ident(rel)) == u {
+                            u_targets.insert(*id);
+                        }
+                    }
+                }
+                P7Step::NameOnly(rels, _) => {
+                    for rel in rels {
+                        paths.insert(ident(rel), rel.len());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let conflicting: Vec<&String> = tuples
             .iter()
-            .any(|s| matches!(s, P7Step::Observing(i) if Some(i) == u.as_ref()))
-    {
-        return Ok("branch 2 (E2 defeat)");
+            .filter(|(_, t)| t.len() > 1)
+            .map(|(i, _)| i)
+            .collect();
+        let checks = [
+            (
+                "a loss or an attempt precedes the collapse",
+                !before
+                    .iter()
+                    .any(|s| lossy(s) || matches!(s, P7Step::Attempt { .. })),
+            ),
+            (
+                "U's FileTarget tuples with Z's and T's IDs were not both absorbed",
+                u_targets.contains(&ev.t_id) && u_targets.iter().any(|id| *id != ev.t_id),
+            ),
+            (
+                "U is not the only conflicting identity",
+                u.is_some() && conflicting == [u.as_ref().unwrap()],
+            ),
+            (
+                "an absorbed duty identity had a stored row at the release",
+                !tuples.keys().any(|i| ev.stored.contains(i)),
+            ),
+            (
+                "queue pressure is not excluded",
+                ev.usage.0 + paths.len() as i64 <= MAX_PATHS as i64
+                    && ev.usage.1 + paths.values().sum::<usize>() as i64 <= MAX_BYTES as i64,
+            ),
+            (
+                "the collapse snapshot lacks recovery or keeps U's row",
+                matches!(&ev.steps[c], P7Step::Registered { recovery, u_row: false, .. } if recovery.as_deref() == Some("true")),
+            ),
+        ];
+        match checks.iter().find(|(_, ok)| !ok) {
+            None => return Ok("branch 1 (collapse at registration)"),
+            Some((why, _)) => reached.push(format!("branch 1: {why}")),
+        }
+    } else {
+        reached.push("branch 1: no Registered { fits: false } after the release".into());
     }
-    Err("observer inconclusive: no discriminator branch witnessed".into())
+    // Branch 2 (r4 §2): E2 defeat, only with the gate on.
+    let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+    let loaded = ev.steps.iter().position(|s| {
+        matches!(s, P7Step::Attempt { u_row: Some((id, roles)), t_mapped, .. }
+            if *id == ev.t_id.to_vec() && roles & duty != 0 && *t_mapped >= 1)
+    });
+    match (gate, loaded) {
+        (false, _) => reached.push("branch 2: the gate is off".into()),
+        (true, None) => {
+            reached.push("branch 2: no attempt loaded U's own row with T's ID and T mapped".into())
+        }
+        (true, Some(a)) => {
+            let next = ev.steps[a + 1..]
+                .iter()
+                .position(|s| matches!(s, P7Step::Attempt { .. }))
+                .map_or(ev.steps.len(), |n| a + 1 + n);
+            let checks = [
+                (
+                    "a loss or a collapse precedes the attempt",
+                    !ev.steps[..a]
+                        .iter()
+                        .any(|s| lossy(s) || matches!(s, P7Step::Registered { fits: false, .. })),
+                ),
+                (
+                    "the attempt does not end in recovery",
+                    ev.steps[a + 1..next]
+                        .iter()
+                        .any(|s| matches!(s, P7Step::Recovery)),
+                ),
+                (
+                    "U was observed",
+                    !ev.steps[a..]
+                        .iter()
+                        .any(|s| matches!(s, P7Step::Observing(i) if Some(i) == u.as_ref())),
+                ),
+            ];
+            match checks.iter().find(|(_, ok)| !ok) {
+                None => return Ok("branch 2 (E2 defeat)"),
+                Some((why, _)) => reached.push(format!("branch 2: {why}")),
+            }
+        }
+    }
+    let first = |f: fn(&P7Step) -> bool| ev.steps.iter().find(|s| f(s)).cloned();
+    Err(format!(
+        "observer inconclusive: no discriminator branch witnessed ({}; first Lost {:?}; first LossMarked {}; first collapse {:?})",
+        reached.join("; "),
+        first(|s| matches!(s, P7Step::Record(.., true) | P7Step::NameOnly(_, true))),
+        ev.steps.iter().any(|s| matches!(s, P7Step::LossMarked)),
+        first(|s| matches!(s, P7Step::Registered { fits: false, .. })),
+    ))
 }
 
 /// Evaluator self-check (P7 expectations r4 §2, rows D1–D9).
@@ -3483,7 +3568,6 @@ fn a1_p7_no_backup_discriminator_rows() {
         steps,
         broken: None,
         u: Some(U.into()),
-        taps_before: vec![(Action::Added, U.into()), (Action::RenamedNew, U.into())],
         usage: (0, 0),
         stored: vec![],
         t_id: t,
@@ -3509,7 +3593,6 @@ fn a1_p7_no_backup_discriminator_rows() {
             P7Step::Attempt {
                 u_row,
                 t_mapped: 1,
-                t_debt_any: 1,
                 reads: 0,
             },
             P7Step::Recovery,
@@ -3835,7 +3918,7 @@ fn p7_case(
                 }
                 // r4 §2(d): U's own row and T's mapping in one read transaction; r4 §3: the reads cut.
                 let u = u_rel(&released_taps);
-                let (u_row, t_mapped, t_debt_any) = reader
+                let (u_row, t_mapped) = reader
                     .read(|conn| {
                         use rusqlite::OptionalExtension;
                         let u_row = match &u {
@@ -3848,21 +3931,18 @@ fn p7_case(
                                 .optional()?,
                             None => None,
                         };
-                        let count = |sql: &str| {
-                            conn.query_row(sql, [t_id.to_vec()], |r| r.get::<_, i64>(0))
-                        };
-                        Ok((
-                            u_row,
-                            count("SELECT count(*) FROM native_ids WHERE file_id = ?1")?,
-                            count("SELECT count(*) FROM native_debt WHERE file_id = ?1")?,
-                        ))
+                        let t_mapped = conn.query_row(
+                            "SELECT count(*) FROM native_ids WHERE file_id = ?1",
+                            [t_id.to_vec()],
+                            |r| r.get::<_, i64>(0),
+                        )?;
+                        Ok((u_row, t_mapped))
                     })
                     .unwrap()
                     .value;
                 *snapshot.borrow_mut() = Some(P7Step::Attempt {
                     u_row,
                     t_mapped,
-                    t_debt_any,
                     reads: session.counters.reads.lock().unwrap().len(),
                 });
             }
@@ -3889,7 +3969,6 @@ fn p7_case(
         steps: steps.into_inner(),
         broken: broken.into_inner(),
         u: u_rel(&released_taps),
-        taps_before: released_taps.iter().map(|(a, p)| (*a, rel_of(p))).collect(),
         usage,
         stored,
         t_id,
