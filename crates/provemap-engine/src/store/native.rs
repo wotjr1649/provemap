@@ -48,6 +48,9 @@ pub(crate) struct Endpoint {
     pub kind: Kind,
 }
 
+/// The unversioned stat-health marker: pending only while its value is `"true"`; clearing deletes the row.
+pub(crate) const STAT_PENDING: &str = "watch_stat_pending";
+
 /// A metadata-only COMMIT: `version` is the unchanged current graph version, for `Writer::checkpoint`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MetadataOutcome {

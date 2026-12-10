@@ -177,7 +177,10 @@ pub fn completion(conn: &Connection) -> Result<Completion> {
         queued_count: conn.query_row("SELECT count(*) FROM queue", [], |row| row.get(0))?,
         failed_inputs: progress.failed_inputs,
         full_sweep_seen: progress.full_sweep_seen,
-        discovery_pending: progress.discovery_pending || progress.watch_recovery_pending,
+        // Effective health: admission, full recovery or stat health (revision 15).
+        discovery_pending: progress.discovery_pending
+            || progress.watch_recovery_pending
+            || watch_stat_pending(conn)?,
         rehash_owed: progress.rehash_owed,
         retryable_parses: strings(
             conn,
@@ -205,6 +208,10 @@ pub fn visit_queued_paths(conn: &Connection, visit: impl FnMut(&str) -> Result<(
 
 fn watch_recovery_pending(conn: &Connection) -> Result<bool> {
     Ok(meta(conn, queue::RECOVERY)?.as_deref() == Some("true"))
+}
+
+fn watch_stat_pending(conn: &Connection) -> Result<bool> {
+    Ok(meta(conn, native::STAT_PENDING)?.as_deref() == Some("true"))
 }
 
 pub(crate) fn has_retryable_parse(conn: &Connection) -> Result<bool> {
@@ -2224,7 +2231,13 @@ impl Reader {
             }
             std::thread::sleep(POLL);
         }
-        let answer = self.read(|conn| Ok((watch_recovery_pending(conn)?, query(conn)?)))?;
+        // Admission-only pending keeps reached; full or stat health does not.
+        let answer = self.read(|conn| {
+            Ok((
+                watch_recovery_pending(conn)? || watch_stat_pending(conn)?,
+                query(conn)?,
+            ))
+        })?;
         let (recovering, value) = answer.value;
         Ok(Answer {
             reached: Some(
