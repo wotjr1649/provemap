@@ -749,15 +749,15 @@ const W1_CHILD: &str = "watch::wal_w1_tests::a1_w1_child_workload";
 
 child_test!(a1_w1_child_workload, W1_CHILD, { observed(false) });
 
-/// W1: the workload alone in a child of this test binary, bounded at 15 minutes; the child's own verdict lines lead the
-/// failure message.
+/// W1: the workload alone in a child of this test binary, bounded at 60 minutes (the owner-approved review-97 deadline
+/// revision; every other child wait is unchanged); the child's own verdict lines lead the failure message.
 #[test]
 fn a1_w1_metadata_only_absence() {
     let case = ChildCase {
         name: W1_CHILD,
         id: "a1-w1",
     };
-    let run = run_child_within(&case, Duration::from_secs(15 * 60));
+    let run = run_child_within(&case, Duration::from_secs(60 * 60));
     let verdict = validate(&case, &run);
     println!("=== child a1-w1: {verdict:?}\n{}", run.report());
     if let Err(reason) = verdict {
