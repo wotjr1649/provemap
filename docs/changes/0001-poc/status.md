@@ -3816,3 +3816,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - The first post-activation lib run (P7 and W1 skipped, to run alone) did not match its predictions. The three V fixtures are RED as expected, and 30 of the other 36 gate-off failures turned GREEN. Six rows failed unexpectedly: P6 promoted, K8 i, ii and iii, N25 and N7. In N7, A1 covered a duty while the parent had a delete-on-close handle open; O4 requires NotAbsent for a delete-pending parent.
   - Work stopped under the plan's stop rule. P7, W1, the integration targets, S12 and the final workspace run are not done. The evidence and readings are in the stage-4 ledger.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1: test-only diagnostics of the six post-activation rows (`937bfff`, `567d262`). Each row was run once, as predicted. Nothing else changed.
+  - N7 is a fixture defect, not a wrong Absent. Its delete-on-close handle never makes the parent delete-pending: both the fixture and the observer read DeletePending false. A corrected construction is proposed, not applied.
+  - K8 i/ii: the substitution is structurally excluded. Windows refuses to rename an ancestor while the observer's handle is open below it.
+  - K8 iii: the observation stops by refusing the junction on its attributes (NotAbsent), not with the status the row asserts.
+  - N25: R15's verified read refuses the duty before any observation.
+  - P6 promoted: unreachable in its fixture, because stat-bearing records make every observing attempt a sweep.
+  - Waiting for Codex to classify each as a product fix, a fixture construction or an expectation. Stage is not done and no approval entry changes.
