@@ -1026,6 +1026,82 @@ mod tests {
         assert_eq!(rows, 0, "the removed file kept its native identity row");
     }
 
+    fn revision15_foreign_keys(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn revision15_native_ids_foreign_key_is_declared_and_enforced() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let declared: Vec<(String, String, String, String)> = writer
+            .conn
+            .prepare(
+                "SELECT \"table\", \"from\", \"to\", on_delete FROM pragma_foreign_key_list('native_ids')",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            declared,
+            [(
+                "files".into(),
+                "path".into(),
+                "path".into(),
+                "CASCADE".into()
+            )]
+        );
+        assert_eq!(revision15_foreign_keys(&writer.conn), 1);
+
+        let tx = writer.begin().unwrap();
+        let orphan = tx.conn().execute(
+            "INSERT INTO native_ids (path, volume, file_id) VALUES ('missing.toy', ?1, ?2)",
+            rusqlite::params![vec![1u8; 8], vec![2u8; 16]],
+        );
+        assert!(orphan.is_err(), "a row without a files row was inserted");
+        drop(tx);
+
+        revision15_seed_native_row(&mut writer, "a.toy");
+        revision15_seed_native_row(&mut writer, "b.toy");
+        let mut tx = writer.begin().unwrap();
+        tx.remove_file("a.toy").unwrap();
+        assert_eq!(revision15_native_rows(tx.conn(), "a.toy"), 0);
+        drop(tx);
+        assert_eq!(revision15_native_rows(&writer.conn, "a.toy"), 1);
+        let files: i64 = writer
+            .conn
+            .query_row(
+                "SELECT count(*) FROM files WHERE path = 'a.toy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(files, 1, "the rolled-back removal lost the files row");
+
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.remove_file("b.toy").unwrap();
+        tx.commit().unwrap();
+        let violations: i64 = writer
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
+
+        writer.rebuild().unwrap();
+        assert_eq!(revision15_foreign_keys(&writer.conn), 1);
+        drop(writer);
+        std::fs::write(dir.0.join(super::RESET_MARK), b"reset").unwrap();
+        let writer = Writer::open(&dir.0).unwrap().unwrap();
+        assert!(!dir.0.join(super::RESET_MARK).exists());
+        assert_eq!(revision15_foreign_keys(&writer.conn), 1);
+    }
+
     /// A ready store with one persisted pending marker written without a new graph version.
     struct Marked {
         writer: Writer,

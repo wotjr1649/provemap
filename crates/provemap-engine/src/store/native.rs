@@ -61,7 +61,11 @@ pub(crate) fn native_paths(_conn: &Connection, _id: NativeId) -> Result<Vec<Stri
 
 impl WriteTxn<'_> {
     /// Replaces a file's facts together with the identity witnessed with their bytes.
-    pub(crate) fn replace_file_witnessed(&mut self, _facts: &FileFacts, _id: NativeId) -> Result<()> {
+    pub(crate) fn replace_file_witnessed(
+        &mut self,
+        _facts: &FileFacts,
+        _id: NativeId,
+    ) -> Result<()> {
         Ok(())
     }
 
