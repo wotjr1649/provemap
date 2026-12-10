@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The schema of graph.db; part of the engine id.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Every component whose output the graph stores, with its version. Bump a version whenever its output changes, so
 /// builds that store different graphs use different directories.

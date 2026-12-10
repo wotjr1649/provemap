@@ -581,7 +581,7 @@ fn queue_v3_writer_labels_the_compiled_format_without_touching_unrelated_files()
     Writer::open(&d).unwrap().unwrap();
     assert_eq!(
         std::fs::read(d.join("store-format")).unwrap(),
-        b"provemap-store-format-v1\nschema=3"
+        b"provemap-store-format-v1\nschema=4"
     );
     assert_eq!(std::fs::read(unrelated).unwrap(), b"keep");
 }
@@ -608,7 +608,7 @@ fn queue_v3_minimum_read_does_not_reach_during_recovery() {
     assert_eq!(r.read(|_| Ok(())).unwrap().graph_version, 2);
 }
 
-const LABEL_V3: &[u8] = b"provemap-store-format-v1\nschema=3";
+const LABEL_V4: &[u8] = b"provemap-store-format-v1\nschema=4";
 
 fn incompatible<T>(position: store::Result<T>) {
     assert!(matches!(position, Err(store::StoreError::Incompatible(_))));
@@ -659,7 +659,7 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
         let temporary = d.join("store-format.interrupted.tmp");
         std::fs::write(&temporary, b"partial bytes").unwrap();
         if case != "temporary" {
-            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
         }
         match case {
             "zero" => std::fs::write(d.join("graph.db"), b"").unwrap(),
@@ -727,7 +727,7 @@ fn queue_v3_writer_resumes_each_label_publication_stage() {
         }
         let w = Writer::open(&d).unwrap().unwrap();
         assert_eq!(w.graph_version().unwrap(), 0);
-        assert_eq!(std::fs::read(d.join("store-format")).unwrap(), LABEL_V3);
+        assert_eq!(std::fs::read(d.join("store-format")).unwrap(), LABEL_V4);
         assert_eq!(std::fs::read(temporary).unwrap(), b"partial bytes");
         assert!(!d.join("graph.db.reset").exists());
         assert_eq!(
@@ -749,7 +749,7 @@ fn queue_v3_readable_component_mismatch_outweighs_reset() {
         } else {
             "format_old_components"
         });
-        std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+        std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
         let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
         conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value);")
             .unwrap();
@@ -820,7 +820,7 @@ fn queue_v3_unavailable_label_or_database_is_never_reset() {
         drop(exclusive);
     }
     assert_eq!(std::fs::read(db).unwrap(), bytes);
-    assert_eq!(std::fs::read(label).unwrap(), LABEL_V3);
+    assert_eq!(std::fs::read(label).unwrap(), LABEL_V4);
 }
 
 #[test]
@@ -846,15 +846,15 @@ fn queue_v3_sqlite_busy_does_not_authorize_an_interrupted_reset() {
 fn conflicting_or_nocase_components_cannot_authorize_reset() {
     for (case, schema) in [
         ("nocase", "CREATE TABLE meta (key TEXT, value TEXT COLLATE NOCASE);
-                    INSERT INTO meta VALUES ('components', 'SCHEMA=3');"),
+                    INSERT INTO meta VALUES ('components', 'SCHEMA=4');"),
         ("duplicate", "CREATE TABLE meta (key TEXT, value TEXT);
-                       INSERT INTO meta VALUES ('components', 'schema=3'), ('components', 'schema=2');"),
+                       INSERT INTO meta VALUES ('components', 'schema=4'), ('components', 'schema=2');"),
         ("collated_key", "CREATE TABLE meta (key TEXT COLLATE NOCASE, value TEXT);
-                         INSERT INTO meta VALUES ('COMPONENTS', 'schema=3');"),
+                         INSERT INTO meta VALUES ('COMPONENTS', 'schema=4');"),
     ] {
         for reset in [false, true] {
             let d = dir(&format!("format_components_{case}_{reset}"));
-            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
             let db = d.join("graph.db");
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.execute_batch(schema).unwrap();
@@ -876,11 +876,11 @@ fn conflicting_or_nocase_components_cannot_authorize_reset() {
 #[test]
 fn rtrim_components_conflict_cannot_authorize_reset() {
     let d = dir("format_components_rtrim_reset");
-    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
     let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
     conn.execute_batch(
         "CREATE TABLE meta (key TEXT COLLATE RTRIM, value TEXT);
-         INSERT INTO meta VALUES ('components', 'schema=3'), ('components ', 'schema=2');",
+         INSERT INTO meta VALUES ('components', 'schema=4'), ('components ', 'schema=2');",
     )
     .unwrap();
     let matches: i64 = conn
@@ -932,7 +932,7 @@ fn wal_store_admission_rejects_readable_foreign_components_without_changing_pers
     for writer in [false, true] {
         for reset in [false, true] {
             let d = dir(&format!("format_foreign_closed_wal_{writer}_{reset}"));
-            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
             let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
             conn.execute_batch(
@@ -972,7 +972,7 @@ fn wal_store_admission_rejects_readable_foreign_components_without_changing_pers
 #[test]
 fn crashed_pre_meta_pair_keeps_its_existing_wal_and_main_during_reader_admission() {
     let d = dir("format_crashed_paired_wal");
-    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
     let src = d.join("generated.db");
     let conn = rusqlite::Connection::open(src).unwrap();
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -1029,7 +1029,7 @@ fn revision14_refuses_orphan_wal_and_rollback_journals_before_sqlite() {
         for writer in [false, true] {
             let d = dir(&format!("format_rev14_{case}_{writer}"));
             if labelled {
-                std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+                std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
             }
             if zero {
                 std::fs::write(d.join("graph.db"), b"").unwrap();
@@ -1082,7 +1082,7 @@ fn revision14_applies_foreign_committed_wal_over_matching_checkpointed_component
     raw.pragma_update(None, "journal_mode", "WAL").unwrap();
     raw.execute_batch(
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
-                       INSERT INTO meta VALUES ('components', 'schema=3');",
+                       INSERT INTO meta VALUES ('components', 'schema=4');",
     )
     .unwrap();
     raw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1103,7 +1103,7 @@ fn revision14_applies_foreign_committed_wal_over_matching_checkpointed_component
                 |row| row.get::<_, String>(0)
             )
             .unwrap(),
-        "schema=3",
+        "schema=4",
         "the main-file-only view must look compatible"
     );
     assert_eq!(
@@ -1125,7 +1125,7 @@ fn revision14_applies_foreign_committed_wal_over_matching_checkpointed_component
             let d = dir(&format!(
                 "format_rev14_committed_foreign_wal_{writer}_{reset}"
             ));
-            std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+            std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
             std::fs::write(d.join("graph.db"), &main).unwrap();
             std::fs::write(d.join("graph.db-wal"), &wal).unwrap();
             if reset {
@@ -1186,7 +1186,7 @@ fn revision14_writer_does_not_recover_a_hot_rollback_journal_before_admission() 
     .unwrap();
 
     let d = dir("format_revision14_hot_journal");
-    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    std::fs::write(d.join("store-format"), LABEL_V4).unwrap();
     std::fs::write(d.join("graph.db"), &main).unwrap();
     std::fs::write(d.join("graph.db-journal"), &journal).unwrap();
     let before = sqlite_artifacts(&d);
@@ -1286,7 +1286,11 @@ fn revision14_readonly_main_does_not_admit_a_writer() {
 
 /// A literal schema-3 store: its format label and a database whose components name schema 3.
 fn revision15_schema_three_store(d: &std::path::Path) {
-    std::fs::write(d.join("store-format"), LABEL_V3).unwrap();
+    std::fs::write(
+        d.join("store-format"),
+        b"provemap-store-format-v1\nschema=3",
+    )
+    .unwrap();
     let conn = rusqlite::Connection::open(d.join("graph.db")).unwrap();
     conn.execute_batch(
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value);

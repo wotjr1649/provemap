@@ -279,6 +279,23 @@ END;
 CREATE TRIGGER names_delete AFTER DELETE ON names BEGIN
     INSERT INTO names_fts (names_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
+CREATE TABLE native_ids (
+    path TEXT PRIMARY KEY REFERENCES files (path) ON DELETE CASCADE,
+    volume BLOB NOT NULL CHECK (length(volume) = 8),
+    file_id BLOB NOT NULL CHECK (length(file_id) = 16)
+) WITHOUT ROWID;
+CREATE INDEX native_ids_id ON native_ids (volume, file_id);
+CREATE TABLE native_debt (
+    identity TEXT PRIMARY KEY,
+    reg_volume BLOB NOT NULL CHECK (length(reg_volume) = 8),
+    root_id BLOB NOT NULL CHECK (length(root_id) = 16),
+    generation INTEGER NOT NULL,
+    volume BLOB NOT NULL CHECK (length(volume) = 8),
+    file_id BLOB NOT NULL CHECK (length(file_id) = 16),
+    parent_id BLOB NOT NULL CHECK (length(parent_id) = 16),
+    kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 2),
+    roles INTEGER NOT NULL CHECK (roles BETWEEN 1 AND 15)
+) WITHOUT ROWID;
 ";
 
 fn db_path(dir: &Path) -> PathBuf {
@@ -479,6 +496,11 @@ impl Writer {
         conn.pragma_update(None, "cache_size", -32 * 1024)?;
         // the statements of replace_file, remove_file and set_edge (18), prepared once per connection
         conn.set_prepared_statement_cache_capacity(32);
+        // native_ids rows cascade with their files row; the build's default is not relied on.
+        conn.pragma_update(None, "foreign_keys", true)?;
+        if conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))? != 1 {
+            return Err(invalid("SQLite foreign-key enforcement is unavailable"));
+        }
         if !initialized {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA)?;
