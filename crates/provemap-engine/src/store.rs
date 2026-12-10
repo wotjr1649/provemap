@@ -2226,6 +2226,8 @@ impl WriteTxn<'_> {
         queue::register(self, paths.iter().map(String::as_str), true)
     }
 
+    /// [clear_work_covering](Self::clear_work_covering) with no coverage beyond the completion's own stat walk.
+    #[cfg(test)]
     pub(crate) fn clear_work(
         &mut self,
         full: bool,
@@ -2234,6 +2236,17 @@ impl WriteTxn<'_> {
         failed: &BTreeSet<String>,
     ) -> Result<()> {
         queue::complete(self.conn(), full, watch, attempted, failed)
+    }
+
+    pub(crate) fn clear_work_covering(
+        &mut self,
+        full: bool,
+        watch: bool,
+        attempted: &BTreeSet<String>,
+        failed: &BTreeSet<String>,
+        covered: &queue::Covered,
+    ) -> Result<()> {
+        queue::complete_covering(self.conn(), full, watch, attempted, failed, covered)
     }
 
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).

@@ -1634,7 +1634,12 @@ impl<E: Extractor> Indexer<E> {
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
         tx.set_progress(old, &new)?;
-        tx.clear_work(full, watch_paths, attempted, failed)?;
+        // A covering full recovery covers every native-debt role; other completions cover Old only (4.6a).
+        let covered = queue::Covered {
+            all: recovered,
+            ..queue::Covered::default()
+        };
+        tx.clear_work_covering(full, watch_paths, attempted, failed, &covered)?;
         // Equal bytes read from another object: an identity-only write in this COMMIT (§2.4).
         for (path, id) in &witnesses {
             if !changes.contains_key(path)

@@ -118,6 +118,16 @@ pub(super) fn visit(
     Ok(())
 }
 
+/// The native-debt roles a completion covers (§2.5): every role after a covering full recovery, otherwise Old (its own
+/// stat walk) and the roles listed per identity.
+#[derive(Default)]
+pub(crate) struct Covered {
+    pub all: bool,
+    pub roles: std::collections::BTreeMap<String, u8>,
+}
+
+/// [complete_covering] with no coverage beyond the completion's own stat walk.
+#[cfg(test)]
 pub(super) fn complete(
     conn: &Connection,
     full: bool,
@@ -125,12 +135,40 @@ pub(super) fn complete(
     attempted: &BTreeSet<String>,
     failed: &BTreeSet<String>,
 ) -> Result<()> {
+    complete_covering(conn, full, watch, attempted, failed, &Covered::default())
+}
+
+/// Completes queued work. A completed watch row with native debt loses only its covered role bits and stays queued
+/// while any bit remains.
+pub(super) fn complete_covering(
+    conn: &Connection,
+    full: bool,
+    watch: bool,
+    attempted: &BTreeSet<String>,
+    failed: &BTreeSet<String>,
+    covered: &Covered,
+) -> Result<()> {
     if full || watch {
         // These are committed failure identities, not a copy of either work queue.
         let failed = serde_json::to_string(failed)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        let roles = serde_json::to_string(&covered.roles)
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        const DONE: &str = "identity IN (SELECT identity FROM queue WHERE (?1 OR active)
+            AND identity NOT IN (SELECT value FROM json_each(?2)))";
+        const MASK: &str =
+            "(CASE WHEN ?3 THEN 15 ELSE 8 | COALESCE((SELECT value FROM json_each(?4) WHERE key = identity), 0) END)";
         conn.execute(
-            "DELETE FROM queue WHERE (?1 OR active) AND identity NOT IN (SELECT value FROM json_each(?2))",
+            &format!("DELETE FROM native_debt WHERE {DONE} AND roles & ~{MASK} = 0"),
+            params![full, failed, covered.all, roles],
+        )?;
+        conn.execute(
+            &format!("UPDATE native_debt SET roles = roles & ~{MASK} WHERE {DONE}"),
+            params![full, failed, covered.all, roles],
+        )?;
+        conn.execute(
+            "DELETE FROM queue WHERE (?1 OR active) AND identity NOT IN (SELECT value FROM json_each(?2))
+             AND identity NOT IN (SELECT identity FROM native_debt)",
             params![full, failed],
         )?;
     }
