@@ -1105,10 +1105,22 @@ fn a1_n24_colon_leaf_is_dropped_before_routing() {
 /// The case-sensitive ancestor of N25 and N25b (not 8.3-shaped).
 const CA: &str = "casefold-ancestor";
 
+///
+/// The duty is registered by a single native Content record (4.3: X was created at `quebec-folder`'s leaf and deleted
+/// before the record is sent), which carries no Stat signal, so the observing attempt is named and its verified read of
+/// `quebec-folder`'s spelling meets exactly Missing (4.1). Records that carry Stat (Added, Removed) make the attempt a
+/// sweep, which walks `QUEBEC-FOLDER`'s leaf as I and refuses it by the verified read before any observation (d87-n25b).
 #[test]
 fn a1_n25_distinct_fold_equivalent_parents() {
     const LEAF: &str = "leaf-longname.toy";
-    let mut s = session_eq("a1-n25", &[], k_held);
+    let observations: Arc<Mutex<absence::Observations>> = Default::default();
+    let sink = observations.clone();
+    let mut s = session_hooked(
+        "a1-n25",
+        &[],
+        k_held,
+        Box::new(move || absence::record_observations(sink)),
+    );
     std::fs::create_dir(s.path(CA)).unwrap();
     if let Err(error) = case_sensitive(&s.path(CA)) {
         let base = s.close("prerequisite unavailable");
@@ -1132,14 +1144,17 @@ fn a1_n25_distinct_fold_equivalent_parents() {
     s.quiet(2, "Q2's leaf");
     let kept_line = file_line(&s.snap().dump, &kept);
     let rel = format!("{CA}/quebec-folder/{LEAF}");
+    put(&s.root, &rel, "def gonebody\n");
+    let content = endpoint(&s.path(&rel), Role::Content);
+    std::fs::remove_file(s.path(&rel)).unwrap();
     let mark = s.mark();
-    let batches = create_write_delete_ar(&s, &rel);
+    s.send(modify_data(), &[(&rel, content)]);
     let run = observe(
         s,
         mark,
         &rel,
         &[&rel],
-        batches,
+        1,
         None,
         None,
         &mut none,
@@ -1151,6 +1166,17 @@ fn a1_n25_distinct_fold_equivalent_parents() {
         run.report
     );
     layered(&run, &[&rel], Group::Refused);
+    // The all-prefix case-sensitive check refuses it at O1 (`casefold-ancestor`).
+    let observations = observations.lock().unwrap().clone();
+    assert!(
+        observations
+            .iter()
+            .any(|(identity, observation)| *identity == path_identity(&rel)
+                && *observation
+                    == absence::Observation::NotAbsent(Some(absence::Reason::CaseSensitive))),
+        "not refused by the case-sensitive check: {observations:?}\n{}",
+        run.report
+    );
     assert_eq!(
         file_line(&run.snap.dump, &kept),
         kept_line,
