@@ -3396,3 +3396,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   their SHA-256 stay outside the repository with the stage-1 ledger. Observer-inconclusive results, if any later
   occur, are kept apart from behavioural REDs. This records results only: no review of 1.13–1.18 yet, no stage-1
   acceptance and no stage-2 change.
+- 2026-12-10 — Revision 15 stage 1, Codex review 35 of 1.13–1.18: F1–F4 and F6 of review 27 close for the corrected
+  tests; F5 stayed open because the retryable-parse state was compared only after the loop stopped, not at the held
+  edit commit. Test-only fix `05342cb`: the indexed long-name edit regression now reads failed inputs, retryable parses
+  by path and the retryable flag in one snapshot while the edit commit is held and requires them to equal the pre-edit
+  state; the later comparison stays. Its one run at `05342cb` (Rust 1.100.1, debug, local Windows 11 Pro 10.0.26300,
+  jobrun, `--locked`) is RED at the same first mismatch as at `0f174d6` (the unaliased removal completed as ordinary
+  named work with no stat transfer), so the held comparison is not yet reached on this baseline. Clippy `-D warnings`
+  and `cargo fmt --check` passed at `05342cb`, logs kept with the stage-1 ledger. The 1.17 result at `0f174d6` stays as
+  recorded. This records results only: the fix awaits review; no stage-1 completion or acceptance and no stage-2
+  change.
