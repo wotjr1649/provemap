@@ -1072,3 +1072,493 @@ fn revision15_persisted_stat_marker_gates_every_current_reader() {
     drop(ix);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+const SENTINEL: &str = "sentinel-published.toy";
+const CANARY: &str = "quiet.toy";
+const OLD_CANARY: &str = "def oldcanary\nuse oldcanary\n";
+const NEW_CANARY: &str = "def newcanary\nuse newcanary\n";
+const OLD_CANARY_SYMBOL: &str = "symbol\t\"quiet.toy\"\t\"toy_def\"\t\"oldcanary\"";
+
+/// Starts a watcher on its own thread; with barrier, returns after its startup barrier.
+#[cfg(windows)]
+fn start_watch<E: Extractor + Send + 'static>(
+    mut ix: Indexer<E>,
+    sweep_every: Duration,
+    barrier: bool,
+) -> (
+    EventSender,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<store::Result<()>>,
+) {
+    let (send, events) = event_channel();
+    let (ready, started) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = stop.clone();
+    let worker = std::thread::spawn(move || {
+        run_ready(
+            &mut ix,
+            events,
+            &Timing {
+                sweep_every,
+                ..Timing::default()
+            },
+            &worker_stop,
+            || {
+                let _ = ready.send(());
+            },
+        )
+    });
+    if barrier {
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    (send, stop, worker)
+}
+
+#[cfg(windows)]
+fn finish(stop: Arc<AtomicBool>, worker: std::thread::JoinHandle<store::Result<()>>) {
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap().unwrap();
+}
+
+/// A name-only event whose paths are spelled under the root handle's path, one component at a time.
+#[cfg(windows)]
+fn event(kind: notify::EventKind, root: &Root, rels: &[&str]) -> notify::Event {
+    rels.iter().fold(notify::Event::new(kind), |event, rel| {
+        event.add_path(
+            rel.split('/')
+                .fold(root.path().to_path_buf(), |path, name| path.join(name)),
+        )
+    })
+}
+
+#[cfg(windows)]
+fn modify_data() -> notify::EventKind {
+    use notify::event::{DataChange, ModifyKind};
+    notify::EventKind::Modify(ModifyKind::Data(DataChange::Any))
+}
+
+#[cfg(windows)]
+fn rename_both() -> notify::EventKind {
+    use notify::event::{ModifyKind, RenameMode};
+    notify::EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+}
+
+#[cfg(windows)]
+fn rewrite_same_stat(path: &Path, text: &str) {
+    let before = std::fs::metadata(path).unwrap();
+    rewrite_keeping_stats(path, text);
+    let after = std::fs::metadata(path).unwrap();
+    assert_eq!(before.len(), after.len(), "{path:?}");
+    assert_eq!(
+        before.modified().unwrap(),
+        after.modified().unwrap(),
+        "{path:?}"
+    );
+}
+
+/// One read transaction at the observation cut, plus whether any polled snapshot had watch recovery pending.
+#[cfg(windows)]
+#[derive(Debug)]
+#[allow(dead_code)] // Each regression reads only the parts of the cut it asserts.
+struct Cut {
+    graph_version: u64,
+    completion: store::Completion,
+    recovery: Option<String>,
+    stat: Option<String>,
+    head: Option<String>,
+    dump: String,
+    recovery_sampled: bool,
+}
+
+/// Polls until one snapshot holds the sentinel symbol (and, with ready, is ready) and returns that snapshot.
+#[cfg(windows)]
+fn cut_at(reader: &mut Reader, symbol: &str, ready: bool) -> Cut {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut recovery_sampled = false;
+    loop {
+        let answer = reader
+            .read(|conn| {
+                Ok((
+                    completion(conn)?,
+                    meta_value(conn, "watch_recovery_pending")?,
+                    meta_value(conn, "watch_stat_pending")?,
+                    meta_value(conn, "head")?,
+                    store::dump(conn)?,
+                ))
+            })
+            .unwrap();
+        let (completion, recovery, stat, head, dump) = answer.value;
+        recovery_sampled |= recovery.as_deref() == Some("true");
+        if dump.contains(&format!("\"{symbol}\""))
+            && (!ready || completion.index_state() == "ready")
+        {
+            return Cut {
+                graph_version: answer.graph_version,
+                completion,
+                recovery,
+                stat,
+                head,
+                dump,
+                recovery_sampled,
+            };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "observation cut never reached: {completion:?}, recovery {recovery:?}, stat {stat:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Sends a batch while the first resolution of any attempt is held, and reports whether that attempt ran with
+/// watch recovery persisted. No paused attempt within 5 s counts as no recovery.
+#[cfg(windows)]
+fn recovery_during_graph_work(reader: &mut Reader, hook: &Hook, send: impl FnOnce()) -> bool {
+    let (arrived, proceed) = arm(hook);
+    send();
+    let paused = arrived.recv_timeout(Duration::from_secs(5)).is_ok();
+    let recovering = paused
+        && reader
+            .read(|conn| meta_value(conn, "watch_recovery_pending"))
+            .unwrap()
+            .value
+            .as_deref()
+            == Some("true");
+    hook.lock().unwrap().take();
+    let _ = proceed.send(());
+    recovering
+}
+
+#[cfg(windows)]
+fn toy_watch(
+    root: &Root,
+    data: &Path,
+    sweep_every: Duration,
+) -> (
+    EventSender,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<store::Result<()>>,
+) {
+    let ix = Indexer::new(root.clone(), Writer::open(data).unwrap().unwrap(), Toy);
+    start_watch(ix, sweep_every, true)
+}
+
+#[cfg(windows)]
+fn paused_watch(
+    root: &Root,
+    data: &Path,
+    hook: &Hook,
+    sweep_every: Duration,
+) -> (
+    EventSender,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<store::Result<()>>,
+) {
+    let ix = Indexer::new(
+        root.clone(),
+        Writer::open(data).unwrap().unwrap(),
+        PausingToy(hook.clone()),
+    );
+    start_watch(ix, sweep_every, true)
+}
+
+/// Locks HEAD and reports it, so the recorded HEAD fails and its retry waits for the periodic deadline.
+#[cfg(windows)]
+fn fail_head(send: &EventSender, root: &Root, reader: &mut Reader) -> std::fs::File {
+    use provemap_engine::store::RehashOwed;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.path().join(".git").join("HEAD"))
+        .unwrap();
+    send.send(Ok(event(modify_data(), root, &[".git/HEAD"])))
+        .unwrap();
+    wait(|| reader.read(completion).unwrap().value.rehash_owed == Some(RehashOwed::Unavailable));
+    held
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_short_shaped_removal_keeps_the_same_stat_canary() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("removal-canary");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let removed = [
+        ("a.toy", "removeda"),
+        ("src/foo.toy", "removedfoo"),
+        ("unaliased-longname-control.toy", "removedcontrol"),
+    ];
+    for (rel, symbol) in removed {
+        put(&root, rel, format!("def {symbol}\n"));
+    }
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read_current(|conn, _| store::dump(conn)).unwrap();
+    for (_, symbol) in removed {
+        assert!(baseline.value.contains(&format!("\"{symbol}\"")));
+    }
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    for (rel, _) in removed {
+        std::fs::remove_file(root.join(rel)).unwrap();
+    }
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &["a.toy", "unaliased-longname-control.toy"],
+    )))
+    .unwrap();
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::File),
+        &root_handle,
+        &["src/foo.toy"],
+    )))
+    .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    for (_, symbol) in removed {
+        assert!(!cut.dump.contains(&format!("\"{symbol}\"")), "{symbol}");
+    }
+    assert!(
+        !cut.recovery_sampled,
+        "a snapshot had watch recovery pending"
+    );
+    assert!(
+        cut.dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{}",
+        cut.dump
+    );
+    // Equality with the restored tree: the withheld canary bytes are put back with the same stat.
+    rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_removal_does_not_move_a_failed_head_deadline() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("removal-failed-head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, "a.toy", "def removeda\n");
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(60));
+    let mut reader = Reader::open(&data).unwrap();
+    let held = fail_head(&send, &root_handle, &mut reader);
+    drop(held);
+    put(&root, ".git/HEAD", "changed\n");
+    std::fs::remove_file(root.join("a.toy")).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &["a.toy"],
+    )))
+    .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", false);
+    finish(stop, worker);
+    assert_eq!(
+        cut.head.as_deref(),
+        Some("original"),
+        "the failed HEAD was probed before its periodic deadline: {cut:?}"
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_alias_capable_create_target_uses_full_recovery() {
+    use notify::event::CreateKind;
+
+    let base = common::temp_fixture("create-target");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    put(&root, "c.toy", "def cnew\nuse cnew\n");
+    put(&root, SENTINEL, "def published\n");
+    let recovery = recovery_during_graph_work(&mut reader, &hook, || {
+        send.send(Ok(event(
+            notify::EventKind::Create(CreateKind::File),
+            &root_handle,
+            &["c.toy"],
+        )))
+        .unwrap();
+        send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+            .unwrap();
+    });
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(
+        recovery,
+        "the unverified alias-capable target took named ordinary work"
+    );
+    assert!(cut.dump.contains("\"cnew\""));
+    assert_ne!(cut.recovery.as_deref(), Some("true"));
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_alias_capable_rename_target_uses_full_recovery() {
+    let base = common::temp_fixture("rename-target");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def amoved\nuse amoved\n");
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    std::fs::rename(root.join("a.toy"), root.join("b.toy")).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    let recovery = recovery_during_graph_work(&mut reader, &hook, || {
+        send.send(Ok(event(rename_both(), &root_handle, &["a.toy", "b.toy"])))
+            .unwrap();
+        send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+            .unwrap();
+    });
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(
+        recovery,
+        "the unverified alias-capable target took named work"
+    );
+    assert!(!cut.dump.contains("\"a.toy\""), "{}", cut.dump);
+    assert!(cut.dump.contains("\"b.toy\""), "{}", cut.dump);
+    assert_ne!(cut.recovery.as_deref(), Some("true"));
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_long_name_rename_keeps_target_read_and_canary() {
+    let base = common::temp_fixture("long-rename");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let (old, new) = ("unaliased-longname-a.toy", "unaliased-longname-b.toy");
+    put(&root, old, "def longmoved\n");
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    std::fs::rename(root.join(old), root.join(new)).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(rename_both(), &root_handle, &[old, new])))
+        .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(!cut.dump.contains(&format!("\"{old}\"")), "{}", cut.dump);
+    assert!(cut.dump.contains(&format!("\"{new}\"")), "{}", cut.dump);
+    assert!(
+        cut.dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{}",
+        cut.dump
+    );
+    // Equality with the restored tree: the withheld canary bytes are put back with the same stat.
+    rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_alias_capable_directory_target_recovers() {
+    let base = common::temp_fixture("alias-directory-target");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "olddir/item.toy", "def itemold\nuse itemold\n");
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join("olddir/item.toy"), "def itemnew\nuse itemnew\n");
+    std::fs::rename(root.join("olddir"), root.join("newdir")).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    let recovery = recovery_during_graph_work(&mut reader, &hook, || {
+        send.send(Ok(event(
+            rename_both(),
+            &root_handle,
+            &["olddir", "newdir"],
+        )))
+        .unwrap();
+        send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+            .unwrap();
+    });
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(recovery, "the unverified directory target took named work");
+    assert!(cut.dump.contains("\"itemnew\""), "{}", cut.dump);
+    assert!(!cut.dump.contains("\"olddir/item.toy\""), "{}", cut.dump);
+    assert_ne!(cut.recovery.as_deref(), Some("true"));
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_name_only_long_directory_target_reads_same_stat_children() {
+    let base = common::temp_fixture("long-directory-target");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let (old, new) = (
+        "unaliased-long-directory-old",
+        "unaliased-long-directory-new",
+    );
+    let child = "unaliased-long-child.toy";
+    put(&root, &format!("{old}/{child}"), "def childold\n");
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    rewrite_same_stat(&root.join(old).join(child), "def childnew\n");
+    std::fs::rename(root.join(old), root.join(new)).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(rename_both(), &root_handle, &[old, new])))
+        .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(
+        cut.dump.contains("\"childnew\""),
+        "the same-stat child of the directory target was not reread:\n{}",
+        cut.dump
+    );
+    assert!(
+        !cut.dump.contains(&format!("\"{old}/{child}\"")),
+        "{}",
+        cut.dump
+    );
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
