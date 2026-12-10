@@ -89,16 +89,30 @@ pub(crate) fn native_id(conn: &Connection, path: &str) -> Result<Option<NativeId
     }))
 }
 
-/// The reserving form of [native_paths] for the consumer (plan v3 §2.4, 4.6b): each path's encoded length is charged
-/// to `budget` before its owned copy, and `None` reports budget pressure. Scaffold until 4.6b: it charges nothing.
+/// The reserving form of [native_paths] for the consumer (plan v3 §2.4): each path is read as a borrowed value and its
+/// encoded length charged to `budget` (copy, folds, root and probe buffers, and the copies already taken) before its
+/// owned copy; `None` reports budget pressure. At most two rows, from the caller's snapshot.
 pub(crate) fn native_paths_reserved(
     conn: &Connection,
     id: NativeId,
-    budget: crate::watch::budget::Payload,
+    mut budget: crate::watch::budget::Payload,
     root_bytes: usize,
 ) -> Result<Option<Vec<String>>> {
-    let _ = (budget, root_bytes);
-    native_paths(conn, id).map(Some)
+    let mut stmt = conn
+        .prepare_cached("SELECT path FROM native_ids WHERE volume = ?1 AND file_id = ?2 LIMIT 2")?;
+    let mut rows = stmt.query(params![id.volume, id.file_id])?;
+    let mut paths = vec![];
+    while let Some(row) = rows.next()? {
+        let path = row
+            .get_ref(0)?
+            .as_str()
+            .map_err(|error| StoreError::Corrupt(format!("invalid native identity path: {error}")))?;
+        if !budget.reserve_probe(path.as_bytes(), root_bytes) || !budget.add(0, path.len()) {
+            return Ok(None);
+        }
+        paths.push(path.to_owned());
+    }
+    Ok(Some(paths))
 }
 
 impl WriteTxn<'_> {
