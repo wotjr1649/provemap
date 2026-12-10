@@ -3795,6 +3795,16 @@ fn p7_case(
     let delete = op == "create-write-delete";
     let (base, root, data) = fixture(&format!("a1-p7-{op}"));
     std::fs::write(root.path().join(canary), old_canary).unwrap();
+    if op == "replacefile-backup-not-admitted" {
+        // Review 90 (90-B1): the backup is genuinely excluded, by a local rule in place before the session starts.
+        std::fs::write(root.path().join(".gitignore"), "/a.toy.bak\n").unwrap();
+        let admission = crate::discover::Rules::new(&root).admit("a.toy.bak");
+        if admission != crate::discover::Admission::Ignored {
+            return Err(format!(
+                "fixture precondition: a.toy.bak is not excluded ({admission:?})"
+            ));
+        }
+    }
     for counter in [&P7_EMITTED, &P7_COLLECTED] {
         counter.store(0, Ordering::SeqCst);
     }
@@ -4233,6 +4243,9 @@ fn p7_case(
         }
         Ok("GREEN".into())
     });
+    // Review 90 (90-B1): equality with the same-tree full build is compared and reported whatever the verdict.
+    let equal = dump == full;
+    let verdict = verdict.map_err(|why| format!("{why} (equal to a full build: {equal})"));
     match &verdict {
         Ok(_) => crate::store::retire_test_dir(&base),
         Err(why) => eprintln!("{op}: {why}\n{report}"),
