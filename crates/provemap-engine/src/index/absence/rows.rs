@@ -641,6 +641,14 @@ fn a1_e2_lookup_pressure_is_whole_batch_pressure() {
         "fixture: the name exceeds an empty reservation"
     );
     let tx = ix.writer.begin().unwrap();
+    // native_ids.path references files.path; the facts row's other columns are not read by the debt load.
+    tx.conn()
+        .execute(
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
+             VALUES (?1, NULL, 'utf-8', 0, 0, '', 'ok', '[]')",
+            [&long],
+        )
+        .unwrap();
     tx.conn()
         .execute(
             "INSERT INTO native_ids (path, volume, file_id) VALUES (?1, ?2, ?3)",
