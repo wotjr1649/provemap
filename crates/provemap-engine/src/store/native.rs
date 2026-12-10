@@ -214,17 +214,33 @@ impl super::Writer {
             }
             debt
         };
-        let map_valid: Option<String> = tx
-            .query_row("SELECT value FROM meta WHERE key = ?1", [MAP_VALID], |r| {
-                r.get::<_, String>(0)
-            })
-            .ok();
+        let map_valid = tx.query_row("SELECT value FROM meta WHERE key = ?1", [MAP_VALID], |r| {
+            r.get::<_, String>(0)
+        });
+        // Review 100: the read error that `.ok()` erases (a missing row is the ordinary absence).
+        #[cfg(test)]
+        if let Err(e) = &map_valid
+            && !matches!(e, rusqlite::Error::QueryReturnedNoRows)
+        {
+            crate::index::absence::diag(|| {
+                format!("validity read error (treated as missing): {e:?}")
+            });
+        }
+        let map_valid: Option<String> = map_valid.ok();
         let duties = Role::Content as u8 | Role::FileTarget as u8;
         let mut rows = std::collections::BTreeMap::new();
         for (identity, (row, _)) in &debt {
             if row.kind == Kind::File && row.roles != 0 && row.roles & !duties == 0 {
-                let found = native_paths_reserved(&tx, row.id, budget, root_bytes)?
-                    .ok_or(StoreError::WatchPayload)?;
+                let found = native_paths_reserved(&tx, row.id, budget, root_bytes)?.ok_or_else(|| {
+                    #[cfg(test)]
+                    crate::index::absence::refusal("WatchPayload", "debt_snapshot/reserving-lookup", || {
+                        format!(
+                            "duty {identity}, reservation {budget:?}, root {root_bytes} bytes, {} lookups before it",
+                            rows.len()
+                        )
+                    });
+                    StoreError::WatchPayload
+                })?;
                 rows.insert(identity.clone(), found.len());
             }
         }

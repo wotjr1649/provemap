@@ -1049,6 +1049,18 @@ impl<E: Extractor> Indexer<E> {
                 self.live,
                 attempt.debt.get(identity),
             ) else {
+                #[cfg(test)]
+                absence::refusal("WatchUnverified", "observe_absence/ineligible", || {
+                    format!(
+                        "duty {identity} at {path} ({trigger:?}): {:?}; roles {:?}; debt registration {:?}; live {:?}; validity {:?}; mapped rows {:?}",
+                        attempt.eligibility(identity, path, *trigger, self.live),
+                        attempt.debt.get(identity).map(|d| d.roles),
+                        attempt.inputs.registrations.get(identity),
+                        self.live,
+                        attempt.inputs.map_valid.as_deref().map(|v| v == "true"),
+                        attempt.inputs.rows.get(identity)
+                    )
+                });
                 return Err(StoreError::WatchUnverified);
             };
             #[cfg(test)]
@@ -1073,6 +1085,12 @@ impl<E: Extractor> Indexer<E> {
         let mut all = true;
         for (duty, observation) in observed.iter().zip(results) {
             all &= observation == absence::Observation::Absent;
+            #[cfg(test)]
+            if observation != absence::Observation::Absent {
+                absence::refusal("WatchUnverified", "observe_absence/not-absent", || {
+                    format!("duty {}: {observation:?}", duty.identity)
+                });
+            }
             attempt.apply_absent(duty, observation);
         }
         if all {
@@ -1201,8 +1219,8 @@ impl<E: Extractor> Indexer<E> {
             for identity in undiscovered {
                 let path = self.writer.queued_path(&identity)?.ok_or_else(|| {
                     #[cfg(test)]
-                    absence::diag(|| {
-                        format!("refused: no queued path for undiscovered duty {identity}")
+                    absence::refusal("WatchUnverified", "not-discovered/no-queued-path", || {
+                        format!("duty {identity}")
                     });
                     StoreError::WatchUnverified
                 })?;
@@ -1500,6 +1518,14 @@ impl<E: Extractor> Indexer<E> {
             let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
             self.writer.visit_watch(|path| {
                 if !Payload::default().reserve_probe(path.as_bytes(), root_bytes) {
+                    #[cfg(test)]
+                    absence::refusal("WatchPayload", "needs_sweep/watch-probe", || {
+                        format!(
+                            "{} path bytes, {} components, root {root_bytes} bytes, empty reservation",
+                            path.len(),
+                            path.split('/').count()
+                        )
+                    });
                     return Err(StoreError::WatchPayload);
                 }
                 check(path)
@@ -1575,13 +1601,31 @@ impl<E: Extractor> Indexer<E> {
     ) -> store::Result<Vec<String>> {
         let root_bytes = self.root.path().as_os_str().as_encoded_bytes().len();
         if !payload.reserve_probe(rel.as_bytes(), root_bytes) {
+            #[cfg(test)]
+            absence::refusal("WatchPayload", "consider_watch/probe", || {
+                format!(
+                    "{} path bytes, {} components, root {root_bytes} bytes, reservation {payload:?}",
+                    rel.len(),
+                    rel.split('/').count()
+                )
+            });
             return Err(StoreError::WatchPayload);
         }
         let previous = attempt.skipped.len();
         let linked = self.consider(rules, rel, stored, attempt, false)?;
+        #[cfg(test)]
+        let fresh = attempt.skipped.len() - previous;
         for (path, _) in &mut attempt.skipped[previous..] {
             *path = std::mem::take(path).into_boxed_str().into_string();
             if !payload.add(1, path.capacity()) {
+                #[cfg(test)]
+                absence::refusal("WatchPayload", "consider_watch/skipped-copy", || {
+                    format!(
+                        "copy of {} bytes, {} skipped in this probe, reservation {payload:?}",
+                        path.capacity(),
+                        fresh
+                    )
+                });
                 return Err(StoreError::WatchPayload);
             }
         }
@@ -1611,7 +1655,9 @@ impl<E: Extractor> Indexer<E> {
         // A duty whose spelling now names another object was redirected: no read can cover it.
         if named.is_some() && path_identity(rel) != obligation {
             #[cfg(test)]
-            absence::diag(|| format!("refused: duty {obligation} redirected to {rel}"));
+            absence::refusal("WatchUnverified", "consider/redirected", || {
+                format!("duty {obligation} redirected to {rel}")
+            });
             return Err(StoreError::WatchUnverified);
         }
         if attempt.paths.contains(rel) {
@@ -1690,9 +1736,15 @@ impl<E: Extractor> Indexer<E> {
                     // Another object, a vanished one, a second link or an unadmitted path: full recovery (§2.2).
                     Err(ReadError::Refused(_refusal)) => {
                         #[cfg(test)]
-                        absence::diag(|| {
+                        absence::refusal("WatchUnverified", "consider/verified-read", || {
                             format!(
-                                "refused: verified read of {rel} for duty {identity}: {_refusal:?}"
+                                "read of {rel} for duty {identity}: {_refusal:?}; eligibility as ReadMissing {:?}",
+                                attempt.eligibility(
+                                    &identity,
+                                    rel,
+                                    absence::Trigger::ReadMissing,
+                                    self.live
+                                )
                             )
                         });
                         return Err(StoreError::WatchUnverified);
@@ -2031,6 +2083,10 @@ impl<E: Extractor> Indexer<E> {
             if loss && !absent.is_empty() {
                 // Rolls this COMMIT back; `apply` makes it again without the Effect of Absent.
                 *discarded = true;
+                #[cfg(test)]
+                absence::refusal("WatchUnverified", "apply/cut-discards-absent", || {
+                    format!("{} absent identities", absent.len())
+                });
                 return Err(StoreError::WatchUnverified);
             }
             if loss {

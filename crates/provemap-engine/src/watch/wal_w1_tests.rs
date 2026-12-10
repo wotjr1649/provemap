@@ -632,6 +632,29 @@ fn join_session(session: Option<Session>) -> Vec<String> {
         .collect()
 }
 
+/// Review 100 §4: the first failed attempt's typed error and up to [TAIL] absence diagnostic lines before it, from the
+/// threads whose lines named `key` (the fixture's unique directory). Called from the route's report, after the join.
+fn failure_tail(key: &str) -> String {
+    const TAIL: usize = 60;
+    let lines = crate::index::absence::diags_for(key);
+    let failed = |l: &&String| l.starts_with("attempt failed under ");
+    match lines.iter().position(|l| failed(&l)) {
+        None => format!(
+            "W1 attempt failures: none ({} diagnostic lines)",
+            lines.len()
+        ),
+        Some(at) => format!(
+            "W1 attempt failures: {}; the first, after up to {TAIL} lines before it:\n{}",
+            lines.iter().filter(failed).count(),
+            lines[at.saturating_sub(TAIL)..=at]
+                .iter()
+                .map(|l| format!("W1 diag| {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }
+}
+
 /// Review 95-B1: the full W1 route's lifecycle on both result arms.
 /// 1. `start` writes the sources and starts the session.
 /// 2. `body` runs the workload on it. Its connections drop as it returns or unwinds, and its result (a panic is data)
@@ -683,6 +706,7 @@ fn observed(progressed: bool) {
         progress::Reporter::start(data.join("graph.db-wal"))
     });
     let proof = std::cell::RefCell::new(None);
+    let key = base.file_name().unwrap().to_string_lossy().into_owned();
     let failures = full_route(
         || start_w1(&sources, &data),
         |session| workload(&sources, &data, &staging, vfs, session),
@@ -719,7 +743,8 @@ fn observed(progressed: bool) {
                 None => "not finished".into(),
             };
             format!(
-                "W1 WAL metadata-only/graph.db-wal: {wal}\nW1 cleanup and restore failures: {failures:?}"
+                "W1 WAL metadata-only/graph.db-wal: {wal}\nW1 cleanup and restore failures: {failures:?}\n{}",
+                failure_tail(&key)
             )
         },
     );
@@ -1279,6 +1304,66 @@ fn a1_w1_full_route_joins_before_restore_on_a_forced_failure() {
             && report.contains("forced restore failure")
             && !report.contains("session finish"),
         "the session joined cleanly and the restore failure is listed apart: {report}"
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+/// Review 100 self-check: W1's route with a forced failure reports, after the join, the first failed attempt's typed
+/// error with the refusal lines before it, from the thread that named the key, and re-raises the original failure.
+#[test]
+fn a1_w1_failure_report_tail_after_join() {
+    let (base, root, data) = fixture("a1-w1-tail");
+    let key = base.file_name().unwrap().to_string_lossy().into_owned();
+    let order = std::cell::RefCell::new(Vec::<&'static str>::new());
+    let report = std::cell::RefCell::new(String::new());
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        full_route(
+            || Session::start(&root, &data, Hooks::default(), recording, never_held, false),
+            |session| {
+                ready_and_idle(session);
+                let key = key.clone();
+                std::thread::spawn(move || {
+                    crate::index::absence::diag(|| "step before".into());
+                    crate::index::absence::refusal("WatchUnverified", "forced", || "duty x".into());
+                    crate::index::absence::diag(|| {
+                        format!("attempt failed under {key}: WatchUnverified")
+                    });
+                    crate::index::absence::diag(|| "after the failure".into());
+                })
+                .join()
+                .unwrap();
+                panic!("W1 RED at check 1: forced");
+            },
+            |session| {
+                let failures = join_session(session);
+                order.borrow_mut().push("joined");
+                failures
+            },
+            || {
+                order.borrow_mut().push("restored");
+                vec![]
+            },
+            |_, _| {
+                order.borrow_mut().push("report");
+                let text = failure_tail(&key);
+                *report.borrow_mut() = text.clone();
+                text
+            },
+        )
+    }));
+    let raised = ended.expect_err("the workload failure is re-raised");
+    assert_eq!(panic_text(&*raised), "W1 RED at check 1: forced");
+    assert_eq!(*order.borrow(), ["joined", "restored", "report"]);
+    let report = report.borrow();
+    assert!(
+        report.starts_with("W1 attempt failures: 1;")
+            && report.contains("W1 diag| step before")
+            && report.contains("W1 diag| refusal WatchUnverified at forced: duty x")
+            && report.ends_with(&format!(
+                "W1 diag| attempt failed under {key}: WatchUnverified"
+            ))
+            && !report.contains("after the failure"),
+        "{report}"
     );
     crate::store::retire_test_dir(&base);
 }

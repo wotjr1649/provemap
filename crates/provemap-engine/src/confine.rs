@@ -67,6 +67,12 @@ pub enum ReadError {
     Io(#[from] io::Error),
 }
 
+/// Review 100 (test-only): which native proof refused a verified read, and how.
+#[cfg(all(test, windows))]
+fn proof_failed(proof: &str, detail: impl FnOnce() -> String) {
+    crate::index::absence::diag(|| format!("native proof failed: {proof}: {}", detail()));
+}
+
 impl From<Refusal> for ReadError {
     fn from(r: Refusal) -> Self {
         ReadError::Refused(r)
@@ -499,6 +505,8 @@ impl Root {
         let file = platform::open_metadata(&self.join(&parts))?;
         let actual = self.check_native(&file, id, parent_id, kind)?;
         if !admit(&actual) {
+            #[cfg(test)]
+            proof_failed("admission", || format!("actual path {actual} for {rel}"));
             return Err(Refusal::Unverified.into());
         }
         Ok((file, actual))
@@ -541,6 +549,10 @@ impl Root {
         let (file, actual) = self.open_native(rel, id, parent_id, kind, admit)?;
         // A directory is verified for classification only; it has no bytes.
         if kind == crate::store::native::Kind::Dir {
+            #[cfg(test)]
+            proof_failed("kind", || {
+                format!("{rel} is a directory duty, which has no bytes")
+            });
             return Err(Refusal::Unverified.into());
         }
         let reader = platform::reopen_read(&file)?;
@@ -562,6 +574,8 @@ impl Root {
         }
         let again = self.check_native(&file, id, parent_id, kind)?;
         if crate::index::path_identity(&again) != crate::index::path_identity(&actual) {
+            #[cfg(test)]
+            proof_failed("path after read", || format!("{actual} became {again}"));
             return Err(Refusal::Unverified.into());
         }
         let read = FileRead {
@@ -596,6 +610,8 @@ impl Root {
             return Err(Refusal::NotAFile.into());
         }
         if attributes & DIRECTORY == 0 && dir {
+            #[cfg(test)]
+            proof_failed("kind", || "a directory duty found a file".into());
             return Err(Refusal::Unverified.into());
         }
         let actual = self.rel_of(&final_path)?;
@@ -615,6 +631,20 @@ impl Root {
             || (!dir && platform::links(file)? != 1)
             || !parent
         {
+            #[cfg(test)]
+            proof_failed("identity", || {
+                format!(
+                    "{actual}: volume {}, file ID {}, one link {:?}, parent {parent}",
+                    info.VolumeSerialNumber.to_le_bytes() == id.volume,
+                    info.FileId.Identifier == id.file_id,
+                    if dir {
+                        Ok(true)
+                    } else {
+                        platform::links(file).map(|n| n == 1)
+                    }
+                    .map_err(|e| e.raw_os_error())
+                )
+            });
             return Err(Refusal::Unverified.into());
         }
         Ok(actual)

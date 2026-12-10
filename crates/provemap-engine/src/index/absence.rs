@@ -529,6 +529,12 @@ pub(crate) fn diag(line: impl FnOnce() -> String) {
         .push((std::thread::current().id(), line));
 }
 
+/// Review 100 (test-only): a refused attempt's variant and originating site, with bounded detail.
+#[cfg(test)]
+pub(crate) fn refusal(variant: &str, site: &str, detail: impl FnOnce() -> String) {
+    diag(|| format!("refusal {variant} at {site}: {}", detail()));
+}
+
 /// Takes the diagnostic lines of every thread that named `key` in one of its lines.
 #[cfg(test)]
 pub(crate) fn diags_for(key: &str) -> Vec<String> {
