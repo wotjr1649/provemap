@@ -3832,3 +3832,6 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - K8 i/ii: NTFS refuses every rename of the ancestor while the observer's handle is open (`86fb1df`, `835e1d0`), so the row needs the owner's decision.
   - P6 promoted cannot carry P1's records, which attach Stat. A split construction is proposed for review and was not run.
   - The act-lib re-run, act-p7/w1/int, S12 and the final run wait for that review. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, review 88: K8 i/ii now substitute the ancestor after O1 by parking Q outside it while H stays open.
+  - The construction diagnostic constructed both cases (`344eb4e`). The conforming rows passed once each with their original assertions plus an O4 ParentChanged check (`3632756`), and K8 iii passed again.
+  - P6 promoted waits for the owner's decision. The act-lib re-run and the later steps wait for review. Stage is not done and no approval entry changes.
