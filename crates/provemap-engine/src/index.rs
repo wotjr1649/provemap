@@ -510,7 +510,6 @@ struct Attempt {
     /// The roles a verified read covered, by identity.
     covered: BTreeMap<String, u8>,
     /// The identities whose duty an A1 verified absence covered (coverage kind *verified absence*).
-    #[allow(dead_code)] // Read from I4.
     absent: BTreeSet<String>,
     /// What A1's E2 and E3 read with `debt`, in the same read transaction.
     inputs: AbsenceInputs,
@@ -529,10 +528,18 @@ struct AbsenceInputs {
 
 impl Attempt {
     /// A1 Effect of Absent for an eligible `duty`: retire its committed spellings, cover its roles and record the
-    /// coverage kind, all for this attempt's single COMMIT. Stage-4 stub until I4: the result is ignored.
-    #[allow(dead_code)]
+    /// coverage kind, all for this attempt's single COMMIT; any other observation changes nothing.
     fn apply_absent(&mut self, duty: &absence::Duty, observation: absence::Observation) {
-        let _ = (duty, observation);
+        if observation != absence::Observation::Absent {
+            return;
+        }
+        for spelling in &duty.spellings {
+            self.changes.insert(spelling.clone(), None);
+        }
+        if let Some(debt) = self.debt.get(&duty.identity) {
+            *self.covered.entry(duty.identity.clone()).or_default() |= debt.roles & DUTIES;
+        }
+        self.absent.insert(duty.identity.clone());
     }
 }
 
@@ -1787,11 +1794,92 @@ impl<E: Extractor> Indexer<E> {
             anchors: vec![],
         }
     }
+    /// The attempt's single COMMIT. A1: a loss the final cut samples discards every Effect of Absent (A1 §4); the COMMIT
+    /// is then made again without it, as the lossy cut's full recovery, without sampling the cut again.
     #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         changes: Changes,
-        (witnesses, native_covered, map_complete, unidentified, _absent, debt_loaded): NativeOutcome,
+        outcome: NativeOutcome,
+        skipped: Vec<(String, String)>,
+        head: Option<Option<String>>,
+        inputs: String,
+        old: &Progress,
+        new: Progress,
+        attempted: &BTreeSet<String>,
+        failed: &BTreeSet<String>,
+        full: bool,
+        recovered: bool,
+        stat_reconciled: bool,
+        watch_paths: bool,
+        watch_cut: Option<&mut dyn FnMut() -> bool>,
+    ) -> store::Result<Report> {
+        let kept = (!outcome.4.is_empty() && watch_cut.is_some()).then(|| {
+            (
+                changes.clone(),
+                outcome.clone(),
+                skipped.clone(),
+                head.clone(),
+                inputs.clone(),
+                new.clone(),
+            )
+        });
+        let mut discarded = false;
+        let result = self.apply_once(
+            changes,
+            outcome,
+            skipped,
+            head,
+            inputs,
+            old,
+            new,
+            attempted,
+            failed,
+            full,
+            recovered,
+            stat_reconciled,
+            watch_paths,
+            watch_cut,
+            &mut discarded,
+        );
+        let Some((mut changes, outcome, skipped, head, inputs, new)) = kept.filter(|_| discarded)
+        else {
+            return result;
+        };
+        let (witnesses, mut covered, map_complete, unidentified, absent, debt_loaded) = outcome;
+        changes.retain(|path, _| !absent.contains(&path_identity(path)));
+        covered.retain(|identity, _| !absent.contains(identity));
+        self.apply_once(
+            changes,
+            (
+                witnesses,
+                covered,
+                map_complete,
+                unidentified,
+                BTreeSet::new(),
+                debt_loaded,
+            ),
+            skipped,
+            head,
+            inputs,
+            old,
+            new,
+            attempted,
+            failed,
+            full,
+            recovered,
+            stat_reconciled,
+            watch_paths,
+            Some(&mut || true),
+            &mut false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_once(
+        &mut self,
+        changes: Changes,
+        (witnesses, native_covered, map_complete, unidentified, absent, debt_loaded): NativeOutcome,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
@@ -1804,6 +1892,7 @@ impl<E: Extractor> Indexer<E> {
         stat_reconciled: bool,
         watch_paths: bool,
         watch_cut: Option<&mut dyn FnMut() -> bool>,
+        discarded: &mut bool,
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
@@ -1844,6 +1933,11 @@ impl<E: Extractor> Indexer<E> {
                 .any(|f| *f == InputFailure::ScanIoError);
         let cut = |conn: &Connection| -> store::Result<()> {
             let loss = watch_cut.is_some_and(|sample| sample());
+            if loss && !absent.is_empty() {
+                // Rolls this COMMIT back; `apply` makes it again without the Effect of Absent.
+                *discarded = true;
+                return Err(StoreError::WatchUnverified);
+            }
             if loss {
                 #[cfg(test)]
                 {
@@ -1909,8 +2003,14 @@ impl<E: Extractor> Indexer<E> {
             }
             let outcome = tx.finish_metadata_with(cut)?;
             report.committed = Some(outcome.version);
+            report.absent = absent.into_iter().collect();
             #[cfg(test)]
             {
+                if !report.absent.is_empty() {
+                    crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::AbsenceCovered {
+                        identities: report.absent.clone(),
+                    });
+                }
                 crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
                     version: None,
                     recovery: traced_recovery,
@@ -2048,8 +2148,14 @@ impl<E: Extractor> Indexer<E> {
             tx.set_edge(edge)?;
         }
         report.version = Some(tx.publish_with(cut)?);
+        report.absent = absent.into_iter().collect();
         #[cfg(test)]
         {
+            if !report.absent.is_empty() {
+                crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::AbsenceCovered {
+                    identities: report.absent.clone(),
+                });
+            }
             crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
                 version: report.version,
                 recovery: traced_recovery,

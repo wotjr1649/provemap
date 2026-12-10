@@ -238,7 +238,6 @@ pub(crate) enum WatchTrace {
     },
     /// A1: after the attempt's COMMIT succeeded and before its `Written`, every identity whose coverage in that COMMIT
     /// has the kind verified absence.
-    #[allow(dead_code)] // Emitted from I4.
     AbsenceCovered {
         identities: Vec<String>,
     },
