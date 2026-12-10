@@ -660,6 +660,7 @@ impl Writer {
             writer: self,
             touched: BTreeSet::new(),
             done: false,
+            map_invalidated: false,
         })
     }
 
@@ -1659,6 +1660,8 @@ pub struct WriteTxn<'a> {
     /// A step failed: its partial writes stay in the transaction, so `commit` refuses it.
     failed: bool,
     done: bool,
+    /// `native_map_valid` was already deleted in this transaction.
+    map_invalidated: bool,
 }
 
 impl WriteTxn<'_> {
@@ -1680,8 +1683,11 @@ impl WriteTxn<'_> {
     }
 
     /// Replaces a file's facts. Ordinals number definitions sharing path, kind and qualified name in source order.
+    /// Without a witnessed identity the native map stops being attested (revision 15).
     pub fn replace_file(&mut self, facts: &FileFacts) -> Result<()> {
-        let result = self.replace_file_inner(facts);
+        let result = self
+            .replace_file_inner(facts)
+            .and_then(|()| self.invalidate_native_map());
         self.track(result)
     }
 
