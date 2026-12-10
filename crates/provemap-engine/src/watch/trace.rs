@@ -57,12 +57,17 @@ pub(crate) struct Counters {
     pub committed_markers: AtomicUsize,
     /// Watch-marker writes rolled back with their transaction (BUSY, a failed step, a pre-COMMIT error).
     pub rolled_back_markers: AtomicUsize,
-    /// Typed control observations: each read of HEAD, `.git/info/exclude`, a `.gitignore` or a nested marker (S-H).
-    pub control: AtomicUsize,
+    /// Typed control observations, by kind: `HEAD`, `exclude`, `gitignore` or `marker` (S-H).
+    pub control: Mutex<Vec<&'static str>>,
+    /// Calls of the writer's checkpoint tail (S-O, for commits made inside the loop).
+    pub checkpoints: AtomicUsize,
+    /// Each consumer-budget probe reservation: the path bytes charged and the number of S-R reads before it.
+    pub reserved: Mutex<Vec<(usize, usize)>>,
     /// Entries into the loop's `events.receive` (S-W2).
     pub receive_entered: AtomicUsize,
-    /// Each confined byte read, by root-relative path, with the provenance label of the batch being consumed (S-R).
-    pub reads: Mutex<Vec<(String, &'static str)>>,
+    /// Each confined byte read: canonical root-relative path, the provenance label of the batch being consumed, and
+    /// whether it was a verified read (`Root::read_verified`) rather than a plain one (S-R).
+    pub reads: Mutex<Vec<(String, &'static str, bool)>>,
 }
 
 std::thread_local! {
@@ -105,9 +110,20 @@ pub(crate) fn markers_settled(committed: bool) {
     });
 }
 
-pub(crate) fn control_observed() {
+pub(crate) fn control_observed(kind: &'static str) {
+    count(|c| c.control.lock().unwrap().push(kind));
+}
+
+pub(crate) fn reserved(bytes: usize) {
     count(|c| {
-        c.control.fetch_add(1, Ordering::Relaxed);
+        let reads = c.reads.lock().unwrap().len();
+        c.reserved.lock().unwrap().push((bytes, reads));
+    });
+}
+
+pub(crate) fn checkpoint_called() {
+    count(|c| {
+        c.checkpoints.fetch_add(1, Ordering::Relaxed);
     });
 }
 
@@ -117,8 +133,33 @@ pub(crate) fn receive_entered() {
     });
 }
 
-pub(crate) fn byte_read(rel: &str) {
-    count(|c| c.reads.lock().unwrap().push((rel.to_string(), PROVENANCE.get())));
+pub(crate) fn byte_read(rel: &str, verified: bool) {
+    count(|c| {
+        c.reads
+            .lock()
+            .unwrap()
+            .push((rel.to_string(), PROVENANCE.get(), verified))
+    });
+}
+
+/// The registration a test declares as its session's admitted native registration (S-T); shared so the test can set
+/// it after startup.
+pub(crate) type Attested = Arc<Mutex<Option<crate::store::native::Registration>>>;
+
+std::thread_local! {
+    static ATTESTED: RefCell<Option<Attested>> = const { RefCell::new(None) };
+}
+
+/// Installs, on the loop thread, the test's declaration of the simulated provider's registration (S-T); ignored until
+/// the stage-4 native consumer.
+#[allow(dead_code)] // Installed by the stage-4 tests.
+pub(crate) fn attest(attested: Attested) {
+    ATTESTED.set(Some(attested));
+}
+
+#[allow(dead_code)] // Read by the stage-4 consumer.
+pub(crate) fn attested() -> Option<crate::store::native::Registration> {
+    ATTESTED.with_borrow(|a| a.as_ref().and_then(|a| *a.lock().unwrap()))
 }
 
 /// The provenance label of the batch the loop is consuming: `native`, `simulated` or `name-only`.
@@ -295,6 +336,7 @@ mod tests {
     use notify::event::{DataChange, ModifyKind};
     use notify::{Event, EventKind};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::cell::Cell;
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -506,6 +548,312 @@ mod tests {
         drop(release);
         worker.join().unwrap().unwrap();
         drop(reader);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+
+    /// A fresh fixture directory for a self-check.
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "provemap-r15-{name}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    /// A root with a git HEAD and one toy file.
+    fn toy_root(base: &std::path::Path) -> Root {
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join("a.toy"), "def old\n").unwrap();
+        Root::new(&root).unwrap()
+    }
+
+    /// A watch loop on its own thread, with the trace and the stage-4 counters installed on that thread.
+    struct Loop {
+        send: crate::watch::EventSender,
+        trace: mpsc::Receiver<WatchTrace>,
+        release: mpsc::Sender<()>,
+        stop: Arc<AtomicBool>,
+        counters: Arc<Counters>,
+        worker: std::thread::JoinHandle<store::Result<()>>,
+    }
+
+    impl Loop {
+        fn start(root: &Root, data: &std::path::Path, held: fn(&WatchTrace) -> bool) -> Self {
+            let (send, events) = event_channel();
+            let (traced, trace) = mpsc::channel();
+            let (release, hold) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let counters = Arc::new(Counters::default());
+            let worker = {
+                let (root, data, stop, counters) =
+                    (root.clone(), data.to_path_buf(), stop.clone(), counters.clone());
+                std::thread::spawn(move || {
+                    install(Tracer {
+                        send: traced,
+                        hold: Some((held, hold)),
+                    });
+                    install_counters(counters);
+                    let mut ix = Indexer::new(root, Writer::open(&data).unwrap().unwrap(), Toy);
+                    let timing = Timing {
+                        sweep_every: Duration::from_secs(60),
+                        ..Timing::default()
+                    };
+                    run_ready(&mut ix, events, &timing, &stop, || {})
+                })
+            };
+            Loop {
+                send,
+                trace,
+                release,
+                stop,
+                counters,
+                worker,
+            }
+        }
+
+        fn finish(self) -> store::Result<()> {
+            self.stop.store(true, Ordering::Relaxed);
+            drop(self.release);
+            drop(self.trace);
+            self.worker.join().unwrap()
+        }
+    }
+
+    fn modify(path: std::path::PathBuf) -> notify::Result<Event> {
+        Ok(Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content))).add_path(path))
+    }
+
+    /// The traced events that stand for one committed watch-marker write each.
+    fn marker_event(event: &WatchTrace) -> bool {
+        matches!(
+            event,
+            WatchTrace::LossMarked { busy: false }
+                | WatchTrace::Registered {
+                    busy: false,
+                    fits: false
+                }
+                | WatchTrace::Written {
+                    recovery: Some(_),
+                    ..
+                }
+                | WatchTrace::StatTransfer { busy: false }
+                | WatchTrace::StatCleared { .. }
+        )
+    }
+
+    /// O-12 (S-M2): every committed write of a watch marker is a traced event, over a scripted run with startup,
+    /// an ordinary edit and a loss; rolled-back writes are counted apart and not compared.
+    #[test]
+    fn revision15_every_watch_marker_write_is_traced() {
+        let base = fixture("marker-writes");
+        let root = toy_root(&base);
+        let data = base.join("data");
+        let w = Loop::start(&root, &data, |_| false);
+        let mut pass = |_: &WatchTrace| {};
+        let mut seen = collect(&w.trace, idle, &mut pass);
+        std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
+        w.send.send(modify(root.path().join("a.toy"))).unwrap();
+        let absorbed = Cell::new(false);
+        seen.extend(collect(
+            &w.trace,
+            |e| {
+                absorbed.set(absorbed.get() || matches!(e, WatchTrace::Absorbed { .. }));
+                absorbed.get() && idle(e)
+            },
+            &mut pass,
+        ));
+        w.send.raise_loss();
+        let cleared = Cell::new(false);
+        seen.extend(collect(
+            &w.trace,
+            |e| {
+                cleared.set(
+                    cleared.get()
+                        || matches!(
+                            e,
+                            WatchTrace::Written {
+                                recovery: Some(false),
+                                ..
+                            }
+                        ),
+                );
+                cleared.get() && idle(e)
+            },
+            &mut pass,
+        ));
+        let counters = w.counters.clone();
+        w.finish().unwrap();
+        let traced = seen.iter().filter(|e| marker_event(e)).count();
+        let committed = counters.committed_markers.load(Ordering::Relaxed);
+        let rolled_back = counters.rolled_back_markers.load(Ordering::Relaxed);
+        println!("committed {committed}, rolled back {rolled_back}, traced {traced}: {seen:?}");
+        assert_eq!(committed, traced, "{seen:?}");
+        assert!(traced >= 4, "{seen:?}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// O-12: `AttemptStarted` carries the options `run_attempt` itself was given, once per attempt, for the public
+    /// entry points as for the watch loop.
+    #[test]
+    fn revision15_attempt_started_matches_the_run_attempt_options() {
+        let base = fixture("attempt-started");
+        let root = toy_root(&base);
+        let data = base.join("data");
+        let (traced, trace) = mpsc::channel();
+        install(Tracer {
+            send: traced,
+            hold: None,
+        });
+        let mut ix = Indexer::new(root.clone(), Writer::open(&data).unwrap().unwrap(), Toy);
+        ix.sweep().unwrap();
+        ix.rehash().unwrap();
+        drop(ix);
+        let started = |seen: &[WatchTrace]| -> Vec<WatchTrace> {
+            seen.iter()
+                .filter(|e| matches!(e, WatchTrace::AttemptStarted { .. }))
+                .cloned()
+                .collect()
+        };
+        let direct: Vec<WatchTrace> = trace.try_iter().collect();
+        println!("direct: {direct:?}");
+        let attempt = |force_hash| WatchTrace::AttemptStarted {
+            recovery: false,
+            retry_head: true,
+            force_hash,
+            sweep: true,
+            watch_paths: false,
+        };
+        assert_eq!(started(&direct), [attempt(false), attempt(true)]);
+
+        let w = Loop::start(&root, &data, |_| false);
+        let mut pass = |_: &WatchTrace| {};
+        collect(&w.trace, idle, &mut pass);
+        std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
+        w.send.send(modify(root.path().join("a.toy"))).unwrap();
+        let absorbed = Cell::new(false);
+        let edit = collect(
+            &w.trace,
+            |e| {
+                absorbed.set(absorbed.get() || matches!(e, WatchTrace::Absorbed { .. }));
+                absorbed.get() && idle(e)
+            },
+            &mut pass,
+        );
+        w.finish().unwrap();
+        println!("edit: {edit:?}");
+        assert_eq!(
+            started(&edit),
+            [WatchTrace::AttemptStarted {
+                recovery: false,
+                retry_head: false,
+                force_hash: false,
+                sweep: false,
+                watch_paths: true,
+            }]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// O-12 (S-W2): stat work the loop still owes is visible in every wait until it is cleared, as `pending` or as its
+    /// logical wake, never as an idle wait that wakes only for the periodic sweep. A lexical HEAD signal is visible as
+    /// pending debounce work. Timeout-driven follow-ups (BUSY back-off) are checked by their own regressions.
+    #[test]
+    fn revision15_scheduled_follow_up_is_visible_in_waiting() {
+        let base = fixture("follow-up");
+        let root = toy_root(&base);
+        let data = base.join("data");
+        let w = Loop::start(&root, &data, |_| false);
+        let mut pass = |_: &WatchTrace| {};
+        collect(&w.trace, idle, &mut pass);
+        // An unrelated short-shaped old path: stat work, never full recovery (plan.md step 4).
+        w.send
+            .send(Ok(Event::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                .add_path(root.path().join("GONE~1.TOY"))))
+            .unwrap();
+        let absorbed = Cell::new(false);
+        let stat = collect(
+            &w.trace,
+            |e| {
+                absorbed.set(absorbed.get() || matches!(e, WatchTrace::Absorbed { .. }));
+                absorbed.get() && *e == IDLE
+            },
+            &mut pass,
+        );
+        std::fs::write(root.path().join(".git/HEAD"), "ref: refs/heads/other\n").unwrap();
+        w.send.send(modify(root.path().join(".git/HEAD"))).unwrap();
+        let head = collect(
+            &w.trace,
+            |e| matches!(e, WatchTrace::Waiting { .. }),
+            &mut pass,
+        );
+        w.finish().unwrap();
+        println!("stat: {stat:?}\nhead: {head:?}");
+        let transfer = stat
+            .iter()
+            .position(|e| *e == WatchTrace::StatTransfer { busy: false })
+            .expect("the short-shaped removal transferred no stat health");
+        let cleared = stat
+            .iter()
+            .position(|e| matches!(e, WatchTrace::StatCleared { .. }))
+            .expect("the stat work was never cleared");
+        assert!(transfer < cleared, "{stat:?}");
+        assert!(
+            !stat[transfer..cleared].contains(&IDLE),
+            "owed stat work hidden behind an idle wait: {stat:?}"
+        );
+        assert!(
+            matches!(
+                head.last(),
+                Some(WatchTrace::Waiting { pending: true, .. })
+            ),
+            "{head:?}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// O-12 (S-W2, review 57 N1): `Waiting` is the loop's last step before it enters `events.receive`: while a wait is
+    /// held, the receive-entry counter does not move, even with a batch queued; once released, it rises by exactly
+    /// one before that batch is absorbed.
+    #[test]
+    fn revision15_waiting_immediately_precedes_receive() {
+        let base = fixture("waiting-receive");
+        let root = toy_root(&base);
+        let data = base.join("data");
+        let w = Loop::start(&root, &data, |e| matches!(e, WatchTrace::Waiting { .. }));
+        let release = w.release.clone();
+        collect(&w.trace, idle, &mut |_| release.send(()).unwrap());
+        std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
+        let (mut before, mut while_held) = (None, None);
+        let receive = || w.counters.receive_entered.load(Ordering::Relaxed);
+        let absorbed = collect(
+            &w.trace,
+            |e| matches!(e, WatchTrace::Absorbed { .. }),
+            &mut |_| {
+                if before.is_none() {
+                    before = Some(receive());
+                    w.send.send(modify(root.path().join("a.toy"))).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                    while_held = Some(receive());
+                }
+                release.send(()).unwrap();
+            },
+        );
+        let after = receive();
+        std::thread::sleep(Duration::from_millis(300));
+        let later = receive();
+        drop(release);
+        let before = before.unwrap();
+        w.finish().unwrap();
+        println!("{absorbed:?}\nreceive entries: {before} held {while_held:?} after {after} later {later}");
+        assert_eq!(while_held, Some(before), "receive entered while Waiting was held");
+        assert_eq!(after, before + 1, "{absorbed:?}");
+        assert_eq!(later, after, "receive entered without a preceding Waiting");
         std::fs::remove_dir_all(base).unwrap();
     }
 

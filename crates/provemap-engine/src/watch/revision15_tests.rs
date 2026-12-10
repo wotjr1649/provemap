@@ -19,10 +19,10 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const SENTINEL: &str = "sentinel-published.toy";
-const CANARY: &str = "quiet.toy";
-const OLD_CANARY: &str = "def oldcanary\nuse oldcanary\n";
-const NEW_CANARY: &str = "def newcanary\nuse newcanary\n";
-const OLD_CANARY_SYMBOL: &str = "symbol\t\"quiet.toy\"\t\"toy_def\"\t\"oldcanary\"";
+pub(crate) const CANARY: &str = "quiet.toy";
+pub(crate) const OLD_CANARY: &str = "def oldcanary\nuse oldcanary\n";
+pub(crate) const NEW_CANARY: &str = "def newcanary\nuse newcanary\n";
+pub(crate) const OLD_CANARY_SYMBOL: &str = "symbol\t\"quiet.toy\"\t\"toy_def\"\t\"oldcanary\"";
 /// The bound of one declared observation interval.
 const INTERVAL: Duration = Duration::from_secs(20);
 
@@ -49,14 +49,14 @@ fn idle_wait(event: &WatchTrace) -> bool {
     )
 }
 
-fn put(root: &Path, rel: &str, text: &str) {
+pub(crate) fn put(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
 
 /// A name-only event whose paths are spelled under the root handle's path, one component at a time.
-fn event(kind: EventKind, root: &Root, rels: &[&str]) -> notify::Event {
+pub(crate) fn event(kind: EventKind, root: &Root, rels: &[&str]) -> notify::Event {
     rels.iter().fold(notify::Event::new(kind), |event, rel| {
         event.add_path(
             rel.split('/')
@@ -65,15 +65,15 @@ fn event(kind: EventKind, root: &Root, rels: &[&str]) -> notify::Event {
     })
 }
 
-fn modify_data() -> EventKind {
+pub(crate) fn modify_data() -> EventKind {
     EventKind::Modify(ModifyKind::Data(DataChange::Any))
 }
 
-fn remove_any() -> EventKind {
+pub(crate) fn remove_any() -> EventKind {
     EventKind::Remove(RemoveKind::Any)
 }
 
-fn meta(conn: &Connection, key: &str) -> store::Result<Option<String>> {
+pub(crate) fn meta(conn: &Connection, key: &str) -> store::Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get::<_, Option<String>>(0)
@@ -104,16 +104,16 @@ fn full_dump<E: Extractor>(root: &Path, data: &Path, extractor: E) -> String {
 /// The snapshot a regression asserts: graph version, health, the two watch markers, recorded HEAD and dump.
 #[derive(Debug)]
 #[allow(dead_code)] // Each regression reads only the parts it asserts; evidence prints all of them.
-struct Snapshot {
-    graph_version: u64,
-    completion: store::Completion,
-    recovery: Option<String>,
-    stat: Option<String>,
-    head: Option<String>,
-    dump: String,
+pub(crate) struct Snapshot {
+    pub(crate) graph_version: u64,
+    pub(crate) completion: store::Completion,
+    pub(crate) recovery: Option<String>,
+    pub(crate) stat: Option<String>,
+    pub(crate) head: Option<String>,
+    pub(crate) dump: String,
 }
 
-fn snapshot(reader: &mut Reader) -> Snapshot {
+pub(crate) fn snapshot(reader: &mut Reader) -> Snapshot {
     let answer = reader
         .read(|conn| {
             Ok((
@@ -138,44 +138,60 @@ fn snapshot(reader: &mut Reader) -> Snapshot {
 
 /// Batches absorbed so far in an interval, and whether a write committed after the last of them.
 #[derive(Clone, Copy, Debug, Default)]
-struct Progress {
-    absorbed: usize,
-    written: bool,
+pub(crate) struct Progress {
+    pub(crate) absorbed: usize,
+    pub(crate) written: bool,
 }
 
-/// A watch loop on its own thread, with the trace installed on that thread.
-struct Watch {
+/// A watch loop on its own thread, with the trace and the stage-4 counters installed on that thread.
+pub(crate) struct Watch {
     trace: mpsc::Receiver<WatchTrace>,
     held: fn(&WatchTrace) -> bool,
     release: mpsc::Sender<()>,
-    send: EventSender,
+    pub(crate) send: EventSender,
     stop: Arc<AtomicBool>,
     worker: std::thread::JoinHandle<store::Result<()>>,
+    pub(crate) counters: Arc<trace::Counters>,
 }
 
-fn never(_: &WatchTrace) -> bool {
+pub(crate) fn never(_: &WatchTrace) -> bool {
     false
 }
 
 impl Watch {
     /// Starts the loop and reads its startup until `started` accepts an event.
-    fn start<E: Extractor + Send + 'static>(
+    pub(crate) fn start<E: Extractor + Send + 'static>(
+        ix: Indexer<E>,
+        sweep_every: Duration,
+        held: fn(&WatchTrace) -> bool,
+        started: fn(&WatchTrace) -> bool,
+    ) -> (Self, Result<Vec<WatchTrace>, Inconclusive>) {
+        Self::start_with(ix, sweep_every, held, started, |_| {})
+    }
+
+    /// `start`, with `setup` run on the loop thread before the loop starts; it gets the loop's own sender.
+    pub(crate) fn start_with<E: Extractor + Send + 'static>(
         mut ix: Indexer<E>,
         sweep_every: Duration,
         held: fn(&WatchTrace) -> bool,
         started: fn(&WatchTrace) -> bool,
+        setup: impl FnOnce(&EventSender) + Send + 'static,
     ) -> (Self, Result<Vec<WatchTrace>, Inconclusive>) {
         let (send, events) = event_channel();
         let (traced, trace) = mpsc::channel();
         let (release, hold) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(trace::Counters::default());
         let worker = {
-            let stop = stop.clone();
+            let (stop, counters, sender) = (stop.clone(), counters.clone(), send.clone());
             std::thread::spawn(move || {
                 trace::install(Tracer {
                     send: traced,
                     hold: Some((held, hold)),
                 });
+                trace::install_counters(counters);
+                setup(&sender);
+                drop(sender);
                 let timing = Timing {
                     sweep_every,
                     ..Timing::default()
@@ -190,6 +206,7 @@ impl Watch {
             send,
             stop,
             worker,
+            counters,
         };
         let startup = watch.until(Instant::now() + INTERVAL, started, &mut |_| {});
         (watch, startup)
@@ -197,7 +214,7 @@ impl Watch {
 
     /// Reads the trace up to the first event `end` accepts, before `deadline`. Each held event is passed to `at_hold`
     /// and then released.
-    fn until(
+    pub(crate) fn until(
         &self,
         deadline: Instant,
         end: impl Fn(&WatchTrace) -> bool,
@@ -210,7 +227,7 @@ impl Watch {
     }
 
     /// Reads one interval, under one deadline, until `end` accepts an event given the interval's progress.
-    fn interval(
+    pub(crate) fn interval(
         &self,
         end: impl Fn(&WatchTrace, Progress) -> bool,
         at_hold: &mut dyn FnMut(&WatchTrace),
@@ -236,7 +253,7 @@ impl Watch {
     }
 
     /// Stops and joins the loop; a held event is released by dropping the release channel.
-    fn finish(self) -> store::Result<()> {
+    pub(crate) fn finish(self) -> store::Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         drop(self.release);
         drop(self.trace);
@@ -245,23 +262,23 @@ impl Watch {
 }
 
 /// The interval ends at the first idle wait after `batches` batches and a write committed after the last of them.
-fn settled(batches: usize) -> impl Fn(&WatchTrace, Progress) -> bool {
+pub(crate) fn settled(batches: usize) -> impl Fn(&WatchTrace, Progress) -> bool {
     move |event, p| p.absorbed == batches && p.written && idle_wait(event)
 }
 
 /// Startup ends at the loop's first idle wait.
-fn idle(event: &WatchTrace) -> bool {
+pub(crate) fn idle(event: &WatchTrace) -> bool {
     idle_wait(event)
 }
 
-fn inconclusive(phase: &str, outcome: Result<Vec<WatchTrace>, Inconclusive>) -> Vec<WatchTrace> {
+pub(crate) fn inconclusive(phase: &str, outcome: Result<Vec<WatchTrace>, Inconclusive>) -> Vec<WatchTrace> {
     outcome
         .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
 }
 
 /// An event of the full-recovery route: a loss mark (attempted or committed), a committed queue overflow, a recovery
 /// attempt, or a commit whose cut set `watch_recovery_pending`. A BUSY registration says nothing about fit.
-fn full_route(event: &WatchTrace) -> bool {
+pub(crate) fn full_route(event: &WatchTrace) -> bool {
     matches!(
         event,
         WatchTrace::LossMarked { .. }
@@ -278,12 +295,12 @@ fn full_route(event: &WatchTrace) -> bool {
 }
 
 /// Events that show the full-recovery route.
-fn recovery_route(trace: &[WatchTrace]) -> Vec<&WatchTrace> {
+pub(crate) fn recovery_route(trace: &[WatchTrace]) -> Vec<&WatchTrace> {
     trace.iter().filter(|event| full_route(event)).collect()
 }
 
 /// Whether the committed state holds a full-recovery marker.
-fn full_marked(reader: &mut Reader) -> bool {
+pub(crate) fn full_marked(reader: &mut Reader) -> bool {
     reader
         .read(|conn| meta(conn, "watch_recovery_pending"))
         .unwrap()
@@ -524,10 +541,11 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     put(&root, CANARY, OLD_CANARY);
     put(&root, SENTINEL, "def initial\n");
     let root_handle = Root::new(&root).unwrap();
+    // Commits and waits are held: the first idle wait after the covering commit is read while the loop waits there.
     let (watch, startup) = Watch::start(
         toy_indexer(&root_handle, &data),
         Duration::from_secs(60),
-        commits,
+        |e| commits(e) || idle_wait(e),
         idle,
     );
     inconclusive("startup", startup);
@@ -537,6 +555,8 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
         snapshot(&mut reader).dump.contains("\"removeda\""),
         "fixture: the removed file was not indexed"
     );
+    let mut phases: Vec<&str> = vec![];
+    let mut post_cover = None;
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
     rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
@@ -564,6 +584,11 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
                 forbidden.set(true);
             }
             let clear = !held.dump.contains("\"removeda\"") && held.stat.is_none();
+            // The held idle wait after the covering commit: the five invariants in this one snapshot (review 57 B4).
+            if covering.get() && *e == IDLE && post_cover.is_none() {
+                phases.push("phase: post-cover wait reached");
+                post_cover = Some(snapshot(&mut reader));
+            }
             // Every commit after the covering one must keep the removal, the stat clear, HEAD, its debt and the canary.
             if covering.get() {
                 let kept = clear
@@ -575,6 +600,7 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
                     forbidden.set(true);
                 }
             } else if clear {
+                phases.push("phase: covering commit reached");
                 covered = Some(held);
                 covering.set(true);
             }
@@ -584,7 +610,8 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
     evidence(
         &base,
         &format!(
-            "interval: {interval:?}\nfull marker at: {full_at:?}\ncovered: {covered:?}\nlost after cover: {after_cover:?}\n"
+            "{}\ninterval: {interval:?}\nfull marker at: {full_at:?}\ncovered: {covered:?}\nheld post-cover wait: {post_cover:?}\nlost after cover: {after_cover:?}\n",
+            phases.join("\n")
         ),
     );
     // Forbidden evidence in the prefix is a behavioural mismatch even when the covering commit never came.
@@ -630,6 +657,16 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
         "an unrelated old path forced full recovery:\n{}",
         covered.dump
     );
+    let held = post_cover.expect("observer inconclusive: the idle wait after the covering commit was not held");
+    assert!(!held.dump.contains("\"removeda\""), "the removal was not kept: {held:?}");
+    assert_eq!(held.stat, None, "the stat marker row is present: {held:?}");
+    assert_eq!(held.head.as_deref(), Some("original"), "{held:?}");
+    assert_eq!(
+        held.completion.rehash_owed,
+        Some(store::RehashOwed::Unavailable),
+        "the failed-HEAD debt was not kept: {held:?}"
+    );
+    assert!(held.dump.contains(OLD_CANARY_SYMBOL), "{held:?}");
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -699,7 +736,7 @@ fn assert_gated(gates: &Gates) {
 }
 
 /// A committed stat transfer and the commit that clears it are held so the test reads exactly what they committed.
-fn stat_writes(event: &WatchTrace) -> bool {
+pub(crate) fn stat_writes(event: &WatchTrace) -> bool {
     matches!(
         event,
         WatchTrace::StatTransfer { busy: false } | WatchTrace::StatCleared { .. }
@@ -1174,6 +1211,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     let (mut before, mut edit, mut held_o5) = (None, None, None);
     let (mut full_at, mut unedited) = (vec![], None);
     let fresh = Cell::new(false);
+    let mut phases: Vec<&str> = vec![];
     let outcome = (|| -> Result<(), String> {
         let failure = watch.interval(|e, p| p.absorbed == 1 && p.written && quiet(e), &mut |_| {});
         let failure =
@@ -1185,6 +1223,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
                 "fixture: the package scan failure was not established: {health:?}"
             ));
         }
+        phases.push("phase: package failure reached");
         before = Some(o5(&mut reader));
         std::fs::remove_file(root.join(removed)).unwrap();
         watch
@@ -1213,6 +1252,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
                 "the unaliased long-name removal took no committed stat transfer; the interval reached {last:?}"
             ));
         }
+        phases.push("phase: removal transfer reached");
         // Phase boundary: the loop's next wait after the transfer is held, and the edit is written and sent while it is
         // held. The worker is then about to receive with no attempt in flight, so it absorbs the edit before any
         // attempt can read the edit's bytes; a stat pass that runs afterwards and publishes the edit is its commit.
@@ -1261,6 +1301,7 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
                 "stat health or the package failure did not stay pending at the boundary wait: {boundary:?}"
             ));
         }
+        phases.push("phase: boundary reached");
         let absorbed = Cell::new(false);
         let committed = watch.interval(
             |e, p| {
@@ -1302,6 +1343,9 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         let committed =
             committed.map_err(|i| format!("observer inconclusive at the edit: {i:?}"))?;
         seen.extend(committed);
+        if fresh.get() {
+            phases.push("phase: edit commit reached");
+        }
         Ok(())
     })();
     let finished = watch.finish();
@@ -1309,7 +1353,8 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     evidence(
         &base,
         &format!(
-            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\nO-5 at the edit: {held_o5:?}\nlast versioned commit without the edit: {unedited:?}\nfull marker at: {full_at:?}\n"
+            "{}\noutcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\nO-5 at the edit: {held_o5:?}\nlast versioned commit without the edit: {unedited:?}\nfull marker at: {full_at:?}\n",
+            phases.join("\n")
         ),
     );
     if let Err(failure) = outcome {
@@ -1356,4 +1401,235 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
     assert_gated(&edit);
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// A Toy indexer over `root`, swept once, with the stat-health marker set.
+fn stat_marked_indexer(root: &Root, data: &Path) -> Indexer<Toy> {
+    let mut ix = toy_indexer(root, data);
+    ix.sweep().unwrap();
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_stat_pending(true).unwrap();
+    tx.finish().unwrap();
+    ix
+}
+
+fn markers(data: &Path) -> (Option<String>, Option<String>) {
+    let mut reader = Reader::open(data).unwrap();
+    reader
+        .read(|conn| Ok((meta(conn, "watch_recovery_pending")?, meta(conn, "watch_stat_pending")?)))
+        .unwrap()
+        .value
+}
+
+/// R5 F1: a loss present at a stat reconciliation's final sample keeps full recovery, and the stat walk clears nothing.
+#[test]
+fn revision15_loss_present_at_the_final_sample_keeps_full_recovery() {
+    let base = temp_fixture("loss-at-final-sample");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\n");
+    let root_handle = Root::new(&root).unwrap();
+    let mut ix = stat_marked_indexer(&root_handle, &data);
+    let report = ix.run_attempt(
+        &[],
+        crate::index::AttemptOptions {
+            sweep: true,
+            stat_reconcile: true,
+            watch_cut: Some(&mut || true),
+            ..crate::index::AttemptOptions::default()
+        },
+        &mut || true,
+    );
+    drop(ix);
+    let (recovery, stat) = markers(&data);
+    let text = format!("{report:?}\nrecovery {recovery:?} stat {stat:?}");
+    evidence(&base, &text);
+    assert!(report.is_ok_and(|r| r.discovery_pending), "{text}");
+    assert_eq!(recovery.as_deref(), Some("true"), "{text}");
+    assert_eq!(stat.as_deref(), Some("true"), "{text}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// R5 F1: a loss raised after the final sample is the next pass's work: this stat reconciliation, complete at its
+/// sample, clears the stat marker and sets no full recovery.
+#[test]
+fn revision15_loss_after_the_final_sample_is_next_pass_work() {
+    let base = temp_fixture("loss-after-final-sample");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\n");
+    let root_handle = Root::new(&root).unwrap();
+    let mut ix = stat_marked_indexer(&root_handle, &data);
+    let raised = Arc::new(AtomicBool::new(false));
+    let flag = raised.clone();
+    crate::index::AFTER_WATCH_CUT.set(Some(Box::new(move || flag.store(true, Ordering::Relaxed))));
+    let mut samples = 0;
+    let report = ix.run_attempt(
+        &[],
+        crate::index::AttemptOptions {
+            sweep: true,
+            stat_reconcile: true,
+            watch_cut: Some(&mut || {
+                samples += 1;
+                false
+            }),
+            ..crate::index::AttemptOptions::default()
+        },
+        &mut || true,
+    );
+    let _ = crate::index::AFTER_WATCH_CUT.take();
+    drop(ix);
+    let (recovery, stat) = markers(&data);
+    let text = format!(
+        "{report:?}\nsamples {samples} raised after {}\nrecovery {recovery:?} stat {stat:?}",
+        raised.load(Ordering::Relaxed)
+    );
+    evidence(&base, &text);
+    assert!(report.is_ok(), "{text}");
+    assert_eq!(samples, 1, "{text}");
+    assert!(raised.load(Ordering::Relaxed), "{text}");
+    assert_eq!(recovery, None, "{text}");
+    assert_eq!(stat, None, "{text}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn head_observations(watch: &Watch) -> usize {
+    watch.counters.control.lock().unwrap().iter().filter(|k| **k == "HEAD").count()
+}
+
+/// R6 (S-H): an ambiguous control record (an old path under an alias of `.git`) is full recovery with a deferred
+/// control check: no typed HEAD observation before the failed-HEAD deadline, and the attempt does not retry HEAD.
+#[test]
+fn revision15_deferred_control_makes_no_head_observation() {
+    let base = temp_fixture("deferred-control-head");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, "a.toy", "def a\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (watch, startup) = Watch::start(toy_indexer(&root_handle, &data), Duration::from_secs(60), never, idle);
+    inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
+    let lock = fail_head(&watch, &root_handle, &mut reader);
+    set_short_name(&root.join(".git"), "GITALS");
+    let before = head_observations(&watch);
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &["GITALS/HEAD"])))
+        .unwrap();
+    let seen = watch.interval(
+        |e, p| p.absorbed == 1 && matches!(e, WatchTrace::Written { .. } | WatchTrace::AttemptFailed { .. }),
+        &mut |_| {},
+    );
+    let after = head_observations(&watch);
+    drop(reader);
+    drop(lock);
+    let stopped = watch.finish();
+    let text = format!("{seen:?}\nHEAD observations {before} -> {after}\nloop {stopped:?}");
+    evidence(&base, &text);
+    let seen = seen.unwrap_or_else(|i| panic!("observer inconclusive: {i:?}\n{text}"));
+    stopped.unwrap();
+    assert!(!recovery_route(&seen).is_empty(), "{text}");
+    assert!(
+        seen.iter().all(|e| !matches!(e, WatchTrace::AttemptStarted { retry_head: true, .. })),
+        "{text}"
+    );
+    assert!(!seen.iter().any(|e| matches!(e, WatchTrace::HeadObserved { .. })), "{text}");
+    assert_eq!(after, before, "{text}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn absorbed_or_transfer(event: &WatchTrace) -> bool {
+    matches!(event, WatchTrace::Absorbed { .. } | WatchTrace::StatTransfer { busy: false })
+}
+
+/// R10, review 57 N2: the stat-health transfer write goes through the indexer's checkpoint tail.
+#[test]
+fn revision15_transfer_write_enters_the_checkpoint_protocol() {
+    let base = temp_fixture("transfer-checkpoint");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def a\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (watch, startup) = Watch::start(
+        toy_indexer(&root_handle, &data),
+        Duration::from_secs(60),
+        absorbed_or_transfer,
+        idle,
+    );
+    inconclusive("startup", startup);
+    watch
+        .send
+        .send(Ok(event(remove_any(), &root_handle, &["GONE~1.TOY"])))
+        .unwrap();
+    let (mut at_absorbed, mut at_transfer) = (None, None);
+    let counters = watch.counters.clone();
+    let seen = watch.interval(
+        |e, p| matches!(e, WatchTrace::StatTransfer { busy: false }) || (p.absorbed == 1 && idle(e)),
+        &mut |e| {
+            let calls = counters.checkpoints.load(Ordering::Relaxed);
+            if matches!(e, WatchTrace::Absorbed { .. }) {
+                at_absorbed = Some(calls);
+            } else {
+                at_transfer = Some(calls);
+            }
+        },
+    );
+    let stopped = watch.finish();
+    let text = format!("{seen:?}\ncheckpoint calls {at_absorbed:?} -> {at_transfer:?}\nloop {stopped:?}");
+    evidence(&base, &text);
+    stopped.unwrap();
+    assert!(at_transfer.is_some(), "no committed transfer: {text}");
+    assert_eq!(at_transfer, at_absorbed.map(|c| c + 1), "{text}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+fn absorbed_registered_or_transfer(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::Absorbed { .. }
+            | WatchTrace::Registered { busy: false, fits: true }
+            | WatchTrace::StatTransfer { busy: false }
+    )
+}
+
+/// R10, review 57 N2: a native WATCH registration from an S-T batch and its stat transfer go through the indexer's
+/// checkpoint tail, through the consumer.
+#[test]
+fn revision15_registration_and_transfer_writes_enter_the_checkpoint_protocol() {
+    use super::identity_tests::{endpoint, session};
+    use crate::store::native::Role;
+    const A: &str = "alpha-longname.toy";
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in ["content", "old"] {
+        let s = session(&format!("registration-checkpoint-{case}"), &[(A, "def alphaone\n")], absorbed_registered_or_transfer);
+        let counters = s.watch.counters.clone();
+        if case == "content" {
+            let a = endpoint(&s.path(A), Role::Content);
+            rewrite_same_stat(&s.path(A), "def alphatwo\n");
+            s.send(modify_data(), &[(A, a)]);
+        } else {
+            let a = endpoint(&s.path(A), Role::Old);
+            std::fs::remove_file(s.path(A)).unwrap();
+            s.send(remove_any(), &[(A, a)]);
+        }
+        let mut calls = vec![];
+        let seen = s.watch.interval(
+            |e, p| p.absorbed == 1 && idle(e),
+            &mut |e| calls.push((e.clone(), counters.checkpoints.load(Ordering::Relaxed))),
+        );
+        report += &format!("{case}: {calls:?}\n{seen:?}\n");
+        let base = s.close(&report);
+        let absorbed = calls.iter().find(|(e, _)| matches!(e, WatchTrace::Absorbed { .. })).map(|c| c.1);
+        let written = calls
+            .iter()
+            .find(|(e, _)| {
+                matches!(e, WatchTrace::Registered { .. }) && case == "content"
+                    || matches!(e, WatchTrace::StatTransfer { .. }) && case == "old"
+            })
+            .map(|c| c.1);
+        if absorbed.is_none() || written != absorbed.map(|c| c + 1) {
+            failures.push(case);
+        } else {
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
 }

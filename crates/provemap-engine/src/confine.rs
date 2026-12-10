@@ -68,17 +68,19 @@ impl From<Refusal> for ReadError {
 }
 
 /// What a verified read must find (revision 15, §2.3 of the stage-4 plan).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 #[allow(dead_code)] // Constructed from stage 4 on.
-pub(crate) enum Expected {
-    /// The content or target guard: the reported object, with ordinary admission of its actual path.
+pub(crate) enum Expected<'a> {
+    /// The content or target guard: the reported object, with ordinary admission of its actual path, decided by
+    /// `admit` from the caller's already-built rules.
     Native {
         id: crate::store::native::NativeId,
         parent_id: Option<[u8; 16]>,
         kind: crate::store::native::Kind,
+        admit: &'a dyn Fn(&str) -> bool,
     },
     /// A control read of a fixed logical path, with no Rules admission and no witness.
-    Control(String),
+    Control(&'a str),
 }
 
 #[cfg(test)]
@@ -324,7 +326,7 @@ impl Root {
     pub(crate) fn repository_marker(&self, rel: &str) -> Result<bool, ReadError> {
         const DIRECTORY: u32 = 0x10;
         #[cfg(test)]
-        crate::watch::trace::control_observed();
+        crate::watch::trace::control_observed("marker");
         let Some((attributes, tag)) = self.attributes(rel)? else {
             return Ok(false);
         };
@@ -434,7 +436,7 @@ impl Root {
     pub(crate) fn read_verified(
         &self,
         rel: &str,
-        expected: &Expected,
+        expected: &Expected<'_>,
     ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
         let _ = expected;
         #[cfg(test)]
@@ -470,7 +472,7 @@ impl Root {
             return Err(Refusal::TooLarge.into());
         }
         #[cfg(test)]
-        crate::watch::trace::byte_read(&rel);
+        crate::watch::trace::byte_read(&rel, false);
         Ok(FileRead {
             rel,
             size: bytes.len() as u64,
@@ -812,5 +814,229 @@ mod platform {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod revision15_tests {
+    use super::{Expected, ReadError, Root};
+    use crate::store::native::{Kind, NativeId};
+    use crate::test_fixtures::{evidence, set_short_name, temp_fixture};
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    fn native_id(path: &Path) -> NativeId {
+        let info =
+            crate::watch::file_id_info(&crate::watch::open_for_identity(path).unwrap()).unwrap();
+        NativeId {
+            volume: info.VolumeSerialNumber.to_le_bytes(),
+            file_id: info.FileId.Identifier,
+        }
+    }
+
+    fn admit_all(_: &str) -> bool {
+        true
+    }
+
+    fn native(id: NativeId) -> Expected<'static> {
+        Expected::Native {
+            id,
+            parent_id: None,
+            kind: Kind::File,
+            admit: &admit_all,
+        }
+    }
+
+    fn fixture(name: &str) -> (PathBuf, PathBuf) {
+        let base = temp_fixture(name);
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.toy"), "def a\n").unwrap();
+        std::fs::write(root.join("b.toy"), "def b\n").unwrap();
+        (base, root)
+    }
+
+    fn swap(root: &Path) {
+        std::fs::rename(root.join("a.toy"), root.join("swap.tmp")).unwrap();
+        std::fs::rename(root.join("b.toy"), root.join("a.toy")).unwrap();
+        std::fs::rename(root.join("swap.tmp"), root.join("b.toy")).unwrap();
+    }
+
+    fn outcome(read: &Result<(super::FileRead, Option<NativeId>), ReadError>) -> String {
+        match read {
+            Ok((file, id)) => format!("ok {:?} {:?} {id:?}", file.rel, String::from_utf8_lossy(&file.bytes)),
+            Err(error) => format!("err {error:?}"),
+        }
+    }
+
+    /// R2: the verified read binds bytes to the object it was asked for. With A pinned by an open handle and the
+    /// names of A and B swapped, a read expecting A's identity at A's old name returns no bytes, and a read expecting
+    /// B's identity there returns B's bytes with B's witness.
+    #[test]
+    fn revision15_native_handles_separate_a_and_b_while_pinned() {
+        let (base, root) = fixture("verified-pinned");
+        let (a, b) = (native_id(&root.join("a.toy")), native_id(&root.join("b.toy")));
+        let pinned = std::fs::File::open(root.join("a.toy")).unwrap();
+        swap(&root);
+        let r = Root::new(&root).unwrap();
+        let as_a = r.read_verified("a.toy", &native(a));
+        let as_b = r.read_verified("a.toy", &native(b));
+        drop(pinned);
+        let report = format!("A {a:?} B {b:?}\nas A: {}\nas B: {}\n", outcome(&as_a), outcome(&as_b));
+        evidence(&base, &report);
+        assert!(as_a.is_err(), "B's bytes were admitted as A: {report}");
+        let (file, witness) = as_b.unwrap_or_else(|e| panic!("B was refused: {e:?}\n{report}"));
+        assert_eq!(file.bytes, b"def b\n", "{report}");
+        assert_eq!(witness, Some(b), "{report}");
+        drop(r);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn set_attributes(path: &Path, add: u32) {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        let attributes = std::fs::metadata(path).unwrap().file_attributes() | add;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: wide is NUL-terminated.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(wide.as_ptr(), attributes)
+        };
+        assert_ne!(ok, 0, "SetFileAttributesW({path:?}): {}", std::io::Error::last_os_error());
+    }
+
+    /// R2: a namespace swap or an attribute change between the byte read and its recheck admits no bytes.
+    #[test]
+    fn revision15_swap_or_attribute_change_during_read_admits_no_bytes() {
+        let mut report = String::new();
+        let mut admitted = vec![];
+        for case in ["swap", "offline"] {
+            let (base, root) = fixture(&format!("verified-{case}"));
+            let a = native_id(&root.join("a.toy"));
+            let ran = Rc::new(Cell::new(false));
+            let hook = {
+                let (root, ran) = (root.clone(), ran.clone());
+                Box::new(move || {
+                    ran.set(true);
+                    if case == "swap" {
+                        swap(&root);
+                    } else {
+                        set_attributes(&root.join("a.toy"), 0x1000);
+                    }
+                })
+            };
+            super::AFTER_VERIFIED_READ.set(Some(hook));
+            let r = Root::new(&root).unwrap();
+            let read = r.read_verified("a.toy", &native(a));
+            let _ = super::AFTER_VERIFIED_READ.take();
+            report += &format!("{case}: hook ran {}, {}\n", ran.get(), outcome(&read));
+            evidence(&base, &report);
+            drop(r);
+            if !ran.get() || read.is_ok() {
+                admitted.push(case);
+            } else {
+                std::fs::remove_dir_all(&base).unwrap();
+            }
+        }
+        assert!(admitted.is_empty(), "bytes admitted across a change: {admitted:?}\n{report}");
+    }
+
+    fn head_of(r: &Root, data: &Path) -> Result<Option<String>, ReadError> {
+        crate::index::Indexer::new(
+            r.clone(),
+            crate::store::Writer::open(data).unwrap().unwrap(),
+            crate::toy::Toy,
+        )
+        .head()
+    }
+
+    /// Review 57 B2: a control entry renamed away between the name precheck and the open, with its spelling assigned
+    /// as the short name of another in-root entry, yields the `short_name` refusal and no byte read of the substitute
+    /// (S-R), for HEAD, the `.git/info` directory of the exclude file and the directory of a `.gitignore`.
+    #[test]
+    fn revision15_control_namespace_change_between_precheck_and_open_reads_no_bytes() {
+        use crate::discover::{Admission, Rules};
+        let base = temp_fixture("control-namespace-change");
+        let mut report = String::new();
+        let mut failures = vec![];
+        let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
+        crate::watch::trace::install_counters(counters.clone());
+        let reads = || -> Vec<String> {
+            counters.reads.lock().unwrap().drain(..).map(|(rel, _, _)| rel).collect()
+        };
+        let substitute = |root: &Path, from: &'static str, away: &'static str, other: &'static str, short: &'static str| {
+            let ran = Rc::new(Cell::new(false));
+            let (root, flag) = (root.to_path_buf(), ran.clone());
+            super::BEFORE_VERIFIED_OPEN.set(Some(Box::new(move || {
+                flag.set(true);
+                std::fs::rename(root.join(from), root.join(away)).unwrap();
+                set_short_name(&root.join(other), short);
+            })));
+            ran
+        };
+
+        // HEAD
+        let root = base.join("head").join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(root.join(".git/substitute-longname"), "ref: refs/heads/evil\n").unwrap();
+        let r = Root::new(&root).unwrap();
+        let ran = substitute(&root, ".git/HEAD", ".git/head-moved-away", ".git/substitute-longname", "HEAD");
+        let head = head_of(&r, &base.join("head").join("data"));
+        let _ = super::BEFORE_VERIFIED_OPEN.take();
+        let seen = reads();
+        report += &format!("head: ran {} {head:?} reads {seen:?}\n", ran.get());
+        if !ran.get()
+            || seen.iter().any(|rel| rel.contains("substitute"))
+            || !matches!(&head, Err(ReadError::Refused(reason)) if reason.as_str() == "short_name")
+        {
+            failures.push("head");
+        }
+
+        // .git/info/exclude
+        let root = base.join("info").join("root");
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::create_dir_all(root.join(".git/substitute-longdir")).unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "kept.toy\n").unwrap();
+        std::fs::write(root.join(".git/substitute-longdir/exclude"), "x.toy\n").unwrap();
+        std::fs::write(root.join("x.toy"), "def x\n").unwrap();
+        let r = Root::new(&root).unwrap();
+        let ran = substitute(&root, ".git/info", ".git/info-moved-away", ".git/substitute-longdir", "INFO");
+        let mut rules = Rules::new(&r);
+        let _ = super::BEFORE_VERIFIED_OPEN.take();
+        let text = rules.exclude_text().map(|t| t.map(str::to_owned));
+        let admitted = rules.admit("x.toy");
+        let seen = reads();
+        report += &format!("info: ran {} {text:?} {admitted:?} reads {seen:?}\n", ran.get());
+        if !ran.get()
+            || seen.iter().any(|rel| rel.contains("substitute"))
+            || text != Some(None)
+            || admitted == Admission::Ignored
+        {
+            failures.push("info");
+        }
+
+        // sub/.gitignore
+        let root = base.join("gitignore").join("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("substitute-longdir")).unwrap();
+        std::fs::write(root.join("sub/.gitignore"), "kept.toy\n").unwrap();
+        std::fs::write(root.join("sub/x.toy"), "def x\n").unwrap();
+        std::fs::write(root.join("substitute-longdir/.gitignore"), "x.toy\n").unwrap();
+        std::fs::write(root.join("substitute-longdir/x.toy"), "def x\n").unwrap();
+        let r = Root::new(&root).unwrap();
+        let ran = substitute(&root, "sub", "sub-moved-away", "substitute-longdir", "SUB");
+        let admitted = Rules::new(&r).admit("sub/x.toy");
+        let _ = super::BEFORE_VERIFIED_OPEN.take();
+        let seen = reads();
+        report += &format!("gitignore: ran {} {admitted:?} reads {seen:?}\n", ran.get());
+        if !ran.get() || seen.iter().any(|rel| rel.contains("substitute")) || admitted == Admission::Ignored {
+            failures.push("gitignore");
+        }
+
+        evidence(&base, &report);
+        println!("{report}");
+        assert!(failures.is_empty(), "control read through a substituted entry: {failures:?}\n{report}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

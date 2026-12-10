@@ -9,7 +9,7 @@ use crate::index::Indexer;
 use crate::store::native::Endpoint;
 use crate::store::{self, Reader, StoreError, Writer};
 use crate::test_fixtures::{
-    ChildCase, child_test, crate_relative, nonce, run_child, spawn_child, temp_fixture, validate,
+    ChildCase, child_test, crate_relative, evidence, nonce, run_child, spawn_child, temp_fixture, validate,
 };
 use crate::toy::Toy;
 use crate::watch::ingress::{Batch, Events, event_channel};
@@ -50,6 +50,12 @@ const CHILD_RETIRE: &str =
     "watch::native::tests::revision15_child_unproven_retirement_fails_and_poisons";
 const CHILD_PANIC: &str =
     "watch::native::tests::revision15_child_worker_panic_is_not_a_proven_drain";
+const CHILD_PORT_FAILURE: &str = "watch::native::tests::revision15_child_port_failure_unproves_registrations";
+const CHILD_RETIRE_AFTER_PANIC: &str =
+    "watch::native::tests::revision15_child_retirement_after_a_panic_fails_at_once";
+const CHILD_RETIRE_AFTER_FATAL: &str =
+    "watch::native::tests::revision15_child_retirement_after_a_fatal_status_fails_at_once";
+const CHILD_WATCHES_LEAK: &str = "watch::native::tests::revision15_child_watches_retire_a_leaking_registration";
 
 /// One record as the OS lays it out; `name_len` may disagree with `name` to build malformed input.
 struct Raw {
@@ -426,6 +432,7 @@ fn revision15_identity_bearing_bounds() {
         let native = NativeBatch {
             registration: some_registration(),
             endpoints: vec![endpoint; endpoints].into_boxed_slice(),
+            simulated: false,
         };
         (event, native)
     };
@@ -912,6 +919,10 @@ fn revision15_registration_binds_volume_root_and_generation() {
     let first = watcher
         .install(&a, &dir_a, RecursiveMode::NonRecursive)
         .unwrap();
+    evidence(
+        &base,
+        &format!("a: volume {:x} id {:x}\nfirst registration: {first:?}\n", dir_a.id.0, dir_a.id.1),
+    );
     assert_eq!(first.volume, dir_a.id.0.to_le_bytes());
     assert_eq!(first.root_id, dir_a.id.1.to_ne_bytes());
     let second = watcher
@@ -1001,7 +1012,17 @@ fn revision15_real_adapter_reports_fixture_ids() {
     std::fs::write(&a, "def a\n").unwrap();
     let pinned = open_for_identity(&a).unwrap();
     let id = file_id_info(&pinned).unwrap();
+    let log = std::cell::RefCell::new(format!(
+        "root: volume {:x} id {:?}\na.toy: volume {:x} id {:?}\n",
+        root_id.VolumeSerialNumber,
+        root_id.FileId.Identifier,
+        id.VolumeSerialNumber,
+        id.FileId.Identifier
+    ));
+    evidence(&base, &log.borrow());
     let expect = |found: &[(Endpoint, bool)], role: Role, what: &str| {
+        log.borrow_mut().push_str(&format!("{what}: {found:?}\n"));
+        evidence(&base, &log.borrow());
         assert!(!found.is_empty(), "{what}: no record");
         for (endpoint, _) in found {
             assert_eq!(endpoint.role, role, "{what}");
@@ -1170,6 +1191,17 @@ fn idle(event: &WatchTrace) -> bool {
     )
 }
 
+/// The startup recovery's commit, which comes before the ready callback.
+fn recovered(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::Written {
+            recovery: Some(false),
+            ..
+        }
+    )
+}
+
 fn handed_off(event: &WatchTrace) -> bool {
     matches!(event, WatchTrace::HandedOff { .. })
 }
@@ -1220,6 +1252,7 @@ struct Session {
     stats: Option<Arc<Stats>>,
     injector: Option<Injector>,
     worker: std::thread::JoinHandle<store::Result<()>>,
+    counters: Arc<trace::Counters>,
     _stop_on_drop: StopOnDrop,
 }
 
@@ -1267,13 +1300,15 @@ impl Session {
         let (release, hold) = mpsc::channel();
         let (ready_tx, ready) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let counters = Arc::new(trace::Counters::default());
         let worker = {
-            let stop = stop.clone();
+            let (stop, counters) = (stop.clone(), counters.clone());
             std::thread::spawn(move || {
                 trace::install(Tracer {
                     send: traced,
                     hold: Some((held, hold)),
                 });
+                trace::install_counters(counters);
                 let timing = Timing {
                     sweep_every: Duration::from_secs(60),
                     ..Timing::default()
@@ -1295,6 +1330,7 @@ impl Session {
             stats,
             injector,
             worker,
+            counters,
         }
     }
 
@@ -1908,11 +1944,17 @@ child_test!(
     CHILD_UNWIND,
     {
         let (base, root, data) = fixture("child-unwind");
-        let session = Session::start(&root, &data, suppressed(), recording, never, true);
+        let session = Session::start(&root, &data, suppressed(), recording, recovered, true);
         let stats = session.stats.clone().unwrap();
+        // The lower bound runs from a held point before the ready callback (the startup recovery's commit), not from
+        // after `Session::start` returned, which preemption can delay past the start of the drain.
+        let mut started = None;
+        session.until(Duration::from_secs(20), "the startup commit", recovered, &mut |_| {
+            started = Some(Instant::now());
+        });
+        let started = started.expect("the startup commit was held");
         drop(session.release);
         drop(session.trace);
-        let started = Instant::now();
         assert!(
             session.worker.join().is_err(),
             "the ready callback's panic unwound the loop"
@@ -2043,6 +2085,31 @@ impl crate::watch::Backend for Racy {
     }
 }
 
+/// Stops and joins a loop when dropped, also after a failed assertion; it releases a held event first. Cleanup only.
+struct LoopGuard {
+    stop: Arc<AtomicBool>,
+    release: Option<mpsc::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<store::Result<()>>>,
+}
+
+impl LoopGuard {
+    fn join(mut self) -> store::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self.release.take());
+        self.worker.take().unwrap().join().unwrap()
+    }
+}
+
+impl Drop for LoopGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        drop(self.release.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[test]
 fn revision15_a_loss_raised_with_the_fatal_does_not_outlive_the_handoff() {
     let (base, root, data) = fixture("native-loss-race");
@@ -2069,6 +2136,11 @@ fn revision15_a_loss_raised_with_the_fatal_does_not_outlive_the_handoff() {
             };
             crate::watch::run_with(&mut ix, events, &timing, &stop, &mut backend, || {})
         })
+    };
+    let guard = LoopGuard {
+        stop,
+        release: None,
+        worker: Some(worker),
     };
     let until = |limit: Duration, phase: &str, end: fn(&WatchTrace) -> bool| {
         trace::collect(&trace, Instant::now() + limit, never, end, &mut |_| {}).unwrap_or_else(
@@ -2108,9 +2180,8 @@ fn revision15_a_loss_raised_with_the_fatal_does_not_outlive_the_handoff() {
     );
     // Well before the 60 s periodic sweep: the recovery itself cleared the health.
     until(Duration::from_secs(5), "idle after the recovery", idle);
-    stop.store(true, Ordering::Relaxed);
+    guard.join().unwrap();
     drop(trace);
-    worker.join().unwrap().unwrap();
     crate::store::retire_test_dir(&base);
 }
 
@@ -2224,4 +2295,263 @@ fn revision15_child_harness_accepts_only_proven_runs() {
     drop(first);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     crate::store::retire_test_dir(&base);
+}
+
+/// R7 F4 (4.6c): through the real adapter, a same-stat content change reaches the consumer's guard: the bytes are read
+/// through the verified handle on a native batch.
+#[test]
+fn revision15_real_adapter_delivers_checked_ids_through_the_guard() {
+    let (base, root, data) = fixture("native-guard");
+    let session = Session::start(&root, &data, Hooks::default(), recording, never, false);
+    ready_and_idle(&session);
+    let a = root.path().join("a.toy");
+    let id = file_id_info(&open_for_identity(&a).unwrap()).unwrap();
+    let mark = session.counters.reads.lock().unwrap().len();
+    crate::test_fixtures::rewrite_same_stat(&a, "def b\n");
+    let seen = session.until(Duration::from_secs(10), "the same-stat edit", published, &mut |_| {});
+    let reads = session.counters.reads.lock().unwrap()[mark..].to_vec();
+    let dump = Reader::open(&data).unwrap().read(store::dump).unwrap().value;
+    let report = format!(
+        "a.toy: volume {:x} id {:?}\n{seen:?}\nreads {reads:?}\n{dump}",
+        id.VolumeSerialNumber, id.FileId.Identifier
+    );
+    evidence(&base, &report);
+    session.finish().unwrap();
+    assert!(
+        reads.iter().any(|(rel, label, verified)| rel == "a.toy" && *label == "native" && *verified),
+        "{report}"
+    );
+    assert!(dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\""), "{report}");
+    crate::store::retire_test_dir(&base);
+}
+
+fn recovery_started(event: &WatchTrace) -> bool {
+    matches!(event, WatchTrace::AttemptStarted { recovery: true, .. })
+}
+
+/// Reviews 55/56 (negative control for the loss race): a loss raised after the handoff's discard, while the covering
+/// recovery runs, is not discarded: that recovery's final cut samples it.
+#[test]
+fn revision15_a_loss_raised_after_the_handoff_is_sampled_at_the_cut() {
+    let (base, root, data) = fixture("native-loss-after-handoff");
+    let (tx, events) = event_channel();
+    let fire = Arc::new(AtomicBool::new(false));
+    let mut backend = Racy {
+        inner: Producer::notify(root.path(), recording(tx.clone()).unwrap()),
+        sender: tx.clone(),
+        fire: fire.clone(),
+    };
+    let mut ix = Indexer::new(root.clone(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let (traced, trace) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            trace::install(Tracer {
+                send: traced,
+                hold: Some((recovery_started, hold)),
+            });
+            let timing = Timing {
+                sweep_every: Duration::from_secs(60),
+                ..Timing::default()
+            };
+            crate::watch::run_with(&mut ix, events, &timing, &stop, &mut backend, || {})
+        })
+    };
+    let guard = LoopGuard {
+        stop,
+        release: Some(release.clone()),
+        worker: Some(worker),
+    };
+    let until = |limit: Duration, phase: &str, end: fn(&WatchTrace) -> bool, at_hold: &mut dyn FnMut()| {
+        trace::collect(&trace, Instant::now() + limit, recovery_started, end, &mut |_| {
+            at_hold();
+            let _ = release.send(());
+        })
+        .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
+    };
+    until(Duration::from_secs(20), "startup", idle, &mut || {});
+    fire.store(true, Ordering::SeqCst);
+    let handoff = until(Duration::from_secs(5), "the handoff", handed_off, &mut || {});
+    let mut raised = false;
+    let covering = until(
+        Duration::from_secs(5),
+        "the covering recovery",
+        |event| matches!(event, WatchTrace::Written { recovery: Some(_), .. }),
+        &mut || {
+            if !raised {
+                tx.raise_loss();
+                raised = true;
+            }
+        },
+    );
+    let after = until(Duration::from_secs(10), "idle after the recovery", idle, &mut || {});
+    let report = format!("handoff {handoff:?}\ncovering {covering:?}\nafter {after:?}");
+    evidence(&base, &report);
+    guard.join().unwrap();
+    drop(trace);
+    assert_eq!(handoff.last(), Some(&WatchTrace::HandedOff { ok: true }), "{report}");
+    assert!(raised, "{report}");
+    assert!(
+        matches!(covering.last(), Some(WatchTrace::Written { recovery: Some(true), .. })),
+        "a loss raised after the handoff was not sampled at the covering recovery's cut: {report}"
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+/// Runs each child alone and accepts only proven passes.
+fn run_children(cases: &[ChildCase]) {
+    let mut failures = vec![];
+    for case in cases {
+        let run = run_child(case);
+        let verdict = validate(case, &run);
+        println!("=== child {} ({}): {verdict:?}\n{}", case.id, case.name, run.report());
+        if let Err(reason) = verdict {
+            failures.push(format!("{}: {reason}\n{run:?}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+fn wait_fatal(watcher: &NativeWatcher) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while watcher.fatal().is_none() {
+        assert!(Instant::now() < deadline, "fixture: no fatal status");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+child_test!(revision15_child_port_failure_unproves_registrations, CHILD_PORT_FAILURE, {
+    let (base, root, _data) = fixture("child-port-failure");
+    let (tx, events) = event_channel();
+    let mut watcher = NativeWatcher::start(tx, Hooks::default()).expect("native admission");
+    let dir = Directory::probe(root.path()).unwrap().unwrap();
+    watcher.install(root.path(), &dir, RecursiveMode::Recursive).unwrap();
+    watcher.injector().fail_port(ERROR_INVALID_PARAMETER);
+    wait_fatal(&watcher);
+    let started = Instant::now();
+    let retired = watcher.unwatch(root.path());
+    let elapsed = started.elapsed();
+    let poisoned = admission_poisoned();
+    evidence(&base, &format!("unwatch {retired:?} in {elapsed:?}, poisoned {poisoned}\n"));
+    assert!(retired.is_err(), "a registration the failed port never completed was retired");
+    assert!(poisoned, "native admission stayed open after the port failed");
+    assert!(events.take_loss(), "the loss is raised");
+    let outcome = watcher.shutdown(Instant::now() + crate::watch::DRAIN);
+    assert!(matches!(outcome, Err(store::BackendCause::DrainTimeout { .. })), "{outcome:?}");
+    drop(dir);
+    assert_admission_refused(&base, &root);
+});
+
+/// Reviews 55/56 (4.7): after `Packet::PortFailed` every registered path is unproven and admission is poisoned.
+#[test]
+fn revision15_port_failure_moves_registered_paths_to_unproven() {
+    run_children(&[ChildCase {
+        name: CHILD_PORT_FAILURE,
+        id: "port-failure",
+    }]);
+}
+
+/// After `fatal` hits the root's read, a further retirement in the same reconciliation fails at once.
+fn retirement_after(name: &str, fatal: impl FnOnce(&Injector, &Path)) {
+    let (base, root, _data) = fixture(name);
+    let other = base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let (tx, _events) = event_channel();
+    let mut watcher = NativeWatcher::start(tx, suppressed()).expect("native admission");
+    let (dir, other_dir) = (
+        Directory::probe(root.path()).unwrap().unwrap(),
+        Directory::probe(&other).unwrap().unwrap(),
+    );
+    watcher.install(root.path(), &dir, RecursiveMode::Recursive).unwrap();
+    watcher.install(&other, &other_dir, RecursiveMode::Recursive).unwrap();
+    fatal(&watcher.injector(), root.path());
+    wait_fatal(&watcher);
+    let started = Instant::now();
+    let retired = crate::watch::Registrar::retire(&mut watcher, &other);
+    let elapsed = started.elapsed();
+    evidence(&base, &format!("retired {retired} in {elapsed:?}\n"));
+    assert!(!retired, "a retirement after a fatal status succeeded");
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "the retirement waited {elapsed:?} for a read the failed session cannot prove drained"
+    );
+    let _ = watcher.shutdown(Instant::now() + crate::watch::DRAIN);
+    drop((dir, other_dir));
+}
+
+child_test!(revision15_child_retirement_after_a_panic_fails_at_once, CHILD_RETIRE_AFTER_PANIC, {
+    retirement_after("child-retire-after-panic", |injector, root| {
+        assert!(injector.inject(root, PANIC, 0));
+    });
+});
+
+child_test!(revision15_child_retirement_after_a_fatal_status_fails_at_once, CHILD_RETIRE_AFTER_FATAL, {
+    retirement_after("child-retire-after-fatal", |injector, root| {
+        assert!(injector.inject(root, ERROR_INVALID_PARAMETER, 0));
+    });
+});
+
+/// Reviews 55/56 (4.7): after a fatal status or a worker panic, a further retirement fails at once instead of waiting
+/// its full drain deadline.
+#[test]
+fn revision15_retirement_after_a_fatal_fails_at_once() {
+    run_children(&[
+        ChildCase {
+            name: CHILD_RETIRE_AFTER_PANIC,
+            id: "retire-after-panic",
+        },
+        ChildCase {
+            name: CHILD_RETIRE_AFTER_FATAL,
+            id: "retire-after-fatal",
+        },
+    ]);
+}
+
+child_test!(revision15_child_watches_retire_a_leaking_registration, CHILD_WATCHES_LEAK, {
+    let (base, root, _data) = fixture("child-watches-leak");
+    let (tx, events) = event_channel();
+    let mut watcher = NativeWatcher::start(tx, suppressed()).expect("native admission");
+    let stats = watcher.stats();
+    let mut watches = crate::watch::Watches::default();
+    let initial = watches.resync(&mut watcher, root.path(), Directory::probe);
+    assert!(initial.root_available, "fixture: the root was not watched");
+    std::fs::rename(root.path(), base.join("moved")).unwrap();
+    std::fs::create_dir(root.path()).unwrap();
+    let replaced = watches.resync(&mut watcher, root.path(), Directory::probe);
+    let again = watches.resync(&mut watcher, root.path(), Directory::probe);
+    let registered = crate::watch::Registrar::registered(&watcher);
+    let leaked = stats.leaked.load(Ordering::SeqCst);
+    evidence(
+        &base,
+        &format!(
+            "replaced: available {} replaced {} poll {}\nagain: available {} replaced {} poll {}\nregistered {registered:?}\nleaked {leaked}\n",
+            replaced.root_available,
+            replaced.root_replaced,
+            replaced.poll_root,
+            again.root_available,
+            again.root_replaced,
+            again.poll_root
+        ),
+    );
+    assert_eq!(leaked, 1, "the leaking retirement was not kept unproven");
+    assert!(
+        registered.iter().all(|watched| watched.path != root.path()),
+        "a registration was installed over the retiring path: {registered:?}"
+    );
+    assert!(admission_poisoned(), "native admission stayed open");
+    assert!(watcher.fatal().is_some() && events.take_loss(), "the session did not ask to be replaced");
+    let outcome = watcher.shutdown(Instant::now() + crate::watch::DRAIN);
+    assert!(matches!(outcome, Err(store::BackendCause::DrainTimeout { .. })), "{outcome:?}");
+});
+
+/// Reviews 55/56: `Watches` over a native retirement that leaks keeps the path retiring, installs nothing over it,
+/// poisons admission, and the session ends with `DrainTimeout`.
+#[test]
+fn revision15_watches_retires_a_leaking_native_registration() {
+    run_children(&[ChildCase {
+        name: CHILD_WATCHES_LEAK,
+        id: "watches-leak",
+    }]);
 }

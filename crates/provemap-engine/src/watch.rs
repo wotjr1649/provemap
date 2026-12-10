@@ -6,7 +6,11 @@ mod ingress;
 #[cfg(windows)]
 mod native;
 #[cfg(all(test, windows))]
-mod revision15_tests;
+pub(crate) use native::{file_id_info, open_for_identity};
+#[cfg(all(test, windows))]
+pub(crate) mod identity_tests;
+#[cfg(all(test, windows))]
+pub(crate) mod revision15_tests;
 #[cfg(test)]
 pub(crate) mod trace;
 
@@ -817,10 +821,10 @@ fn absorb_batch(
     #[cfg(test)]
     let mut signals = 0;
     #[cfg(test)]
-    trace::set_provenance(if batch.native.is_some() {
-        "native"
-    } else {
-        "name-only"
+    trace::set_provenance(match &batch.native {
+        Some(native) if native.simulated => "simulated",
+        Some(_) => "native",
+        None => "name-only",
     });
     for path in &batch.paths {
         let signal = match (

@@ -28,6 +28,8 @@ impl Payload {
         root_bytes: usize,
         path_bytes: usize,
     ) -> bool {
+        #[cfg(test)]
+        crate::watch::trace::reserved(path.len().max(path_bytes));
         let components = path.iter().filter(|b| **b == b'/' || **b == b'\\').count() + 1;
         // Includes confined probes' absolute and verbatim names, native path buffers and folds.
         let bytes = 24 * (path.len().max(path_bytes) + root_bytes + 64);

@@ -725,6 +725,8 @@ impl Writer {
 
     /// `true` when an active reader made restart maintenance defer to a subsequent attempt.
     pub(crate) fn checkpoint(&self, version: u64) -> Result<bool> {
+        #[cfg(test)]
+        crate::watch::trace::checkpoint_called();
         self.checkpoint_above(version, WAL_CHECKPOINT_BYTES)
     }
 
@@ -1359,6 +1361,43 @@ mod tests {
         assert_eq!(sole, ["d.toy"]);
     }
 
+    /// O-12 reservation, review 57 B3 (4.6b): the reserving lookup charges a committed path's encoded length to the
+    /// consumer budget before its owned copy: a path at the exact bound is returned, one byte over is refused.
+    #[test]
+    fn revision15_reserving_lookup_charges_before_the_owned_copy() {
+        use crate::watch::budget::Payload;
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let fits = format!("{}.toy", "f".repeat(200));
+        let over = format!("{}.toy", "o".repeat(201));
+        revision15_seed_native_row(&mut writer, &fits);
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts(&over)).unwrap();
+        tx.put_native_id(&over, revision15_id(5, 6)).unwrap();
+        tx.commit().unwrap();
+        let root_bytes = 40;
+        let cost = |len: usize| 24 * (len + root_bytes + 64);
+        let mut budget = Payload::default();
+        assert!(budget.add(0, super::queue::MAX_BYTES - cost(fits.len())));
+        let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
+        crate::watch::trace::install_counters(counters.clone());
+        let (fitting, refused) = Reader::open(&dir.0)
+            .unwrap()
+            .read(|conn| {
+                Ok((
+                    super::native::native_paths_reserved(conn, revision15_id(1, 2), budget, root_bytes)?,
+                    super::native::native_paths_reserved(conn, revision15_id(5, 6), budget, root_bytes)?,
+                ))
+            })
+            .unwrap()
+            .value;
+        let charges = counters.reserved.lock().unwrap().clone();
+        assert_eq!(fitting, Some(vec![fits.clone()]), "charges {charges:?}");
+        assert_eq!(refused, None, "a path one byte over the bound was copied; charges {charges:?}");
+        assert!(charges.iter().any(|(bytes, _)| *bytes == fits.len()), "{charges:?}");
+        assert!(charges.iter().any(|(bytes, _)| *bytes == over.len()), "{charges:?}");
+    }
+
     #[test]
     fn revision15_witnessed_replace_and_identity_only_write_keep_the_map_valid() {
         let dir = TestStore::new();
@@ -1485,6 +1524,79 @@ mod tests {
                 "{case}: the refused fact change was committed"
             );
         }
+    }
+
+    /// O-12 (stage 4): a metadata-only commit refuses, and rolls back, a write of a versioned key through each writer
+    /// that can make one: `set_head`, `set_meta` and `set_progress`. A `set_progress` that changes nothing is not
+    /// refused.
+    #[test]
+    fn revision15_metadata_only_commit_refuses_versioned_keys() {
+        use super::{InputFailure, Progress, RehashOwed};
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.commit().unwrap();
+        let version = writer.graph_version().unwrap();
+        let meta = |writer: &Writer| -> Vec<(String, String)> {
+            let mut stmt = writer
+                .conn
+                .prepare("SELECT key, value FROM meta ORDER BY key")
+                .unwrap();
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let before = meta(&writer);
+        let failed = Progress {
+            failed_inputs: [("node_modules".to_string(), InputFailure::ScanIoError)]
+                .into_iter()
+                .collect(),
+            ..Progress::default()
+        };
+        let seen = Progress {
+            full_sweep_seen: true,
+            ..Progress::default()
+        };
+        let owed = Progress {
+            rehash_owed: Some(RehashOwed::Unavailable),
+            ..Progress::default()
+        };
+        type Write = Box<dyn Fn(&mut super::WriteTxn) -> super::Result<()>>;
+        let cases: Vec<(&str, Write)> = vec![
+            ("set_head head", Box::new(|tx| tx.set_head(Some("abc")))),
+            ("set_meta head", Box::new(|tx| tx.set_meta("head", "abc"))),
+            ("set_meta walk_inputs", Box::new(|tx| tx.set_meta("walk_inputs", "[]"))),
+            ("set_meta failed_inputs", Box::new(|tx| tx.set_meta("failed_inputs", "[]"))),
+            ("set_meta full_sweep_seen", Box::new(|tx| tx.set_meta("full_sweep_seen", "true"))),
+            ("set_meta rehash_owed", Box::new(|tx| tx.set_meta("rehash_owed", "null"))),
+            (
+                "set_progress failed_inputs",
+                Box::new(move |tx| tx.set_progress(&Progress::default(), &failed)),
+            ),
+            (
+                "set_progress full_sweep_seen",
+                Box::new(move |tx| tx.set_progress(&Progress::default(), &seen)),
+            ),
+            (
+                "set_progress rehash_owed",
+                Box::new(move |tx| tx.set_progress(&Progress::default(), &owed)),
+            ),
+        ];
+        for (case, write) in cases {
+            let mut tx = writer.begin().unwrap();
+            write(&mut tx).unwrap();
+            let refused = tx.finish_metadata();
+            assert!(refused.is_err(), "{case}: {refused:?}");
+            assert_eq!(writer.graph_version().unwrap(), version, "{case}");
+            assert_eq!(meta(&writer), before, "{case}: the refused write was committed");
+        }
+        let mut tx = writer.begin().unwrap();
+        tx.set_progress(&Progress::default(), &Progress::default())
+            .unwrap();
+        let kept = tx.finish_metadata();
+        assert_eq!(kept.map(|o| o.version).ok(), Some(version), "no-op set_progress");
     }
 
     /// Review 47 B2: a metadata-only commit refuses an edge change, and rolls it back.

@@ -46,6 +46,9 @@ const _: () = assert!(size_of::<Endpoint>() <= 64 && size_of::<NativeBatch>() <=
 pub(crate) struct NativeBatch {
     pub registration: Registration,
     pub endpoints: Box<[Endpoint]>,
+    /// Sent by the test provider S-T, never by the adapter (the S-R provenance label `simulated`).
+    #[cfg(test)]
+    pub simulated: bool,
 }
 
 pub(super) struct Batch {

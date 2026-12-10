@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const REPOSITORY: &str = "repository";
 const HEAD_PATH: &str = ".git/HEAD";
 
+#[cfg(all(test, windows))]
+mod identity_guard;
+
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static AFTER_WATCH_CUT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const {
@@ -577,7 +580,7 @@ impl<E: Extractor> Indexer<E> {
     // git-metadata rules of §3 when worktrees are indexed.
     pub fn head(&self) -> Result<Option<String>, ReadError> {
         #[cfg(test)]
-        crate::watch::trace::control_observed();
+        crate::watch::trace::control_observed("HEAD");
         match self.root.read(HEAD_PATH) {
             Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
             Err(ReadError::Refused(Refusal::Missing)) => Ok(None),

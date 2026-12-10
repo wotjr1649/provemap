@@ -75,6 +75,18 @@ pub(crate) fn native_paths(conn: &Connection, id: NativeId) -> Result<Vec<String
     Ok(paths)
 }
 
+/// The reserving form of [native_paths] for the consumer (plan v3 §2.4, 4.6b): each path's encoded length is charged
+/// to `budget` before its owned copy, and `None` reports budget pressure. Scaffold until 4.6b: it charges nothing.
+pub(crate) fn native_paths_reserved(
+    conn: &Connection,
+    id: NativeId,
+    budget: crate::watch::budget::Payload,
+    root_bytes: usize,
+) -> Result<Option<Vec<String>>> {
+    let _ = (budget, root_bytes);
+    native_paths(conn, id).map(Some)
+}
+
 impl WriteTxn<'_> {
     /// Replaces a file's facts together with the identity witnessed with their bytes.
     pub(crate) fn replace_file_witnessed(&mut self, facts: &FileFacts, id: NativeId) -> Result<()> {

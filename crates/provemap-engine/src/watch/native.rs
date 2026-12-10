@@ -447,6 +447,8 @@ pub(crate) fn deliver(
         let native = NativeBatch {
             registration,
             endpoints: Box::new([endpoint]),
+            #[cfg(test)]
+            simulated: false,
         };
         // A closed consumer is noticed by the loop that owns this producer; nothing is lost by stopping here.
         if sender
@@ -670,6 +672,9 @@ struct State {
     panicked: bool,
     #[cfg(test)]
     inject: Option<(usize, u32, u32)>,
+    /// The next dequeue reports this port failure instead of its packet.
+    #[cfg(test)]
+    port_failure: Option<u32>,
 }
 
 impl State {
@@ -936,6 +941,8 @@ fn worker(shared: Arc<Shared>) {
         };
         let packet = classify_completion(dequeued, !overlapped.is_null(), key, bytes, error);
         let mut state = shared.lock();
+        #[cfg(test)]
+        let packet = state.port_failure.take().map_or(packet, Packet::PortFailed);
         match packet {
             Packet::Completed { key, bytes, error } => {
                 debug_assert!(
@@ -1349,6 +1356,12 @@ impl Injector {
     pub(crate) fn fatal(&self) -> Option<Fatal> {
         self.0.lock().fatal
     }
+
+    /// Makes the worker's next dequeue report a failure of the completion port itself, and wakes it.
+    pub(crate) fn fail_port(&self, error: u32) {
+        self.0.lock().port_failure = Some(error);
+        self.0.wake();
+    }
 }
 
 #[cfg(test)]
@@ -1377,7 +1390,7 @@ impl Registrar for NativeWatcher {
 }
 
 /// Reads a handle's `FILE_ID_INFO`: the full 64-bit volume serial and the 128-bit file ID.
-fn file_id_info(handle: &File) -> io::Result<FILE_ID_INFO> {
+pub(crate) fn file_id_info(handle: &File) -> io::Result<FILE_ID_INFO> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx};
     let mut info = FILE_ID_INFO::default();
@@ -1436,11 +1449,16 @@ impl SimulatedNative {
         })
     }
 
-    /// Sends one name-only event for `path` with the endpoint read from `path` and its parent.
-    pub(crate) fn send(&self, kind: notify::EventKind, path: &Path, role: Role) -> io::Result<()> {
+    /// The registration every batch of this provider is reported under.
+    pub(crate) fn registration(&self) -> Registration {
+        self.registration
+    }
+
+    /// The endpoint `path` has now, read from `path` and its parent, for a later report.
+    pub(crate) fn endpoint(path: &Path, role: Role) -> io::Result<Endpoint> {
         let info = file_id_info(&open_for_identity(path)?)?;
         let parent = file_id_info(&open_for_identity(path.parent().unwrap_or(path))?)?;
-        let endpoint = Endpoint {
+        Ok(Endpoint {
             role,
             id: NativeId {
                 volume: info.VolumeSerialNumber.to_le_bytes(),
@@ -1448,16 +1466,31 @@ impl SimulatedNative {
             },
             parent_id: parent.FileId.Identifier,
             kind: if path.is_dir() { Kind::Dir } else { Kind::File },
-        };
+        })
+    }
+
+    /// Sends one name-only event for `path` with the endpoint read from `path` and its parent.
+    pub(crate) fn send(&self, kind: notify::EventKind, path: &Path, role: Role) -> io::Result<()> {
+        self.send_endpoints(kind, &[(path.to_path_buf(), Self::endpoint(path, role)?)])
+    }
+
+    /// Sends one event whose paths carry the given endpoints, path for endpoint, as captured earlier.
+    pub(crate) fn send_endpoints(
+        &self,
+        kind: notify::EventKind,
+        endpoints: &[(PathBuf, Endpoint)],
+    ) -> io::Result<()> {
+        let mut event = notify::Event::new(kind);
+        for (path, _) in endpoints {
+            event = event.add_path(path.clone());
+        }
         let native = NativeBatch {
             registration: self.registration,
-            endpoints: Box::new([endpoint]),
+            endpoints: endpoints.iter().map(|(_, e)| *e).collect(),
+            simulated: true,
         };
         self.sender
-            .send_native(
-                notify::Event::new(kind).add_path(path.to_path_buf()),
-                native,
-            )
+            .send_native(event, native)
             .map_err(io::Error::other)
     }
 }

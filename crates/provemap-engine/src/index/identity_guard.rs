@@ -1,0 +1,467 @@
+//! Revision-15 stage-4 regressions of the native identity guard (plan v3 §4 R2 and R4 Q8) and of metadata-only
+//! commits entering the checkpoint protocol (R10), as `mod identity_guard` of the indexer.
+
+use super::{AttemptOptions, Indexer};
+use crate::confine::Root;
+use crate::store::native::{Kind, Role};
+use crate::store::{Reader, StoreError, Writer};
+use crate::test_fixtures::{evidence, rewrite_same_stat, temp_fixture};
+use crate::toy::Toy;
+use crate::watch::identity_tests::{
+    canary_quiet, debt, endpoint, file_line, has_symbol, read_of, replace_same_stat, session, session_with,
+    verified,
+};
+use crate::watch::revision15_tests::{meta, modify_data, never, put, recovery_route, remove_any};
+use crate::watch::trace::WatchTrace;
+use rusqlite::{Connection, ffi};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::path::{Path, PathBuf};
+
+const A: &str = "alpha-longname.toy";
+
+/// R2: a record carrying A's identity at another path fails the guard once A's mapped path no longer holds A.
+#[test]
+fn revision15_simulated_reuse_at_a_different_path_fails_the_guard() {
+    const C: &str = "charlie-longname.toy";
+    let mut s = session("reuse-other-path", &[(A, "def alphaone\n"), (C, "def charlieone\n")], never);
+    let a = endpoint(&s.path(A), Role::Content);
+    std::fs::remove_file(s.path(A)).unwrap();
+    s.send(modify_data(), &[(C, a)]);
+    let seen = s.quiet(1, "the reused identity");
+    let snap = s.snap();
+    let report = format!("{seen:?}\n{}", snap.dump);
+    s.close(&report);
+    assert!(!recovery_route(&seen).is_empty(), "{report}");
+    assert!(file_line(&snap.dump, A).is_none(), "{report}");
+    assert!(has_symbol(&snap.dump, C, "charlieone"), "{report}");
+}
+
+/// R2: an equal identity at its committed path replaces that path's facts through the verified read.
+#[test]
+fn revision15_equal_id_at_the_same_path_replaces_that_paths_facts() {
+    let mut s = session("equal-id-same-path", &[(A, "def alphaone\n")], never);
+    let a = endpoint(&s.path(A), Role::Content);
+    rewrite_same_stat(&s.path(A), "def alphatwo\n");
+    let mark = s.mark();
+    s.send(modify_data(), &[(A, a)]);
+    let seen = s.quiet(1, "the content record");
+    let (snap, reads, rows) = (s.snap(), s.reads_since(mark), s.native_rows());
+    let report = format!("{seen:?}\nreads {reads:?}\nrows {rows:?}");
+    s.close(&report);
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+    assert_eq!(verified(&reads, A), 1, "{report}");
+    assert!(rows.contains(&(A.to_string(), a.id)), "{report}");
+    assert!(canary_quiet(&snap, &reads), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: a live link count above one makes the native fast path ambiguous: full recovery, while the ordinary read of a
+/// hard-linked file stays supported.
+#[test]
+fn revision15_hard_link_count_above_one_is_ambiguous() {
+    let mut s = session("hard-link-ambiguous", &[(A, "def alphaone\n")], never);
+    std::fs::hard_link(s.path(A), s.path("alpha-link-longname.toy")).unwrap();
+    let a = endpoint(&s.path(A), Role::Content);
+    rewrite_same_stat(&s.path(A), "def alphatwo\n");
+    s.send(modify_data(), &[(A, a)]);
+    let seen = s.quiet(1, "the linked content record");
+    let snap = s.snap();
+    let report = format!("{seen:?}\n{}", snap.dump);
+    s.close(&report);
+    assert!(!recovery_route(&seen).is_empty(), "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+}
+
+/// R2: a map that no attested native full read made valid proves no absence: an unmapped identity is full recovery.
+#[test]
+fn revision15_invalid_or_rolled_back_map_is_not_proof() {
+    const D: &str = "delta-longname.toy";
+    let mut s = session_with("invalid-map", &[], Toy, never, false);
+    *s.attested.lock().unwrap() = Some(s.sim.registration());
+    put(&s.root, D, "def deltaone\n");
+    let d = endpoint(&s.path(D), Role::Content);
+    s.send(modify_data(), &[(D, d)]);
+    let seen = s.quiet(1, "the unmapped record");
+    let snap = s.snap();
+    let report = format!("{seen:?}\n{}", snap.dump);
+    s.close(&report);
+    assert!(!recovery_route(&seen).is_empty(), "{report}");
+    assert!(has_symbol(&snap.dump, D, "deltaone"), "{report}");
+}
+
+/// R2: with a complete map, an unmapped identity of an admitted single-link file is read through the verified handle.
+#[test]
+fn revision15_complete_map_without_a_row_reads_an_unindexed_single_link_target() {
+    const D: &str = "delta-longname.toy";
+    let mut s = session("complete-map-unindexed", &[], never);
+    put(&s.root, D, "def deltaone\n");
+    let d = endpoint(&s.path(D), Role::Content);
+    let mark = s.mark();
+    s.send(modify_data(), &[(D, d)]);
+    let seen = s.quiet(1, "the unmapped record");
+    let (snap, reads) = (s.snap(), s.reads_since(mark));
+    let report = format!("{seen:?}\nreads {reads:?}");
+    s.close(&report);
+    assert_eq!(verified(&reads, D), 1, "{report}");
+    assert!(has_symbol(&snap.dump, D, "deltaone"), "{report}");
+    assert!(canary_quiet(&snap, &reads), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: an unmapped identity of an ignored artifact stays ignored and unread.
+#[test]
+fn revision15_complete_map_without_a_row_keeps_ignored_artifacts_ignored() {
+    const I: &str = "ignored-longdir/build.toy";
+    let mut s = session("complete-map-ignored", &[(".gitignore", "ignored-longdir/\n")], never);
+    put(&s.root, I, "def built\n");
+    let i = endpoint(&s.path(I), Role::Content);
+    let mark = s.mark();
+    s.send(modify_data(), &[(I, i)]);
+    let seen = s.quiet(1, "the ignored record");
+    let (snap, reads) = (s.snap(), s.reads_since(mark));
+    let report = format!("{seen:?}\nreads {reads:?}");
+    s.close(&report);
+    assert!(file_line(&snap.dump, I).is_none(), "{report}");
+    assert!(!read_of(&reads, I), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: a complete map's missing row cannot hide an admitted source replaced by a new object at an indexed path.
+#[test]
+fn revision15_complete_map_absence_cannot_hide_an_admitted_source() {
+    let mut s = session("complete-map-replaced", &[(A, "def alphaone\n")], never);
+    replace_same_stat(&s.path(A), "def alphatwo\n");
+    let a = endpoint(&s.path(A), Role::Content);
+    let mark = s.mark();
+    s.send(modify_data(), &[(A, a)]);
+    let seen = s.quiet(1, "the replaced source");
+    let (snap, reads, rows) = (s.snap(), s.reads_since(mark), s.native_rows());
+    let report = format!("{seen:?}\nreads {reads:?}\nrows {rows:?}");
+    s.close(&report);
+    assert_eq!(verified(&reads, A), 1, "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+    assert!(rows.contains(&(A.to_string(), a.id)), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: each negative of the unindexed branch recovers: a second link, a vanished file, a kind mismatch.
+#[test]
+fn revision15_unindexed_branch_negatives_recover() {
+    const D: &str = "delta-longname.toy";
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in ["hard-link", "vanished", "kind-mismatch"] {
+        let mut s = session(&format!("unindexed-negative-{case}"), &[], never);
+        put(&s.root, D, "def deltaone\n");
+        let mut d = endpoint(&s.path(D), Role::Content);
+        match case {
+            "hard-link" => std::fs::hard_link(s.path(D), s.path("delta-link-longname.toy")).unwrap(),
+            "vanished" => std::fs::remove_file(s.path(D)).unwrap(),
+            _ => d.kind = Kind::Dir,
+        }
+        s.send(modify_data(), &[(D, d)]);
+        let seen = s.quiet(1, "the negative record");
+        report += &format!("{case}: {seen:?}\n");
+        let base = s.close(&report);
+        if recovery_route(&seen).is_empty() {
+            failures.push(case);
+        } else {
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
+}
+
+/// R2: equal bytes under a new identity commit only the identity, in a metadata-only commit.
+#[test]
+fn revision15_same_hash_with_changed_identity_commits_identity_only() {
+    let mut s = session("same-hash-new-identity", &[(A, "def alphaone\n")], never);
+    replace_same_stat(&s.path(A), "def alphaone\n");
+    let a = endpoint(&s.path(A), Role::Content);
+    let before = s.snap().graph_version;
+    s.send(modify_data(), &[(A, a)]);
+    let seen = s.quiet(1, "the copied source");
+    let (snap, rows) = (s.snap(), s.native_rows());
+    let report = format!("{seen:?}\nrows {rows:?}\nversion {before} -> {}", snap.graph_version);
+    s.close(&report);
+    assert_eq!(snap.graph_version, before, "{report}");
+    assert!(rows.contains(&(A.to_string(), a.id)), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: an old record of a replaced source is stat work; the current occupant is read as a current observation only and
+/// never takes the old identity.
+#[test]
+fn revision15_replaced_source_at_the_old_name_is_current_observation_only() {
+    let mut s = session("replaced-old-name", &[(A, "def alphaone\n")], never);
+    let old = endpoint(&s.path(A), Role::Old);
+    replace_same_stat(&s.path(A), "def alphatwo\n");
+    s.send(remove_any(), &[(A, old)]);
+    let seen = s.quiet(1, "the old record");
+    let (snap, rows) = (s.snap(), s.native_rows());
+    let report = format!("{seen:?}\nrows {rows:?}\n{}", snap.dump);
+    s.close(&report);
+    assert!(seen.contains(&WatchTrace::StatTransfer { busy: false }), "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+    assert!(!rows.contains(&(A.to_string(), old.id)), "{report}");
+    assert!(recovery_route(&seen).is_empty(), "{report}");
+}
+
+/// R2: a failed read restores no identity and leaves the map invalid.
+#[test]
+fn revision15_failed_read_or_parse_restores_no_identity() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = session("failed-read-identity", &[(A, "def alphaone\n")], never);
+    rewrite_same_stat(&s.path(A), "def alphatwo\n");
+    let a = endpoint(&s.path(A), Role::Content);
+    let lock = std::fs::File::options().read(true).share_mode(0).open(s.path(A)).unwrap();
+    s.send(modify_data(), &[(A, a)]);
+    let seen = s.quiet(1, "the locked source");
+    let rows = s.native_rows();
+    let valid = s.reader.read(|conn| meta(conn, "native_map_valid")).unwrap().value;
+    drop(lock);
+    let report = format!("{seen:?}\nrows {rows:?}\nvalid {valid:?}");
+    s.close(&report);
+    assert!(!rows.iter().any(|(path, _)| path == A), "{report}");
+    assert_eq!(valid, None, "{report}");
+}
+
+/// R4 Q8: a sweep promoted while native debt is pending keeps one queue row and one debt row per identity.
+#[test]
+fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
+    fn sweeping(event: &WatchTrace) -> bool {
+        matches!(event, WatchTrace::AttemptStarted { sweep: true, .. })
+    }
+    let mut s = session("promoted-sweep-debt", &[(A, "def alphaone\n"), (".gitignore", "x\n")], sweeping);
+    let a = endpoint(&s.path(A), Role::Content);
+    rewrite_same_stat(&s.path(A), "def alphatwo\n");
+    std::fs::write(s.path(".gitignore"), "y\n").unwrap();
+    s.send(modify_data(), &[(A, a)]);
+    s.watch
+        .send
+        .send(Ok(crate::watch::revision15_tests::event(modify_data(), &s.handle, &[".gitignore"])))
+        .unwrap();
+    let mut held = None;
+    let reader = &mut s.reader;
+    let identity = super::path_identity(A);
+    let seen = s.watch.interval(
+        |e, p| p.absorbed == 2 && crate::watch::revision15_tests::idle(e),
+        &mut |e| {
+            if sweeping(e) && held.is_none() {
+                let rows = debt(reader);
+                let queued: i64 = reader
+                    .read(|conn| {
+                        Ok(conn.query_row("SELECT count(*) FROM queue WHERE identity = ?1", [&identity], |r| {
+                            r.get(0)
+                        })?)
+                    })
+                    .unwrap()
+                    .value;
+                held = Some((rows, queued));
+            }
+        },
+    );
+    let snap = s.snap();
+    let report = format!("{seen:?}\nheld {held:?}\n{}", snap.dump);
+    s.close(&report);
+    let (rows, queued) = held.expect("no promoted sweep");
+    assert_eq!(queued, 1, "{report}");
+    assert_eq!(rows.iter().filter(|(id, ..)| *id == identity).count(), 1, "{report}");
+    assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
+}
+
+/// A Toy indexer over a fresh fixture holding `files`, built once.
+fn indexer(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Indexer<Toy>) {
+    let base = temp_fixture(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    for (rel, text) in files {
+        put(&root, rel, text);
+    }
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), Writer::open(&data).unwrap().unwrap(), Toy);
+    ix.sweep().unwrap();
+    (base, data, ix)
+}
+
+/// Grows the WAL past the checkpoint threshold with metadata-only commits.
+fn pad_wal(ix: &mut Indexer<Toy>, data: &Path) {
+    let fill = "x".repeat(1 << 20);
+    while std::fs::metadata(data.join("graph.db-wal")).map_or(0, |m| m.len())
+        <= crate::store::WAL_CHECKPOINT_BYTES + (4 << 20)
+    {
+        let mut tx = ix.writer().begin().unwrap();
+        tx.set_meta("revision15_padding", &fill).unwrap();
+        tx.finish().unwrap();
+    }
+}
+
+fn set_stat(ix: &mut Indexer<Toy>) {
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_stat_pending(true).unwrap();
+    tx.finish().unwrap();
+}
+
+/// A reader snapshot held open, so a RESTART checkpoint is deferred.
+fn pin(data: &Path) -> Connection {
+    let pin = Connection::open(data.join("graph.db")).unwrap();
+    pin.execute_batch("BEGIN").unwrap();
+    pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)).unwrap();
+    pin
+}
+
+fn stat_marker(data: &Path) -> (Option<String>, u64) {
+    let mut reader = Reader::open(data).unwrap();
+    let answer = reader.read(|conn| meta(conn, "watch_stat_pending")).unwrap();
+    (answer.value, answer.graph_version)
+}
+
+/// A stat reconciliation of the watch, with no loss at its sample.
+fn stat_attempt(ix: &mut Indexer<Toy>) -> crate::store::Result<crate::index::Report> {
+    ix.run_attempt(
+        &[],
+        AttemptOptions {
+            sweep: true,
+            stat_reconcile: true,
+            watch_cut: Some(&mut || false),
+            ..AttemptOptions::default()
+        },
+        &mut || true,
+    )
+}
+
+/// R10: a stat clear that publishes no version still hands the committed version to the checkpoint protocol.
+#[test]
+fn revision15_stat_clear_without_version_enters_the_checkpoint_protocol() {
+    let (base, data, mut ix) = indexer("stat-clear-checkpoint", &[(A, "def alphaone\n")]);
+    set_stat(&mut ix);
+    pad_wal(&mut ix, &data);
+    let held = pin(&data);
+    let report = stat_attempt(&mut ix);
+    let owed = ix.checkpoint_owed();
+    drop(held);
+    let (marker, version) = stat_marker(&data);
+    let text = format!("{report:?}\nowed {owed:?}\nmarker {marker:?} version {version}");
+    drop(ix);
+    evidence(&base, &text);
+    assert!(report.is_ok(), "{text}");
+    assert_eq!(marker, None, "{text}");
+    assert_eq!(owed, Some(version), "{text}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+type Authorizer =
+    unsafe extern "C" fn(*mut c_void, c_int, *const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
+
+/// Installs `authorizer` on the writer's connection (None removes it).
+fn authorize(handle: usize, authorizer: Option<Authorizer>) {
+    // SAFETY: the handle is the open writer connection of this thread; the callbacks read only their arguments.
+    let code = unsafe { ffi::sqlite3_set_authorizer(handle as *mut ffi::sqlite3, authorizer, std::ptr::null_mut()) };
+    assert_eq!(code, ffi::SQLITE_OK);
+}
+
+fn writer_handle(ix: &mut Indexer<Toy>) -> usize {
+    let tx = ix.writer().begin().unwrap();
+    // SAFETY: only the pointer value is taken; it stays valid for the writer's lifetime.
+    unsafe { tx.conn().handle() as usize }
+}
+
+/// Denies a statement whose action is `action` and whose first argument is `arg`.
+fn arg_is(arg: *const c_char, expected: &str) -> bool {
+    // SAFETY: SQLite passes NUL-terminated strings or null.
+    !arg.is_null() && unsafe { CStr::from_ptr(arg) }.to_str().is_ok_and(|a| a.eq_ignore_ascii_case(expected))
+}
+
+unsafe extern "C" fn deny_checkpoint(
+    _: *mut c_void,
+    action: c_int,
+    arg: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+) -> c_int {
+    if action == ffi::SQLITE_PRAGMA && arg_is(arg, "wal_checkpoint") {
+        ffi::SQLITE_DENY
+    } else {
+        ffi::SQLITE_OK
+    }
+}
+
+unsafe extern "C" fn deny_commit(
+    _: *mut c_void,
+    action: c_int,
+    arg: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+    _: *const c_char,
+) -> c_int {
+    if action == ffi::SQLITE_TRANSACTION && arg_is(arg, "COMMIT") {
+        ffi::SQLITE_DENY
+    } else {
+        ffi::SQLITE_OK
+    }
+}
+
+/// R10: a post-COMMIT maintenance failure keeps the metadata-only commit that cleared the stat marker and names it.
+#[test]
+fn revision15_metadata_only_post_commit_maintenance_keeps_the_commit() {
+    let (base, data, mut ix) = indexer("stat-clear-maintenance", &[(A, "def alphaone\n")]);
+    set_stat(&mut ix);
+    pad_wal(&mut ix, &data);
+    let handle = writer_handle(&mut ix);
+    super::AFTER_WATCH_CUT.set(Some(Box::new(move || authorize(handle, Some(deny_checkpoint)))));
+    let report = stat_attempt(&mut ix);
+    authorize(handle, None);
+    let _ = super::AFTER_WATCH_CUT.take();
+    let (marker, version) = stat_marker(&data);
+    let text = format!("{report:?}\nmarker {marker:?} version {version}");
+    drop(ix);
+    evidence(&base, &text);
+    assert!(
+        matches!(&report, Err(StoreError::Maintenance { version: v, .. }) if *v == version),
+        "{text}"
+    );
+    assert_eq!(marker, None, "{text}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// R10: a pre-COMMIT failure of a stat reconciliation rolls back and keeps the marker.
+#[test]
+fn revision15_metadata_only_pre_commit_failure_keeps_the_marker() {
+    let (base, data, mut ix) = indexer("stat-clear-pre-commit", &[(A, "def alphaone\n")]);
+    set_stat(&mut ix);
+    let (_, before) = stat_marker(&data);
+    let handle = writer_handle(&mut ix);
+    super::AFTER_WATCH_CUT.set(Some(Box::new(move || authorize(handle, Some(deny_commit)))));
+    let report = stat_attempt(&mut ix);
+    authorize(handle, None);
+    let _ = super::AFTER_WATCH_CUT.take();
+    let (marker, version) = stat_marker(&data);
+    let text = format!("{report:?}\nmarker {marker:?} version {before} -> {version}");
+    drop(ix);
+    evidence(&base, &text);
+    assert!(report.is_err(), "{text}");
+    assert_eq!(marker.as_deref(), Some("true"), "{text}");
+    assert_eq!(version, before, "{text}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// R10: an identity-only commit (equal bytes, new identity) hands its version to the checkpoint protocol.
+#[test]
+fn revision15_identity_only_commit_enters_the_checkpoint_protocol() {
+    let (base, data, mut ix) = indexer("identity-only-checkpoint", &[(A, "def alphaone\n")]);
+    let root = base.join("root");
+    replace_same_stat(&root.join(A), "def alphaone\n");
+    pad_wal(&mut ix, &data);
+    let held = pin(&data);
+    let report = ix.update(&[A.to_string()]);
+    let owed = ix.checkpoint_owed();
+    drop(held);
+    let (_, version) = stat_marker(&data);
+    let text = format!("{report:?}\nowed {owed:?} version {version}");
+    drop(ix);
+    evidence(&base, &text);
+    assert!(report.is_ok(), "{text}");
+    assert_eq!(owed, Some(version), "{text}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
