@@ -797,6 +797,10 @@ impl<E: Extractor> Indexer<E> {
             self.watch_head_observed = true;
         }
         let rules_sweep = self.needs_sweep(&rels, &stored, watch_paths)?;
+        #[cfg(test)]
+        if rules_sweep && !(sweep || stat_reconcile || hash_every || old.discovery_pending) {
+            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::SweepPromoted);
+        }
         let sweep = sweep || stat_reconcile || hash_every || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
             if !resync() {

@@ -224,6 +224,9 @@ pub(crate) enum WatchTrace {
     StatCleared {
         version: Option<u64>,
     },
+    /// An attempt that would not otherwise sweep became one because a queued path changes what discovery admits
+    /// (`rules_sweep`): emitted after that decision and before the walk can cover any queued work.
+    SweepPromoted,
 }
 
 /// Which events block the loop, and the channel the test releases them through.

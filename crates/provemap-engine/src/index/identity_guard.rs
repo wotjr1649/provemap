@@ -250,36 +250,39 @@ fn revision15_failed_read_or_parse_restores_no_identity() {
     assert_eq!(valid, None, "{report}");
 }
 
-/// R4 Q8: a sweep promoted while native debt is pending keeps one queue row and one debt row per identity.
+/// R4 Q8: a sweep promoted while native debt is pending keeps one queue row and one debt row per identity. The hold is
+/// the actual promotion (`SweepPromoted`), after the decision and before the walk; the ignore event is sent while the
+/// loop is held at the absorption of A's native batch, so both are pending for the same attempt (review 64 B2).
 #[test]
 fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
-    fn sweeping(event: &WatchTrace) -> bool {
-        matches!(event, WatchTrace::AttemptStarted { sweep: true, .. })
+    fn held(event: &WatchTrace) -> bool {
+        matches!(
+            event,
+            WatchTrace::SweepPromoted | WatchTrace::Absorbed { .. }
+        )
     }
     let mut s = session(
         "promoted-sweep-debt",
         &[(A, "def alphaone\n"), (".gitignore", "x\n")],
-        sweeping,
+        held,
     );
     let a = endpoint(&s.path(A), Role::Content);
     rewrite_same_stat(&s.path(A), "def alphatwo\n");
     std::fs::write(s.path(".gitignore"), "y\n").unwrap();
+    let ignore = crate::watch::revision15_tests::event(modify_data(), &s.handle, &[".gitignore"]);
     s.send(modify_data(), &[(A, a)]);
-    s.watch
-        .send
-        .send(Ok(crate::watch::revision15_tests::event(
-            modify_data(),
-            &s.handle,
-            &[".gitignore"],
-        )))
-        .unwrap();
-    let mut held = None;
+    let (mut sent, mut held) = (false, None);
     let reader = &mut s.reader;
+    let send = &s.watch.send;
     let identity = super::path_identity(A);
     let seen = s.watch.interval(
         |e, p| p.absorbed == 2 && crate::watch::revision15_tests::idle(e),
-        &mut |e| {
-            if sweeping(e) && held.is_none() {
+        &mut |e| match e {
+            WatchTrace::Absorbed { paths, .. } if !sent && paths.iter().any(|p| p.ends_with(A)) => {
+                send.send(Ok(ignore.clone())).unwrap();
+                sent = true;
+            }
+            WatchTrace::SweepPromoted if held.is_none() => {
                 let rows = debt(reader);
                 let queued: i64 = reader
                     .read(|conn| {
@@ -293,18 +296,23 @@ fn revision15_promoted_sweep_with_native_debt_keeps_no_duplicate_payload() {
                     .value;
                 held = Some((rows, queued));
             }
+            _ => {}
         },
     );
     let snap = s.snap();
     let report = format!("{seen:?}\nheld {held:?}\n{}", snap.dump);
     s.close(&report);
-    let (rows, queued) = held.expect("no promoted sweep");
+    let Some((rows, queued)) = held else {
+        panic!("observer inconclusive: the promoted sweep was not reached\n{report}");
+    };
+    let ours = rows.iter().filter(|(id, ..)| *id == identity).count();
+    if ours == 0 {
+        panic!(
+            "observer inconclusive: A's native debt was not pending at the promoted sweep\n{report}"
+        );
+    }
     assert_eq!(queued, 1, "{report}");
-    assert_eq!(
-        rows.iter().filter(|(id, ..)| *id == identity).count(),
-        1,
-        "{report}"
-    );
+    assert_eq!(ours, 1, "{report}");
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
 }
 
