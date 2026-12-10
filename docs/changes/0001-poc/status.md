@@ -3823,3 +3823,12 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - N25: R15's verified read refuses the duty before any observation.
   - P6 promoted: unreachable in its fixture, because stat-bearing records make every observing attempt a sweep.
   - Waiting for Codex to classify each as a product fix, a fixture construction or an expectation. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, review 87 repairs. Each changed case was run once after a registered prediction.
+  - Passed:
+    - N7 now makes the parent delete-pending at O4 through a disposition (`ee31de6`).
+    - K8 iii witnesses the junction-object refusal (`3cdbec8`).
+    - N25 reaches the observation through a Content-registered duty and is refused by the case-sensitive check (`42214c9`).
+    - A new V1-EQ row binds the named 4.1 path (`e55bedc`).
+  - K8 i/ii: NTFS refuses every rename of the ancestor while the observer's handle is open (`86fb1df`, `835e1d0`), so the row needs the owner's decision.
+  - P6 promoted cannot carry P1's records, which attach Stat. A split construction is proposed for review and was not run.
+  - The act-lib re-run, act-p7/w1/int, S12 and the final run wait for that review. Stage is not done and no approval entry changes.
