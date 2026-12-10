@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 #[cfg(all(test, windows))]
+mod calibration;
+#[cfg(all(test, windows))]
 mod tests;
 
 use crate::store::native::{Debt, NativeId, Registration};
