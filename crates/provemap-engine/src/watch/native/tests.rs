@@ -692,6 +692,12 @@ fn endpoints_for(events: &Events, path: &Path, count: usize) -> Vec<(Endpoint, b
     found
 }
 
+/// Lets the records of the previous step arrive and discards them, so the next step reads only its own.
+fn settle(events: &Events) {
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = receive_all(events);
+}
+
 #[test]
 fn revision15_real_adapter_reports_fixture_ids() {
     let base = temp_fixture("native-real-ids");
@@ -716,17 +722,17 @@ fn revision15_real_adapter_reports_fixture_ids() {
     let created = endpoints_for(&events, &a, 1);
     expect(&created, Role::FileTarget, "create");
     assert_eq!(created[0].0.kind, Kind::File);
-    let _ = receive_all(&events);
+    settle(&events);
     crate::test_fixtures::rewrite_same_stat(&a, "def b\n");
     let modified = endpoints_for(&events, &a, 1);
     expect(&modified, Role::Content, "same-stat modify");
     assert!(modified.iter().all(|(_, modified)| *modified));
-    let _ = receive_all(&events);
+    settle(&events);
     std::fs::rename(&a, &b).unwrap();
     expect(&endpoints_for(&events, &a, 1), Role::Old, "rename (old name)");
     expect(&endpoints_for(&events, &b, 1), Role::FileTarget, "rename (new name)");
     drop(pinned);
-    let _ = receive_all(&events);
+    settle(&events);
     std::fs::remove_file(&b).unwrap();
     expect(&endpoints_for(&events, &b, 1), Role::Old, "delete");
     assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
