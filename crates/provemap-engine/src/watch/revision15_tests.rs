@@ -607,6 +607,7 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
             // The held idle wait after the covering commit: the five invariants in this one snapshot (review 57 B4).
             if covering.get() && *e == IDLE && post_cover.is_none() {
                 phases.push("phase: post-cover wait reached");
+                crate::test_fixtures::phase("revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_head", "phase: post-cover wait reached");
                 post_cover = Some(snapshot(&mut reader));
             }
             // Every commit after the covering one must keep the removal, the stat clear, HEAD, its debt and the canary.
@@ -621,6 +622,7 @@ fn revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_h
                 }
             } else if clear {
                 phases.push("phase: covering commit reached");
+                crate::test_fixtures::phase("revision15_unrelated_short_shaped_old_path_never_marks_recovery_or_observes_head", "phase: covering commit reached");
                 covered = Some(held);
                 covering.set(true);
             }
@@ -1248,6 +1250,10 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             ));
         }
         phases.push("phase: package failure reached");
+        crate::test_fixtures::phase(
+            "revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_pending",
+            "phase: package failure reached",
+        );
         before = Some(o5(&mut reader));
         std::fs::remove_file(root.join(removed)).unwrap();
         watch
@@ -1277,6 +1283,10 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             ));
         }
         phases.push("phase: removal transfer reached");
+        crate::test_fixtures::phase(
+            "revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_pending",
+            "phase: removal transfer reached",
+        );
         // Phase boundary: the loop's next wait after the transfer is held, and the edit is written and sent while it is
         // held. The worker is then about to receive with no attempt in flight, so it absorbs the edit before any
         // attempt can read the edit's bytes; a stat pass that runs afterwards and publishes the edit is its commit.
@@ -1326,6 +1336,10 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
             ));
         }
         phases.push("phase: boundary reached");
+        crate::test_fixtures::phase(
+            "revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_pending",
+            "phase: boundary reached",
+        );
         let absorbed = Cell::new(false);
         let committed = watch.interval(
             |e, p| {
@@ -1369,6 +1383,10 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         seen.extend(committed);
         if fresh.get() {
             phases.push("phase: edit commit reached");
+            crate::test_fixtures::phase(
+                "revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_pending",
+                "phase: edit commit reached",
+            );
         }
         Ok(())
     })();

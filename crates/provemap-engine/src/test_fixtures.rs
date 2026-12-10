@@ -17,6 +17,35 @@ pub(crate) fn temp_fixture(name: &str) -> PathBuf {
     d
 }
 
+/// Reports a reached phase of `test`: printed to stderr, and appended to a file under `%TEMP%/r15-phase-evidence` that
+/// fixture cleanup never removes, one file per test run (review 65 C-B7). A failed write panics, so lost evidence is
+/// reported, never hidden.
+pub(crate) fn phase(test: &str, line: &str) {
+    use std::io::Write;
+    std::thread_local! {
+        static FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+    let path = FILE.with_borrow_mut(|file| {
+        file.get_or_insert_with(|| {
+            let dir = std::env::temp_dir().join("r15-phase-evidence");
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("phase evidence {dir:?}: {e}"));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            dir.join(format!("{test}-{}-{nanos}.txt", std::process::id()))
+        })
+        .clone()
+    });
+    eprintln!("{test}: {line}");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| writeln!(file, "{line}"))
+        .unwrap_or_else(|e| panic!("phase evidence {path:?}: {e}"));
+}
+
 /// Writes what a test observed, before it asserts, next to the fixture's inputs; a write error is ignored.
 pub(crate) fn evidence(base: &Path, text: &str) {
     let _ = std::fs::write(base.join("evidence.txt"), text);
