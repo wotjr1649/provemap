@@ -602,11 +602,36 @@ fn a1_x_error_before_commit_discards_the_effect() {
 #[test]
 fn a1_e2_lookup_pressure_is_whole_batch_pressure() {
     use crate::watch::budget::Payload;
-    let (base, _data, mut ix, duty) = effect_fixture("a1-e2-pressure", false);
+    // The effect fixture's "gone.toy" is 8.3-shaped (E4), so this duty has a long name.
+    let base = temp_fixture("a1-e2-pressure");
+    let root = base.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let writer = Writer::open(&base.join("data")).unwrap().unwrap();
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Toy);
+    ix.sweep().unwrap();
+    let path = "gone-longname.toy";
+    let mut tx = ix.writer.begin().unwrap();
+    tx.conn()
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('native_map_valid', 'true')",
+            [],
+        )
+        .unwrap();
+    let endpoint = Endpoint {
+        role: Role::Content,
+        id: X,
+        parent_id: [4; 16],
+        kind: Kind::File,
+    };
+    assert!(
+        tx.register_native(&[(path.into(), LIVE, endpoint)])
+            .unwrap()
+    );
+    tx.finish().unwrap();
     let mut attempt = Attempt::default();
     (attempt.debt, attempt.inputs) = ix.debt_snapshot(Payload::default()).unwrap();
     assert_eq!(
-        attempt.eligibility(&duty.identity, &duty.path, Trigger::ReadMissing, Some(LIVE)),
+        attempt.eligibility(&path_identity(path), path, Trigger::ReadMissing, Some(LIVE)),
         Ok(()),
         "fixture: X is unmapped and eligible before the long name"
     );
