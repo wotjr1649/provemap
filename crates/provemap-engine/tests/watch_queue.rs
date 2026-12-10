@@ -34,7 +34,12 @@ impl Extractor for PausingToy {
         let hook = self.0.lock().unwrap().take();
         if let Some((arrived, proceed)) = hook {
             let _ = arrived.send(());
-            let _ = proceed.recv_timeout(Duration::from_secs(6));
+            // An expired hold says so before resolving, so an observer can tell it read after the pause ended.
+            if let Err(mpsc::RecvTimeoutError::Timeout) =
+                proceed.recv_timeout(Duration::from_secs(6))
+            {
+                let _ = arrived.send(());
+            }
         }
         Toy.resolve(conn, site)
     }
@@ -1073,10 +1078,15 @@ fn revision15_persisted_stat_marker_gates_every_current_reader() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+#[cfg(windows)]
 const SENTINEL: &str = "sentinel-published.toy";
+#[cfg(windows)]
 const CANARY: &str = "quiet.toy";
+#[cfg(windows)]
 const OLD_CANARY: &str = "def oldcanary\nuse oldcanary\n";
+#[cfg(windows)]
 const NEW_CANARY: &str = "def newcanary\nuse newcanary\n";
+#[cfg(windows)]
 const OLD_CANARY_SYMBOL: &str = "symbol\t\"quiet.toy\"\t\"toy_def\"\t\"oldcanary\"";
 
 /// Starts a watcher on its own thread; with barrier, returns after its startup barrier.
@@ -1218,8 +1228,19 @@ enum Observed {
     Recovering,
     /// It paused without watch recovery persisted.
     OrdinaryFirst,
-    /// No resolution paused within 5 s: the observer saw nothing, which is no evidence either way.
+    /// No resolution paused within 5 s, or the pause expired before the marker was read: no evidence either way.
     Inconclusive,
+}
+
+/// The observation, or an observer failure that is never reported as a product result.
+#[cfg(windows)]
+fn conclusive(observed: Observed) -> Observed {
+    assert_ne!(
+        observed,
+        Observed::Inconclusive,
+        "observer inconclusive: no held resolution was read"
+    );
+    observed
 }
 
 /// Sends a batch while the first resolution of any attempt is held, and reports what that attempt ran under. The pause
@@ -1243,7 +1264,10 @@ fn recovery_during_graph_work(reader: &mut Reader, hook: &Hook, send: impl FnOnc
                 .read(|conn| meta_value(conn, "watch_recovery_pending"))
                 .unwrap()
                 .value;
-            if recovery.as_deref() == Some("true") {
+            // A second message is the hold's expiry notice: the read may have seen a later attempt's state.
+            if arrived.try_recv().is_ok() {
+                Observed::Inconclusive
+            } else if recovery.as_deref() == Some("true") {
                 Observed::Recovering
             } else {
                 Observed::OrdinaryFirst
@@ -1286,6 +1310,96 @@ fn paused_watch(
         PausingToy(hook.clone()),
     );
     start_watch(ix, sweep_every, true)
+}
+
+/// Waits until a.toy's removal is published (at most 5 s), then reads the recorded HEAD and the dump together. Without
+/// another input, any HEAD recorded by then is the removal route's own.
+#[cfg(windows)]
+fn removal_cut(reader: &mut Reader) -> (Option<String>, String) {
+    wait(|| {
+        !reader
+            .read(store::dump)
+            .unwrap()
+            .value
+            .contains("\"removeda\"")
+    });
+    reader
+        .read(|conn| Ok((meta_value(conn, "head")?, store::dump(conn)?)))
+        .unwrap()
+        .value
+}
+
+/// The observer's expiry notice: an expired hold sends a second arrival before resolving; a released one does not.
+#[cfg(windows)]
+#[test]
+fn revision15_pausing_toy_reports_an_expired_hold_only_on_expiry() {
+    let base = common::temp_fixture("pausing-toy-expiry");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "item.toy", "def item\n");
+    put(&root, "user.toy", "use item\n");
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    let mut published = |symbol: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let dump = reader.read(store::dump).unwrap().value;
+            if dump.contains(&format!("\"{symbol}\"")) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let edit = |symbol: &str| {
+        put(&root, "user.toy", &format!("use item\ndef {symbol}\n"));
+        send.send(Ok(event(modify_data(), &root_handle, &["user.toy"])))
+            .unwrap();
+    };
+
+    // The hold is never released: the release sender stays alive until the edit is published.
+    let (arrived, withheld) = arm(&hook);
+    edit("firstedit");
+    let first_paused = arrived.recv_timeout(Duration::from_secs(5));
+    let expiry = arrived.recv_timeout(Duration::from_secs(10));
+    let first_published = published("firstedit");
+    drop(withheld);
+
+    let (arrived, release) = arm(&hook);
+    edit("secondedit");
+    let second_paused = arrived.recv_timeout(Duration::from_secs(5));
+    let _ = release.send(());
+    let second_published = published("secondedit");
+    let notice_after_release = arrived.try_recv();
+    finish(stop, worker);
+    common::evidence(
+        &base,
+        &format!(
+            "first paused: {first_paused:?}\nexpiry notice: {expiry:?}\nfirst published: {first_published}\nsecond paused: {second_paused:?}\nsecond published: {second_published}\nnotice after release: {notice_after_release:?}\n"
+        ),
+    );
+    assert_eq!(
+        first_paused,
+        Ok(()),
+        "fixture: the first edit did not pause"
+    );
+    assert_eq!(expiry, Ok(()), "an expired hold sent no notice");
+    assert!(first_published, "the worker did not resume after expiry");
+    assert_eq!(
+        second_paused,
+        Ok(()),
+        "fixture: the second edit did not pause"
+    );
+    assert!(second_published, "the released edit was not published");
+    assert!(
+        notice_after_release.is_err(),
+        "a released hold sent an expiry notice"
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// Locks HEAD and reports it, so the recorded HEAD fails and its retry waits for the periodic deadline.
@@ -1386,21 +1500,20 @@ fn revision15_name_only_removal_does_not_move_a_failed_head_deadline() {
     drop(held);
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
-    put(&root, SENTINEL, "def published\n");
+    // No ordinary sentinel edit, which may read HEAD: the cut is the removal's own publication.
     send.send(Ok(event(
         notify::EventKind::Remove(RemoveKind::Any),
         &root_handle,
         &["a.toy"],
     )))
     .unwrap();
-    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
-        .unwrap();
-    let cut = cut_at(&mut reader, "published", false);
+    let (head, dump) = removal_cut(&mut reader);
     finish(stop, worker);
+    common::evidence(&base, &format!("head: {head:?}\ndump:\n{dump}\n"));
     assert_eq!(
-        cut.head.as_deref(),
+        head.as_deref(),
         Some("original"),
-        "the failed HEAD was probed before its periodic deadline: {cut:?}"
+        "the failed HEAD was probed before its periodic deadline:\n{dump}"
     );
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
@@ -1435,7 +1548,7 @@ fn revision15_name_only_alias_capable_create_target_uses_full_recovery() {
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "the unverified alias-capable target took named ordinary work"
     );
@@ -1470,7 +1583,7 @@ fn revision15_name_only_alias_capable_rename_target_uses_full_recovery() {
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "the unverified alias-capable target took named work"
     );
@@ -1544,7 +1657,7 @@ fn revision15_name_only_alias_capable_directory_target_recovers() {
     let cut = cut_at(&mut reader, "published", true);
     finish(stop, worker);
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "the unverified directory target took named work"
     );
@@ -1621,7 +1734,14 @@ recorded head: {recorded:?}
 "
         ),
     );
-    assert!(matches!(head, Ok(None)), "{head:?}");
+    // Known absence and a permanent refusal both keep the alias target from being read as HEAD.
+    assert!(
+        matches!(
+            head,
+            Ok(None) | Err(provemap_engine::confine::ReadError::Refused(_))
+        ),
+        "{head:?}"
+    );
     assert_eq!(recorded, None);
     std::fs::remove_dir_all(base).unwrap();
 }
@@ -1751,7 +1871,7 @@ fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() 
         "the aliased HEAD deletion was probed before the periodic deadline"
     );
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "the aliased control endpoint did not take full recovery"
     );
@@ -1778,7 +1898,7 @@ fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() 
         "an alias for another entry retried HEAD before the periodic deadline"
     );
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "an alias-spelled control endpoint was dismissed"
     );
@@ -1805,7 +1925,7 @@ fn control_parent_rebinding(case: &str, first: &str, last: &str) {
         "{case}: HEAD was probed before the periodic deadline"
     );
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "{case}: a plausible control endpoint completed without full recovery"
     );
@@ -1840,7 +1960,7 @@ fn revision15_unresolvable_old_control_parent_escalates_with_deferred_check() {
         "the deferred control check ran before the periodic deadline"
     );
     assert_eq!(
-        recovery,
+        conclusive(recovery),
         Observed::Recovering,
         "an unresolvable control parent did not take full recovery"
     );
@@ -1866,26 +1986,24 @@ fn revision15_unrelated_short_shaped_old_path_never_probes_head() {
     put(&root, ".git/HEAD", "changed\n");
     std::fs::remove_file(root.join("a.toy")).unwrap();
     rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
-    put(&root, SENTINEL, "def published\n");
+    // No ordinary sentinel edit, which may read HEAD: the cut is the removal's own publication.
     send.send(Ok(event(
         notify::EventKind::Remove(RemoveKind::Any),
         &root_handle,
         &["a.toy"],
     )))
     .unwrap();
-    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
-        .unwrap();
-    let cut = cut_at(&mut reader, "published", false);
+    let (head, dump) = removal_cut(&mut reader);
     finish(stop, worker);
+    common::evidence(&base, &format!("head: {head:?}\ndump:\n{dump}\n"));
     assert_eq!(
-        cut.head.as_deref(),
+        head.as_deref(),
         Some("original"),
-        "an unrelated old path probed HEAD early: {cut:?}"
+        "an unrelated old path probed HEAD early:\n{dump}"
     );
     assert!(
-        cut.dump.contains(OLD_CANARY_SYMBOL),
-        "an unrelated old path forced full recovery:\n{}",
-        cut.dump
+        dump.contains(OLD_CANARY_SYMBOL),
+        "an unrelated old path forced full recovery:\n{dump}"
     );
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
