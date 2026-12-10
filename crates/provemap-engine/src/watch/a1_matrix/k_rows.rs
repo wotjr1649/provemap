@@ -597,7 +597,22 @@ fn k8(case: &str) {
 /// Replaces the ancestor `a` of Q: renamed away, then a new directory (i) or a junction to the outside directory
 /// (ii, iii) at its name.
 fn substitute_prefix(root: &Path, case: &str) {
-    std::fs::rename(root.join(AD), root.join(format!("{AD}-away"))).unwrap();
+    let moved = std::fs::rename(root.join(AD), root.join(format!("{AD}-away")));
+    // Review 87 diagnostic: the substitution's own result at its hook point.
+    crate::index::absence::diag(|| format!("K8 {case}: rename of {AD}: {moved:?}"));
+    if moved.is_err() {
+        let key = root
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        println!(
+            "K8 diagnostics at the hook:\n{}",
+            crate::index::absence::diags_for(&key).join("\n")
+        );
+    }
+    moved.unwrap();
     if case == "i" {
         put(root, &format!("{AD}/{QD}/{L}"), "def substitutebody\n");
     } else {

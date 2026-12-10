@@ -116,6 +116,10 @@ pub struct Pending {
 
 impl Pending {
     pub fn add(&mut self, signal: Signal, now: Instant) {
+        #[cfg(test)]
+        if !matches!(signal, Signal::Path(_) | Signal::Head) {
+            crate::index::absence::diag(|| format!("pending signal {signal:?}"));
+        }
         match signal {
             Signal::Path(p) => {
                 self.paths.insert(p);
@@ -1492,6 +1496,13 @@ fn run_with<E: Extractor>(
                 // retried on the periodic deadline, never as a forced hash.
                 let stat_reconcile = recovery || stat_owed && (periodic || stat);
                 #[cfg(test)]
+                crate::index::absence::diag(|| {
+                    format!(
+                        "attempt start under {}: periodic {periodic}, recovery {recovery}, pending sweep {sweep}, pending stat {stat}, stat owed {stat_owed}, stat_reconcile {stat_reconcile}, head {head}, watch_paths {watch_paths}",
+                        root.path().display()
+                    )
+                });
+                #[cfg(test)]
                 let native_session = backend.native() || trace::attested().is_some();
                 #[cfg(not(test))]
                 let native_session = backend.native();
@@ -1525,6 +1536,9 @@ fn run_with<E: Extractor>(
                 control_deferred &= !periodic;
                 #[cfg(test)]
                 if let Err(error) = &result {
+                    crate::index::absence::diag(|| {
+                        format!("attempt failed under {}: {error:?}", root.path().display())
+                    });
                     trace::emit(|| trace::WatchTrace::AttemptFailed {
                         busy: error.is_busy(),
                     });

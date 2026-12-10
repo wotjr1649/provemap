@@ -1031,6 +1031,18 @@ impl<E: Extractor> Indexer<E> {
         stop: Option<&std::sync::atomic::AtomicBool>,
     ) -> store::Result<()> {
         let mut observed = Vec::new();
+        #[cfg(test)]
+        for (identity, path, trigger) in duties {
+            absence::diag(|| {
+                format!(
+                    "eligibility of {identity} at {path} ({trigger:?}) under {}: {:?}; live {:?}; loaded {}",
+                    self.root.path().display(),
+                    attempt.eligibility(identity, path, *trigger, self.live),
+                    self.live,
+                    attempt.debt.contains_key(identity)
+                )
+            });
+        }
         for (identity, path, trigger) in duties {
             let (Ok(()), Some(live), Some(debt)) = (
                 attempt.eligibility(identity, path, *trigger, self.live),

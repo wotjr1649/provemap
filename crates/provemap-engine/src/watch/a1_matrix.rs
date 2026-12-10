@@ -185,13 +185,16 @@ pub(crate) fn observe(
         }
     };
     seen.extend(then(&mut s));
+    // Review 87 diagnostics: this session's observation and attempt lines (its loop thread names its base).
+    let key = s.base.file_name().unwrap().to_string_lossy().into_owned();
+    let diagnostics = crate::index::absence::diags_for(&key).join("\n");
     let (snap, reads, left) = (s.snap(), s.reads_since(mark), debt(&mut s.reader));
     let since_witness = own_mark.map(|m| s.reads_since(m)).unwrap_or_default();
     let observing = observing_mark
         .zip(observed_mark)
         .map(|(from, to)| s.reads_since(from)[..to - from].to_vec());
     let report = format!(
-        "own-duty snapshot {own:?} (premature owing registrations {premature})\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\ndebt {left:?}\n{}",
+        "own-duty snapshot {own:?} (premature owing registrations {premature})\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\ndebt {left:?}\n{}\ndiagnostics:\n{diagnostics}",
         snap.dump
     );
     let root = s.root.clone();

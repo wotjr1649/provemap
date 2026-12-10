@@ -7,7 +7,7 @@ pub(crate) mod calibration;
 #[cfg(all(test, windows))]
 mod rows;
 #[cfg(all(test, windows))]
-mod tests;
+pub(crate) mod tests;
 #[cfg(all(test, windows))]
 mod w_rows;
 
@@ -295,6 +295,8 @@ pub(crate) fn observe_all(
             };
             results[i] = observation;
             #[cfg(test)]
+            diag(|| format!("observed {}: {observation:?}", duties[i].identity));
+            #[cfg(test)]
             OBSERVATIONS.with_borrow(|sink| {
                 if let Some(sink) = sink {
                     sink.lock()
@@ -462,8 +464,39 @@ pub(crate) fn install_hook(hook: Hook) {
     HOOK.set(Some(hook));
 }
 
+/// Review 87 diagnostics (test-only): lines from observations and their attempts, each tagged with its thread.
+#[cfg(test)]
+static DIAGS: std::sync::Mutex<Vec<(std::thread::ThreadId, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn diag(line: impl FnOnce() -> String) {
+    let line = line();
+    DIAGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((std::thread::current().id(), line));
+}
+
+/// Takes the diagnostic lines of every thread that named `key` in one of its lines.
+#[cfg(test)]
+pub(crate) fn diags_for(key: &str) -> Vec<String> {
+    let mut all = DIAGS.lock().unwrap_or_else(|e| e.into_inner());
+    let threads: Vec<_> = all
+        .iter()
+        .filter(|(_, line)| line.contains(key))
+        .map(|(thread, _)| *thread)
+        .collect();
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all)
+        .into_iter()
+        .partition(|(thread, _)| threads.contains(thread));
+    *all = rest;
+    mine.into_iter().map(|(_, line)| line).collect()
+}
+
 #[cfg(test)]
 pub(crate) fn step(at: Step) {
+    diag(|| format!("step {at:?}"));
     HOOK.with_borrow_mut(|hook| {
         if let Some(hook) = hook {
             hook(at);
@@ -479,6 +512,12 @@ pub(crate) fn record_hros(sink: std::sync::Arc<std::sync::Mutex<Hros>>) {
 
 #[cfg(test)]
 pub(crate) fn hro_made(root_dir: [u8; 16], component: &[u16], status: i32) {
+    diag(|| {
+        format!(
+            "open {:?} relative to directory {root_dir:02x?}: NTSTATUS {status:#010x}",
+            String::from_utf16_lossy(component)
+        )
+    });
     HROS.with_borrow_mut(|hros| {
         if let Some(hros) = hros {
             hros.lock()
@@ -602,6 +641,13 @@ mod nt {
     /// the case-sensitive flag clear.
     fn checked(file: &File) -> Result<State, Reason> {
         let tag: FILE_ATTRIBUTE_TAG_INFO = info(file, FileAttributeTagInfo)?;
+        #[cfg(test)]
+        super::diag(|| {
+            format!(
+                "checked: attributes {:#x}, reparse tag {:#x}",
+                tag.FileAttributes, tag.ReparseTag
+            )
+        });
         if crate::confine::attribute_refusal(tag.FileAttributes, tag.ReparseTag).is_some()
             || tag.FileAttributes & ATTRIBUTE_DIRECTORY == 0
         {
@@ -661,6 +707,13 @@ mod nt {
     ) -> Result<(State, Option<String>), Reason> {
         let state = checked(h)?;
         let standard: FILE_STANDARD_INFO = info(h, FileStandardInfo)?;
+        #[cfg(test)]
+        super::diag(|| {
+            format!(
+                "recheck of {prel:?}: DeletePending {}, file ID {:02x?}",
+                standard.DeletePending, state.file_id
+            )
+        });
         if standard.DeletePending {
             return Err(Reason::ParentMismatch);
         }
@@ -766,6 +819,8 @@ mod nt {
         stop: &mut dyn FnMut() -> bool,
     ) -> Vec<Result<(), Reason>> {
         use std::os::windows::fs::OpenOptionsExt;
+        #[cfg(test)]
+        super::diag(|| format!("observe_group under {}", root.path().display()));
         if budget.entries == 0 {
             return vec![Err(Reason::Budget); duties.len()];
         }

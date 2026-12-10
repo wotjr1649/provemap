@@ -590,3 +590,138 @@ fn a1_observe_finds_a_root_level_gone_leaf_absent() {
     );
     crate::store::retire_test_dir(&base);
 }
+
+/// Review 87 diagnostic: `FILE_STANDARD_INFO.DeletePending` of `dir` through a handle opened for it (the attributes
+/// only, all share modes), as O4 reads H.
+pub(crate) fn delete_pending(dir: &Path) -> Result<bool, std::io::Error> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(0x80) // FILE_READ_ATTRIBUTES
+        .share_mode(7)
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+        .open(dir)?;
+    delete_pending_of(&handle)
+}
+
+fn delete_pending_of(handle: &std::fs::File) -> Result<bool, std::io::Error> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: `info` is a writable FILE_STANDARD_INFO of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(info.DeletePending)
+}
+
+/// Review 87 diagnostic (N7): which construction makes an empty directory delete-pending while a handle stays open, read
+/// through a handle opened before it, as O4 reads H. It prints what it finds and asserts nothing about it.
+#[test]
+#[ignore = "review 87 diagnostic"]
+fn a1_diag_delete_pending_constructions() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
+    let base = temp_fixture("a1-diag-delete-pending");
+    let open = |dir: &Path, access: u32, flags: u32| {
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(7)
+            .custom_flags(flags)
+            .open(dir)
+            .unwrap()
+    };
+    // (1) N7's construction: DELETE access and FILE_FLAG_DELETE_ON_CLOSE, held open.
+    let one = base.join("on-close-longdir");
+    std::fs::create_dir_all(&one).unwrap();
+    let observer = open(&one, 0x80, 0x0200_0000);
+    let held = open(&one, 0x0001_0000, 0x0200_0000 | 0x0400_0000);
+    println!(
+        "DELETE_ON_CLOSE held: DeletePending through the earlier handle {:?}, through a new handle {:?}",
+        delete_pending_of(&observer),
+        delete_pending(&one)
+    );
+    drop(held);
+    println!(
+        "DELETE_ON_CLOSE closed: DeletePending through the earlier handle {:?}",
+        delete_pending_of(&observer)
+    );
+    drop(observer);
+    println!(
+        "DELETE_ON_CLOSE: directory exists after every handle closed: {}",
+        one.exists()
+    );
+    // (2) The proposed construction: FileDispositionInfo DeleteFile = TRUE on a DELETE handle held open.
+    let two = base.join("disposition-longdir");
+    std::fs::create_dir_all(&two).unwrap();
+    let observer = open(&two, 0x80, 0x0200_0000);
+    let held = open(&two, 0x0001_0000, 0x0200_0000);
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `info` is a readable FILE_DISPOSITION_INFO of the size passed.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            held.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    println!(
+        "disposition set: {} {:?}; DeletePending through the earlier handle {:?}, through a new handle {:?}",
+        ok != 0,
+        (ok == 0).then(std::io::Error::last_os_error),
+        delete_pending_of(&observer),
+        delete_pending(&two)
+    );
+    drop(held);
+    drop(observer);
+    println!(
+        "disposition: directory exists after every handle closed: {}",
+        two.exists()
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+/// Review 87 diagnostic (K8 i/ii): whether an ancestor of a directory can be renamed while a handle to that directory is
+/// open, as O1 leaves H open (opened by the HRO primitive relative to its parent, whose own handle is then closed).
+#[test]
+#[ignore = "review 87 diagnostic"]
+fn a1_diag_rename_an_ancestor_of_an_open_handle() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let base = temp_fixture("a1-diag-rename-ancestor");
+    let (ancestor, away) = (
+        base.join("ancestor-longdir"),
+        base.join("ancestor-longdir-away"),
+    );
+    std::fs::create_dir_all(ancestor.join("parent-longdir")).unwrap();
+    let parent = std::fs::OpenOptions::new()
+        .access_mode(0x1 | 0x80 | 0x10_0000)
+        .share_mode(7)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(&ancestor)
+        .unwrap();
+    let h = hro(&parent, &units("parent-longdir")).unwrap();
+    drop(parent);
+    println!(
+        "rename with H open: {:?}",
+        std::fs::rename(&ancestor, &away)
+    );
+    drop(h);
+    println!(
+        "rename after H closed: {:?}",
+        std::fs::rename(&ancestor, &away)
+    );
+    crate::store::retire_test_dir(&base);
+}

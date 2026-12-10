@@ -319,6 +319,11 @@ fn a1_n7_parent_delete_pending() {
             .custom_flags(0x0200_0000 | 0x0400_0000) // BACKUP_SEMANTICS | DELETE_ON_CLOSE
             .open(root.join(QD))
             .unwrap();
+        // Review 87 diagnostic: the parent's delete-pending state through a separate handle, as O4 reads it.
+        println!(
+            "N7 diagnostic: DeletePending through a separate handle after the DELETE_ON_CLOSE open: {:?}",
+            crate::index::absence::tests::delete_pending(&root.join(QD))
+        );
         *slot.lock().unwrap() = Some(handle);
     });
     drop(held.lock().unwrap().take());
