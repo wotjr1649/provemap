@@ -347,10 +347,8 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
     let writer = store_support::fixture_store(Writer::open(dir), "open metadata-only writer")
         .expect("metadata-only/graph.db: writer lease");
     let mut ix = Indexer::new(Root::new(sources).expect("metadata-only root"), writer, Toy);
-    let timing = Timing {
-        sweep_every: Duration::from_secs(3600),
-        ..Timing::default()
-    };
+    // The normal 10 s sweep: a recovery left unfinished by a loss is retried at that deadline (review 64).
+    let timing = Timing::default();
     let (stop, ready) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
@@ -368,6 +366,8 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let stop_on_unwind = StopWatcher(&stop);
         let mut reader =
             store_support::fixture_store(Reader::open(dir), "open metadata-only reader");
+        // The most native debt rows a poll saw: evidence that debt commits ran (diagnostic only).
+        let max_debt = std::cell::Cell::new(0i64);
         // One snapshot: the graph version and each settle condition, evaluated separately (review 64).
         let mut assessed = |ids: Option<&[[u8; 16]]>| -> (u64, Assessment) {
             let answer = store_support::fixture_store(
@@ -385,6 +385,7 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
             loop {
                 if ready.load(Ordering::SeqCst) {
                     let (version, state) = assessed(ids);
+                    max_debt.set(max_debt.get().max(state.debt));
                     if state.settled() {
                         return version;
                     }
@@ -457,7 +458,8 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         );
         let after = wal();
         eprintln!(
-            "WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release"
+            "WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release, at most {} native_debt rows seen while polling",
+            max_debt.get()
         );
         assert!(
             after <= WAL_CHECKPOINT_BYTES,
