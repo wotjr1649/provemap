@@ -2045,3 +2045,199 @@ fn revision15_name_only_fallback_applies_conservative_identity_policy() {
     );
     assert_eq!(cut.dump, full);
 }
+
+#[cfg(windows)]
+#[test]
+fn revision15_busy_stat_transfer_holds_publication() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("busy-stat-transfer");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def removeda\n");
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let mut ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        Toy,
+    );
+    let tx = ix.writer().begin().unwrap();
+    tx.conn().busy_timeout(Duration::ZERO).unwrap();
+    tx.commit().unwrap();
+    let (send, stop, worker) = start_watch(ix, Duration::from_millis(1500), true);
+    let mut reader = Reader::open(&data).unwrap();
+    let previous = reader.read(store::dump).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    std::fs::remove_file(root.join("a.toy")).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    let lock = Connection::open(data.join("graph.db")).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &["a.toy"],
+    )))
+    .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    // Hold the write lock while the batch is consumed: nothing may publish.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(reader.read(store::dump).unwrap(), previous);
+    lock.execute_batch("ROLLBACK").unwrap();
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert!(!cut.dump.contains("\"removeda\""), "{}", cut.dump);
+    assert!(
+        !cut.recovery_sampled,
+        "a snapshot had watch recovery pending"
+    );
+    assert_eq!(
+        cut.stat, None,
+        "the covering commit kept stat health pending"
+    );
+    assert!(
+        cut.dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{}",
+        cut.dump
+    );
+    // Equality with the restored tree: the withheld canary bytes are put back with the same stat.
+    rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_unrelated_long_name_edit_commits_while_stat_health_stays_pending() {
+    use provemap_engine::store::InputFailure;
+    use provemap_engine::typescript::TypeScript;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let base = common::temp_fixture("long-name-edit-stat-pending");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    );
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    put(&root, "a.ts", "export function f() {}\n");
+    let mut ix = common::ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let mut tx = ix.writer().begin().unwrap();
+    tx.set_meta("watch_stat_pending", "true").unwrap();
+    tx.commit().unwrap();
+    drop(ix);
+    let declaration = "node_modules/lib/index.d.ts";
+    put(&root, declaration, "export {};\ndeclare module 'x' {}\n");
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(declaration))
+        .unwrap();
+    let root_handle = Root::new(&root).unwrap();
+    let ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        TypeScript::default(),
+    );
+    let (send, stop, worker) = start_watch(ix, Duration::from_secs(60), false);
+    let mut reader = Reader::open(&data).unwrap();
+    wait(|| {
+        reader
+            .read(completion)
+            .unwrap()
+            .value
+            .failed_inputs
+            .get("node_modules")
+            == Some(&InputFailure::ScanIoError)
+    });
+    put(&root, "unrelated-longname.ts", "export const fresh = 1;\n");
+    send.send(Ok(event(
+        modify_data(),
+        &root_handle,
+        &["unrelated-longname.ts"],
+    )))
+    .unwrap();
+    let cut = cut_at(&mut reader, "fresh", false);
+    let min = MinVersion {
+        db_epoch: reader.read(|_| Ok(())).unwrap().db_epoch,
+        graph_version: cut.graph_version,
+    };
+    let raw = reader.read_min(&min, Duration::ZERO, completion).unwrap();
+    let current = reader.read_current(|_, _| Ok(()));
+    finish(stop, worker);
+    drop(held);
+    assert_eq!(
+        cut.completion.failed_inputs.get("node_modules"),
+        Some(&InputFailure::ScanIoError),
+        "{cut:?}"
+    );
+    assert_eq!(cut.stat.as_deref(), Some("true"), "{cut:?}");
+    assert_eq!(raw.reached, Some(false), "{raw:?}");
+    assert!(
+        matches!(current, Err(StoreError::InputPending(_))),
+        "{current:?}"
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_no_version_covering_commit_clears_stat_health() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("no-version-stat-clear");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, CANARY, OLD_CANARY);
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = reader.read(|_| Ok(())).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &["gone.toy"],
+    )))
+    .unwrap();
+    // No sentinel, which would publish a version: the cut is the first ready snapshot after one second.
+    let settle = Instant::now() + Duration::from_secs(1);
+    let deadline = settle + Duration::from_secs(10);
+    let mut recovery_sampled = false;
+    let cut = loop {
+        let answer = reader
+            .read(|conn| {
+                Ok((
+                    completion(conn)?,
+                    meta_value(conn, "watch_recovery_pending")?,
+                    meta_value(conn, "watch_stat_pending")?,
+                    store::dump(conn)?,
+                ))
+            })
+            .unwrap();
+        recovery_sampled |= answer.value.1.as_deref() == Some("true");
+        if Instant::now() >= settle && answer.value.0.index_state() == "ready" {
+            break answer;
+        }
+        assert!(Instant::now() < deadline, "never ready: {answer:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    finish(stop, worker);
+    let (_, _, stat, dump) = &cut.value;
+    assert_eq!(
+        cut.graph_version, baseline.graph_version,
+        "the covering commit published a version:\n{dump}"
+    );
+    assert_eq!(stat, &None);
+    assert!(!recovery_sampled, "a snapshot had watch recovery pending");
+    assert!(
+        dump.contains(OLD_CANARY_SYMBOL),
+        "the unreported same-stat canary was reread:\n{dump}"
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
