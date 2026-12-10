@@ -4,7 +4,8 @@
 // Stage-3 seam: inert until the adapter lands; nothing here is reachable from production yet.
 #![allow(dead_code)]
 
-use super::ingress::EventSender;
+use super::ingress::{EventSender, NativeBatch};
+use crate::store::native::{Endpoint, NativeId};
 use super::{Directory, Fatal, Registrar};
 use crate::store::BackendCause;
 use crate::store::native::{Kind, Registration, Role};
@@ -119,46 +120,188 @@ pub(crate) enum DecodeError {
     UnknownAction { at: usize, action: u32 },
 }
 
-/// Validates a whole completion, then returns its records.
-pub(crate) fn decode(_bytes: &[u8]) -> Result<Vec<Record<'_>>, DecodeError> {
-    Ok(vec![])
+/// Validates a whole completion, then returns its records: one allocation, sized by the validation pass.
+pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<Record<'_>>, DecodeError> {
+    let mut count = 0;
+    walk(bytes, |_| count += 1)?;
+    let mut records = Vec::with_capacity(count);
+    walk(bytes, |record| records.push(record))?;
+    Ok(records)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+/// Checks each record's bounds before reading it; offsets are computed in `usize`, so none wraps.
+fn walk<'a>(bytes: &'a [u8], mut each: impl FnMut(Record<'a>)) -> Result<(), DecodeError> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED, FILE_ACTION_RENAMED_NEW_NAME,
+        FILE_ACTION_RENAMED_OLD_NAME,
+    };
+    let mut at = 0;
+    loop {
+        if bytes.len() - at < PREFIX {
+            return Err(DecodeError::Truncated { at });
+        }
+        let next = u32_at(bytes, at) as usize;
+        let action = match u32_at(bytes, at + 4) {
+            FILE_ACTION_ADDED => Action::Added,
+            FILE_ACTION_REMOVED => Action::Removed,
+            FILE_ACTION_MODIFIED => Action::Modified,
+            FILE_ACTION_RENAMED_OLD_NAME => Action::RenamedOld,
+            FILE_ACTION_RENAMED_NEW_NAME => Action::RenamedNew,
+            action => return Err(DecodeError::UnknownAction { at, action }),
+        };
+        let name_len = u32_at(bytes, at + 80) as usize;
+        if name_len % 2 != 0 {
+            return Err(DecodeError::OddName { at });
+        }
+        if next != 0 {
+            if at + next >= bytes.len() {
+                return Err(DecodeError::PastEnd { at });
+            }
+            if next % 4 != 0 {
+                return Err(DecodeError::Misaligned { at });
+            }
+            if next < PREFIX + name_len {
+                return Err(DecodeError::Overlap { at });
+            }
+        }
+        let name_end = at + PREFIX + name_len;
+        if name_end > bytes.len() {
+            return Err(DecodeError::NameOverrun { at });
+        }
+        each(Record {
+            action,
+            attributes: u32_at(bytes, at + 56),
+            file_id: u64_at(bytes, at + 64),
+            parent_id: u64_at(bytes, at + 72),
+            name: &bytes[at + PREFIX..name_end],
+        });
+        if next == 0 {
+            return Ok(());
+        }
+        at += next;
+    }
 }
 
 impl Record<'_> {
-    /// Role and kind, as the stage-4 consumer will read them.
+    /// Role and kind, as the stage-4 consumer will read them. A record without attributes has an unknown kind, and
+    /// a target of unknown kind is reported as a file target.
     pub(crate) fn role_kind(&self) -> (Role, Kind) {
-        (Role::Content, Kind::Unknown)
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        let kind = match self.attributes {
+            0 => Kind::Unknown,
+            attributes if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 => Kind::Dir,
+            _ => Kind::File,
+        };
+        let role = match self.action {
+            Action::Added | Action::RenamedNew if kind == Kind::Dir => Role::DirTarget,
+            Action::Added | Action::RenamedNew => Role::FileTarget,
+            Action::Modified => Role::Content,
+            Action::Removed | Action::RenamedOld => Role::Old,
+        };
+        (role, kind)
+    }
+
+    fn units(&self) -> Vec<u16> {
+        self.name
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect()
     }
 
     /// The name as the OS reported it, unpaired surrogates included.
     pub(crate) fn name(&self) -> std::ffi::OsString {
-        std::ffi::OsString::new()
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&self.units())
+    }
+
+    /// The event notify 9.0.0 builds for this record (`src/windows.rs` 805-834); only its `modified` reading matters.
+    fn event_kind(&self) -> notify::EventKind {
+        use notify::EventKind;
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+        let (_, kind) = self.role_kind();
+        match self.action {
+            Action::Added => EventKind::Create(match kind {
+                Kind::Dir => CreateKind::Folder,
+                Kind::File => CreateKind::File,
+                Kind::Unknown => CreateKind::Any,
+            }),
+            Action::Removed => EventKind::Remove(match kind {
+                Kind::Dir => RemoveKind::Folder,
+                Kind::File => RemoveKind::File,
+                Kind::Unknown => RemoveKind::Any,
+            }),
+            Action::Modified => EventKind::Modify(ModifyKind::Any),
+            Action::RenamedOld => EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            Action::RenamedNew => EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+        }
     }
 }
 
 /// A 64-bit NTFS file reference in the 16-byte `FILE_ID_INFO` form.
-pub(crate) fn file_id_bytes(_id: u64) -> [u8; 16] {
-    [0; 16]
+pub(crate) fn file_id_bytes(id: u64) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&id.to_le_bytes());
+    bytes
 }
 
 /// The registration of a checked directory: its full 64-bit volume serial, its file ID and the install generation.
-pub(crate) fn registration(_volume: u64, _root_id: [u8; 16], _generation: u64) -> Registration {
+pub(crate) fn registration(volume: u64, root_id: [u8; 16], generation: u64) -> Registration {
     Registration {
-        volume: [0; 8],
-        root_id: [0; 16],
-        generation: 0,
+        volume: volume.to_le_bytes(),
+        root_id,
+        generation,
     }
 }
 
 /// Validates a whole completion, then sends each record as its own batch: the path notify would report for it and
 /// its endpoint. A malformed completion is loss and sends nothing.
 pub(crate) fn deliver(
-    _sender: &EventSender,
-    _dir: &Path,
-    _registration: Registration,
-    _bytes: &[u8],
+    sender: &EventSender,
+    dir: &Path,
+    registration: Registration,
+    bytes: &[u8],
 ) -> Result<usize, DecodeError> {
-    Ok(0)
+    use std::os::windows::ffi::OsStringExt;
+    let records = decode(bytes).inspect_err(|_| sender.raise_loss())?;
+    for record in &records {
+        let units = record.units();
+        // notify trims leading separators before joining the name to the registered path.
+        let start = units
+            .iter()
+            .position(|&unit| unit != u16::from(b'\\') && unit != u16::from(b'/'))
+            .unwrap_or(units.len());
+        let path = dir.join(std::ffi::OsString::from_wide(&units[start..]));
+        let (role, kind) = record.role_kind();
+        let endpoint = Endpoint {
+            role,
+            id: NativeId {
+                volume: registration.volume,
+                file_id: file_id_bytes(record.file_id),
+            },
+            parent_id: file_id_bytes(record.parent_id),
+            kind,
+        };
+        let native = NativeBatch {
+            registration,
+            endpoints: Box::new([endpoint]),
+        };
+        // A closed consumer is noticed by the loop that owns this producer; nothing is lost by stopping here.
+        if sender
+            .send_native(notify::Event::new(record.event_kind()).add_path(path), native)
+            .is_err()
+        {
+            break;
+        }
+    }
+    Ok(records.len())
 }
 
 /// The completion key of the worker's own wake packets; registrations use keys from 1.
@@ -412,16 +555,16 @@ impl SimulatedNative {
     pub(crate) fn send(&self, kind: notify::EventKind, path: &Path, role: Role) -> io::Result<()> {
         let info = file_id_info(&open_for_identity(path)?)?;
         let parent = file_id_info(&open_for_identity(path.parent().unwrap_or(path))?)?;
-        let endpoint = crate::store::native::Endpoint {
+        let endpoint = Endpoint {
             role,
-            id: crate::store::native::NativeId {
+            id: NativeId {
                 volume: info.VolumeSerialNumber.to_le_bytes(),
                 file_id: info.FileId.Identifier,
             },
             parent_id: parent.FileId.Identifier,
             kind: if path.is_dir() { Kind::Dir } else { Kind::File },
         };
-        let native = super::ingress::NativeBatch {
+        let native = NativeBatch {
             registration: self.registration,
             endpoints: Box::new([endpoint]),
         };
