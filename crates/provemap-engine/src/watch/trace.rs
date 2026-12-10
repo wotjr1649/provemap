@@ -825,14 +825,19 @@ mod tests {
         let base = fixture("waiting-receive");
         let root = toy_root(&base);
         let data = base.join("data");
-        let w = Loop::start(&root, &data, |e| matches!(e, WatchTrace::Waiting { .. }));
+        let waiting = |e: &WatchTrace| matches!(e, WatchTrace::Waiting { .. });
+        let w = Loop::start(&root, &data, waiting);
         let release = w.release.clone();
-        collect(&w.trace, idle, &mut |_| release.send(()).unwrap());
+        // The collector must release exactly what the loop holds: every `Waiting`, not the default `held` set.
+        let collect = |end: fn(&WatchTrace) -> bool, at_hold: &mut dyn FnMut(&WatchTrace)| {
+            super::collect(&w.trace, Instant::now() + Duration::from_secs(20), waiting, end, at_hold)
+                .unwrap_or_else(|inconclusive| panic!("observer inconclusive: {inconclusive:?}"))
+        };
+        collect(idle, &mut |_| release.send(()).unwrap());
         std::fs::write(root.path().join("a.toy"), "def new\n").unwrap();
         let (mut before, mut while_held) = (None, None);
         let receive = || w.counters.receive_entered.load(Ordering::Relaxed);
         let absorbed = collect(
-            &w.trace,
             |e| matches!(e, WatchTrace::Absorbed { .. }),
             &mut |_| {
                 if before.is_none() {

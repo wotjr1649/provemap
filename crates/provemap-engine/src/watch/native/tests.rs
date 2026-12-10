@@ -2364,12 +2364,16 @@ fn revision15_a_loss_raised_after_the_handoff_is_sampled_at_the_cut() {
         release: Some(release.clone()),
         worker: Some(worker),
     };
+    // Every phase is written to evidence.txt as it ends, so an inconclusive phase leaves its prefix.
+    let log = std::cell::RefCell::new(String::new());
     let until = |limit: Duration, phase: &str, end: fn(&WatchTrace) -> bool, at_hold: &mut dyn FnMut()| {
-        trace::collect(&trace, Instant::now() + limit, recovery_started, end, &mut |_| {
+        let outcome = trace::collect(&trace, Instant::now() + limit, recovery_started, end, &mut |_| {
             at_hold();
             let _ = release.send(());
-        })
-        .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
+        });
+        log.borrow_mut().push_str(&format!("{phase}: {outcome:?}\n"));
+        evidence(&base, &log.borrow());
+        outcome.unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
     };
     until(Duration::from_secs(20), "startup", idle, &mut || {});
     fire.store(true, Ordering::SeqCst);
@@ -2386,8 +2390,17 @@ fn revision15_a_loss_raised_after_the_handoff_is_sampled_at_the_cut() {
             }
         },
     );
-    let after = until(Duration::from_secs(10), "idle after the recovery", idle, &mut || {});
-    let report = format!("handoff {handoff:?}\ncovering {covering:?}\nafter {after:?}");
+    // A loss sampled at a recovery's cut keeps the marker; the loop stays recovering and runs the next recovery at the
+    // periodic sweep (60 s here), so the next wait is a recovering one, not idle.
+    let next = until(
+        Duration::from_secs(5),
+        "the wait after the covering recovery",
+        |event| matches!(event, WatchTrace::Waiting { .. }),
+        &mut || {},
+    );
+    let marked = recovery_marked(&data);
+    log.borrow_mut().push_str(&format!("raised {raised}\nmarker after the cut {marked}\n"));
+    let report = log.borrow().clone();
     evidence(&base, &report);
     guard.join().unwrap();
     drop(trace);
@@ -2397,6 +2410,11 @@ fn revision15_a_loss_raised_after_the_handoff_is_sampled_at_the_cut() {
         matches!(covering.last(), Some(WatchTrace::Written { recovery: Some(true), .. })),
         "a loss raised after the handoff was not sampled at the covering recovery's cut: {report}"
     );
+    assert!(
+        matches!(next.last(), Some(WatchTrace::Waiting { recovering: true, .. })),
+        "the sampled loss did not keep the loop recovering: {report}"
+    );
+    assert!(marked, "the sampled loss did not keep the full-recovery marker: {report}");
     crate::store::retire_test_dir(&base);
 }
 

@@ -283,16 +283,23 @@ fn indexer(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Indexer<Toy
     (base, data, ix)
 }
 
-/// Grows the WAL past the checkpoint threshold with metadata-only commits.
-fn pad_wal(ix: &mut Indexer<Toy>, data: &Path) {
-    let fill = "x".repeat(1 << 20);
+/// Grows the WAL past the checkpoint threshold with metadata-only commits, as the store's `Padded` fixture does: a
+/// reader snapshot is pinned first, so the WAL cannot wrap, and every round changes all of its bytes. Returns the pin.
+fn pad_wal(ix: &mut Indexer<Toy>, data: &Path) -> Connection {
+    let held = pin(data);
+    let mut rounds: u32 = 0;
     while std::fs::metadata(data.join("graph.db-wal")).map_or(0, |m| m.len())
         <= crate::store::WAL_CHECKPOINT_BYTES + (4 << 20)
     {
+        rounds += 1;
+        assert!(rounds <= 200, "the WAL did not grow past the threshold");
+        // SQLite rewrites only the changed bytes of a same-size value, so every round changes all of them.
+        let fill = char::from(b'a' + (rounds % 26) as u8);
         let mut tx = ix.writer().begin().unwrap();
-        tx.set_meta("revision15_padding", &fill).unwrap();
+        tx.set_meta("revision15_padding", &fill.to_string().repeat(1 << 20)).unwrap();
         tx.finish().unwrap();
     }
+    held
 }
 
 fn set_stat(ix: &mut Indexer<Toy>) {
@@ -334,8 +341,7 @@ fn stat_attempt(ix: &mut Indexer<Toy>) -> crate::store::Result<crate::index::Rep
 fn revision15_stat_clear_without_version_enters_the_checkpoint_protocol() {
     let (base, data, mut ix) = indexer("stat-clear-checkpoint", &[(A, "def alphaone\n")]);
     set_stat(&mut ix);
-    pad_wal(&mut ix, &data);
-    let held = pin(&data);
+    let held = pad_wal(&mut ix, &data);
     let report = stat_attempt(&mut ix);
     let owed = ix.checkpoint_owed();
     drop(held);
@@ -406,7 +412,8 @@ unsafe extern "C" fn deny_commit(
 fn revision15_metadata_only_post_commit_maintenance_keeps_the_commit() {
     let (base, data, mut ix) = indexer("stat-clear-maintenance", &[(A, "def alphaone\n")]);
     set_stat(&mut ix);
-    pad_wal(&mut ix, &data);
+    // No reader is held during the attempt: the WAL stays past the threshold once the pin is gone.
+    drop(pad_wal(&mut ix, &data));
     let handle = writer_handle(&mut ix);
     super::AFTER_WATCH_CUT.set(Some(Box::new(move || authorize(handle, Some(deny_checkpoint)))));
     let report = stat_attempt(&mut ix);
@@ -451,8 +458,7 @@ fn revision15_identity_only_commit_enters_the_checkpoint_protocol() {
     let (base, data, mut ix) = indexer("identity-only-checkpoint", &[(A, "def alphaone\n")]);
     let root = base.join("root");
     replace_same_stat(&root.join(A), "def alphaone\n");
-    pad_wal(&mut ix, &data);
-    let held = pin(&data);
+    let held = pad_wal(&mut ix, &data);
     let report = ix.update(&[A.to_string()]);
     let owed = ix.checkpoint_owed();
     drop(held);

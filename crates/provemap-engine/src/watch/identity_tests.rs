@@ -505,7 +505,10 @@ fn revision15_unknown_roles_use_safe_recovery() {
     assert!(has_symbol(&snap.dump, A, "alphatwo"), "{report}");
 }
 
-/// R3: a verified directory modification reads none of its children.
+/// R3: a verified directory modification reads none of its children; one whose metadata handle does not verify (the
+/// directory at that path is no longer the one the record names) is not dismissed: it takes safe recovery, which
+/// reads the changed child. The second case is what an implementation that ignores every directory modification, as
+/// the name-only route does, fails (the first case alone passed at 4.1: run 4.1-red).
 #[test]
 fn revision15_verified_directory_modify_reads_no_children() {
     const DIR: &str = "dir-longname";
@@ -517,11 +520,25 @@ fn revision15_verified_directory_modify_reads_no_children() {
     s.send(modify_data(), &[(DIR, dir)]);
     let seen = s.quiet(1, "the directory modification");
     let (snap, reads) = (s.snap(), s.reads_since(mark));
-    let report = format!("{seen:?}\nreads {reads:?}");
+    let report = format!("verified: {dir:?}\n{seen:?}\nreads {reads:?}");
     s.close(&report);
     assert!(!read_of(&reads, CHILD), "{report}");
     assert!(canary_quiet(&snap, &reads), "{report}");
     assert!(recovery_route(&seen).is_empty(), "{report}");
+
+    let mut s = session("unverified-dir-modify", &[(CHILD, "def childone\n")], never);
+    let stale = endpoint(&s.path(DIR), Role::Content);
+    std::fs::rename(s.path(DIR), s.path("moved-longname")).unwrap();
+    put(&s.root, CHILD, "def childone\ndef childmore\n");
+    let current = endpoint(&s.path(DIR), Role::Content);
+    s.send(modify_data(), &[(DIR, stale)]);
+    let seen = s.quiet(1, "the unverified directory modification");
+    let snap = s.snap();
+    let report = format!("stale: {stale:?}\ncurrent: {current:?}\n{seen:?}\n{}", snap.dump);
+    s.close(&report);
+    assert_ne!(stale.id, current.id, "fixture: the directory was not replaced: {report}");
+    assert!(!recovery_route(&seen).is_empty(), "an unverified directory modification was dismissed: {report}");
+    assert!(has_symbol(&snap.dump, CHILD, "childmore"), "{report}");
 }
 
 fn registered(event: &WatchTrace) -> bool {
