@@ -996,3 +996,24 @@ fn queue_v3_startup_rehashes_same_stat_bytes_even_with_the_same_head() {
     thread.join().unwrap().unwrap();
     assert_eq!(actual, want);
 }
+
+#[cfg(windows)]
+#[test]
+fn revision15_info_alias_cannot_supply_root_exclude_rules() {
+    use provemap_engine::discover::Admission;
+
+    let base = common::temp_fixture("info-alias");
+    let root = base.join("root");
+    put(&root, ".git/other/exclude", "x.toy\n");
+    put(&root, "x.toy", "def x\n");
+    common::set_short_name(&root.join(".git").join("other"), "INFO");
+    let root_handle = Root::new(&root).unwrap();
+    assert_eq!(
+        root_handle.disk_rel(".git/INFO").as_deref(),
+        Some(".git/other")
+    );
+    let admission = Rules::new(&root_handle).admit("x.toy");
+    drop(root_handle);
+    std::fs::remove_dir_all(base).unwrap();
+    assert_eq!(admission, Admission::Admitted);
+}

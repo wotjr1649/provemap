@@ -1562,3 +1562,258 @@ fn revision15_name_only_long_directory_target_reads_same_stat_children() {
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn revision15_head_alias_for_another_file_is_not_head() {
+    let base = common::temp_fixture("head-alias");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/longheadfile", "aliased\n");
+    put(&root, "a.toy", "def a\n");
+    common::set_short_name(&root.join(".git").join("longheadfile"), "HEAD");
+    let root_handle = Root::new(&root).unwrap();
+    assert_eq!(
+        root_handle.disk_rel(".git/HEAD").as_deref(),
+        Some(".git/longheadfile")
+    );
+    let mut ix = Indexer::new(root_handle, Writer::open(&data).unwrap().unwrap(), Toy);
+    let head = ix.head();
+    ix.sweep().unwrap();
+    let recorded = ix.writer().head().unwrap();
+    drop(ix);
+    std::fs::remove_dir_all(base).unwrap();
+    assert!(matches!(head, Ok(None)), "{head:?}");
+    assert_eq!(recorded, None);
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_genuine_lexical_head_deletion_keeps_head_signal_and_retry() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("lexical-head-deletion");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(30));
+    let mut reader = Reader::open(&data).unwrap();
+    std::fs::remove_file(root.join(".git/HEAD")).unwrap();
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &[".git/HEAD"],
+    )))
+    .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", true);
+    finish(stop, worker);
+    assert_eq!(cut.head, None, "{cut:?}");
+    assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// A watched root whose recorded HEAD "original" is failing, with a same-stat canary that a full recovery rereads.
+#[cfg(windows)]
+struct FailedHead {
+    base: std::path::PathBuf,
+    root: std::path::PathBuf,
+    root_handle: Root,
+    reader: Reader,
+    hook: Hook,
+    send: EventSender,
+    stop: Arc<AtomicBool>,
+    worker: std::thread::JoinHandle<store::Result<()>>,
+}
+
+#[cfg(windows)]
+fn failed_head(case: &str, setup: impl FnOnce(&Path)) -> FailedHead {
+    let base = common::temp_fixture(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    setup(&root);
+    let root_handle = Root::new(&root).unwrap();
+    let hook = Hook::default();
+    let (send, stop, worker) = paused_watch(&root_handle, &data, &hook, Duration::from_secs(60));
+    let mut reader = Reader::open(&data).unwrap();
+    let held = fail_head(&send, &root_handle, &mut reader);
+    drop(held);
+    FailedHead {
+        base,
+        root,
+        root_handle,
+        reader,
+        hook,
+        send,
+        stop,
+        worker,
+    }
+}
+
+/// Sends removals of old endpoints and the sentinel; returns whether full recovery ran and the recorded HEAD at the cut.
+#[cfg(windows)]
+fn remove_old_endpoints(mut f: FailedHead, rels: &[&str]) -> (bool, Option<String>) {
+    use notify::event::RemoveKind;
+
+    rewrite_same_stat(&f.root.join(CANARY), NEW_CANARY);
+    put(&f.root, SENTINEL, "def published\n");
+    let (send, root_handle) = (&f.send, &f.root_handle);
+    let recovery = recovery_during_graph_work(&mut f.reader, &f.hook, || {
+        send.send(Ok(event(
+            notify::EventKind::Remove(RemoveKind::Any),
+            root_handle,
+            rels,
+        )))
+        .unwrap();
+        send.send(Ok(event(modify_data(), root_handle, &[SENTINEL])))
+            .unwrap();
+    });
+    let cut = cut_at(&mut f.reader, "published", false);
+    finish(f.stop, f.worker);
+    drop(f.reader);
+    std::fs::remove_dir_all(f.base).unwrap();
+    (recovery, cut.head)
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_aliased_parent_head_deletion_defers_control_without_early_probe() {
+    let f = failed_head("aliased-parent-head", |root| {
+        common::set_short_name(&root.join(".git"), "GITMETA");
+    });
+    assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(".git"));
+    std::fs::remove_file(f.root.join(".git/HEAD")).unwrap();
+    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    assert_eq!(
+        head.as_deref(),
+        Some("original"),
+        "the aliased HEAD deletion was probed before the periodic deadline"
+    );
+    assert!(
+        recovery,
+        "the aliased control endpoint did not take full recovery"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_alias_for_a_different_entry_is_neither_head_retry_nor_dismissed() {
+    let f = failed_head("alias-different-entry", |root| {
+        put(root, "notgit/HEAD", "notgit\n");
+        common::set_short_name(&root.join("notgit"), "GITMETA");
+    });
+    assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some("notgit"));
+    put(&f.root, ".git/HEAD", "changed\n");
+    std::fs::remove_file(f.root.join("notgit/HEAD")).unwrap();
+    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    assert_eq!(
+        head.as_deref(),
+        Some("original"),
+        "an alias for another entry retried HEAD before the periodic deadline"
+    );
+    assert!(recovery, "an alias-spelled control endpoint was dismissed");
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_rebinding_control_parent_aliases_both_ways() {
+    let mut results = Vec::new();
+    for (case, first, last) in [
+        ("rebind-git-to-other", ".git", "other"),
+        ("rebind-other-to-git", "other", ".git"),
+    ] {
+        let f = failed_head(case, |root| {
+            put(root, "other/HEAD", "other\n");
+            put(root, "other/gone.toy", "def gone\n");
+            common::set_short_name(&root.join(first), "GITMETA");
+        });
+        put(&f.root, ".git/HEAD", "changed\n");
+        std::fs::remove_file(f.root.join("other/gone.toy")).unwrap();
+        common::set_short_name(&f.root.join(first), "");
+        common::set_short_name(&f.root.join(last), "GITMETA");
+        assert_eq!(f.root_handle.disk_rel("GITMETA").as_deref(), Some(last));
+        let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD", "GITMETA/gone.toy"]);
+        results.push((case, recovery, head));
+    }
+    for (case, recovery, head) in results {
+        assert_eq!(
+            head.as_deref(),
+            Some("original"),
+            "{case}: HEAD was probed before the periodic deadline"
+        );
+        assert!(
+            recovery,
+            "{case}: a plausible control endpoint completed without full recovery"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_unresolvable_old_control_parent_escalates_with_deferred_check() {
+    let f = failed_head("unresolvable-control-parent", |root| {
+        common::set_short_name(&root.join(".git"), "GITMETA");
+    });
+    put(&f.root, ".git/HEAD", "changed\n");
+    common::set_short_name(&f.root.join(".git"), "");
+    assert_eq!(f.root_handle.disk_rel("GITMETA"), None);
+    let (recovery, head) = remove_old_endpoints(f, &["GITMETA/HEAD"]);
+    assert_eq!(
+        head.as_deref(),
+        Some("original"),
+        "the deferred control check ran before the periodic deadline"
+    );
+    assert!(
+        recovery,
+        "an unresolvable control parent did not take full recovery"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn revision15_unrelated_short_shaped_old_path_never_probes_head() {
+    use notify::event::RemoveKind;
+
+    let base = common::temp_fixture("unrelated-short-old-path");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "original\n");
+    put(&root, "a.toy", "def removeda\n");
+    put(&root, CANARY, OLD_CANARY);
+    put(&root, SENTINEL, "def initial\n");
+    let root_handle = Root::new(&root).unwrap();
+    let (send, stop, worker) = toy_watch(&root_handle, &data, Duration::from_secs(60));
+    let mut reader = Reader::open(&data).unwrap();
+    let held = fail_head(&send, &root_handle, &mut reader);
+    drop(held);
+    put(&root, ".git/HEAD", "changed\n");
+    std::fs::remove_file(root.join("a.toy")).unwrap();
+    rewrite_same_stat(&root.join(CANARY), NEW_CANARY);
+    put(&root, SENTINEL, "def published\n");
+    send.send(Ok(event(
+        notify::EventKind::Remove(RemoveKind::Any),
+        &root_handle,
+        &["a.toy"],
+    )))
+    .unwrap();
+    send.send(Ok(event(modify_data(), &root_handle, &[SENTINEL])))
+        .unwrap();
+    let cut = cut_at(&mut reader, "published", false);
+    finish(stop, worker);
+    assert_eq!(
+        cut.head.as_deref(),
+        Some("original"),
+        "an unrelated old path probed HEAD early: {cut:?}"
+    );
+    assert!(
+        cut.dump.contains(OLD_CANARY_SYMBOL),
+        "an unrelated old path forced full recovery:\n{}",
+        cut.dump
+    );
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}

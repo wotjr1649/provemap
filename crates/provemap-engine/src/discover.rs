@@ -394,3 +394,67 @@ pub(crate) fn refusal_of(meta: &std::fs::Metadata) -> Option<Refusal> {
         .is_symlink()
         .then_some(Refusal::ReparsePoint)
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{Admission, Rules};
+    use crate::confine::Root;
+    use std::path::Path;
+
+    /// Sets the 8.3 short name of an owned fixture through a DELETE + FILE_FLAG_BACKUP_SEMANTICS handle.
+    fn set_short_name(path: &Path, name: &str) {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_BACKUP_SEMANTICS, SetFileShortNameW,
+        };
+
+        let handle = std::fs::File::options()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap();
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the owned fixture handle is open and wide is NUL-terminated.
+        let result = unsafe { SetFileShortNameW(handle.as_raw_handle(), wide.as_ptr()) };
+        assert_ne!(
+            result,
+            0,
+            "SetFileShortNameW({path:?}, {name:?}): {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    #[test]
+    fn revision15_nested_marker_and_gitignore_parent_aliases_are_refused_before_bytes() {
+        let base =
+            std::env::temp_dir().join(format!("provemap-r15-nested-alias-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("marker_owner").join(".git")).unwrap();
+        std::fs::write(root.join("marker_owner").join("x.toy"), "def x\n").unwrap();
+        std::fs::create_dir_all(root.join("rules_owner")).unwrap();
+        std::fs::write(root.join("rules_owner").join(".gitignore"), "x.toy\n").unwrap();
+        std::fs::write(root.join("rules_owner").join("x.toy"), "def x\n").unwrap();
+        set_short_name(&root.join("marker_owner"), "MARKALS");
+        set_short_name(&root.join("rules_owner"), "RULEALS");
+        let r = Root::new(&root).unwrap();
+        assert_eq!(r.disk_rel("MARKALS").as_deref(), Some("marker_owner"));
+        assert_eq!(r.disk_rel("RULEALS").as_deref(), Some("rules_owner"));
+        let mut rules = Rules::new(&r);
+        let marker = rules.admit("MARKALS/x.toy");
+        let ignore = rules.admit("RULEALS/x.toy");
+        drop(rules);
+        drop(r);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_ne!(
+            marker,
+            Admission::Ignored,
+            "an aliased parent applied another directory's nested repository marker"
+        );
+        assert_ne!(
+            ignore,
+            Admission::Ignored,
+            "an aliased parent applied another directory's .gitignore"
+        );
+    }
+}
