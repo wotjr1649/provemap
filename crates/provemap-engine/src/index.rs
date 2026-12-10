@@ -1197,10 +1197,13 @@ impl<E: Extractor> Indexer<E> {
             }
             let mut duties = Vec::new();
             for identity in undiscovered {
-                let path = self
-                    .writer
-                    .queued_path(&identity)?
-                    .ok_or(StoreError::WatchUnverified)?;
+                let path = self.writer.queued_path(&identity)?.ok_or_else(|| {
+                    #[cfg(test)]
+                    absence::diag(|| {
+                        format!("refused: no queued path for undiscovered duty {identity}")
+                    });
+                    StoreError::WatchUnverified
+                })?;
                 duties.push((identity, path, absence::Trigger::NotDiscovered));
             }
             self.observe_absence(&mut attempt, &duties, payload, stop)?;
@@ -1605,6 +1608,8 @@ impl<E: Extractor> Indexer<E> {
         let rel = disk.as_deref().unwrap_or(rel);
         // A duty whose spelling now names another object was redirected: no read can cover it.
         if named.is_some() && path_identity(rel) != obligation {
+            #[cfg(test)]
+            absence::diag(|| format!("refused: duty {obligation} redirected to {rel}"));
             return Err(StoreError::WatchUnverified);
         }
         if attempt.paths.contains(rel) {
@@ -1681,7 +1686,15 @@ impl<E: Extractor> Indexer<E> {
                         return Ok(vec![]);
                     }
                     // Another object, a vanished one, a second link or an unadmitted path: full recovery (§2.2).
-                    Err(ReadError::Refused(_)) => return Err(StoreError::WatchUnverified),
+                    Err(ReadError::Refused(_refusal)) => {
+                        #[cfg(test)]
+                        absence::diag(|| {
+                            format!(
+                                "refused: verified read of {rel} for duty {identity}: {_refusal:?}"
+                            )
+                        });
+                        return Err(StoreError::WatchUnverified);
+                    }
                 }
             }
             None => look(&self.root, rules, rel),
