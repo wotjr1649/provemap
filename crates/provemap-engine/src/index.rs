@@ -837,6 +837,7 @@ impl<E: Extractor> Indexer<E> {
             failed,
             witnesses,
             covered,
+            spellings,
             ..
         } = attempt;
         skipped.extend(attempted_skips);
@@ -883,11 +884,21 @@ impl<E: Extractor> Indexer<E> {
         if probe_head {
             attempted.insert(head_id);
         }
+        // A path whose current bytes were not read or parsed keeps no identity under any committed spelling of it.
+        let unidentified: BTreeSet<String> = new
+            .failed_inputs
+            .iter()
+            .filter(|(_, failure)| **failure != InputFailure::ScanIoError)
+            .flat_map(|(path, _)| {
+                let committed = spellings.get(&path_identity(path)).into_iter().flatten();
+                std::iter::once(path).chain(committed).cloned()
+            })
+            .collect();
         // The map is complete only after an attested native full read of every admitted file (§2.4).
         let map_complete = native_session && full && hash_every && new.failed_inputs.is_empty();
         let report = self.apply(
             changes,
-            (witnesses, covered, map_complete),
+            (witnesses, covered, map_complete, unidentified),
             skipped,
             head,
             inputs,
@@ -1614,10 +1625,11 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
-        (witnesses, native_covered, map_complete): (
+        (witnesses, native_covered, map_complete, unidentified): (
             BTreeMap<String, crate::store::native::NativeId>,
             BTreeMap<String, u8>,
             bool,
+            BTreeSet<String>,
         ),
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
@@ -1720,12 +1732,8 @@ impl<E: Extractor> Indexer<E> {
                 tx.put_native_id(path, *id)?;
             }
         }
-        // A path whose current bytes were not read or parsed keeps no identity.
-        // shortcut: the row is matched by the failure's spelling; fold through path_identity if spellings diverge.
-        for (path, failure) in &new.failed_inputs {
-            if *failure != InputFailure::ScanIoError {
-                tx.forget_native_id(path)?;
-            }
+        for path in &unidentified {
+            tx.forget_native_id(path)?;
         }
         if !versioned {
             if map_complete {
