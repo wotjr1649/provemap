@@ -395,6 +395,7 @@ fn revision15_zero_byte_completion_and_enum_dir_are_loss() {
         );
     }
     assert_eq!(watcher.shutdown(Instant::now() + Duration::from_secs(2)).ok(), Some(()));
+    drop(dir);
     crate::store::retire_test_dir(&base);
 }
 
