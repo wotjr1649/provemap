@@ -452,8 +452,11 @@ fn a1_k6_parent_moved_away_and_back() {
 /// coverage and no later-record witness.
 #[test]
 fn a1_k7_twin_over_the_scan_bound() {
-    let entries = many("huge", B_SCAN + 1);
-    let s = session_eq("a1-k7-twin", &files(&entries), k_held);
+    let s = session_eq("a1-k7-twin", &[], k_held);
+    // Written after the startup: an attested startup over them outlasts its deadline (run s7d-2).
+    for (rel, text) in many("huge", B_SCAN + 1) {
+        put(&s.root, &rel, text);
+    }
     let rel = format!("huge/{L}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
