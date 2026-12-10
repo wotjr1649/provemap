@@ -1002,7 +1002,6 @@ impl NativeWatcher {
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
-        let _ = &self.hooks;
         if self.outcome.is_some() {
             return Err(InstallError::Unavailable(io::Error::other("the adapter was shut down")));
         }
@@ -1017,6 +1016,22 @@ impl NativeWatcher {
             return Err(InstallError::Unavailable(io::Error::other(
                 "the directory at the path is not the checked one",
             )));
+        }
+        #[cfg(test)]
+        if self.hooks.unsupported_at.as_deref() == Some(path) {
+            let mut state = self.shared.lock();
+            self.shared.fail(&mut state, Fatal::Unsupported);
+            return Err(InstallError::Unsupported(Reason::NotNtfs("injected".into())));
+        }
+        #[cfg(test)]
+        let steps = self.hooks.steps.unwrap_or(Steps::OS);
+        #[cfg(not(test))]
+        let steps = Steps::OS;
+        // Every registration probes its own handle: one volume answering does not admit another.
+        if let Capability::Unsupported(reason) = probe(&handle, &steps) {
+            let mut state = self.shared.lock();
+            self.shared.fail(&mut state, Fatal::Unsupported);
+            return Err(InstallError::Unsupported(reason));
         }
         let Some(generation) = self.generation.checked_add(1) else {
             let mut state = self.shared.lock();
@@ -1231,7 +1246,7 @@ fn file_id_info(handle: &File) -> io::Result<FILE_ID_INFO> {
 }
 
 /// Opens a file or directory for its identity only: no data access, no reparse point followed.
-fn open_for_identity(path: &Path) -> io::Result<File> {
+pub(crate) fn open_for_identity(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,

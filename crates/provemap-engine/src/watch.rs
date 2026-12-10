@@ -282,7 +282,6 @@ fn watch_producer<E: Extractor, W: Watcher>(
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// What the loop needs from the producer feeding its ingress.
-#[allow(dead_code)] // Stage-3 seam: the loop polls these once the native adapter can fail over.
 trait Backend {
     /// Reconciles the registrations with the directories on disk.
     fn resync(&mut self) -> Coverage;
@@ -298,7 +297,7 @@ trait Backend {
 
 /// Why a producer asked to be replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Stage-3 seam: reported by the native adapter once it lands.
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Fatal {
     /// A registration or read reported that its volume cannot give identities.
     Unsupported,
@@ -359,9 +358,7 @@ impl<W: Watcher> Producer<W> {
 
 impl Producer<notify::RecommendedWatcher> {
     fn start(root: &Path, tx: EventSender) -> io::Result<Self> {
-        #[cfg(windows)]
-        return Self::start_with(root, tx, native::Hooks::default(), name_only);
-        #[cfg(not(windows))]
+        // Stage 3: the native adapter is installed only after its lifetime cases pass.
         Ok(Self::notify(root, name_only(tx).map_err(io::Error::other)?))
     }
 }
@@ -370,14 +367,26 @@ impl Producer<notify::RecommendedWatcher> {
 impl<W: Watcher> Producer<W> {
     /// Starts the native adapter when the root's volume gives identities, else the name-only producer `replace`
     /// builds, which also replaces the adapter if it fails later.
+    #[cfg_attr(not(test), allow(dead_code))] // Installed in production by a later stage-3 commit.
     fn start_with(
         root: &Path,
         tx: EventSender,
         hooks: native::Hooks,
         replace: fn(EventSender) -> notify::Result<W>,
     ) -> io::Result<Self> {
-        // Stage-3 seam: always name-only until the adapter's lifetime is proven.
-        let _ = hooks;
+        #[cfg(test)]
+        let steps = hooks.steps.unwrap_or(native::Steps::OS);
+        #[cfg(not(test))]
+        let steps = native::Steps::OS;
+        let admitted = native::open_for_identity(root)
+            .is_ok_and(|handle| matches!(native::probe(&handle, &steps), native::Capability::Native(_)));
+        if admitted && let Ok(watcher) = native::NativeWatcher::start(tx.clone(), hooks) {
+            return Ok(Self {
+                root: root.to_path_buf(),
+                watches: Watches::default(),
+                active: Active::Native(Box::new(watcher), replace),
+            });
+        }
         Ok(Self::notify(root, replace(tx).map_err(io::Error::other)?))
     }
 
@@ -399,6 +408,37 @@ impl<W: Watcher> Producer<W> {
 }
 
 impl<W: Watcher> Backend for Producer<W> {
+    fn poll_fatal(&self) -> Option<Fatal> {
+        match &self.active {
+            #[cfg(windows)]
+            Active::Native(native, _) => native.fatal(),
+            _ => None,
+        }
+    }
+
+    /// Shuts the adapter down, then starts the name-only producer on the retained sender with empty registrations.
+    /// Whatever fails, no producer is left running and the loss stays with the loop.
+    fn handoff(&mut self) -> Result<(), BackendCause> {
+        #[cfg(windows)]
+        if let Active::Native(native, _) = &mut self.active {
+            let drained = native.shutdown(Instant::now() + DRAIN);
+            let Active::Native(mut native, replace) =
+                std::mem::replace(&mut self.active, Active::Stopped)
+            else {
+                unreachable!()
+            };
+            drained?;
+            let sender = native.take_sender().expect("the adapter retains its sender");
+            drop(native);
+            let watcher =
+                replace(sender).map_err(|error| BackendCause::ReplacementFailed(io::Error::other(error)))?;
+            self.active = Active::Notify(watcher);
+            self.watches = Watches::default();
+            return Ok(());
+        }
+        unreachable!("only a native producer reports a fatal status")
+    }
+
     fn resync(&mut self) -> Coverage {
         match &mut self.active {
             Active::Notify(watcher) => self.watches.resync(watcher, &self.root, Directory::probe),
@@ -827,10 +867,27 @@ fn run_with<E: Extractor>(
     let mut immediate = false;
     let mut packages_current = true;
     let mut blocked_until = None;
+    // A failed producer asked to be replaced: the loss is marked (or attempted) first, then the handoff.
+    let mut handoff_due = false;
+    let hand_off = |backend: &mut dyn Backend, marker: Option<StoreError>| {
+        let result = backend.handoff();
+        #[cfg(test)]
+        trace::emit(|| trace::WatchTrace::HandedOff { ok: result.is_ok() });
+        result.map_err(|cause| {
+            StoreError::WatchBackend(Box::new(store::WatchBackendError::new(cause, None, marker)))
+        })
+    };
     while !stop.load(Ordering::Relaxed) {
         if events.take_loss() {
             lost = true;
             pending = Pending::default();
+        }
+        if !handoff_due && backend.poll_fatal().is_some() {
+            handoff_due = true;
+            lost = true;
+            pending = Pending::default();
+            // The marker is attempted in this pass even during a BUSY back-off, so the handoff is not delayed.
+            blocked_until = None;
         }
         let now = Instant::now();
         let blocked = blocked_until.is_some_and(|deadline| now < deadline);
@@ -855,10 +912,21 @@ fn run_with<E: Extractor>(
                             next_sweep,
                             timing.sweep_every,
                         ));
+                        if handoff_due {
+                            // `lost` stays set: the marker is retried after the back-off, as for any loss.
+                            hand_off(backend, Some(error))?;
+                            handoff_due = false;
+                            immediate = true;
+                        }
                         continue;
                     }
                     Err(error) => return Err(error),
                 }
+            }
+            if handoff_due {
+                hand_off(backend, None)?;
+                handoff_due = false;
+                immediate = true;
             }
             let periodic = now >= next_sweep;
             if immediate || periodic || pending.due(timing).is_some_and(|due| now >= due) {
