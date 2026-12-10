@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Track 1 stopped on 2026-12-10 (Log): 9e7's ordinary-removal recovery is a regression against main, so PR #32 stays on hold and is not refreshed. Revision-15 single track: stage-1 failure-first regressions and the corrections for Codex review 27 (1.11–1.17) are committed with their recorded colours (Log); stage 1 is not complete or accepted. Next, independent review of 1.13–1.18; stage 2 waits for that review and the owner. Parallel, report only: headlessui diagnosis plan under review, O-8/O-10 refresh proposal passed review (owner decisions pending), resume of unstarted preliminary units after wrapper review. |
+| Next action | Stage 1 of revision 15 (failure-first regressions) has independent review 0 at `13a6e01` and awaits the owner's acceptance of that milestone (Log). Then stage 2 (store/schema 4) on `poc/watch-path-identity`, seam then dependent regressions then behaviour. Parallel: preliminary-unit resume continues in report-only batches; the headlessui diagnosis closed after phase 1 by owner decision on 2026-12-10; O-8/O-10 refresh proposal passed review, owner range decisions pending. |
 
 ## Open items
 
@@ -3406,3 +3406,10 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   and `cargo fmt --check` passed at `05342cb`, logs kept with the stage-1 ledger. The 1.17 result at `0f174d6` stays as
   recorded. This records results only: the fix awaits review; no stage-1 completion or acceptance and no stage-2
   change.
+
+- 2026-12-10 — Independent review of the F5 follow-up `05342cb` and its record `13a6e01` (Codex, read-only): F5 RESOLVED,
+  **0 open findings** in the reviewed stage-1 sequence. Stage 1 (the failure-first regression package: original stage-1 test
+  commits, S-W trace and fixture support, corrections 1.11–1.18 and the F5 follow-up) may be presented to the owner as
+  complete pending acceptance. Production behaviour remains the 9e7bb23 baseline; corrected set 13 behavioural RED and 2
+  GREEN, plus the F5 follow-up RED at the same first mismatch; later assertions in failing tests are not reported as executed;
+  input-preservation limits stay disclosed. Not established: any stage 2–6 behaviour, a green suite, gates or merge readiness.
