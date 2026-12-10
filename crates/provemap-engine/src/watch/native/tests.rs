@@ -1157,15 +1157,17 @@ fn never(_: &WatchTrace) -> bool {
     false
 }
 
-const IDLE: WatchTrace = WatchTrace::Waiting {
-    pending: false,
-    lost: false,
-    recovering: false,
-    blocked: false,
-};
-
 fn idle(event: &WatchTrace) -> bool {
-    *event == IDLE
+    matches!(
+        event,
+        WatchTrace::Waiting {
+            pending: false,
+            lost: false,
+            recovering: false,
+            blocked: false,
+            ..
+        }
+    )
 }
 
 fn handed_off(event: &WatchTrace) -> bool {

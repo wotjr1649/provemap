@@ -180,6 +180,8 @@ impl WriteTxn<'_> {
 
     /// Sets the stat-health marker to `"true"`, or clears it by deleting its row.
     pub(crate) fn set_stat_pending(&mut self, pending: bool) -> Result<()> {
+        #[cfg(test)]
+        crate::watch::trace::marker_written();
         let sql = if pending {
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, 'true')"
         } else {

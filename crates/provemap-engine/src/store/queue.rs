@@ -10,6 +10,8 @@ const OTHER: u8 = 2;
 pub(super) const RECOVERY: &str = "watch_recovery_pending";
 
 pub(crate) fn set_recovery(conn: &Connection, pending: bool) -> Result<()> {
+    #[cfg(test)]
+    crate::watch::trace::marker_written();
     if pending {
         conn.execute(
             "INSERT OR REPLACE INTO meta VALUES (?1, 'true')",

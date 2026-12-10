@@ -816,6 +816,12 @@ fn absorb_batch(
     let mut admission_pending = false;
     #[cfg(test)]
     let mut signals = 0;
+    #[cfg(test)]
+    trace::set_provenance(if batch.native.is_some() {
+        "native"
+    } else {
+        "name-only"
+    });
     for path in &batch.paths {
         let signal = match (
             rules.as_mut(),
@@ -1027,6 +1033,7 @@ fn run_with<E: Extractor>(
                         force_hash: recovery,
                         recovery,
                         watch_paths,
+                        stat_reconcile: false,
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
                             cut_loss
@@ -1075,7 +1082,16 @@ fn run_with<E: Extractor>(
             lost,
             recovering,
             blocked,
+            wake: if blocked_until.is_some() {
+                trace::Wake::Retry
+            } else if pending.due(timing).is_some_and(|due| due <= next_sweep) {
+                trace::Wake::Debounce
+            } else {
+                trace::Wake::Periodic
+            },
         });
+        #[cfg(test)]
+        trace::receive_entered();
         match events.receive(wake.min(now + STOP_POLL).saturating_duration_since(now)) {
             Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules) {
                 None => lost = true,

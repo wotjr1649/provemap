@@ -31,6 +31,9 @@ pub(crate) struct AttemptOptions<'a> {
     pub force_hash: bool,
     pub recovery: bool,
     pub watch_paths: bool,
+    /// A designated stat reconciliation (revision 15 S-A); ignored until the stage-4 stat protocol.
+    #[allow(dead_code)] // Read from 4.3b.
+    pub stat_reconcile: bool,
     pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
 }
 
@@ -530,6 +533,13 @@ impl<E: Extractor> Indexer<E> {
         &self.root
     }
 
+    /// The version whose checkpoint is still owed (revision 15 S-O).
+    #[cfg(test)]
+    #[allow(dead_code)] // Read by the stage-4 tests.
+    pub(crate) fn checkpoint_owed(&self) -> Option<u64> {
+        self.checkpoint_owed
+    }
+
     pub fn writer(&mut self) -> &mut Writer {
         &mut self.writer
     }
@@ -566,6 +576,8 @@ impl<E: Extractor> Indexer<E> {
     // shortcut: a worktree's `.git` file (`gitdir:`) is not followed, so its HEAD is None; follow it under the
     // git-metadata rules of §3 when worktrees are indexed.
     pub fn head(&self) -> Result<Option<String>, ReadError> {
+        #[cfg(test)]
+        crate::watch::trace::control_observed();
         match self.root.read(HEAD_PATH) {
             Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
             Err(ReadError::Refused(Refusal::Missing)) => Ok(None),
@@ -630,6 +642,7 @@ impl<E: Extractor> Indexer<E> {
             force_hash,
             recovery,
             watch_paths,
+            stat_reconcile: _,
             watch_cut,
         } = options;
         let watch = watch_cut.is_some();

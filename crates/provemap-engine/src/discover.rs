@@ -61,6 +61,8 @@ fn parent(rel: &str) -> &str {
 impl<'a> Rules<'a> {
     pub fn new(root: &'a Root) -> Rules<'a> {
         // .git/info/exclude applies only when .git is a directory; a worktree's exclude file lies outside the root
+        #[cfg(test)]
+        crate::watch::trace::control_observed();
         let (exclude, exclude_text, exclude_unavailable) = match root.exists(".git/info") {
             Ok(true) => match root.read(".git/info/exclude") {
                 Ok(f) => {
@@ -125,6 +127,8 @@ impl<'a> Rules<'a> {
             } else {
                 format!("{dir}/.gitignore")
             };
+            #[cfg(test)]
+            crate::watch::trace::control_observed();
             let loaded = match self.root.read(&file) {
                 Ok(f) => Ok(Self::load(
                     self.root,

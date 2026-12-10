@@ -67,6 +67,31 @@ impl From<Refusal> for ReadError {
     }
 }
 
+/// What a verified read must find (revision 15, §2.3 of the stage-4 plan).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Constructed from stage 4 on.
+pub(crate) enum Expected {
+    /// The content or target guard: the reported object, with ordinary admission of its actual path.
+    Native {
+        id: crate::store::native::NativeId,
+        parent_id: Option<[u8; 16]>,
+        kind: crate::store::native::Kind,
+    },
+    /// A control read of a fixed logical path, with no Rules admission and no witness.
+    Control(String),
+}
+
+#[cfg(test)]
+type Hook = Box<dyn FnOnce()>;
+
+#[cfg(test)]
+std::thread_local! {
+    /// Runs between a verified read's name precheck and its open (S-R).
+    pub(crate) static BEFORE_VERIFIED_OPEN: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) };
+    /// Runs between a verified read's byte read and its recheck (S-R).
+    pub(crate) static AFTER_VERIFIED_READ: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) };
+}
+
 /// A file read once: its canonical root-relative path (`/`-separated, long names, on-disk case) and its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRead {
@@ -298,6 +323,8 @@ impl Root {
     /// A nested `.git` directory or worktree marker, without following the marker's contents.
     pub(crate) fn repository_marker(&self, rel: &str) -> Result<bool, ReadError> {
         const DIRECTORY: u32 = 0x10;
+        #[cfg(test)]
+        crate::watch::trace::control_observed();
         let Some((attributes, tag)) = self.attributes(rel)? else {
             return Ok(false);
         };
@@ -401,6 +428,27 @@ impl Root {
         self.read_up_to(rel, MAX_FILE)
     }
 
+    /// The verified read of revision 15 (S-V). Inert seam: it ignores `expected` and performs [Root::read], with no
+    /// witness; no production caller uses it until the stage-4 guard.
+    #[allow(dead_code)] // First production caller in stage 4 (4.2 Control, 4.5 Native).
+    pub(crate) fn read_verified(
+        &self,
+        rel: &str,
+        expected: &Expected,
+    ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
+        let _ = expected;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_VERIFIED_OPEN.take() {
+            hook();
+        }
+        let read = self.read(rel)?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_VERIFIED_READ.take() {
+            hook();
+        }
+        Ok((read, None))
+    }
+
     /// [Root::read] with another size cap (`too_large` past it).
     pub fn read_up_to(&self, rel: &str, max: u64) -> Result<FileRead, ReadError> {
         let parts = check_rel(rel)?;
@@ -421,6 +469,8 @@ impl Root {
         if bytes.len() as u64 > max {
             return Err(Refusal::TooLarge.into());
         }
+        #[cfg(test)]
+        crate::watch::trace::byte_read(&rel);
         Ok(FileRead {
             rel,
             size: bytes.len() as u64,

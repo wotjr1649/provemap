@@ -2,7 +2,7 @@
 //! interval keeps every event from before its first scenario batch to a named terminal under one deadline; a trace that
 //! misses its terminal is an inconclusive observer, never evidence about the watcher.
 
-use super::trace::{self, Absorbed, Inconclusive, Tracer, WatchTrace};
+use super::trace::{self, Absorbed, Inconclusive, Tracer, Wake, WatchTrace};
 use super::{EventSender, Timing, event_channel, run_ready};
 use crate::confine::Root;
 use crate::index::{Extractor, Indexer};
@@ -26,12 +26,28 @@ const OLD_CANARY_SYMBOL: &str = "symbol\t\"quiet.toy\"\t\"toy_def\"\t\"oldcanary
 /// The bound of one declared observation interval.
 const INTERVAL: Duration = Duration::from_secs(20);
 
+/// An idle wait whose only wake is the periodic deadline: nothing else is scheduled (S-W2).
 const IDLE: WatchTrace = WatchTrace::Waiting {
     pending: false,
     lost: false,
     recovering: false,
     blocked: false,
+    wake: Wake::Periodic,
 };
+
+/// An idle wait, whatever it wakes for.
+fn idle_wait(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::Waiting {
+            pending: false,
+            lost: false,
+            recovering: false,
+            blocked: false,
+            ..
+        }
+    )
+}
 
 fn put(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -230,12 +246,12 @@ impl Watch {
 
 /// The interval ends at the first idle wait after `batches` batches and a write committed after the last of them.
 fn settled(batches: usize) -> impl Fn(&WatchTrace, Progress) -> bool {
-    move |event, p| p.absorbed == batches && p.written && *event == IDLE
+    move |event, p| p.absorbed == batches && p.written && idle_wait(event)
 }
 
 /// Startup ends at the loop's first idle wait.
 fn idle(event: &WatchTrace) -> bool {
-    *event == IDLE
+    idle_wait(event)
 }
 
 fn inconclusive(phase: &str, outcome: Result<Vec<WatchTrace>, Inconclusive>) -> Vec<WatchTrace> {
@@ -700,7 +716,7 @@ fn off_stat_route(event: &WatchTrace) -> bool {
                 ..
             }
         )
-        || *event == IDLE
+        || idle_wait(event)
 }
 
 #[test]
@@ -1201,7 +1217,13 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         // held. The worker is then about to receive with no attempt in flight, so it absorbs the edit before any
         // attempt can read the edit's bytes; a stat pass that runs afterwards and publishes the edit is its commit.
         let mut boundary = None;
+        let mut boundary_wake = None;
         let settled = watch.interval(|e, _| matches!(e, WatchTrace::Waiting { .. }), &mut |e| {
+            if let WatchTrace::Waiting { wake, .. } = e
+                && boundary_wake.is_none()
+            {
+                boundary_wake = Some(*wake);
+            }
             if full_marked(&mut reader) {
                 full_at.push(e.clone());
             }
@@ -1225,6 +1247,12 @@ fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_p
         seen.extend(settled);
         let boundary = boundary
             .ok_or_else(|| "observer inconclusive: the boundary wait was not held".to_string())?;
+        // Nothing but the periodic deadline may be scheduled at the boundary (S-W2).
+        if boundary_wake != Some(Wake::Periodic) {
+            return Err(format!(
+                "the boundary wait woke for {boundary_wake:?}, not the periodic deadline"
+            ));
+        }
         if boundary.stat.as_deref() != Some("true")
             || boundary.completion.failed_inputs.get("node_modules")
                 != Some(&InputFailure::ScanIoError)

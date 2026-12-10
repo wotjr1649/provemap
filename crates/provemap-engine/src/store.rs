@@ -2377,12 +2377,18 @@ impl WriteTxn<'_> {
     fn finish_inner(&mut self) -> Result<()> {
         self.conn().execute_batch("COMMIT")?;
         self.done = true;
+        #[cfg(test)]
+        crate::watch::trace::markers_settled(true);
         Ok(())
     }
 }
 
 impl Drop for WriteTxn<'_> {
     fn drop(&mut self) {
+        #[cfg(test)]
+        if !self.done {
+            crate::watch::trace::markers_settled(false);
+        }
         if !self.done
             && !self.writer.conn.is_autocommit()
             && let Err(e) = self.writer.conn.execute_batch("ROLLBACK")

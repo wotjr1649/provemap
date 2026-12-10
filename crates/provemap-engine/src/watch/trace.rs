@@ -3,9 +3,11 @@
 //! runs the loop; without one nothing is recorded or allocated.
 
 use crate::confine::ReadError;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// What absorbing one batch did.
@@ -33,6 +35,95 @@ pub(crate) enum HeadOutcome {
     Missing,
     Refused(String),
     Io,
+}
+
+/// What ends a wait (S-W2): the earliest logical work deadline the loop selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wake {
+    /// The back-off of a BUSY marker or registration write.
+    Retry,
+    /// The debounce of pending work.
+    Debounce,
+    /// The periodic sweep.
+    Periodic,
+}
+
+/// Test-only counters of the loop thread (S-R, S-H, S-M2, S-W2), installed like a tracer; without them nothing is
+/// counted.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // Read by the stage-4 tests.
+pub(crate) struct Counters {
+    /// Watch-marker writes (`watch_recovery_pending`, `watch_stat_pending`) that committed (S-M2).
+    pub committed_markers: AtomicUsize,
+    /// Watch-marker writes rolled back with their transaction (BUSY, a failed step, a pre-COMMIT error).
+    pub rolled_back_markers: AtomicUsize,
+    /// Typed control observations: each read of HEAD, `.git/info/exclude`, a `.gitignore` or a nested marker (S-H).
+    pub control: AtomicUsize,
+    /// Entries into the loop's `events.receive` (S-W2).
+    pub receive_entered: AtomicUsize,
+    /// Each confined byte read, by root-relative path, with the provenance label of the batch being consumed (S-R).
+    pub reads: Mutex<Vec<(String, &'static str)>>,
+}
+
+std::thread_local! {
+    static COUNTERS: RefCell<Option<Arc<Counters>>> = const { RefCell::new(None) };
+    static MARKERS: Cell<usize> = const { Cell::new(0) };
+    static PROVENANCE: Cell<&'static str> = const { Cell::new("name-only") };
+}
+
+#[allow(dead_code)] // Installed by the stage-4 tests.
+pub(crate) fn install_counters(counters: Arc<Counters>) {
+    COUNTERS.set(Some(counters));
+}
+
+fn count(f: impl FnOnce(&Counters)) {
+    COUNTERS.with_borrow(|counters| {
+        if let Some(counters) = counters {
+            f(counters);
+        }
+    });
+}
+
+/// A watch-marker write inside the current write transaction.
+pub(crate) fn marker_written() {
+    MARKERS.set(MARKERS.get() + 1);
+}
+
+/// The current write transaction committed or rolled back its marker writes.
+pub(crate) fn markers_settled(committed: bool) {
+    let n = MARKERS.replace(0);
+    if n == 0 {
+        return;
+    }
+    count(|c| {
+        let counter = if committed {
+            &c.committed_markers
+        } else {
+            &c.rolled_back_markers
+        };
+        counter.fetch_add(n, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn control_observed() {
+    count(|c| {
+        c.control.fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn receive_entered() {
+    count(|c| {
+        c.receive_entered.fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn byte_read(rel: &str) {
+    count(|c| c.reads.lock().unwrap().push((rel.to_string(), PROVENANCE.get())));
+}
+
+/// The provenance label of the batch the loop is consuming: `native`, `simulated` or `name-only`.
+pub(crate) fn set_provenance(label: &'static str) {
+    PROVENANCE.set(label);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +172,8 @@ pub(crate) enum WatchTrace {
         lost: bool,
         recovering: bool,
         blocked: bool,
+        /// The logical work deadline the wait ends at (S-W2); the stop-poll cap is not reported.
+        wake: Wake,
     },
     /// Emitted by the stage-4 stat-health transfer after its write commits (`busy`: it committed nothing).
     #[allow(dead_code)]
@@ -210,7 +303,22 @@ mod tests {
         lost: false,
         recovering: false,
         blocked: false,
+        wake: Wake::Periodic,
     };
+
+    /// An idle wait, whatever it wakes for.
+    fn idle(event: &WatchTrace) -> bool {
+        matches!(
+            event,
+            WatchTrace::Waiting {
+                pending: false,
+                lost: false,
+                recovering: false,
+                blocked: false,
+                ..
+            }
+        )
+    }
 
     fn held(event: &WatchTrace) -> bool {
         matches!(
@@ -278,7 +386,7 @@ mod tests {
             })
         };
         let mut pass = |_: &WatchTrace| release.send(()).unwrap();
-        let startup = collect(&trace, |event| *event == IDLE, &mut pass);
+        let startup = collect(&trace, idle, &mut pass);
         started
             .recv_timeout(Duration::from_secs(20))
             .expect("observer inconclusive: startup never reported ready");
@@ -299,7 +407,7 @@ mod tests {
             &mut pass,
         );
         let mut at_commit = vec![];
-        let edit = collect(&trace, |event| *event == IDLE, &mut |event| {
+        let edit = collect(&trace, idle, &mut |event| {
             let answer = reader.read(store::dump).unwrap();
             at_commit.push((event.clone(), answer.graph_version, answer.value));
             release.send(()).unwrap();
@@ -309,7 +417,7 @@ mod tests {
         assert!(
             before[..before.len() - 1]
                 .iter()
-                .all(|event| *event == IDLE)
+                .all(idle)
         );
         assert_eq!(
             before.last(),
@@ -356,7 +464,7 @@ mod tests {
             |event| matches!(event, WatchTrace::Absorbed { .. }),
             &mut pass,
         );
-        let moved = collect(&trace, |event| *event == IDLE, &mut pass);
+        let moved = collect(&trace, idle, &mut pass);
         println!("before head batch: {before:?}");
         println!("head: {moved:?}");
         assert_eq!(
@@ -408,6 +516,7 @@ mod tests {
             lost: false,
             recovering: true,
             blocked: false,
+            wake: Wake::Debounce,
         };
         let never = |_: &WatchTrace| false;
 
@@ -424,7 +533,7 @@ mod tests {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(500);
-        let outcome = super::collect(&trace, deadline, never, |event| *event == IDLE, &mut |_| {});
+        let outcome = super::collect(&trace, deadline, never, idle, &mut |_| {});
         let elapsed = start.elapsed();
         drop(trace);
         stream.join().unwrap();
@@ -468,7 +577,7 @@ mod tests {
             &trace,
             Instant::now() + Duration::from_secs(5),
             held,
-            |event| *event == IDLE,
+            idle,
             &mut |event| released.push(event.clone()),
         )
         .unwrap();
@@ -486,7 +595,7 @@ mod tests {
             &trace,
             start + Duration::from_secs(5),
             never,
-            |event| *event == IDLE,
+            idle,
             &mut |_| {},
         )
         .expect_err("a disconnected trace reached its terminal");
