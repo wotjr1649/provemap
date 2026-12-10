@@ -145,7 +145,7 @@ fn store_failure(error: &store::StoreError) -> String {
 }
 
 #[track_caller]
-fn fixture_store<T>(result: store::Result<T>, operation: &str) -> T {
+pub fn fixture_store<T>(result: store::Result<T>, operation: &str) -> T {
     match result {
         Ok(value) => value,
         Err(error) => panic!("graph.db: {operation}: {}", store_failure(&error)),

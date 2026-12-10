@@ -49,6 +49,11 @@ fn run_observation(root: &Path) {
 
     let _ = observe(root, "long-reader", |dir| long_reader(dir, vfs));
     let _ = observe(root, "large-transaction", |dir| large_transaction(dir, vfs));
+    let (metadata, ()) = observe(root, "metadata-only", |dir| {
+        let sources = fresh_case(root, "metadata-only-src");
+        let staging = fresh_case(root, "metadata-only-staging");
+        metadata_only(dir, &sources, &staging, vfs)
+    });
     installation.finish();
 
     assert_eq!(a4.counts().main_opens, 5, "one writer and four readers");
@@ -60,6 +65,17 @@ fn run_observation(root: &Path) {
         a4.peak() < 256 << 20,
         "physical WAL reached {} bytes",
         a4.peak()
+    );
+    // The additional metadata-only workload (revision 15, item 10) does not replace the assertions above.
+    assert!(
+        metadata.peak() > provemap_engine::store::WAL_CHECKPOINT_BYTES,
+        "the metadata-only workload never passed the checkpoint threshold: {} bytes",
+        metadata.peak()
+    );
+    assert!(
+        metadata.peak() < 256 << 20,
+        "metadata-only physical WAL reached {} bytes",
+        metadata.peak()
     );
 }
 
@@ -308,6 +324,157 @@ fn check_size_hint(dir: &Path, vfs: usize) {
         rounded,
         "delete and reopen must retain the transient peak"
     );
+}
+
+/// Revision 15, item 10: identity and debt commits made by the public watcher grow the WAL past the unchanged checkpoint
+/// threshold with no graph-version increment; a held reader defers the RESTART that follows those commits, and once it
+/// is released the next metadata-only commits run the deferred maintenance, so the WAL is reset within the limit.
+fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
+    use provemap_engine::confine::Root;
+    use provemap_engine::index::Indexer;
+    use provemap_engine::store::{self, Reader, WAL_CHECKPOINT_BYTES, Writer};
+    use provemap_engine::toy::Toy;
+    use provemap_engine::watch::{Timing, watch_ready};
+    use rusqlite::OptionalExtension;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+    const FILES: usize = 1024;
+    const WAVES: usize = 400;
+    let names: Vec<String> = (0..FILES)
+        .map(|i| format!("{i:04}-{}.toy", "m".repeat(48)))
+        .collect();
+    let text = |i: usize| format!("def f{i}\n");
+    for (i, name) in names.iter().enumerate() {
+        fs::write(sources.join(name), text(i)).expect("write metadata-only source");
+    }
+    let wal = || fs::metadata(dir.join("graph.db-wal")).map_or(0, |m| m.len());
+    let writer = store_support::fixture_store(Writer::open(dir), "open metadata-only writer")
+        .expect("metadata-only/graph.db: writer lease");
+    let mut ix = Indexer::new(Root::new(sources).expect("metadata-only root"), writer, Toy);
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (stop, ready) = (AtomicBool::new(false), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            watch_ready(&mut ix, &timing, &stop, || ready.store(true, Ordering::SeqCst))
+        });
+        // Stop the watcher before the scope joins it if an assertion below panics.
+        struct StopWatcher<'a>(&'a AtomicBool);
+        impl Drop for StopWatcher<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let stop_on_unwind = StopWatcher(&stop);
+        let mut reader = store_support::fixture_store(Reader::open(dir), "open metadata-only reader");
+        // The graph version, and whether every name carries `ids` (when given) with no native debt and no pending work.
+        let mut settled = |ids: Option<&[[u8; 16]]>| -> (u64, bool) {
+            let answer = store_support::fixture_store(
+                reader.read(|conn| {
+                    wal_observer::check_connection(conn, vfs);
+                    if store::completion(conn)?.index_state() != "ready" {
+                        return Ok(false);
+                    }
+                    let debt: i64 = conn.query_row("SELECT count(*) FROM native_debt", [], |r| r.get(0))?;
+                    let Some(ids) = ids else { return Ok(debt == 0) };
+                    let mut row = conn.prepare_cached("SELECT file_id FROM native_ids WHERE path = ?1")?;
+                    for (name, id) in names.iter().zip(ids) {
+                        let found: Option<Vec<u8>> = row.query_row([name], |r| r.get(0)).optional()?;
+                        if found.as_deref() != Some(&id[..]) {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(debt == 0)
+                }),
+                "read metadata-only state",
+            );
+            (answer.graph_version, answer.value)
+        };
+        let mut wait = |ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
+            let t0 = Instant::now();
+            loop {
+                if ready.load(Ordering::SeqCst) {
+                    let (version, done) = settled(ids);
+                    if done {
+                        return version;
+                    }
+                }
+                assert!(!watcher.is_finished(), "the watcher ended during {what}");
+                assert!(t0.elapsed() < Duration::from_secs(60), "{what} did not settle in 60 s");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // Each wave replaces every source with a new object holding the same bytes and modification time.
+        let wave = || -> Vec<[u8; 16]> {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let target = sources.join(name);
+                    let before = fs::metadata(&target).expect("source metadata");
+                    let staged = staging.join(name);
+                    fs::write(&staged, text(i)).expect("stage a replacement");
+                    fs::File::options()
+                        .write(true)
+                        .open(&staged)
+                        .and_then(|f| f.set_modified(before.modified()?))
+                        .expect("keep the modification time");
+                    fs::rename(&staged, &target).expect("replace a source");
+                    object_id(&target)
+                })
+                .collect()
+        };
+        let version = wait(None, "the startup build");
+        let pin = open_db(dir, vfs);
+        fixture_sqlite(pin.execute_batch("BEGIN"), "begin the held reader");
+        fixture_sqlite(
+            pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)),
+            "start the held reader's snapshot",
+        );
+        let mut waves = 0;
+        while wal() <= WAL_CHECKPOINT_BYTES {
+            waves += 1;
+            assert!(waves <= WAVES, "{WAVES} waves left the WAL at {} bytes", wal());
+            let ids = wave();
+            assert_eq!(wait(Some(&ids), "a held wave"), version, "a metadata-only wave moved the graph version");
+        }
+        // Every commit of the last wave ran its maintenance over the threshold; the held snapshot deferred the RESTART.
+        let deferred = wal();
+        fixture_sqlite(pin.execute_batch("COMMIT"), "release the held reader");
+        drop(pin);
+        let ids = wave();
+        assert_eq!(wait(Some(&ids), "the released wave"), version, "a metadata-only wave moved the graph version");
+        let after = wal();
+        eprintln!("WAL metadata-only diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release");
+        assert!(
+            after <= WAL_CHECKPOINT_BYTES,
+            "the deferred checkpoint did not reset the WAL: {deferred} bytes held, {after} after release"
+        );
+        drop(stop_on_unwind);
+        let outcome = watcher.join().expect("the watcher panicked");
+        store_support::fixture_store(outcome, "the metadata-only watcher");
+    });
+}
+
+/// The file ID of the object now at `path`.
+fn object_id(path: &Path) -> [u8; 16] {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    let file = fs::File::open(path).expect("open a source for its identity");
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the handle is open and `info` is writable storage of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    assert_ne!(ok, 0, "read a source's file ID");
+    info.FileId.Identifier
 }
 
 fn long_reader(dir: &Path, vfs: usize) {
