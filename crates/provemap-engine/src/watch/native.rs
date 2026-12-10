@@ -453,9 +453,9 @@ pub(crate) fn deliver(
     let records = decode(bytes).inspect_err(|_| sender.raise_loss())?;
     #[cfg(test)]
     let completion = COMPLETIONS.fetch_add(1, Ordering::SeqCst);
-    #[cfg(test)]
-    let mut index = 0;
-    for record in &records {
+    // The index is read only by the test tap.
+    #[cfg_attr(not(test), allow(clippy::unused_enumerate_index))]
+    for (_index, record) in records.iter().enumerate() {
         let units = record.units();
         // notify trims leading separators before joining the name to the registered path.
         let start = units
@@ -477,7 +477,7 @@ pub(crate) fn deliver(
                     file_id: record.file_id,
                     parent_id: record.parent_id,
                     completion,
-                    index,
+                    index: _index,
                 });
             }
         }
@@ -506,10 +506,6 @@ pub(crate) fn deliver(
             .is_err()
         {
             break;
-        }
-        #[cfg(test)]
-        {
-            index += 1;
         }
     }
     Ok(records.len())
