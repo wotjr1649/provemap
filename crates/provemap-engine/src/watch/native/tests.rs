@@ -3379,8 +3379,8 @@ enum P7Step {
         crate::store::native::Kind,
         bool,
     ),
-    /// A name-only absorption: its rels, and whether it was Lost.
-    NameOnly(Vec<String>, bool),
+    /// Any other absorption (name-only, or another registration of the adapter): its rels, and whether it was Lost.
+    Other(Vec<String>, bool),
     LossMarked,
     /// A held `Registered { busy: false, fits }`; in its snapshot, the recovery marker and whether U has a debt row.
     Registered {
@@ -3429,7 +3429,7 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
     let lossy = |s: &P7Step| {
         matches!(
             s,
-            P7Step::Record(.., true) | P7Step::NameOnly(_, true) | P7Step::LossMarked
+            P7Step::Record(.., true) | P7Step::Other(_, true) | P7Step::LossMarked
         )
     };
     let mut reached = vec![];
@@ -3454,7 +3454,7 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
                         }
                     }
                 }
-                P7Step::NameOnly(rels, _) => {
+                P7Step::Other(rels, _) => {
                     for rel in rels {
                         paths.insert(ident(rel), rel.len());
                     }
@@ -3549,7 +3549,7 @@ fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, Stri
     Err(format!(
         "observer inconclusive: no discriminator branch witnessed ({}; first Lost {:?}; first LossMarked {}; first collapse {:?})",
         reached.join("; "),
-        first(|s| matches!(s, P7Step::Record(.., true) | P7Step::NameOnly(_, true))),
+        first(|s| matches!(s, P7Step::Record(.., true) | P7Step::Other(_, true))),
         ev.steps.iter().any(|s| matches!(s, P7Step::LossMarked)),
         first(|s| matches!(s, P7Step::Registered { fits: false, .. })),
     ))
@@ -3710,11 +3710,9 @@ fn p7_case(
         std::cell::RefCell::new(None::<String>),
     );
     let (mut usage, mut stored) = ((0i64, 0i64), Vec::<String>::new());
-    let live = crate::store::native::Registration {
-        volume: volume.clone().try_into().unwrap(),
-        root_id,
-        generation: 1,
-    };
+    // The root's own registration (any generation); the adapter also registers the root's ancestors.
+    let root_volume: [u8; 8] = volume.clone().try_into().unwrap();
+    let root_reg = std::cell::Cell::new(None::<crate::store::native::Registration>);
     let rel_of = |path: &Path| {
         path.strip_prefix(root.path())
             .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -3751,20 +3749,24 @@ fn p7_case(
                         paths,
                         native: Some(registration),
                         outcome,
-                    } => {
-                        // r4 §2(b): one batch per record, FIFO, so the k-th native absorption is the k-th tap.
+                    } if registration.volume == root_volume && registration.root_id == root_id => {
+                        // r4 §2(b): one batch per record, FIFO, so the k-th absorption under the root's registration
+                        // is the k-th tap below the root (a record of the root itself comes from its parent's).
                         let k = natives.get();
                         natives.set(k + 1);
+                        if root_reg.get().is_none() {
+                            root_reg.set(Some(*registration));
+                        }
                         let tap = TAPS
                             .lock()
                             .unwrap()
                             .iter()
                             .filter(|(under, _)| under == root.path())
-                            .flat_map(|(_, seen)| seen.get(k).map(|tap| (tap.path.clone(), tap.action, tap.file_id, tap.parent_id, tap.attributes)))
+                            .flat_map(|(_, seen)| seen.iter().filter(|tap| tap.path != root.path()).nth(k).map(|tap| (tap.path.clone(), tap.action, tap.file_id, tap.parent_id, tap.attributes)))
                             .next();
                         match tap {
                             Some((path, action, id, parent, attributes))
-                                if *registration == live && *paths == [path.clone()] =>
+                                if Some(*registration) == root_reg.get() && *paths == [path.clone()] =>
                             {
                                 let kind = match attributes {
                                     0 => crate::store::native::Kind::Unknown,
@@ -3787,11 +3789,7 @@ fn p7_case(
                             }
                         }
                     }
-                    WatchTrace::Absorbed {
-                        paths,
-                        native: None,
-                        outcome,
-                    } => steps.push(P7Step::NameOnly(
+                    WatchTrace::Absorbed { paths, outcome, .. } => steps.push(P7Step::Other(
                         paths.iter().map(|p| rel_of(p)).collect(),
                         *outcome == trace::Absorbed::Lost,
                     )),
