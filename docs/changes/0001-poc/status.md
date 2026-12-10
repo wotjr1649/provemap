@@ -3743,3 +3743,21 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
 - 2026-12-10 — Citation baseline for `watch-path-identity-revision15-a1.md`: every line citation in that record
   (`R15 :N`, `ARCH :N`, `watch.rs:N`, `index.rs:N` and similar) refers to the files as of commit
   `e9f38e593b4291f45c3053631039d5c9d04b1b5b`, not to later heads. This note pins provenance only; it changes no approved text.
+- 2026-12-11 — Revision 15 stage 4, amendment A1 (verified absence), through S8; stopped at S9.
+  - The W1 delta and S7e/S7f rows are in (P7 real-adapter operations, the W1 lib test with its binary-read control and evaluator rows). So are the review-81 fixture corrections to the N and K rows. Every run was predicted in the stage-4 ledger (outside the repository) and run once.
+  - S8 I1–I5 landed behind `VERIFIED_ABSENCE_ACTIVE = false` (`ab63324`, `76be26a`, `341b36e`, `8c06af5`, `db59aed`), plus one fixture fix to the S7a rows (`c70c699`, a non-8.3 parent component; no assertion changed).
+    - I1: live registration context L_A per attempt.
+    - I2: E1–E6, with map validity and the reserving lookup read in the debt-load transaction.
+    - I3: grouped observation under B_SCAN.
+    - I4: Effect of Absent, with loss discard.
+    - I5: run sites 4.1, 4.2 and 4.3.
+  - Final I5 lib run at `db59aed`: 253 passed, 38 failed, 6 ignored, as predicted. Every S7a row is GREEN; every S7b–S7f row keeps its pre-activation outcome; the V fixtures and G-1 tests are unchanged.
+  - Two message-only deviations, RED in all runs and kept in the ledger:
+    - a V fixture panicked at its own directory rename in one run; stage 5 must make that rename deterministic;
+    - P1-eq reached its witness in one run.
+  - Clippy and fmt are clean, and Cargo.lock is unchanged.
+  - Open for the S9 pre-activation review:
+    - N14 persisted-after-restart is not built;
+    - N22 is not built;
+    - P1-eq's reachability under load.
+  - No workspace run on this source yet. The gate has not been flipped. Stage is not done and no approval entry changes.
