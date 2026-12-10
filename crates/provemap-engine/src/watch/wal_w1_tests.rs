@@ -353,7 +353,7 @@ fn absence_phase(
                     PHASE.store(false, Ordering::SeqCst);
                     done.set(true);
                 }
-                *AT_RELEASE.lock().unwrap() = Some(loss_provenance::snapshot());
+                loss_provenance::mark_release();
                 released = Some(check);
             }
             WatchTrace::Written { recovery, .. } => {
@@ -652,120 +652,136 @@ fn a1_w1_metadata_only_absence() {
     }
 }
 
-/// Review 92 §4: the loss provenance at an absence phase's release, after its operations and checks.
-static AT_RELEASE: Mutex<Option<loss_provenance::Snapshot>> = Mutex::new(None);
-
-/// Review 92 §4 (diagnostic, never W1 evidence): W1's unchanged prefix up to its first absence phase. That is the
-/// 1,024-source startup, the audit baseline, and wave 1's first group of 64 under the same hold, operations and
-/// checks. The loss provenance is snapshot before the phase, at its release and after it, and reported whether or not
-/// the discriminator fails; a failure is then re-raised.
-fn first_phase(sources: &Path, data: &Path, vfs: usize) {
-    const GROUP: usize = 64; // W1's
-    let names = metadata_names();
-    for (i, name) in names.iter().enumerate() {
-        fs::write(sources.join(name), format!("def f{i}\n")).unwrap();
-    }
-    let root = Root::new(sources).unwrap();
-    let session = Session::start(&root, data, Hooks::default(), recording, w1_held, false);
-    ready_and_idle(&session);
-    let mut reader = Reader::open(data).unwrap();
-    let t0 = Instant::now();
-    while !reader
-        .read(|conn| {
-            wal_observer::check_connection(conn, vfs);
-            assess(conn, &[], None)
-        })
-        .unwrap()
-        .value
-        .settled()
-    {
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "W1 diag: the startup build did not settle in 60 s"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let mut fence = open_db(data, vfs);
-    let pin = open_db(data, vfs);
-    let (audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, data, || {})
-        .unwrap_or_else(|e| panic!("observer inconclusive: {e}"));
-    drop(fence);
-    assert!(
-        base == pinned && audit.baseline != "H",
-        "observer inconclusive: the audit baseline"
-    );
-    let mut audited = Audited {
-        audit,
-        last: base,
-        registrations: 0,
-        coverings: 0,
-        debt_bytes: 0,
-        phases: 0,
-    };
-    let armed = loss_provenance::arm();
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        absence_phase(
-            &session,
-            &mut audited,
-            sources,
-            &names[..GROUP],
-            0,
-            1,
-            "held wave 1, group at 0",
-        )
-    }));
-    let end = loss_provenance::snapshot();
-    let release = AT_RELEASE.lock().unwrap().take();
-    let losses = loss_provenance::losses_after(armed.seq);
-    let completions = loss_provenance::completions_after(armed.seq);
-    let producer = |c: loss_provenance::Cause| {
-        !matches!(
-            c,
-            loss_provenance::Cause::TakeLoss
-                | loss_provenance::Cause::FatalPoll
-                | loss_provenance::Cause::Coverage
-                | loss_provenance::Cause::AbsorbNone
-                | loss_provenance::Cause::AttemptPayload
-                | loss_provenance::Cause::CutLoss
-                | loss_provenance::Cause::HandoffDiscard
-        )
-    };
-    let released_at = release.map_or(u64::MAX, |r| r.seq);
-    let records: usize = completions.iter().filter_map(|c| c.records).sum();
-    eprintln!(
-        "W1 diag phase: {}\nW1 diag first producer cause after arm: {:?}\nW1 diag first consumer transition after arm: {:?}\nW1 diag causes arm..release {:?}; release..end {:?}\nW1 diag ingress arm..end: native records offered {}, name-only offered {}, accepted {}; retained high-water in the phase {} (at release {:?}), process {}\nW1 diag completions arm..end: {} ({} before the release), {} decoded records, {} undecoded, {} with an error, {} with zero bytes\nW1 diag snapshot arm {armed:?}\nW1 diag snapshot release {release:?}\nW1 diag snapshot end {end:?}\nW1 diag losses after arm {losses:?}\nW1 diag completions after arm {completions:?}",
-        if result.is_ok() {
-            "passed (no loss reached check 1)"
-        } else {
-            "failed (the W1 RED above)"
-        },
-        losses.iter().find(|l| producer(l.cause)),
-        losses.iter().find(|l| !producer(l.cause)),
-        loss_provenance::delta(&armed, &release.unwrap_or(end)),
-        release.map(|r| loss_provenance::delta(&r, &end)),
-        end.attempted_native - armed.attempted_native,
-        end.attempted_name_only - armed.attempted_name_only,
-        end.accepted - armed.accepted,
-        end.phase_high_water,
-        release.map(|r| r.phase_high_water),
-        end.high_water,
-        completions.len(),
-        completions.iter().filter(|c| c.seq <= released_at).count(),
-        records,
-        completions.iter().filter(|c| c.records.is_none()).count(),
-        completions.iter().filter(|c| c.error != 0).count(),
-        completions.iter().filter(|c| c.bytes == 0).count(),
-    );
-    if let Err(panic) = result {
+/// Review 93-B3: the order of the diagnostic's end on both result arms. `phase` is the kept phase result (a panic is
+/// data). `cleanup` releases the holds, stops and joins the session and drops every connection; `restore` restores the
+/// observer. Only then is the report emitted and a phase panic re-raised. Cleanup and restore failures are listed apart
+/// and never replace the phase result.
+fn end_diagnostic(
+    phase: std::thread::Result<()>,
+    cleanup: impl FnOnce() -> Vec<String>,
+    restore: impl FnOnce() -> Vec<String>,
+    report: impl FnOnce(&std::thread::Result<()>, &[String]) -> String,
+) {
+    let mut failures = cleanup();
+    failures.extend(restore());
+    eprintln!("{}", report(&phase, &failures));
+    if let Err(panic) = phase {
         std::panic::resume_unwind(panic);
     }
-    drop(reader);
-    session.finish().unwrap();
 }
 
-/// The diagnostic child: the same fixture and observer as W1's `observed`, with only the prefix workload; its fixture is
-/// kept.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "(a panic without text)".into())
+}
+
+/// Runs `f`; an error or a panic becomes a failure named `what`.
+fn guarded(what: &str, f: impl FnOnce() -> Result<(), String>) -> Option<String> {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("{what}: {e}")),
+        Err(panic) => Some(format!("{what} panicked: {}", panic_text(&*panic))),
+    }
+}
+
+/// The diagnostic's connections, owned outside the phase so that its end drops them after the join on both arms.
+#[derive(Default)]
+struct Connections {
+    reader: Option<Reader>,
+    pin: Option<Connection>,
+    audited: Option<Audited>,
+}
+
+/// The diagnostic report (review 93-B2): the phase result, then the records between the arm and the phase-end cutoffs,
+/// read after the join, with their classification; the raw counters are approximate and only for cross-checking.
+fn diag_report(
+    phase: &std::thread::Result<()>,
+    reached: bool,
+    arm: Option<usize>,
+    release: Option<usize>,
+    end: Option<usize>,
+    failures: &[String],
+    wal: &str,
+) -> String {
+    let mut out = match (phase, reached) {
+        (Ok(()), _) => "W1 diag phase: passed (no check failed)".to_string(),
+        (Err(panic), true) => format!(
+            "W1 diag phase: failed in the phase:\n{}",
+            panic_text(&**panic)
+        ),
+        (Err(panic), false) => format!(
+            "W1 diag phase: inconclusive, failed before the phase was armed:\n{}",
+            panic_text(&**panic)
+        ),
+    };
+    out += &format!("\nW1 diag cleanup and restore failures: {failures:?}\nW1 diag WAL: {wal}");
+    let (Some(collector), Some(arm), Some(end)) = (loss_provenance::collector(), arm, end) else {
+        out += &format!("\nW1 diag provenance: not captured (arm {arm:?}, end {end:?})");
+        return out;
+    };
+    let interval = collector.read(arm, end);
+    let completions: Vec<_> = interval
+        .records
+        .iter()
+        .filter(|(_, r)| matches!(r, loss_provenance::Record::Completion { .. }))
+        .collect();
+    let decoded = |records: Option<bool>| {
+        interval
+            .records
+            .iter()
+            .filter(|(_, r)| {
+                matches!(r, loss_provenance::Record::Decoded { records: n, .. } if records.is_none_or(|some| n.is_some() == some))
+            })
+            .count()
+    };
+    let record_count: u64 = interval
+        .records
+        .iter()
+        .filter_map(|(_, r)| match r {
+            loss_provenance::Record::Decoded { records, .. } => *records,
+            _ => None,
+        })
+        .sum();
+    out += &format!(
+        "\nW1 diag cutoffs: arm {arm}, release sample {release:?} (after the operations and checks, before the hold is released), phase end {end}; interval {}..{}\nW1 diag classification: {}\nW1 diag losses per cause inside the cutoffs: {:?}\nW1 diag completions inside the cutoffs: {} ({} before the release sample), decoded {} ({} failed), {} records; with an error {}, with zero bytes {}\nW1 diag raw counters at the end (approximate; offered native, offered name-only, accepted, retained high-water): {:?}\nW1 diag records inside the cutoffs: {:?}\nW1 diag incomplete {:?}, gap {}",
+        interval.from,
+        interval.to,
+        loss_provenance::classify(&interval),
+        loss_provenance::per_cause(&interval),
+        completions.len(),
+        completions
+            .iter()
+            .filter(|(at, _)| release.is_some_and(|r| *at < r))
+            .count(),
+        decoded(None),
+        decoded(Some(false)),
+        record_count,
+        completions
+            .iter()
+            .filter(|(_, r)| matches!(r, loss_provenance::Record::Completion { error, .. } if *error != 0))
+            .count(),
+        completions
+            .iter()
+            .filter(|(_, r)| matches!(r, loss_provenance::Record::Completion { bytes: 0, .. }))
+            .count(),
+        collector.counters(),
+        interval.records,
+        interval.incomplete,
+        interval.gap,
+    );
+    out
+}
+
+/// Review 92 §4, repaired after review 93 (diagnostic, never W1 evidence): W1's unchanged prefix up to its first absence
+/// phase, in the same fixture and observer as `observed`: the 1,024-source startup, the audit baseline, and wave 1's
+/// first group of 64 under the same hold, operations and checks. Collection is enabled before the session starts. The
+/// arm cutoff precedes the phase and the phase-end cutoff follows it, before any cleanup. Its end follows
+/// [end_diagnostic]. The fixture is kept.
 fn diagnosed() {
+    const GROUP: usize = 64; // W1's
     for counter in [&EMITTED, &COLLECTED] {
         counter.store(0, Ordering::SeqCst);
     }
@@ -778,20 +794,112 @@ fn diagnosed() {
     let data = base.join("metadata-only");
     fs::create_dir_all(&data).unwrap();
     fs::create_dir_all(base.join("staging")).unwrap();
+    loss_provenance::enable();
     let installation = wal_observer::Installation::install();
     let vfs = installation.address();
     wal_observer::start(&data);
-    let result = catch_unwind(AssertUnwindSafe(|| first_phase(&sources, &data, vfs)));
-    let proof = wal_observer::finish();
-    eprintln!(
-        "W1 diag WAL: peak {} bytes, {:?}",
-        proof.peak(),
-        proof.counts()
-    );
-    installation.finish();
-    if let Err(panic) = result {
-        std::panic::resume_unwind(panic);
+    let names = metadata_names();
+    for (i, name) in names.iter().enumerate() {
+        fs::write(sources.join(name), format!("def f{i}\n")).unwrap();
     }
+    let root = Root::new(&sources).unwrap();
+    let session = Session::start(&root, &data, Hooks::default(), recording, w1_held, false);
+    let mut held = Connections::default();
+    let (reached, arm) = (Cell::new(false), Cell::new(None::<usize>));
+    let phase = catch_unwind(AssertUnwindSafe(|| {
+        ready_and_idle(&session);
+        let reader = held.reader.insert(Reader::open(&data).unwrap());
+        let t0 = Instant::now();
+        while !reader
+            .read(|conn| {
+                wal_observer::check_connection(conn, vfs);
+                assess(conn, &[], None)
+            })
+            .unwrap()
+            .value
+            .settled()
+        {
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "W1 diag: the startup build did not settle in 60 s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut fence = open_db(&data, vfs);
+        let pin = held.pin.insert(open_db(&data, vfs));
+        let (audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), pin, &data, || {})
+            .unwrap_or_else(|e| panic!("observer inconclusive: {e}"));
+        drop(fence);
+        assert!(
+            base == pinned && audit.baseline != "H",
+            "observer inconclusive: the audit baseline"
+        );
+        let audited = held.audited.insert(Audited {
+            audit,
+            last: base,
+            registrations: 0,
+            coverings: 0,
+            debt_bytes: 0,
+            phases: 0,
+        });
+        arm.set(loss_provenance::mark());
+        reached.set(true);
+        absence_phase(
+            &session,
+            audited,
+            &sources,
+            &names[..GROUP],
+            0,
+            1,
+            "held wave 1, group at 0",
+        );
+    }));
+    let end = loss_provenance::mark();
+    let release = loss_provenance::release_mark();
+    let wal = std::cell::RefCell::new(String::from("not finished"));
+    end_diagnostic(
+        phase,
+        || {
+            ARMED.store(false, Ordering::SeqCst);
+            PHASE.store(false, Ordering::SeqCst);
+            let failures = guarded("session finish (stop, release, join)", || {
+                session.finish().map_err(|e| format!("{e:?}"))
+            });
+            drop(held);
+            loss_provenance::disable();
+            failures.into_iter().collect()
+        },
+        || {
+            let mut failures: Vec<String> = guarded("observer finish", || {
+                let proof = wal_observer::finish();
+                *wal.borrow_mut() = format!(
+                    "peak {} bytes, complete {}, {:?}",
+                    proof.peak(),
+                    proof.complete(),
+                    proof.counts()
+                );
+                Ok(())
+            })
+            .into_iter()
+            .collect();
+            failures.extend(guarded("observer restore", || {
+                installation.finish();
+                Ok(())
+            }));
+            failures
+        },
+        |phase, failures| {
+            diag_report(
+                phase,
+                reached.get(),
+                arm.get(),
+                release,
+                end,
+                failures,
+                &wal.borrow(),
+            )
+        },
+    );
 }
 
 const W1_DIAG_CHILD: &str = "watch::wal_w1_tests::a1_w1_diag_child_first_phase";
@@ -813,6 +921,62 @@ fn a1_w1_diag_loss_provenance() {
     if let Err(reason) = verdict {
         panic!("W1 diag child: {reason}");
     }
+}
+
+fn never_held(_: &WatchTrace) -> bool {
+    false
+}
+
+/// Review 93 self-check: on a forced phase panic, the diagnostic's end joins a real session and drops its connections
+/// before the restore, emits the report after both, keeps a cleanup failure apart, and re-raises the original panic.
+#[test]
+fn a1_w1_diag_end_order_on_a_forced_phase_panic() {
+    let (base, root, data) = fixture("a1-w1-diag-order");
+    let session = Session::start(&root, &data, Hooks::default(), recording, never_held, false);
+    ready_and_idle(&session);
+    let reader = Reader::open(&data).unwrap();
+    let order = std::cell::RefCell::new(Vec::<&str>::new());
+    let report = std::cell::RefCell::new(String::new());
+    let phase = catch_unwind(AssertUnwindSafe(|| panic!("W1 RED at check 1: forced")));
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        end_diagnostic(
+            phase,
+            || {
+                let joined = session.finish();
+                order.borrow_mut().push("joined");
+                drop(reader);
+                order.borrow_mut().push("dropped");
+                vec![
+                    format!("cleanup: {joined:?}"),
+                    "forced cleanup failure".into(),
+                ]
+            },
+            || {
+                order.borrow_mut().push("restored");
+                vec![]
+            },
+            |phase, failures| {
+                order.borrow_mut().push("report");
+                let text = format!(
+                    "phase {:?}, failures {failures:?}",
+                    phase.as_ref().map_err(|p| panic_text(&**p))
+                );
+                *report.borrow_mut() = text.clone();
+                text
+            },
+        )
+    }));
+    let raised = ended.expect_err("the phase panic is re-raised");
+    assert_eq!(panic_text(&*raised), "W1 RED at check 1: forced");
+    assert_eq!(*order.borrow(), ["joined", "dropped", "restored", "report"]);
+    let report = report.borrow();
+    assert!(
+        report.contains("W1 RED at check 1: forced")
+            && report.contains("cleanup: Ok(())")
+            && report.contains("forced cleanup failure"),
+        "{report}"
+    );
+    crate::store::retire_test_dir(&base);
 }
 
 fn control_held(event: &WatchTrace) -> bool {

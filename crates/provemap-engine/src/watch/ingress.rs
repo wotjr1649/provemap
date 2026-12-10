@@ -23,15 +23,23 @@ struct Reservation(Arc<Ingress>);
 
 impl Reservation {
     fn try_acquire(ingress: &Arc<Ingress>) -> Option<Self> {
-        let _previous = ingress
+        match ingress
             .retained
             .try_update(Ordering::AcqRel, Ordering::Acquire, |retained| {
                 (retained < BATCHES).then_some(retained + 1)
-            })
-            .ok()?;
-        #[cfg(test)]
-        super::loss_provenance::occupancy(_previous + 1);
-        Some(Self(ingress.clone()))
+            }) {
+            Ok(_previous) => {
+                #[cfg(test)]
+                super::loss_provenance::occupancy(_previous + 1);
+                Some(Self(ingress.clone()))
+            }
+            Err(_refused) => {
+                // Review 93-B2: the occupancy that refused this reservation, before the caller raises the loss.
+                #[cfg(test)]
+                super::loss_provenance::raised(Cause::ReservationExhausted, _refused as u64, 0);
+                None
+            }
+        }
     }
 }
 
@@ -122,7 +130,7 @@ impl EventSender {
             return Err(Disconnected);
         }
         #[cfg(test)]
-        super::loss_provenance::attempted(native.is_some());
+        super::loss_provenance::offered(native.is_some());
         let Ok(event) = incoming else {
             #[cfg(test)]
             self.provenance(Cause::BackendError, 0);
@@ -163,8 +171,6 @@ impl EventSender {
             bytes += len;
         }
         let Some(reservation) = Reservation::try_acquire(&self.ingress) else {
-            #[cfg(test)]
-            self.provenance(Cause::ReservationExhausted, 0);
             self.lost();
             return Ok(());
         };
@@ -203,7 +209,7 @@ impl EventSender {
         self.ingress.lost.store(true, Ordering::Release);
     }
 
-    /// Review 92 §4: records an ingress loss's cause with the retained reservations at that moment.
+    /// Review 92 §4: records an ingress loss's cause with the retained occupancy sampled just after the refusal.
     #[cfg(test)]
     fn provenance(&self, cause: Cause, count: usize) {
         super::loss_provenance::raised(
