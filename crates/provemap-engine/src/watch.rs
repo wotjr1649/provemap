@@ -10,7 +10,7 @@ pub(crate) use native::file_id_info;
 #[cfg(all(test, windows))]
 pub(crate) use native::open_for_identity;
 #[cfg(all(test, windows))]
-mod a1_matrix;
+pub(crate) mod a1_matrix;
 #[cfg(all(test, windows))]
 pub(crate) mod identity_tests;
 #[cfg(all(test, windows))]

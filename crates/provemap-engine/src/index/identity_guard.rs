@@ -152,14 +152,23 @@ fn revision15_complete_map_absence_cannot_hide_an_admitted_source() {
     assert!(recovery_route(&seen).is_empty(), "{report}");
 }
 
-/// R2: each negative of the unindexed branch recovers: a second link, a vanished file, a kind mismatch.
+/// R2: the negatives of the unindexed branch recover: a second link and a kind mismatch.
+/// Stage-4 A1 plan r2, V1 (A1 §10 :427, the named approved-expectation change): the `vanished` case (create D, capture
+/// its tuple, delete D, then send the record) changes from recovery to Absent. Its witness is taken after the
+/// candidate's registration; it asserts A1's positive assertions for an LH fixture, no D line and zero reads at D.
 #[test]
 fn revision15_unindexed_branch_negatives_recover() {
+    use crate::watch::a1_matrix::{Class, a1_held, a1_plus, observe};
     const D: &str = "delta-longname.toy";
     let mut report = String::new();
     let mut failures = vec![];
     for case in ["hard-link", "vanished", "kind-mismatch"] {
-        let mut s = session(&format!("unindexed-negative-{case}"), &[], never);
+        let vanished = case == "vanished";
+        let mut s = session(
+            &format!("unindexed-negative-{case}"),
+            &[],
+            if vanished { a1_held } else { never },
+        );
         put(&s.root, D, "def deltaone\n");
         let mut d = endpoint(&s.path(D), Role::Content);
         match case {
@@ -169,12 +178,48 @@ fn revision15_unindexed_branch_negatives_recover() {
             "vanished" => std::fs::remove_file(s.path(D)).unwrap(),
             _ => d.kind = Kind::Dir,
         }
+        if vanished {
+            let mark = s.mark();
+            s.send(modify_data(), &[(D, d)]);
+            let run = observe(
+                s,
+                mark,
+                D,
+                &[D],
+                1,
+                None,
+                None,
+                &mut |_| {},
+                &mut |_| vec![],
+            );
+            let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                a1_plus(run, D, Class::Lh, |run| {
+                    if let Some(line) = file_line(&run.snap.dump, D) {
+                        Some(format!("D has a line: {line}"))
+                    } else if read_of(&run.reads, D) {
+                        Some("a content read at D".into())
+                    } else {
+                        None
+                    }
+                })
+            }));
+            if let Err(panic) = verdict {
+                let text = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                failures.push(format!("{case}: {}", text.lines().next().unwrap_or("")));
+                report += &format!("{case}: {text}\n");
+            }
+            continue;
+        }
         s.send(modify_data(), &[(D, d)]);
         let seen = s.quiet(1, "the negative record");
         report += &format!("{case}: {seen:?}\n");
         let base = s.close(&report);
         if recovery_route(&seen).is_empty() {
-            failures.push(case);
+            failures.push(case.to_string());
         } else {
             std::fs::remove_dir_all(base).unwrap();
         }
