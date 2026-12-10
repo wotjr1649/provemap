@@ -952,6 +952,79 @@ mod tests {
         }
     }
 
+    fn revision15_facts(path: &str) -> crate::model::FileFacts {
+        crate::model::FileFacts {
+            file: crate::model::FileRecord {
+                path: path.into(),
+                language: Some("toy".into()),
+                encoding: "utf-8".into(),
+                size: 4,
+                mtime_ns: 0,
+                hash: "revision15".into(),
+                parse_status: "ok".into(),
+                error_ranges: vec![],
+            },
+            symbols: vec![],
+            sites: vec![],
+            anchors: vec![],
+        }
+    }
+
+    /// Seeds a native identity row for an indexed path with raw SQL, and marks the map valid.
+    fn revision15_seed_native_row(writer: &mut Writer, path: &str) {
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts(path)).unwrap();
+        tx.conn()
+            .execute(
+                "INSERT INTO native_ids (path, volume, file_id) VALUES (?1, ?2, ?3)",
+                rusqlite::params![path, vec![1u8; 8], vec![2u8; 16]],
+            )
+            .unwrap();
+        tx.set_meta("native_map_valid", "true").unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn revision15_native_rows(conn: &Connection, path: &str) -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM native_ids WHERE path = ?1",
+            [path],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn revision15_replace_without_witness_invalidates_native_row_and_map_validity() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        let rows = revision15_native_rows(tx.conn(), "a.toy");
+        let valid = super::meta(tx.conn(), "native_map_valid").unwrap();
+        drop(tx);
+        drop(writer);
+        assert_eq!(rows, 0, "the replaced file kept its native identity row");
+        assert_ne!(
+            valid.as_deref(),
+            Some("true"),
+            "the native map stayed valid"
+        );
+    }
+
+    #[test]
+    fn revision15_remove_file_cascades_the_native_row() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        let mut tx = writer.begin().unwrap();
+        tx.remove_file("a.toy").unwrap();
+        let rows = revision15_native_rows(tx.conn(), "a.toy");
+        drop(tx);
+        drop(writer);
+        assert_eq!(rows, 0, "the removed file kept its native identity row");
+    }
+
     /// A ready store with one persisted pending marker written without a new graph version.
     struct Marked {
         writer: Writer,
