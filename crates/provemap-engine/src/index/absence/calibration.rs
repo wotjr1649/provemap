@@ -7,10 +7,10 @@ use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 
-const NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
-const REPARSE_ENCOUNTERED: i32 = 0xC000_050B_u32 as i32;
+pub(crate) const NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+pub(crate) const REPARSE_ENCOUNTERED: i32 = 0xC000_050B_u32 as i32;
 
-fn units(text: &str) -> Vec<u16> {
+pub(crate) fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
@@ -24,7 +24,7 @@ fn dir(path: &Path) -> File {
         .unwrap()
 }
 
-fn file_id(path: &Path) -> [u8; 16] {
+pub(crate) fn file_id(path: &Path) -> [u8; 16] {
     crate::watch::file_id_info(&dir(path))
         .unwrap()
         .FileId
@@ -32,7 +32,7 @@ fn file_id(path: &Path) -> [u8; 16] {
 }
 
 /// Makes the empty directory `link` a junction to `target` (no privilege needed).
-fn junction(link: &Path, target: &Path) {
+pub(crate) fn junction(link: &Path, target: &Path) {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::IO::DeviceIoControl;
     const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;

@@ -189,7 +189,7 @@ fn revision15_unindexed_branch_negatives_recover() {
                 1,
                 None,
                 None,
-                &mut |_| {},
+                &mut |_, _, _| 0,
                 &mut |_| vec![],
             );
             let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -18,10 +18,14 @@ use crate::toy::Toy;
 use notify::event::RenameMode;
 use std::path::PathBuf;
 
+mod k_rows;
+
 pub(crate) type DebtRows = Vec<(String, i64, i64)>;
 /// A fixture action run under a hold, with the session's simulated provider.
 pub(crate) type Act<'a> = Option<Box<dyn FnOnce(&SimulatedNative) + 'a>>;
-type Reads = Vec<(String, &'static str, bool)>;
+pub(crate) type Reads = Vec<(String, &'static str, bool)>;
+/// Sees every held event with the provider and a reader; returns how many batches it sent.
+pub(crate) type Hook<'a> = &'a mut dyn FnMut(&WatchTrace, &SimulatedNative, &mut Reader) -> usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
@@ -55,6 +59,8 @@ pub(crate) struct Run {
     pub since_witness: Reads,
     /// At the held `AbsenceCovered`: its identities, the committed debt and the facts rows of I's spellings.
     pub covered: Option<(Vec<String>, DebtRows, i64)>,
+    /// Content reads between the held `AbsenceObserving` and `AbsenceObserved` for I (when both are held).
+    pub observing: Option<Reads>,
     pub snap: Snapshot,
     pub reads: Reads,
     pub left: DebtRows,
@@ -76,20 +82,22 @@ pub(crate) fn observe(
     batches: usize,
     mut first: Act<'_>,
     mut vr: Act<'_>,
-    hook: &mut dyn FnMut(&WatchTrace),
+    hook: Hook<'_>,
     then: &mut dyn FnMut(&mut Session) -> Vec<WatchTrace>,
 ) -> Run {
     let identity = path_identity(i);
     let (mut own, mut own_mark, mut covered) = (None, None, None);
+    let (mut observing_mark, mut observed_mark) = (None, None);
+    let sent = std::cell::Cell::new(0);
     let spelling_list = spellings
         .iter()
         .map(|p| format!("'{}'", p.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
     let (sim, reader, counters) = (&s.sim, &mut s.reader, s.watch.counters.clone());
-    let outcome = s
-        .watch
-        .interval(|e, p| p.absorbed == batches && idle(e), &mut |e| {
+    let outcome = s.watch.interval(
+        |e, p| p.absorbed == batches + sent.get() && idle(e),
+        &mut |e| {
             match e {
                 WatchTrace::Absorbed { .. } if first.is_some() => {
                     first.take().unwrap()(sim);
@@ -119,10 +127,17 @@ pub(crate) fn observe(
                         .value;
                     covered = Some((identities.clone(), debt(reader), facts));
                 }
+                WatchTrace::AbsenceObserving { identity: x } if *x == identity => {
+                    observing_mark = Some(counters.reads.lock().unwrap().len());
+                }
+                WatchTrace::AbsenceObserved { identity: x, .. } if *x == identity => {
+                    observed_mark = Some(counters.reads.lock().unwrap().len());
+                }
                 _ => {}
             }
-            hook(e);
-        });
+            sent.set(sent.get() + hook(e, sim, reader));
+        },
+    );
     let mut seen = match outcome {
         Ok(seen) => seen,
         Err(inconclusive) => {
@@ -134,6 +149,9 @@ pub(crate) fn observe(
     seen.extend(then(&mut s));
     let (snap, reads, left) = (s.snap(), s.reads_since(mark), debt(&mut s.reader));
     let since_witness = own_mark.map(|m| s.reads_since(m)).unwrap_or_default();
+    let observing = observing_mark
+        .zip(observed_mark)
+        .map(|(from, to)| s.reads_since(from)[..to - from].to_vec());
     let report = format!(
         "own-duty snapshot {own:?}\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\ndebt {left:?}\n{}",
         snap.dump
@@ -145,6 +163,7 @@ pub(crate) fn observe(
         own,
         since_witness,
         covered,
+        observing,
         snap,
         reads,
         left,
@@ -211,7 +230,9 @@ pub(crate) fn a1_plus(
     crate::store::retire_test_dir(&run.base);
 }
 
-fn none(_: &WatchTrace) {}
+fn none(_: &WatchTrace, _: &SimulatedNative, _: &mut Reader) -> usize {
+    0
+}
 
 fn no_more(_: &mut Session) -> Vec<WatchTrace> {
     vec![]
@@ -592,22 +613,25 @@ fn a1_p8_busy_before_commit_observes_again() {
             sim.send_endpoints(remove_any(), &[(t.clone(), old)])
                 .unwrap();
         })),
-        &mut |e| match e {
-            WatchTrace::AbsenceObserved { .. } => {
-                observations += 1;
-                if blocker.is_none() && !busy {
-                    let c = rusqlite::Connection::open(&db).unwrap();
-                    c.execute_batch("BEGIN IMMEDIATE").unwrap();
-                    blocker = Some(c);
+        &mut |e, _, _| {
+            match e {
+                WatchTrace::AbsenceObserved { .. } => {
+                    observations += 1;
+                    if blocker.is_none() && !busy {
+                        let c = rusqlite::Connection::open(&db).unwrap();
+                        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        blocker = Some(c);
+                    }
                 }
-            }
-            WatchTrace::AttemptFailed { busy: true } => {
-                busy = true;
-                if let Some(c) = blocker.take() {
-                    c.execute_batch("ROLLBACK").unwrap();
+                WatchTrace::AttemptFailed { busy: true } => {
+                    busy = true;
+                    if let Some(c) = blocker.take() {
+                        c.execute_batch("ROLLBACK").unwrap();
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+            0
         },
         &mut no_more,
     );

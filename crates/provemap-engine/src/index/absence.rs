@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 #[cfg(all(test, windows))]
-mod calibration;
+pub(crate) mod calibration;
 #[cfg(all(test, windows))]
 mod rows;
 #[cfg(all(test, windows))]
@@ -342,16 +342,16 @@ pub(crate) enum Step {
 }
 
 #[cfg(test)]
-type Hook = Box<dyn FnMut(Step)>;
+pub(crate) type Hook = Box<dyn FnMut(Step)>;
 
 /// Each HRO made on a thread: its RootDirectory's file ID, the component and the NTSTATUS (K8).
 #[cfg(test)]
-type Hros = Vec<([u8; 16], Vec<u16>, i32)>;
+pub(crate) type Hros = Vec<([u8; 16], Vec<u16>, i32)>;
 
 #[cfg(test)]
 std::thread_local! {
     static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
-    static HROS: std::cell::RefCell<Option<Hros>> = const { std::cell::RefCell::new(None) };
+    static HROS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Hros>>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -369,20 +369,18 @@ pub(crate) fn step(at: Step) {
 }
 
 #[cfg(test)]
-pub(crate) fn record_hros() {
-    HROS.set(Some(vec![]));
-}
-
-#[cfg(test)]
-pub(crate) fn recorded_hros() -> Hros {
-    HROS.with_borrow(|hros| hros.clone().unwrap_or_default())
+/// Records every HRO this thread makes into `sink`, which another thread may read.
+pub(crate) fn record_hros(sink: std::sync::Arc<std::sync::Mutex<Hros>>) {
+    HROS.set(Some(sink));
 }
 
 #[cfg(test)]
 pub(crate) fn hro_made(root_dir: [u8; 16], component: &[u16], status: i32) {
     HROS.with_borrow_mut(|hros| {
         if let Some(hros) = hros {
-            hros.push((root_dir, component.to_vec(), status));
+            hros.lock()
+                .unwrap()
+                .push((root_dir, component.to_vec(), status));
         }
     });
 }

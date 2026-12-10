@@ -76,7 +76,16 @@ fn session_timed<E: Extractor + Send + 'static>(
     attest: bool,
     sweep_every: Duration,
 ) -> Session {
-    session_built(name, files, extractor, held, attest, sweep_every, true)
+    session_built(
+        name,
+        files,
+        extractor,
+        held,
+        attest,
+        sweep_every,
+        true,
+        Box::new(|| {}),
+    )
 }
 
 /// An attested S-T session for A1's EQ fixtures: the canary is written once and never modified (A1 §10).
@@ -85,9 +94,29 @@ pub(crate) fn session_eq(
     files: &[(&str, &str)],
     held: fn(&WatchTrace) -> bool,
 ) -> Session {
-    session_built(name, files, Toy, held, true, Duration::from_secs(60), false)
+    session_hooked(name, files, held, Box::new(|| {}))
 }
 
+/// [session_eq] whose loop thread runs `install` first (A1 §10 hook points and the HRO recorder are per thread).
+pub(crate) fn session_hooked(
+    name: &str,
+    files: &[(&str, &str)],
+    held: fn(&WatchTrace) -> bool,
+    install: Box<dyn FnOnce() + Send>,
+) -> Session {
+    session_built(
+        name,
+        files,
+        Toy,
+        held,
+        true,
+        Duration::from_secs(60),
+        false,
+        install,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn session_built<E: Extractor + Send + 'static>(
     name: &str,
     files: &[(&str, &str)],
@@ -96,6 +125,7 @@ fn session_built<E: Extractor + Send + 'static>(
     attest: bool,
     sweep_every: Duration,
     rewrite_canary: bool,
+    install: Box<dyn FnOnce() + Send>,
 ) -> Session {
     let base = temp_fixture(name);
     let (root, data) = (base.join("root"), base.join("data"));
@@ -114,6 +144,7 @@ fn session_built<E: Extractor + Send + 'static>(
     let (sims, sim) = mpsc::channel();
     let (shared, path) = (attested.clone(), root.clone());
     let (watch, startup) = Watch::start_with(ix, sweep_every, held, idle, move |sender| {
+        install();
         let sim = SimulatedNative::new(sender.clone(), &path, 1).unwrap();
         if attest {
             *shared.lock().unwrap() = Some(sim.registration());
