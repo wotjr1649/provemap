@@ -614,7 +614,7 @@ fn metadata_only_forensics() {
         .collect();
     let version: String = fixture_sqlite(
         conn.query_row(
-            "SELECT value FROM meta WHERE key = 'graph_version'",
+            "SELECT CAST(value AS TEXT) FROM meta WHERE key = 'graph_version'",
             [],
             |r| r.get(0),
         ),
