@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS), with the review-46 corrections at `3358b9d`..`a2e3974` and the review-47 corrections at `23e434e`..`bd3ce19`; its evidence is in the stage-2 ledger outside the repository (Log). It awaits a follow-up review of the review-47 corrections; the owner's acceptance is not recorded and Stage is not done. Stage 3 (producer) follows that review. Delivery stays one PR after stage 6; nothing is pushed. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` per stage-2 plan v3 (Codex review 45 PASS), with the review-46 corrections at `3358b9d`..`a2e3974` the review-47 corrections at `23e434e`..`bd3ce19` and the review-48 corrections at `b423d6e`, with the final-source workspace diagnostic at `b423d6e`; its evidence is in the stage-2 ledger outside the repository (Log). It awaits a follow-up review of the review-48 corrections and that diagnostic; the owner's acceptance is not recorded and Stage is not done. Stage 3 (producer) follows that review. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3556,3 +3556,13 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   tests RED, then GREEN at their fixes; the changed tests GREEN; clippy `-D warnings`, `cargo fmt --check` and the store
   unit tests (38) pass at `bd3ce19`. No completion or acceptance is claimed; Stage is not done and no approval entry
   changes.
+- 2026-12-10 — Revision 15 stage 2, review 48 corrections (third adversarial round, outside the repository; one blocking
+  finding: the final-source workspace diagnostic was missing), local commit `b423d6e`: the padded-setup self-check opens its
+  copied database read-only; O-12 states that the approved architecture already limits metadata-only commits to native
+  identity, debt and the stat marker, so stage 4 refuses versioned keys in `finish_metadata` failure-first; the previous Log
+  entry names what precedes the padded-WAL guard. At `b423d6e` (same platform and toolchain): the changed self-check GREEN;
+  clippy `-D warnings` and `cargo fmt --check` pass; `cargo test --workspace --locked --no-fail-fast`, run once with its
+  per-target prediction written to the ledger first, exits 101 with 413 passed, 30 failed and 3 ignored, every target as
+  predicted: the 26 stage-1 REDs at their recorded first failures and the four administrator-only `tests/confine.rs`
+  hostile-path rows failing on OS error 1314 in this non-elevated session. It is diagnostic coverage, not a gate. No completion
+  or acceptance is claimed; Stage is not done and no approval entry changes.
