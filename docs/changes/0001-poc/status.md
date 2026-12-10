@@ -3777,3 +3777,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     - K7/N21 timing after activation;
     - re-review of the review-81 corrections.
   - A new independent pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1: corrections after the round-2 pre-activation reviews (review 83: Claude no blocking; Codex HOLD with 83-B1–B3). `VERIFIED_ABSENCE_ACTIVE` stays false.
+  - 83-B1: the round-2 run logs had empty test-binary bindings. The cause was the stage-4 run recorder (outside the repository): its binary pattern did not match cargo's "Running unittests src\lib.rs (…)" line, and it did not fail loudly. The recorder is fixed. The original logs are kept, and every later run binds its binaries.
+  - 83-B2 (`c8d56b8` failing self-check, `da3eb06` fix): the A1 matrix's segment witness counts absorbed batches per provider registration and name-only sends separately, so one kind cannot stand in for another.
+  - Claude N4 (`6225623`): the discard rows prove that their tracer captured.
+  - 83-B3 and Claude N7: P7 expectations r4 (accepted in review 84).
+    - `6889c71` adds the evidence, with r3's predicate and its failing self-check; `d46528d` applies the r4 predicate.
+    - The no-backup discriminator is tied to the actual registration collapse. The single target read is replaced by a per-attempt bound.
+    - Two fixture fixes came out of the final P7 run: `bc707a7` matches records against the root's own registration; `23e74c4` compares the own-duty generation with that registration instead of the constant 1.
+  - Final pre-A-ACT runs, each run once:
+    - At `d46528d`: K0, K1, K2, C1 and E0 pass; the 12 correction and control rows pass. The first P7 run hit the correspondence defect fixed above.
+    - At `23e74c4`: P7 is inconclusive as predicted (no discriminator branch with the gate off); the lib run gives 259 passed, 38 expected failures, 6 ignored, with an unchanged failing set.
+  - NB4–NB6 are listed against the A1 text in the ledger for the next review.
+  - Open:
+    - N22;
+    - K7/N21 timing after activation;
+    - whether E0 needs rebinding after the P7-only change in its file.
+  - A round-3 pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
