@@ -3194,10 +3194,7 @@ fn p7_held(event: &WatchTrace) -> bool {
                 P7_HELD_AT.load(Ordering::SeqCst) == n
             }
         }
-        WatchTrace::Registered {
-            busy: false,
-            fits: true,
-        }
+        WatchTrace::Registered { busy: false, .. }
         | WatchTrace::AbsenceCovered { .. }
         | WatchTrace::AttemptStarted { .. } => true,
         _ => false,
@@ -3370,6 +3367,221 @@ fn a1_p7_real_adapter_operations() {
 
 type Route = fn(&[WatchTrace]) -> Vec<&WatchTrace>;
 
+/// One step after P7's release, as the no-backup discriminator reads it (P7 expectations r4 §2).
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Read by the r4 predicate, which replaces r3's after the failure-first run.
+enum P7Step {
+    /// A native absorption matched to its tap: rel, action, file ID, parent ID, kind, and whether it was Lost.
+    Record(
+        String,
+        Action,
+        [u8; 16],
+        [u8; 16],
+        crate::store::native::Kind,
+        bool,
+    ),
+    /// A name-only absorption: its rels, and whether it was Lost.
+    NameOnly(Vec<String>, bool),
+    LossMarked,
+    /// A held `Registered { busy: false, fits }`; in its snapshot, the recovery marker and whether U has a debt row.
+    Registered {
+        fits: bool,
+        recovery: Option<String>,
+        u_row: bool,
+    },
+    /// A held `AttemptStarted`; in its one snapshot, U's own row (file ID, roles), the `native_ids` count for T's ID
+    /// and the debt rows carrying T's ID at any identity (r3's input); and the reads-counter length.
+    Attempt {
+        u_row: Option<(Vec<u8>, i64)>,
+        t_mapped: i64,
+        t_debt_any: i64,
+        reads: usize,
+    },
+    /// An event on the recovery route.
+    Recovery,
+    /// `AbsenceObserving` for this identity.
+    Observing(String),
+}
+
+/// What the no-backup discriminator decides on (P7 expectations r4 §2).
+#[allow(dead_code)] // Read by the r4 predicate, which replaces r3's after the failure-first run.
+struct P7Evidence {
+    steps: Vec<P7Step>,
+    /// The first broken record correspondence, if any.
+    broken: Option<String>,
+    /// U's rel: the first Added tap at `a.toy~RF…`.
+    u: Option<String>,
+    /// The taps recorded before the release (r3's input).
+    taps_before: Vec<(Action, String)>,
+    /// The WATCH queue's (count, bytes) and the identities with `native_debt` rows, at the release hold.
+    usage: (i64, i64),
+    stored: Vec<String>,
+    t_id: [u8; 16],
+}
+
+/// The reached branch of the no-backup discriminator, or `observer inconclusive:` with the reached phase.
+fn p7_no_backup_branch(ev: &P7Evidence, gate: bool) -> Result<&'static str, String> {
+    // r3's predicate over the r4 evidence, kept for the failure-first self-check (review 83-B3).
+    let _ = gate;
+    let u = ev.u.as_deref().map(crate::index::path_identity);
+    let first = ev
+        .steps
+        .iter()
+        .position(|s| matches!(s, P7Step::Registered { fits: true, .. }));
+    if let Some(at) = first
+        && let P7Step::Registered {
+            recovery, u_row, ..
+        } = &ev.steps[at]
+        && u.is_some()
+        && recovery.as_deref() == Some("true")
+        && !u_row
+        && !ev.steps[..at]
+            .iter()
+            .any(|s| matches!(s, P7Step::Attempt { .. }))
+        && ev
+            .taps_before
+            .iter()
+            .any(|(a, p)| *a == Action::Added && p.contains("a.toy~RF"))
+        && ev
+            .taps_before
+            .iter()
+            .any(|(a, p)| *a == Action::RenamedNew && p.contains("a.toy~RF"))
+    {
+        return Ok("branch 1 (collapse at registration)");
+    }
+    if let Some(P7Step::Attempt {
+        t_debt_any,
+        t_mapped,
+        ..
+    }) = ev
+        .steps
+        .iter()
+        .find(|s| matches!(s, P7Step::Attempt { .. }))
+        && *t_debt_any > 0
+        && *t_mapped > 0
+        && ev.steps.iter().any(|s| matches!(s, P7Step::Recovery))
+        && !ev
+            .steps
+            .iter()
+            .any(|s| matches!(s, P7Step::Observing(i) if Some(i) == u.as_ref()))
+    {
+        return Ok("branch 2 (E2 defeat)");
+    }
+    Err("observer inconclusive: no discriminator branch witnessed".into())
+}
+
+/// Evaluator self-check (P7 expectations r4 §2, rows D1–D9).
+#[test]
+fn a1_p7_no_backup_discriminator_rows() {
+    use crate::store::native::Kind;
+    const U: &str = "a.toy~RF1a2b.TMP";
+    let (t, z, f, parent) = ([1u8; 16], [2u8; 16], [3u8; 16], [9u8; 16]);
+    let rec = |rel: &str, action, id, lost| {
+        P7Step::Record(rel.into(), action, id, parent, Kind::File, lost)
+    };
+    let evidence = |steps: Vec<P7Step>| P7Evidence {
+        steps,
+        broken: None,
+        u: Some(U.into()),
+        taps_before: vec![(Action::Added, U.into()), (Action::RenamedNew, U.into())],
+        usage: (0, 0),
+        stored: vec![],
+        t_id: t,
+    };
+    let collapse = || P7Step::Registered {
+        fits: false,
+        recovery: Some("true".into()),
+        u_row: false,
+    };
+    let conflict = |extra: Vec<P7Step>| {
+        let mut steps = vec![
+            rec(U, Action::Added, z, false),
+            rec(U, Action::Removed, z, false),
+            rec("a.toy", Action::RenamedOld, t, false),
+            rec(U, Action::RenamedNew, t, false),
+        ];
+        steps.extend(extra);
+        steps.extend([collapse(), P7Step::Recovery]);
+        steps
+    };
+    let e2 = |u_row| {
+        vec![
+            P7Step::Attempt {
+                u_row,
+                t_mapped: 1,
+                t_debt_any: 1,
+                reads: 0,
+            },
+            P7Step::Recovery,
+        ]
+    };
+    let mut d4 = evidence(conflict(vec![]));
+    d4.usage = (4096, 0);
+    let mut d6 = evidence(conflict(vec![]));
+    d6.broken = Some("absorbed path differs from its tap".into());
+    let duty = Some((t.to_vec(), Role::FileTarget as i64));
+    // (row, evidence, gate, expected branch; None is inconclusive)
+    let rows: Vec<(&str, P7Evidence, bool, Option<&str>)> = vec![
+        (
+            "D1 routing loss, then an empty successful registration",
+            evidence(vec![
+                rec("a.toy.tmp", Action::Added, f, true),
+                P7Step::LossMarked,
+                P7Step::Recovery,
+                P7Step::Registered {
+                    fits: true,
+                    recovery: Some("true".into()),
+                    u_row: false,
+                },
+            ]),
+            false,
+            None,
+        ),
+        (
+            "D2 genuine conflict",
+            evidence(conflict(vec![])),
+            false,
+            Some("branch 1"),
+        ),
+        (
+            "D3 conflict after an earlier loss",
+            evidence(conflict(vec![P7Step::LossMarked])),
+            false,
+            None,
+        ),
+        ("D4 pressure possible", d4, false, None),
+        (
+            "D5 a second conflicting identity",
+            evidence(conflict(vec![
+                rec("a.toy", Action::RenamedNew, f, false),
+                rec("a.toy", Action::Added, z, false),
+            ])),
+            false,
+            None,
+        ),
+        ("D6 broken correspondence", d6, false, None),
+        (
+            "D7 E2 shape, gate off",
+            evidence(e2(duty.clone())),
+            false,
+            None,
+        ),
+        ("D8 E2, gate on", evidence(e2(duty)), true, Some("branch 2")),
+        ("D9 E2, the wrong identity", evidence(e2(None)), true, None),
+    ];
+    for (row, ev, gate, expected) in rows {
+        let result = p7_no_backup_branch(&ev, gate);
+        assert_eq!(
+            result.as_ref().ok().map(|b| &b[..8]),
+            expected,
+            "{row}: {result:?}"
+        );
+        if let Err(why) = &result {
+            assert!(why.starts_with("observer inconclusive:"), "{row}: {why}");
+        }
+    }
+}
+
 fn p7_case(
     op: &str,
     canary: &str,
@@ -3406,7 +3618,32 @@ fn p7_case(
     let mut released_taps: Vec<(Action, PathBuf)> = vec![];
     let (mut own, mut load, mut covered) = (None, None, None);
     let mut written_after_cover = None;
-    let (mut attempt_since_release, mut branch1, mut branch2_load) = (false, None, None);
+    // P7 expectations r4 §2: the steps after the release, built in collection order.
+    let steps = std::cell::RefCell::new(Vec::<P7Step>::new());
+    let snapshot = std::cell::RefCell::new(None::<P7Step>);
+    let (release_next, released) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let (natives, broken) = (
+        std::cell::Cell::new(0usize),
+        std::cell::RefCell::new(None::<String>),
+    );
+    let (mut usage, mut stored) = ((0i64, 0i64), Vec::<String>::new());
+    let live = crate::store::native::Registration {
+        volume: volume.clone().try_into().unwrap(),
+        root_id,
+        generation: 1,
+    };
+    let rel_of = |path: &Path| {
+        path.strip_prefix(root.path())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+    };
+    let u_rel = |taps: &[(Action, PathBuf)]| {
+        taps.iter()
+            .find(|(action, p)| {
+                *action == Action::Added && p.to_string_lossy().contains("a.toy~RF")
+            })
+            .map(|(_, p)| rel_of(p))
+    };
     let f_rel = "a.toy.tmp";
     let last = if delete { f.clone() } else { t.clone() };
     let saw_last = std::cell::Cell::new(false);
@@ -3417,6 +3654,78 @@ fn p7_case(
         |event| {
             if matches!(event, WatchTrace::Absorbed { paths, .. } if paths.contains(&last)) {
                 saw_last.set(true);
+            }
+            if release_next.get() {
+                // The armed Waiting hold just passed: what follows is after the release.
+                if matches!(event, WatchTrace::Waiting { .. }) {
+                    release_next.set(false);
+                    released.set(true);
+                }
+            } else if released.get() {
+                let mut steps = steps.borrow_mut();
+                match event {
+                    WatchTrace::Absorbed {
+                        paths,
+                        native: Some(registration),
+                        outcome,
+                    } => {
+                        // r4 §2(b): one batch per record, FIFO, so the k-th native absorption is the k-th tap.
+                        let k = natives.get();
+                        natives.set(k + 1);
+                        let tap = TAPS
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|(under, _)| under == root.path())
+                            .flat_map(|(_, seen)| seen.get(k).map(|tap| (tap.path.clone(), tap.action, tap.file_id, tap.parent_id, tap.attributes)))
+                            .next();
+                        match tap {
+                            Some((path, action, id, parent, attributes))
+                                if *registration == live && *paths == [path.clone()] =>
+                            {
+                                let kind = match attributes {
+                                    0 => crate::store::native::Kind::Unknown,
+                                    a if a & FILE_ATTRIBUTE_DIRECTORY != 0 => crate::store::native::Kind::Dir,
+                                    _ => crate::store::native::Kind::File,
+                                };
+                                steps.push(P7Step::Record(
+                                    rel_of(&path),
+                                    action,
+                                    file_id_bytes(id),
+                                    file_id_bytes(parent),
+                                    kind,
+                                    *outcome == trace::Absorbed::Lost,
+                                ));
+                            }
+                            other => {
+                                broken.borrow_mut().get_or_insert(format!(
+                                    "native absorption {k} {paths:?} under {registration:?} against tap {other:?}"
+                                ));
+                            }
+                        }
+                    }
+                    WatchTrace::Absorbed {
+                        paths,
+                        native: None,
+                        outcome,
+                    } => steps.push(P7Step::NameOnly(
+                        paths.iter().map(|p| rel_of(p)).collect(),
+                        *outcome == trace::Absorbed::Lost,
+                    )),
+                    WatchTrace::LossMarked { .. } => steps.push(P7Step::LossMarked),
+                    WatchTrace::Registered { busy: false, .. } | WatchTrace::AttemptStarted { .. } => {
+                        if let Some(step) = snapshot.borrow_mut().take() {
+                            steps.push(step);
+                        }
+                    }
+                    WatchTrace::AbsenceObserving { identity } => {
+                        steps.push(P7Step::Observing(identity.clone()))
+                    }
+                    _ => {}
+                }
+                if crate::watch::revision15_tests::full_route(event) {
+                    steps.push(P7Step::Recovery);
+                }
             }
             saw_last.get() && crate::watch::revision15_tests::idle(event)
         },
@@ -3464,9 +3773,28 @@ fn p7_case(
                 } else {
                     Ok(())
                 });
+                // r4 §2(a): the WATCH queue usage and the stored debt identities at the release.
+                (usage, stored) = reader
+                    .read(|conn| {
+                        let usage = conn.query_row(
+                            "SELECT count(*), coalesce(sum(length(CAST(path AS BLOB))), 0) FROM queue
+                             WHERE origins & ?1 != 0",
+                            [crate::store::queue::WATCH],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )?;
+                        let mut stored = conn.prepare("SELECT identity FROM native_debt")?;
+                        let stored = stored
+                            .query_map([], |r| r.get(0))?
+                            .collect::<rusqlite::Result<Vec<String>>>()?;
+                        Ok((usage, stored))
+                    })
+                    .unwrap()
+                    .value;
+                release_next.set(true);
             }
-            WatchTrace::Registered { .. } if hold.is_some() => {
-                if own.is_none()
+            WatchTrace::Registered { fits, .. } if hold.is_some() => {
+                if *fits
+                    && own.is_none()
                     && let Some(row) = p7_debt(&mut reader, f_rel)
                 {
                     let duty = (Role::Content as i64) | (Role::FileTarget as i64);
@@ -3474,48 +3802,69 @@ fn p7_case(
                         own = Some(row);
                     }
                 }
-                if control && branch1.is_none() {
-                    let u = released_taps
-                        .iter()
-                        .find(|(action, p)| {
-                            *action == Action::Added && p.to_string_lossy().contains("a.toy~RF")
-                        })
-                        .map(|(_, p)| {
-                            p.strip_prefix(root.path())
-                                .unwrap()
-                                .to_string_lossy()
-                                .replace('\\', "/")
-                        });
-                    let recovery = p7_meta(&mut reader, "watch_recovery_pending");
-                    branch1 = Some((
-                        u.clone(),
-                        recovery,
-                        u.and_then(|u| p7_debt(&mut reader, &u)),
-                        attempt_since_release,
-                    ));
-                }
+                // r4 §2(c): recovery and U's row in the registration's committed snapshot.
+                let u = u_rel(&released_taps);
+                let (recovery, u_row) = reader
+                    .read(|conn| {
+                        let recovery =
+                            crate::watch::revision15_tests::meta(conn, "watch_recovery_pending")?;
+                        let u_row = match &u {
+                            Some(u) => conn.query_row(
+                                "SELECT count(*) FROM native_debt WHERE identity = ?1",
+                                [crate::index::path_identity(u)],
+                                |r| r.get::<_, i64>(0),
+                            )? > 0,
+                            None => false,
+                        };
+                        Ok((recovery, u_row))
+                    })
+                    .unwrap()
+                    .value;
+                *snapshot.borrow_mut() = Some(P7Step::Registered {
+                    fits: *fits,
+                    recovery,
+                    u_row,
+                });
             }
             WatchTrace::AttemptStarted { .. } if hold.is_some() => {
-                attempt_since_release = true;
                 if own.is_some() && load.is_none() {
                     load = Some((
                         p7_meta(&mut reader, "native_map_valid"),
                         p7_native_rows(&mut reader, f_id),
                     ));
                 }
-                if control && branch2_load.is_none() {
-                    let u_debt = reader
-                        .read(|conn| {
-                            Ok(conn.query_row(
-                                "SELECT count(*) FROM native_debt WHERE file_id = ?1",
-                                [t_id.to_vec()],
-                                |r| r.get::<_, i64>(0),
-                            )?)
-                        })
-                        .unwrap()
-                        .value;
-                    branch2_load = Some((u_debt, p7_native_rows(&mut reader, t_id)));
-                }
+                // r4 §2(d): U's own row and T's mapping in one read transaction; r4 §3: the reads cut.
+                let u = u_rel(&released_taps);
+                let (u_row, t_mapped, t_debt_any) = reader
+                    .read(|conn| {
+                        use rusqlite::OptionalExtension;
+                        let u_row = match &u {
+                            Some(u) => conn
+                                .query_row(
+                                    "SELECT file_id, roles FROM native_debt WHERE identity = ?1",
+                                    [crate::index::path_identity(u)],
+                                    |r| Ok((r.get(0)?, r.get(1)?)),
+                                )
+                                .optional()?,
+                            None => None,
+                        };
+                        let count = |sql: &str| {
+                            conn.query_row(sql, [t_id.to_vec()], |r| r.get::<_, i64>(0))
+                        };
+                        Ok((
+                            u_row,
+                            count("SELECT count(*) FROM native_ids WHERE file_id = ?1")?,
+                            count("SELECT count(*) FROM native_debt WHERE file_id = ?1")?,
+                        ))
+                    })
+                    .unwrap()
+                    .value;
+                *snapshot.borrow_mut() = Some(P7Step::Attempt {
+                    u_row,
+                    t_mapped,
+                    t_debt_any,
+                    reads: session.counters.reads.lock().unwrap().len(),
+                });
             }
             WatchTrace::AbsenceCovered { identities } if covered.is_none() => {
                 let facts = reader
@@ -3534,7 +3883,17 @@ fn p7_case(
             _ => {}
         },
     );
-    let reads = session.counters.reads.lock().unwrap()[mark..].to_vec();
+    let all_reads = session.counters.reads.lock().unwrap().clone();
+    let reads = all_reads[mark..].to_vec();
+    let ev = P7Evidence {
+        steps: steps.into_inner(),
+        broken: broken.into_inner(),
+        u: u_rel(&released_taps),
+        taps_before: released_taps.iter().map(|(a, p)| (*a, rel_of(p))).collect(),
+        usage,
+        stored,
+        t_id,
+    };
     let dump = Reader::open(&data)
         .unwrap()
         .read(store::dump)
@@ -3556,7 +3915,8 @@ fn p7_case(
     }
     let full = crate::watch::revision15_tests::full_dump(root.path(), &base.join("full"), Toy);
     let report = format!(
-        "P7 {op}\nhold {hold:?}\ntaps before release {released_taps:?}\nT {t_id:02x?}\nF {f_id:02x?}\nroot {root_id:02x?}\nown {own:?}\nload {load:?}\ncovered {covered:?}\nbranch 1 {branch1:?}\nbranch 2 load {branch2_load:?}\n{seen:?}\nreads {reads:?}\n{dump}"
+        "P7 {op}\nhold {hold:?}\ntaps before release {released_taps:?}\nT {t_id:02x?}\nF {f_id:02x?}\nroot {root_id:02x?}\nown {own:?}\nload {load:?}\ncovered {covered:?}\nrelease usage {:?} stored {:?} U {:?}\nsteps {:?}\nbroken {:?}\n{seen:?}\nreads {reads:?}\n{dump}",
+        ev.usage, ev.stored, ev.u, ev.steps, ev.broken
     );
     evidence(&base, &report);
     let verdict = (|| -> Result<String, String> {
@@ -3568,26 +3928,7 @@ fn p7_case(
             Some(Ok(())) => {}
         }
         if control {
-            let ids_u = |u: &Option<String>| u.as_deref().map(crate::index::path_identity);
-            let route = recovery_route(&seen);
-            let branch = if let Some((u, recovery, u_debt, attempt)) = &branch1
-                && u.is_some()
-                && recovery.as_deref() == Some("true")
-                && u_debt.is_none()
-                && !attempt
-                && released_taps.iter().any(|(a, p)| *a == Action::RenamedNew && p.to_string_lossy().contains("a.toy~RF"))
-            {
-                "branch 1 (collapse at registration)"
-            } else if let Some((u_debt, t_rows)) = branch2_load
-                && u_debt > 0
-                && t_rows > 0
-                && !route.is_empty()
-                && !seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserving { identity } if Some(identity.clone()) == ids_u(&branch1.as_ref().and_then(|b| b.0.clone()))))
-            {
-                "branch 2 (E2 defeat)"
-            } else {
-                return Err("observer inconclusive: no discriminator branch witnessed".into());
-            };
+            let branch = p7_no_backup_branch(&ev, crate::index::absence::VERIFIED_ABSENCE_ACTIVE)?;
             if dump != full {
                 return Err(format!("RED: not equal to a full build ({branch})"));
             }
@@ -3637,15 +3978,54 @@ fn p7_case(
         if reads.iter().any(|(rel, _, _)| rel == f_rel) {
             return Err("RED: a content read at F".into());
         }
-        let a_reads = reads
+        // r4 §3 (T1–T3): native verified reads of a.toy, partitioned at the held AttemptStarted cuts; each reading
+        // attempt reads it once, after its own absorbed a.toy duty record with F's ID.
+        let a_read = |(rel, label, verified): &(String, &str, bool)| {
+            rel == "a.toy" && *label == "native" && *verified
+        };
+        let a_reads = reads.iter().filter(|r| a_read(r)).count();
+        let (mut cuts, mut duty_since) = (vec![], false);
+        for step in &ev.steps {
+            match step {
+                P7Step::Record(
+                    rel,
+                    Action::Added | Action::RenamedNew | Action::Modified,
+                    id,
+                    _,
+                    crate::store::native::Kind::File,
+                    false,
+                ) if rel == "a.toy" && *id == f_id => duty_since = true,
+                P7Step::Attempt { reads, .. } => {
+                    cuts.push((*reads, duty_since));
+                    duty_since = false;
+                }
+                _ => {}
+            }
+        }
+        let unattributed = all_reads[mark..cuts.first().map_or(all_reads.len(), |c| c.0)]
             .iter()
-            .filter(|(rel, label, verified)| rel == "a.toy" && *label == "native" && *verified)
+            .filter(|r| a_read(r))
             .count();
+        let per_attempt: Vec<(usize, bool)> = (0..cuts.len())
+            .map(|i| {
+                let end = cuts.get(i + 1).map_or(all_reads.len(), |c| c.0);
+                let n = all_reads[cuts[i].0..end]
+                    .iter()
+                    .filter(|r| a_read(r))
+                    .count();
+                (n, cuts[i].1)
+            })
+            .collect();
         let target_ok = if delete {
             !reads.iter().any(|(rel, _, _)| rel == "a.toy")
                 && dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"a\"")
         } else {
-            a_reads == 1 && dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\"")
+            a_reads >= 1
+                && unattributed == 0
+                && per_attempt
+                    .iter()
+                    .all(|&(n, duty)| n <= 1 && (n == 0 || duty))
+                && dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\"")
         };
         let backup_ok = match op {
             "replacefile-backup-not-admitted" => !dump.contains("\"a.toy.bak\""),
@@ -3656,7 +4036,7 @@ fn p7_case(
         };
         if !target_ok || !backup_ok {
             return Err(format!(
-                "RED: target assertions (target {target_ok}, backup {backup_ok}, native reads of a.toy {a_reads})"
+                "RED: target assertions (target {target_ok}, backup {backup_ok}, native reads of a.toy {a_reads}, before the first attempt {unattributed}, per attempt (reads, own duty) {per_attempt:?})"
             ));
         }
         if dump != full {
