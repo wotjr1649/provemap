@@ -10,6 +10,7 @@
 use super::loss_provenance;
 use super::native::tests::{Session, fixture, ready_and_idle, recording};
 use super::native::{Hooks, file_id_info, open_for_identity};
+use super::progress::{self, Stage};
 use super::trace::{self, WatchTrace};
 use crate::confine::Root;
 use crate::index::path_identity;
@@ -432,6 +433,7 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
     let names = metadata_names();
     let text = |i: usize| format!("def f{i}\n");
     let wal = || fs::metadata(data.join("graph.db-wal")).map_or(0, |m| m.len());
+    progress::stage(Stage::StartupSettle, 0, 0, 0);
     ready_and_idle(session);
     let mut reader = Reader::open(data).unwrap();
     let mut wait = |group: &[String], ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
@@ -490,6 +492,7 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
             .collect()
     };
     let version = wait(&[], None, "the startup build");
+    progress::stage(Stage::Baseline, 0, 0, 0);
     let mut fence = open_db(data, vfs);
     let pin = open_db(data, vfs);
     let (audit, base, pinned, fenced) = wal_audit::establish(Some(&mut fence), &pin, data, || {})
@@ -506,6 +509,8 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
         "observer inconclusive: an H baseline is not counted"
     );
     let baseline = audit.baseline;
+    progress::pinned(true);
+    progress::audit(audit.commits, audit.extent());
     let mut audited = Audited {
         audit,
         last: base,
@@ -529,6 +534,7 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
             for sub in range.clone().step_by(SUBPHASE) {
                 let part = sub..(sub + SUBPHASE).min(range.end);
                 let what = format!("{what}, subphase at {sub}");
+                progress::stage(Stage::Absence, waves, start, sub);
                 let part_ids = absence_phase(
                     session,
                     &mut audited,
@@ -538,6 +544,8 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
                     waves,
                     &what,
                 );
+                progress::phase_done(audited.audit.commits, audited.audit.extent());
+                progress::stage(Stage::SubphaseSettle, waves, start, sub);
                 assert_eq!(
                     wait(&names[part], Some(&part_ids), &what),
                     version,
@@ -545,15 +553,19 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
                 );
                 ids.extend(part_ids);
             }
+            progress::stage(Stage::GroupSettle, waves, start, start);
             assert_eq!(
                 wait(&names[range.clone()], Some(&ids), &what),
                 version,
                 "W1: a metadata-only wave moved the graph version"
             );
             let what = format!("held wave {waves}, group at {start} rewritten");
+            progress::stage(Stage::Rewrite, waves, start, start);
             audited.scan_checked(&what);
             rewrite(range.clone());
             audited.phase(&names[range.clone()], &ids, CONTENT, &what);
+            progress::audit(audited.audit.commits, audited.audit.extent());
+            progress::stage(Stage::RewriteSettle, waves, start, start);
             assert_eq!(
                 wait(&names[range], Some(&ids), &what),
                 version,
@@ -561,13 +573,19 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
             );
         }
     }
+    progress::stage(Stage::HeldEnd, waves, 0, 0);
     audited.scan_checked("the end of the held interval");
+    progress::audit(audited.audit.commits, audited.audit.extent());
     let deferred = wal();
+    progress::stage(Stage::PinCommit, waves, 0, 0);
     pin.execute_batch("COMMIT").unwrap();
     drop(pin);
+    progress::pinned(false);
     for start in (0..names.len()).step_by(GROUP) {
         let range = start..(start + GROUP).min(names.len());
+        progress::stage(Stage::Released, waves, start, start);
         let ids = replace(range.clone());
+        progress::stage(Stage::ReleasedSettle, waves, start, start);
         assert_eq!(
             wait(&names[range.clone()], Some(&ids), "the released wave"),
             version,
@@ -580,6 +598,7 @@ fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize, session: &S
             "W1: a metadata-only wave moved the graph version"
         );
     }
+    progress::stage(Stage::Reset, waves, 0, 0);
     let after = wal();
     eprintln!(
         "W1 diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release; audit baseline {baseline}, fence waited {:?} and held {:?}, {} absence phases proven, {} audited commits ({} registration, {} covering), {} logical WAL bytes in commits that changed native_debt",
@@ -639,7 +658,10 @@ fn full_route(
     end_diagnostic(result, || cleanup(session), restore, report)
 }
 
-fn observed() {
+/// W1's full route. With `progressed` (the review 97 progress diagnostic only) the [progress] counters are enabled
+/// before the session starts and a [progress::Reporter] samples them until the session is joined; otherwise neither
+/// exists and every [progress] hook is a no-op.
+fn observed(progressed: bool) {
     for counter in [&EMITTED, &COLLECTED] {
         counter.store(0, Ordering::SeqCst);
     }
@@ -655,11 +677,24 @@ fn observed() {
     let installation = wal_observer::Installation::install();
     let vfs = installation.address();
     wal_observer::start(&data);
+    let reporter = progressed.then(|| {
+        progress::enable();
+        progress::stage(Stage::Start, 0, 0, 0);
+        progress::Reporter::start(data.join("graph.db-wal"))
+    });
     let proof = std::cell::RefCell::new(None);
     let failures = full_route(
         || start_w1(&sources, &data),
         |session| workload(&sources, &data, &staging, vfs, session),
-        join_session,
+        |session| {
+            progress::stage(Stage::Cleanup, 0, 0, 0);
+            let mut failures = join_session(session);
+            if let Some(reporter) = reporter {
+                failures.extend(guarded("progress reporter stop", || reporter.stop()));
+                progress::disable();
+            }
+            failures
+        },
         || {
             let mut failures: Vec<String> = guarded("observer finish", || {
                 *proof.borrow_mut() = Some(wal_observer::finish());
@@ -712,7 +747,7 @@ fn observed() {
 
 const W1_CHILD: &str = "watch::wal_w1_tests::a1_w1_child_workload";
 
-child_test!(a1_w1_child_workload, W1_CHILD, { observed() });
+child_test!(a1_w1_child_workload, W1_CHILD, { observed(false) });
 
 /// W1: the workload alone in a child of this test binary, bounded at 15 minutes; the child's own verdict lines lead the
 /// failure message.
@@ -985,6 +1020,30 @@ fn diagnosed() {
             )
         },
     );
+}
+
+const W1_PROGRESS_CHILD: &str = "watch::wal_w1_tests::a1_w1_diag_child_progress";
+
+child_test!(a1_w1_diag_child_progress, W1_PROGRESS_CHILD, {
+    observed(true)
+});
+
+/// Review 97 §5 progress diagnostic (never W1 acceptance): W1's full route with its caps and gates unchanged, in a child
+/// bounded at the same 15 minutes, with the progress samples on the child's stderr; the whole child output is printed. It
+/// fails when the child fails.
+#[test]
+#[ignore = "review 97 diagnostic"]
+fn a1_w1_diag_progress() {
+    let case = ChildCase {
+        name: W1_PROGRESS_CHILD,
+        id: "a1-w1-progress",
+    };
+    let run = run_child_within(&case, Duration::from_secs(15 * 60));
+    let verdict = validate(&case, &run);
+    println!("=== child a1-w1-progress: {verdict:?}\n{}", run.report());
+    if let Err(reason) = verdict {
+        panic!("W1 progress child: {reason}");
+    }
 }
 
 const W1_DIAG_CHILD: &str = "watch::wal_w1_tests::a1_w1_diag_child_first_phase";

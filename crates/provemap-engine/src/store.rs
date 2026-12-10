@@ -730,7 +730,12 @@ impl Writer {
     pub(crate) fn checkpoint(&self, version: u64) -> Result<bool> {
         #[cfg(test)]
         crate::watch::trace::checkpoint_called();
-        self.checkpoint_above(version, WAL_CHECKPOINT_BYTES)
+        #[cfg(test)]
+        crate::watch::progress::checkpoint_entered();
+        let result = self.checkpoint_above(version, WAL_CHECKPOINT_BYTES);
+        #[cfg(test)]
+        crate::watch::progress::checkpoint_returned(&result);
+        result
     }
 
     fn checkpoint_above(&self, version: u64, limit: u64) -> Result<bool> {
@@ -743,12 +748,16 @@ impl Writer {
             if wal <= limit {
                 return Ok(false);
             }
-            Ok(self
+            #[cfg(test)]
+            let started = crate::watch::progress::restart_entered();
+            let busy = self
                 .conn
                 .query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
                     row.get::<_, i64>(0)
-                })?
-                != 0)
+                });
+            #[cfg(test)]
+            crate::watch::progress::restart_returned(started, &busy);
+            Ok(busy? != 0)
         };
         match maintain() {
             Err(error) if error.is_busy() => Ok(true),

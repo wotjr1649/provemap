@@ -15,6 +15,8 @@ pub(crate) mod a1_matrix;
 pub(crate) mod identity_tests;
 #[cfg(test)]
 pub(crate) mod loss_provenance;
+#[cfg(test)]
+pub(crate) mod progress;
 #[cfg(all(test, windows))]
 pub(crate) mod revision15_tests;
 #[cfg(test)]
