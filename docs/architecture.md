@@ -175,7 +175,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text) |
+| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text); the unversioned watch markers `watch_recovery_pending` and `watch_stat_pending` (pending health) and `native_map_valid` (native map validity), each counting only when its value is exactly `"true"`: writers write `"true"` or delete the row, and an absent row or any other text means not pending / not valid |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
 | `files` | path, language, encoding, size, mtime, BLAKE3, parse status, error ranges |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes |
@@ -183,9 +183,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | `edges` | site → symbol key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
+| `native_ids` | private provenance (§14, revision 15): one row per `files.path` with the volume serial and file ID of the bytes behind its committed facts, indexed on (volume, file ID); `path` references `files(path)` with `ON DELETE CASCADE`, enforced on the writer connection; excluded from the canonical dump |
+| `native_debt` | private and unversioned (§14, revision 15): one expected native tuple and its uncovered-role bits per watch-tagged `queue` row, removed with that row or its watch origin; excluded from the canonical dump |
 
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
+- **Metadata-only commits:** a write that changes only unversioned state (queue, watch markers, native identity or
+  debt) commits without bumping `graph_version`; it reports the current version, which enters the same 64 MiB
+  checkpoint and reader-deferral protocol as a versioned commit.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
