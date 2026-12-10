@@ -200,7 +200,7 @@ fn revision15_decoder_preserves_ids_roles_and_names() {
         vec![0x61, 0xdfff],
     ];
     for name in &names {
-        records.push(Raw::new(FILE_ACTION_MODIFIED, FILE_ATTRIBUTE_ARCHIVE, 1, 2, name));
+        records.push(Raw::new(FILE_ACTION_MODIFIED, FILE_ATTRIBUTE_ARCHIVE, 1, !1, name));
         expected.push((1, FILE_ATTRIBUTE_ARCHIVE, Role::Content, Kind::File, name.clone()));
     }
     let bytes = completion(&records);
