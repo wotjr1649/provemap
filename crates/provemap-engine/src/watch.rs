@@ -96,6 +96,8 @@ pub struct Pending {
     pub head: bool,
     pub sweep: bool,
     pub packages: bool,
+    /// Old paths whose membership a stat reconciliation proves: the batch transfers stat health before publication.
+    pub stat: bool,
     first: Option<Instant>,
     last: Option<Instant>,
 }
@@ -118,7 +120,8 @@ impl Pending {
     /// When the pending work is committed: `quick` after the last event while it is at most `few` paths and no
     /// sweep or `HEAD` change, else `quiet`; at most `max_delay` after the first event.
     pub fn due(&self, timing: &Timing) -> Option<Instant> {
-        let few = self.paths.len() <= timing.few && !(self.head || self.sweep || self.packages);
+        let few =
+            self.paths.len() <= timing.few && !(self.head || self.sweep || self.packages || self.stat);
         let wait = if few { timing.quick } else { timing.quiet };
         Some((self.last? + wait).min(self.first? + timing.max_delay))
     }
@@ -887,6 +890,8 @@ fn run_with<E: Extractor>(
     let mut awaiting_root = false;
     let mut immediate = false;
     let mut packages_current = true;
+    // A committed stat transfer this loop has not yet seen cleared: retried on the periodic deadline.
+    let mut stat_owed = false;
     let mut blocked_until = None;
     // A failed producer asked to be replaced: the loss is marked (or attempted) first, then the handoff.
     let mut handoff_due = false;
@@ -982,7 +987,31 @@ fn run_with<E: Extractor>(
                     continue;
                 }
                 awaiting_root = false;
-                match ix.writer().register_watch(&pending.paths) {
+                let stat = pending.stat;
+                // The stat transfer commits with the batch's WATCH debt, before any publication.
+                let registered = if pending.paths.is_empty() && !stat {
+                    Ok(true)
+                } else {
+                    ix.commit_metadata(|tx| {
+                        let admitted = pending.paths.is_empty() || tx.register_watch(&pending.paths)?;
+                        if stat {
+                            tx.set_stat_pending(true)?;
+                        }
+                        Ok(admitted)
+                    })
+                };
+                #[cfg(test)]
+                if stat {
+                    match &registered {
+                        Ok(_) => trace::emit(|| trace::WatchTrace::StatTransfer { busy: false }),
+                        Err(error) if error.is_busy() => {
+                            trace::emit(|| trace::WatchTrace::StatTransfer { busy: true })
+                        }
+                        Err(_) => {}
+                    }
+                }
+                stat_owed |= stat && registered.is_ok();
+                match registered {
                     Ok(true) => {}
                     Ok(false) => {
                         #[cfg(test)]
@@ -1020,24 +1049,19 @@ fn run_with<E: Extractor>(
                 if packages || recovery {
                     ix.packages_changed();
                 }
-                #[cfg(test)]
-                trace::emit(|| trace::WatchTrace::AttemptStarted {
-                    recovery,
-                    retry_head: recovery || (!recovering && (periodic || head)),
-                    force_hash: recovery,
-                    sweep: periodic || sweep || recovery,
-                    watch_paths,
-                });
+                // Startup and every recovery reconcile stat health too; owed stat work runs after its transfer and is
+                // retried on the periodic deadline, never as a forced hash.
+                let stat_reconcile = recovery || stat_owed && (periodic || stat);
                 let mut cut_loss = false;
                 let result = ix.run_attempt(
                     &[],
                     AttemptOptions {
-                        sweep: periodic || sweep || recovery,
+                        sweep: periodic || sweep || recovery || stat_reconcile,
                         retry_head: recovery || (!recovering && (periodic || head)),
                         force_hash: recovery,
                         recovery,
                         watch_paths,
-                        stat_reconcile: false,
+                        stat_reconcile,
                         watch_cut: Some(&mut || {
                             cut_loss = events.take_loss();
                             cut_loss
@@ -1055,6 +1079,7 @@ fn run_with<E: Extractor>(
                 rules = Some(Rules::for_watch(&root));
                 match result {
                     Ok(report) => {
+                        stat_owed = report.stat_pending;
                         if cut_loss {
                             immediate = !recovering;
                             recovering = true;
@@ -1090,6 +1115,8 @@ fn run_with<E: Extractor>(
                 trace::Wake::Retry
             } else if pending.due(timing).is_some_and(|due| due <= next_sweep) {
                 trace::Wake::Debounce
+            } else if stat_owed {
+                trace::Wake::Stat
             } else {
                 trace::Wake::Periodic
             },

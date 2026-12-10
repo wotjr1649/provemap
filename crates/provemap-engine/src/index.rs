@@ -34,8 +34,8 @@ pub(crate) struct AttemptOptions<'a> {
     pub force_hash: bool,
     pub recovery: bool,
     pub watch_paths: bool,
-    /// A designated stat reconciliation (revision 15 S-A); ignored until the stage-4 stat protocol.
-    #[allow(dead_code)] // Read from 4.3b.
+    /// A designated stat reconciliation (§5 stat health): a full stat sweep with fresh package readings whose success
+    /// without a ScanIoError clears `watch_stat_pending` in its COMMIT.
     pub stat_reconcile: bool,
     pub watch_cut: Option<&'a mut dyn FnMut() -> bool>,
 }
@@ -301,6 +301,10 @@ pub struct Report {
     pub failed_inputs: FailedInputs,
     pub rehash_owed: Option<RehashOwed>,
     pub checkpoint_deferred: bool,
+    /// `watch_stat_pending` as committed (or, with nothing committed, as read) by this attempt.
+    pub stat_pending: bool,
+    /// The current graph version, only after a successful commit that published no new version.
+    pub committed: Option<u64>,
 }
 
 /// A path's content as discovery and the confined read decide it.
@@ -606,6 +610,14 @@ impl<E: Extractor> Indexer<E> {
         options: AttemptOptions<'_>,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
+        #[cfg(test)]
+        crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::AttemptStarted {
+            recovery: options.recovery,
+            retry_head: options.retry_head,
+            force_hash: options.force_hash,
+            sweep: options.sweep,
+            watch_paths: options.watch_paths,
+        });
         let result = self.attempt(paths, options, resync);
         let mut report = match result {
             Ok(report) => report,
@@ -623,15 +635,40 @@ impl<E: Extractor> Indexer<E> {
                     discovery_pending: true,
                     failed_inputs: progress.failed_inputs,
                     rehash_owed: progress.rehash_owed,
+                    stat_pending: self.stat_pending()?,
                     ..Report::default()
                 });
             }
         };
-        if let Some(version) = report.version.or(self.checkpoint_owed) {
-            report.checkpoint_deferred = self.writer.checkpoint(version)?;
-            self.checkpoint_owed = report.checkpoint_deferred.then_some(version);
-        }
+        report.checkpoint_deferred = self.checkpoint(report.version.or(report.committed))?;
         Ok(report)
+    }
+
+    fn stat_pending(&self) -> store::Result<bool> {
+        Ok(self.writer.meta(store::native::STAT_PENDING)?.as_deref() == Some("true"))
+    }
+
+    /// The checkpoint/owed tail of every commit: `version` (or the version still owed) enters restart maintenance;
+    /// `true` when an active reader deferred it.
+    fn checkpoint(&mut self, version: Option<u64>) -> store::Result<bool> {
+        let Some(version) = version.or(self.checkpoint_owed) else {
+            return Ok(false);
+        };
+        let deferred = self.writer.checkpoint(version)?;
+        self.checkpoint_owed = deferred.then_some(version);
+        Ok(deferred)
+    }
+
+    /// A watch-loop metadata-only commit (registration, stat transfer) with the attempt's checkpoint/owed tail.
+    pub(crate) fn commit_metadata<T>(
+        &mut self,
+        write: impl FnOnce(&mut store::WriteTxn<'_>) -> store::Result<T>,
+    ) -> store::Result<T> {
+        let mut tx = self.writer.begin()?;
+        let value = write(&mut tx)?;
+        let outcome = tx.finish_metadata()?;
+        self.checkpoint(Some(outcome.version))?;
+        Ok(value)
     }
 
     fn attempt(
@@ -646,9 +683,12 @@ impl<E: Extractor> Indexer<E> {
             force_hash,
             recovery,
             watch_paths,
-            stat_reconcile: _,
+            stat_reconcile,
             watch_cut,
         } = options;
+        if stat_reconcile {
+            self.packages_changed();
+        }
         let watch = watch_cut.is_some();
         if self.discovery_observed {
             self.discovery_pending()?;
@@ -740,7 +780,7 @@ impl<E: Extractor> Indexer<E> {
             self.watch_head_observed = true;
         }
         let rules_sweep = self.needs_sweep(&rels, &stored, watch_paths)?;
-        let sweep = sweep || hash_every || old.discovery_pending || rules_sweep;
+        let sweep = sweep || stat_reconcile || hash_every || old.discovery_pending || rules_sweep;
         let (attempt, inputs, packages, full) = if sweep {
             if !resync() {
                 self.packages_changed();
@@ -831,6 +871,7 @@ impl<E: Extractor> Indexer<E> {
             &failed_paths,
             full,
             recovery && full && hash_every,
+            stat_reconcile && full,
             watch_paths,
             watch_cut,
         )?;
@@ -1502,6 +1543,7 @@ impl<E: Extractor> Indexer<E> {
         failed: &BTreeSet<String>,
         full: bool,
         recovered: bool,
+        stat_reconciled: bool,
         watch_paths: bool,
         watch_cut: Option<&mut dyn FnMut() -> bool>,
     ) -> store::Result<Report> {
@@ -1529,10 +1571,19 @@ impl<E: Extractor> Indexer<E> {
         };
         let watch = watch_cut.is_some();
         if !versioned && old == &new && attempted.is_empty() && !full && !watch {
+            report.stat_pending = self.stat_pending()?;
+            report.discovery_pending |= report.stat_pending;
             return Ok(report);
         }
         #[cfg(test)]
         let mut traced_recovery = None;
+        let mut stat_cleared = false;
+        // A ScanIoError leaves the walk unproven; independent per-path failures stay in their own state.
+        let stat_clears = stat_reconciled
+            && !new
+                .failed_inputs
+                .values()
+                .any(|f| *f == InputFailure::ScanIoError);
         let cut = |conn: &Connection| -> store::Result<()> {
             let loss = watch_cut.is_some_and(|sample| sample());
             if loss {
@@ -1554,6 +1605,11 @@ impl<E: Extractor> Indexer<E> {
                 queue::set_recovery(conn, false)?;
                 report.discovery_pending = new.discovery_pending;
             }
+            if !loss && stat_clears {
+                stat_cleared = store::native::clear_stat_pending(conn)?;
+            }
+            report.stat_pending = store::watch_stat_pending(conn)?;
+            report.discovery_pending |= report.stat_pending;
             #[cfg(test)]
             if watch && let Some(after_sample) = AFTER_WATCH_CUT.take() {
                 after_sample();
@@ -1566,12 +1622,18 @@ impl<E: Extractor> Indexer<E> {
         tx.set_progress(old, &new)?;
         tx.clear_work(full, watch_paths, attempted, failed)?;
         if !versioned {
-            tx.finish_with(cut)?;
+            let outcome = tx.finish_metadata_with(cut)?;
+            report.committed = Some(outcome.version);
             #[cfg(test)]
-            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
-                version: None,
-                recovery: traced_recovery,
-            });
+            {
+                crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
+                    version: None,
+                    recovery: traced_recovery,
+                });
+                if stat_cleared {
+                    crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::StatCleared { version: None });
+                }
+            }
             return Ok(report);
         }
         if new_head {
@@ -1694,10 +1756,17 @@ impl<E: Extractor> Indexer<E> {
         }
         report.version = Some(tx.publish_with(cut)?);
         #[cfg(test)]
-        crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
-            version: report.version,
-            recovery: traced_recovery,
-        });
+        {
+            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::Written {
+                version: report.version,
+                recovery: traced_recovery,
+            });
+            if stat_cleared {
+                crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::StatCleared {
+                    version: report.version,
+                });
+            }
+        }
         report.changed = paths;
         report.resolved = edges.len();
         Ok(report)

@@ -44,6 +44,8 @@ pub(crate) enum Wake {
     Retry,
     /// The debounce of pending work.
     Debounce,
+    /// The periodic sweep, when it is the retry of owed stat work.
+    Stat,
     /// The periodic sweep.
     Periodic,
 }
@@ -216,13 +218,11 @@ pub(crate) enum WatchTrace {
         /// The logical work deadline the wait ends at (S-W2); the stop-poll cap is not reported.
         wake: Wake,
     },
-    /// Emitted by the stage-4 stat-health transfer after its write commits (`busy`: it committed nothing).
-    #[allow(dead_code)]
+    /// Emitted by the stat-health transfer after each try (`busy`: it committed nothing).
     StatTransfer {
         busy: bool,
     },
-    /// Emitted by the stage-4 covering commit that clears `watch_stat_pending`.
-    #[allow(dead_code)]
+    /// Emitted after the covering commit that cleared `watch_stat_pending`.
     StatCleared {
         version: Option<u64>,
     },

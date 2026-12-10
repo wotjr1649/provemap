@@ -209,7 +209,15 @@ impl WriteTxn<'_> {
 
     /// Commits without a new graph version. A failed step, a replaced or removed file, a set edge or a pre-COMMIT
     /// error yields no outcome and rolls back.
-    pub(crate) fn finish_metadata(mut self) -> Result<MetadataOutcome> {
+    pub(crate) fn finish_metadata(self) -> Result<MetadataOutcome> {
+        self.finish_metadata_with(|_| Ok(()))
+    }
+
+    /// [finish_metadata](Self::finish_metadata) with `cut` run on the transaction just before its COMMIT.
+    pub(crate) fn finish_metadata_with(
+        mut self,
+        cut: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<MetadataOutcome> {
         if self.failed {
             return Err(invalid(
                 "a step of this transaction failed; it was rolled back",
@@ -226,7 +234,18 @@ impl WriteTxn<'_> {
             ));
         }
         let version = read_version(self.conn())?.1;
+        cut(self.conn())?;
         self.finish_inner()?;
         Ok(MetadataOutcome { version })
     }
+}
+
+/// Clears the stat-health marker inside the caller's transaction; `true` when it was set.
+pub(crate) fn clear_stat_pending(conn: &Connection) -> Result<bool> {
+    let cleared = conn.execute("DELETE FROM meta WHERE key = ?1", [STAT_PENDING])? != 0;
+    #[cfg(test)]
+    if cleared {
+        crate::watch::trace::marker_written();
+    }
+    Ok(cleared)
 }

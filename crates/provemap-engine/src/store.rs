@@ -275,7 +275,7 @@ fn watch_recovery_pending(conn: &Connection) -> Result<bool> {
     Ok(meta(conn, queue::RECOVERY)?.as_deref() == Some("true"))
 }
 
-fn watch_stat_pending(conn: &Connection) -> Result<bool> {
+pub(crate) fn watch_stat_pending(conn: &Connection) -> Result<bool> {
     Ok(meta(conn, native::STAT_PENDING)?.as_deref() == Some("true"))
 }
 
@@ -791,17 +791,14 @@ impl Writer {
         tx.finish()
     }
 
+    /// The watch loop registers through `Indexer::commit_metadata`; this standalone commit serves the store tests.
+    #[cfg(test)]
     pub(crate) fn register_watch(&mut self, paths: &BTreeSet<String>) -> Result<bool> {
         if paths.is_empty() {
             return Ok(true);
         }
-        let tx = self.begin()?;
-        // Deferred seeds retain their quota while only the new batch drives ordinary work.
-        tx.conn().execute(
-            "UPDATE queue SET active = 0 WHERE origins & 1 AND active",
-            [],
-        )?;
-        let admitted = queue::register(&tx, paths.iter().map(String::as_str), true)?;
+        let mut tx = self.begin()?;
+        let admitted = tx.register_watch(paths)?;
         tx.finish()?;
         Ok(admitted)
     }
@@ -2219,6 +2216,16 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
+    /// Registers a watch batch's paths as WATCH work; `false` when the debt collapsed to full recovery.
+    pub(crate) fn register_watch(&mut self, paths: &BTreeSet<String>) -> Result<bool> {
+        // Deferred seeds retain their quota while only the new batch drives ordinary work.
+        self.conn().execute(
+            "UPDATE queue SET active = 0 WHERE origins & 1 AND active",
+            [],
+        )?;
+        queue::register(self, paths.iter().map(String::as_str), true)
+    }
+
     pub(crate) fn clear_work(
         &mut self,
         full: bool,
@@ -2487,11 +2494,6 @@ impl WriteTxn<'_> {
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
-        self.finish_inner()
-    }
-
-    pub(crate) fn finish_with(mut self, cut: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
-        cut(self.conn())?;
         self.finish_inner()
     }
 
