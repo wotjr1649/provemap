@@ -46,16 +46,6 @@ fn run_observation(root: &Path) {
     let (a4, commit_sample) = observe(root, "a4", |dir| {
         store_support::run_a4(dir, |conn| wal_observer::check_connection(conn, vfs))
     });
-
-    let _ = observe(root, "long-reader", |dir| long_reader(dir, vfs));
-    let _ = observe(root, "large-transaction", |dir| large_transaction(dir, vfs));
-    let (metadata, ()) = observe(root, "metadata-only", |dir| {
-        let sources = fresh_case(root, "metadata-only-src");
-        let staging = fresh_case(root, "metadata-only-staging");
-        metadata_only(dir, &sources, &staging, vfs)
-    });
-    installation.finish();
-
     assert_eq!(a4.counts().main_opens, 5, "one writer and four readers");
     assert!(
         a4.peak() >= commit_sample,
@@ -66,7 +56,17 @@ fn run_observation(root: &Path) {
         "physical WAL reached {} bytes",
         a4.peak()
     );
-    // The additional metadata-only workload (revision 15, item 10) does not replace the assertions above.
+
+    let _ = observe(root, "long-reader", |dir| long_reader(dir, vfs));
+    let _ = observe(root, "large-transaction", |dir| large_transaction(dir, vfs));
+    let (metadata, ()) = observe(root, "metadata-only", |dir| {
+        let sources = fresh_case(root, "metadata-only-src");
+        let staging = fresh_case(root, "metadata-only-staging");
+        metadata_only(dir, &sources, &staging, vfs)
+    });
+    installation.finish();
+
+    // The additional metadata-only workload (revision 15, item 10) does not replace the A4 assertions above.
     assert!(
         metadata.peak() > provemap_engine::store::WAL_CHECKPOINT_BYTES,
         "the metadata-only workload never passed the checkpoint threshold: {} bytes",
