@@ -581,7 +581,8 @@ impl<E: Extractor> Indexer<E> {
     pub fn head(&self) -> Result<Option<String>, ReadError> {
         #[cfg(test)]
         crate::watch::trace::control_observed("HEAD");
-        match self.root.read(HEAD_PATH) {
+        // A control read: an alias of another file as HEAD is the permanent `short_name` refusal, never HEAD.
+        match self.root.read_control(HEAD_PATH, crate::confine::MAX_FILE) {
             Ok(f) => Ok(Some(String::from_utf8_lossy(&f.bytes).trim().to_string())),
             Err(ReadError::Refused(Refusal::Missing)) => Ok(None),
             Err(error) => Err(error),

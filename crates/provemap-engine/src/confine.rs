@@ -27,6 +27,8 @@ pub enum Refusal {
     TooLarge,
     NotAFile,
     Missing,
+    /// A control path component that resolves through an 8.3 alias to a differently named entry.
+    ShortName,
 }
 
 impl Refusal {
@@ -43,6 +45,7 @@ impl Refusal {
             Refusal::TooLarge => "too_large",
             Refusal::NotAFile => "not_a_file",
             Refusal::Missing => "missing",
+            Refusal::ShortName => "short_name",
         }
     }
 }
@@ -330,12 +333,18 @@ impl Root {
         let Some((attributes, tag)) = self.attributes(rel)? else {
             return Ok(false);
         };
-        if attributes & DIRECTORY != 0 || attribute_refusal(attributes, tag).is_some() {
+        if attribute_refusal(attributes, tag).is_some() {
             return Ok(true);
         }
-        // Clashes with an exclusive writer even when the directory entry is visible.
-        match self.read_up_to(rel, 0) {
-            Ok(_) | Err(ReadError::Refused(Refusal::TooLarge)) => Ok(true),
+        // Bound to the marker's own entry (an alias on the way is `short_name`); a file marker clashes with an
+        // exclusive writer even when the directory entry is visible.
+        let checked = if attributes & DIRECTORY != 0 {
+            self.control_dir(rel)
+        } else {
+            self.read_control(rel, 0).map(drop)
+        };
+        match checked {
+            Ok(()) | Err(ReadError::Refused(Refusal::TooLarge)) => Ok(true),
             Err(ReadError::Refused(Refusal::Missing)) => Ok(false),
             Err(e) => Err(e),
         }
@@ -430,15 +439,18 @@ impl Root {
         self.read_up_to(rel, MAX_FILE)
     }
 
-    /// The verified read of revision 15 (S-V). Inert seam: it ignores `expected` and performs [Root::read], with no
-    /// witness; no production caller uses it until the stage-4 guard.
-    #[allow(dead_code)] // First production caller in stage 4 (4.2 Control, 4.5 Native).
+    /// The verified read of revision 15 (S-V). The Control form is [Root::read_control] of the logical path, with no
+    /// admission and no witness. The Native form is still an inert seam until the stage-4 guard: it performs
+    /// [Root::read], with no witness.
+    #[allow(dead_code)] // The Native form's first production caller comes with the stage-4 guard.
     pub(crate) fn read_verified(
         &self,
         rel: &str,
         expected: &Expected<'_>,
     ) -> Result<(FileRead, Option<crate::store::native::NativeId>), ReadError> {
-        let _ = expected;
+        if let Expected::Control(logical) = expected {
+            return self.read_control(logical, MAX_FILE).map(|read| (read, None));
+        }
         #[cfg(test)]
         if let Some(hook) = BEFORE_VERIFIED_OPEN.take() {
             hook();
@@ -449,6 +461,121 @@ impl Root {
             hook();
         }
         Ok((read, None))
+    }
+
+    /// The entry `rel` names when its last component is an 8.3 alias of a differently named entry: `short_name`.
+    pub(crate) fn short_name_refusal(&self, rel: &str) -> Option<Refusal> {
+        let parts = check_rel(rel).ok()?;
+        let (name, ..) = platform::entry(&self.join(&parts)).ok()??;
+        (fold_case(&name) != fold_case(parts[parts.len() - 1])).then_some(Refusal::ShortName)
+    }
+
+    /// The precheck of a control path (architecture §3): from the root down, each component's own directory entry must
+    /// exist, carry the requested name (an 8.3 alias of another entry is `short_name`), be no reparse point or
+    /// placeholder, and be a directory unless it is the leaf. One directory-entry lookup per component, as
+    /// [Root::check_dirs] does; nothing behind a link is looked up.
+    fn check_control(&self, parts: &[&str]) -> Result<(), ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        for (i, part) in parts.iter().enumerate() {
+            let Some((name, attributes, tag)) = platform::entry(&self.join(&parts[..=i]))? else {
+                return Err(Refusal::Missing.into());
+            };
+            if fold_case(&name) != fold_case(part) {
+                return Err(Refusal::ShortName.into());
+            }
+            if let Some(r) = attribute_refusal(attributes, tag) {
+                return Err(r.into());
+            }
+            if i + 1 < parts.len() && attributes & DIRECTORY == 0 {
+                return Err(Refusal::Missing.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the control entry `rel` as a metadata handle (no data access) after the precheck, and proves the opened
+    /// object is the one the logical path names ([Root::check_bound]).
+    fn control_handle(&self, rel: &str, dir: bool) -> Result<std::fs::File, ReadError> {
+        let parts = check_rel(rel)?;
+        self.check_control(&parts)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_VERIFIED_OPEN.take() {
+            hook();
+        }
+        let file = platform::open_metadata(&self.join(&parts))?;
+        self.check_bound(&file, rel, dir)?;
+        Ok(file)
+    }
+
+    /// The opened object's final path, as a root-relative path, equals the logical path `rel` component for component
+    /// (case-only spellings equal; an alias of any component is `short_name`), and its attributes show no reparse
+    /// point or placeholder and the expected type. Returns that canonical path.
+    #[cfg(windows)]
+    fn check_bound(&self, file: &std::fs::File, rel: &str, dir: bool) -> Result<String, ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        let (final_path, attributes, tag) = platform::handle_state(file)?;
+        if let Some(r) = attribute_refusal(attributes, tag) {
+            return Err(r.into());
+        }
+        let actual = self.rel_of(&final_path)?;
+        if crate::index::path_identity(&actual) != crate::index::path_identity(rel) {
+            return Err(Refusal::ShortName.into());
+        }
+        match (attributes & DIRECTORY != 0, dir) {
+            (true, false) => Err(Refusal::NotAFile.into()),
+            (false, true) => Err(Refusal::Missing.into()),
+            _ => Ok(actual),
+        }
+    }
+
+    // shortcut: off Windows there are no 8.3 aliases and the object is not re-identified on its handle; bind to the
+    // inode if another platform becomes supported.
+    #[cfg(not(windows))]
+    fn check_bound(&self, file: &std::fs::File, rel: &str, dir: bool) -> Result<String, ReadError> {
+        match (file.metadata()?.is_dir(), dir) {
+            (true, false) => Err(Refusal::NotAFile.into()),
+            (false, true) => Err(Refusal::Missing.into()),
+            _ => Ok(rel.to_string()),
+        }
+    }
+
+    /// A control directory (`.git/info`, a nested `.git` marker directory) bound to its logical path; no bytes are read.
+    pub(crate) fn control_dir(&self, rel: &str) -> Result<(), ReadError> {
+        self.control_handle(rel, true).map(drop)
+    }
+
+    /// A control read (`.git/HEAD`, `.git/info/exclude`, a `.gitignore`, a nested `.git` file): never subject to
+    /// ignore admission, and bound to the logical path `rel`. After the precheck the leaf is opened as a metadata
+    /// handle whose final path must be `rel`; the bytes are read through `ReOpenFile` on that handle, and the same
+    /// object's final path and attributes are checked again after the read, so a namespace change before the open is
+    /// refused (`short_name`) and one after it either leaves the object bound or refuses the bytes.
+    pub(crate) fn read_control(&self, rel: &str, max: u64) -> Result<FileRead, ReadError> {
+        let file = self.control_handle(rel, false)?;
+        let links = platform::links(&file)?;
+        let reader = platform::reopen_read(&file)?;
+        let meta = reader.metadata()?;
+        if meta.len() > max {
+            return Err(Refusal::TooLarge.into());
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        reader.take(max + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max {
+            return Err(Refusal::TooLarge.into());
+        }
+        #[cfg(test)]
+        if let Some(hook) = AFTER_VERIFIED_READ.take() {
+            hook();
+        }
+        let rel = self.check_bound(&file, rel, false)?;
+        #[cfg(test)]
+        crate::watch::trace::byte_read(&rel, true);
+        Ok(FileRead {
+            rel,
+            size: bytes.len() as u64,
+            bytes,
+            mtime_ns: mtime_ns(&meta),
+            links,
+        })
     }
 
     /// [Root::read] with another size cap (`too_large` past it).
@@ -525,15 +652,16 @@ mod platform {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Path, PathBuf, Prefix};
+    use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, INVALID_HANDLE_VALUE,
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FileAttributeTagInfo, FindClose,
         FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindFirstFileNameW,
         FindNextFileNameW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, GetLongPathNameW, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+        GetFinalPathNameByHandleW, GetLongPathNameW, ReOpenFile, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
     };
 
     const SHARE_ALL: u32 = 7; // read, write, delete
@@ -560,6 +688,56 @@ mod platform {
                 .unwrap_or(d.cFileName.len());
             String::from_utf16(&d.cFileName[..n]).ok()
         }))
+    }
+
+    /// The entry's stored name with its attributes and reparse tag, read without opening it; `None` when it is missing.
+    /// A name that is not valid UTF-16 is returned lossily, so it never equals a requested component it does not spell.
+    pub fn entry(path: &Path) -> io::Result<Option<(String, u32, u32)>> {
+        Ok(find(path)?.map(|d| {
+            let n = d
+                .cFileName
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(d.cFileName.len());
+            (
+                String::from_utf16_lossy(&d.cFileName[..n]),
+                d.dwFileAttributes,
+                d.dwReserved0,
+            )
+        }))
+    }
+
+    /// Opens an entry for its metadata only (no data access, so no share-mode clash and no recall), without following
+    /// a reparse point; a directory opens too.
+    pub fn open_metadata(path: &Path) -> Result<File, ReadError> {
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        match OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        {
+            Ok(f) => Ok(f),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Refusal::Missing.into()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The open object's final path with its attributes and reparse tag, read on the handle.
+    pub fn handle_state(file: &File) -> io::Result<(PathBuf, u32, u32)> {
+        let (attributes, tag) = tag_info(file)?;
+        Ok((final_path(file)?, attributes, tag))
+    }
+
+    /// A data handle on the same object as `file` (`ReOpenFile`), never a new name lookup.
+    pub fn reopen_read(file: &File) -> io::Result<File> {
+        // SAFETY: the handle is open; ReOpenFile returns a new handle or INVALID_HANDLE_VALUE.
+        let handle = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, SHARE_ALL, 0) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `handle` is a new, owned, open file handle.
+        Ok(unsafe { File::from_raw_handle(handle) })
     }
 
     /// The directory entry, read without opening the file (a link's own entry, not its target's).
@@ -814,6 +992,24 @@ mod platform {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn entry(path: &Path) -> io::Result<Option<(String, u32, u32)>> {
+        let Some((attributes, tag)) = attributes(path)? else {
+            return Ok(None);
+        };
+        Ok(entry_name(path)?.map(|name| (name, attributes, tag)))
+    }
+
+    pub fn open_metadata(path: &Path) -> Result<File, ReadError> {
+        if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+            return Ok(File::open(path)?);
+        }
+        Ok(open(path)?.0)
+    }
+
+    pub fn reopen_read(file: &File) -> io::Result<File> {
+        file.try_clone()
     }
 }
 

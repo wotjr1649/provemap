@@ -64,7 +64,11 @@ impl<'a> Rules<'a> {
         #[cfg(test)]
         crate::watch::trace::control_observed("exclude");
         let (exclude, exclude_text, exclude_unavailable) = match root.exists(".git/info") {
-            Ok(true) => match root.read(".git/info/exclude") {
+            // control reads, bound to their logical paths: an aliased `info` yields no rules and records `null`
+            Ok(true) => match root
+                .control_dir(".git/info")
+                .and_then(|()| root.read_control(".git/info/exclude", crate::confine::MAX_FILE))
+            {
                 Ok(f) => {
                     let text = String::from_utf8_lossy(&f.bytes);
                     (
@@ -129,7 +133,7 @@ impl<'a> Rules<'a> {
             };
             #[cfg(test)]
             crate::watch::trace::control_observed("gitignore");
-            let loaded = match self.root.read(&file) {
+            let loaded = match self.root.read_control(&file, crate::confine::MAX_FILE) {
                 Ok(f) => Ok(Self::load(
                     self.root,
                     dir,
@@ -187,6 +191,9 @@ impl<'a> Rules<'a> {
             match self.root.repository_marker(&format!("{rel}/.git")) {
                 Ok(true) => return (Admission::Ignored, true),
                 Err(ReadError::Io(_)) => return (Admission::Unavailable, false),
+                Err(ReadError::Refused(Refusal::ShortName)) => {
+                    return (Admission::Skipped(Refusal::ShortName), false);
+                }
                 Err(ReadError::Refused(Refusal::ReparsePoint | Refusal::Placeholder)) => {
                     return (
                         Admission::Skipped(
@@ -228,6 +235,10 @@ impl<'a> Rules<'a> {
         for i in 0..parts.len() {
             let path = parts[..=i].join("/");
             let is_dir = i + 1 < parts.len() || last_is_dir;
+            // a directory spelled as an 8.3 alias of another entry would take that entry's marker and rules
+            if is_dir && let Some(r) = self.root.short_name_refusal(&path) {
+                return Admission::Skipped(r);
+            }
             match self.entry(&path, parts[i], is_dir).0 {
                 Admission::Admitted => {}
                 other => return other,
