@@ -448,15 +448,23 @@ fn a1_k6_parent_moved_away_and_back() {
     k6("aba");
 }
 
-/// K7 integration twin: a parent with more than B_SCAN entries gives NotAbsent and recovery, with no committed A1
-/// coverage and no later-record witness.
+/// K7 integration twin: a parent whose raw entry count exceeds B_SCAN gives NotAbsent with the scan-bound reason, and
+/// recovery, with no committed A1 coverage and no later-record witness. The B_SCAN + 1 entries exist before the
+/// startup and are ignored through `.gitignore`, so the walk skips them; O3 counts every raw entry it examines,
+/// whatever the ignore rules say (A1 §4 O6 :148–150; O3 reads only H's entries, :146; `absence::scan` charges each
+/// parsed entry before its name check).
 #[test]
 fn a1_k7_twin_over_the_scan_bound() {
-    let s = session_eq("a1-k7-twin", &[], k_held);
-    // Written after the startup: an attested startup over them outlasts its deadline (run s7d-2).
-    for (rel, text) in many("huge", B_SCAN + 1) {
-        put(&s.root, &rel, text);
-    }
+    let mut entries = many("huge", B_SCAN + 1);
+    entries.push((".gitignore".into(), "huge/*.bin\n"));
+    let observations: Arc<Mutex<absence::Observations>> = Default::default();
+    let sink = observations.clone();
+    let s = session_hooked(
+        "a1-k7-twin",
+        &files(&entries),
+        k_held,
+        Box::new(move || absence::record_observations(sink)),
+    );
     let rel = format!("huge/{L}");
     let mark = s.mark();
     let batches = create_write_delete_ar(&s, &rel);
@@ -470,6 +478,27 @@ fn a1_k7_twin_over_the_scan_bound() {
         None,
         &mut none,
         &mut |_| vec![],
+    );
+    let report = &run.report;
+    if run.own.is_none() {
+        panic!("observer inconclusive: own-duty witness not reached\n{report}");
+    }
+    let identity = path_identity(&rel);
+    let observing = run
+        .seen
+        .iter()
+        .position(|e| matches!(e, WatchTrace::AbsenceObserving { identity: x } if *x == identity));
+    if run.seen[..observing.unwrap_or(run.seen.len())]
+        .iter()
+        .any(|e| matches!(e, WatchTrace::LossMarked { .. }))
+    {
+        panic!("fixture precondition: a loss before the observing attempt\n{report}");
+    }
+    let recorded = observations.lock().unwrap().clone();
+    assert!(
+        recorded.iter().any(|(id, observation)| *id == identity
+            && *observation == absence::Observation::NotAbsent(Some(absence::Reason::Budget))),
+        "no scan-bound refusal for I: {recorded:?}\n{report}"
     );
     k_verdict(&run, &rel, None, Expect::NotAbsent, None, false, false);
     crate::store::retire_test_dir(&run.base);

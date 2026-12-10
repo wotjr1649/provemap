@@ -260,10 +260,19 @@ pub(crate) fn observe(
         let _ = (root, duty, budget, stop);
         Err(Reason::Unsupported)
     };
-    match result {
+    let observation = match result {
         Ok(()) => Observation::Absent,
         Err(reason) => Observation::NotAbsent(Some(reason)),
-    }
+    };
+    #[cfg(test)]
+    OBSERVATIONS.with_borrow(|sink| {
+        if let Some(sink) = sink {
+            sink.lock()
+                .unwrap()
+                .push((duty.identity.clone(), observation));
+        }
+    });
+    observation
 }
 
 /// What triggered an observation (E6).
@@ -348,10 +357,21 @@ pub(crate) type Hook = Box<dyn FnMut(Step)>;
 #[cfg(test)]
 pub(crate) type Hros = Vec<([u8; 16], Vec<u16>, i32)>;
 
+/// Each observation's identity and result on a thread, with its typed reason (K7, N21).
+#[cfg(test)]
+pub(crate) type Observations = Vec<(String, Observation)>;
+
+/// Records every observation this thread makes into `sink`, which another thread may read.
+#[cfg(test)]
+pub(crate) fn record_observations(sink: std::sync::Arc<std::sync::Mutex<Observations>>) {
+    OBSERVATIONS.set(Some(sink));
+}
+
 #[cfg(test)]
 std::thread_local! {
     static HOOK: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     static HROS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Hros>>>> = const { std::cell::RefCell::new(None) };
+    static OBSERVATIONS: std::cell::RefCell<Option<std::sync::Arc<std::sync::Mutex<Observations>>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
