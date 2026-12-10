@@ -30,7 +30,7 @@ Working handoff. Update it whenever work stops.
 | Admission approved records | Revision 14: owner approved exact proposal `3a0384ce048f61a8452690b8ebd8b1f05e264aae` and its independent design READY on 2026-12-09 (Log), including all five owning-record amendments. Applied-record e4d876f review and integration 6a33439 review both had 0 open findings before S1 code. No queue-PR merge or host-setting change is approved. |
 | Path identity decision | Revision 15 proposal `3b06cc3d34d9d444ba102e5b02307a097422cc19`, file SHA-256 `6a9491c8bb886d4b05f406b91d85def046c15f58c10cf05bb8382963d3a9012d`, approved by the owner on 2026-12-10 (Log). This is proposal approval, not applied-record or product readiness. The same message directs Claude to analyze progress and propose the next direction before implementation. No PR #32 merge or host-setting change is approved. |
 | Last commit | see `git log` |
-| Next action | Stage 1 of revision 15 (failure-first regressions) passed the owner's gate on 2026-12-10 at `305361f`: both fourth-round adversarial reviews found 0 blocking (Log); the owner's acceptance of the milestone is not recorded and Stage is not done. Stage 2 (store/schema 4) on `poc/watch-path-identity` is next: its plan (`stage2-plan.md`, outside the repository) awaits Codex review before any code, then seam, dependent regressions and behaviour. Parallel: preliminary-unit resume continues in report-only batches; the headlessui diagnosis closed after phase 1 by owner decision on 2026-12-10; O-8/O-10 refresh proposal passed review, owner range decisions pending. |
+| Next action | Revision 15 stage 2 (store, schema component 4) is implemented on `poc/watch-path-identity` at `04c9f76` per stage-2 plan v3 (Codex review 45 PASS); its evidence is in the stage-2 ledger outside the repository (Log). It awaits an independent review of that source and evidence; the owner's acceptance is not recorded and Stage is not done. Stage 3 (producer) follows that review. Delivery stays one PR after stage 6; nothing is pushed. |
 
 ## Open items
 
@@ -3516,3 +3516,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   are owner decisions still open. The 64 MiB checkpoint trigger, the 256 MiB WAL gate and the original and
   metadata-only workloads are unchanged. Stage-2 plan v3 (outside the repository) carries both; no stage-2 code
   exists yet, Stage is not done and no approval entry changes.
+- 2026-12-10 — Revision 15 stage 2 (store, schema component 4) implemented per stage-2 plan v3 (outside the repository,
+  SHA-256 `b2ecc32b…3456`; Codex review 45 PASS), local commits `704067d`..`04c9f76` on `poc/watch-path-identity`:
+  schema component 4 with its own label and engine directory (explicit schema-2/3 directories refused before SQLite, as
+  before, by the label check); `native_ids` with `path` as a foreign key to `files(path)` ON DELETE CASCADE, enforced on
+  every writer connection; `native_debt` tuples merged or collapsed at registration and dropped with their watch origin;
+  `watch_stat_pending` read as effective health by completion, `current_health`, `read_fresh` and the raw minimum read;
+  metadata-only commits that report the current version for the existing checkpoint protocol; architecture.md §5 updated.
+  No production path writes native rows, tuples or the stat marker yet. One run per changed case at its last-changing
+  commit (Rust 1.100.1, debug, local Windows 11 Pro 10.0.26300, non-elevated, jobrun, `--locked`): every plan prediction
+  held; the four 64 MiB metadata-only checkpoint rows first failed in fixture setup and were fixed in `a4fa758` before
+  their RED; one new test turned GREEN at `7645f79` rather than `2326be9` because it also uses the metadata commit. Clippy
+  `-D warnings` and `cargo fmt --check` passed at `04c9f76`. The diagnostic `cargo test --workspace --locked
+  --no-fail-fast` at `04c9f76` (run twice: the first run's tool output was truncated, so it was captured to a file) exits
+  101 with the stage-1 REDs unchanged plus the administrator-only `tests/confine.rs` hostile-path rows failing on OS error
+  1314 in this non-elevated session; it is diagnostic coverage, not a gate. Existing schema-3 caches stay untouched: the
+  first run after the upgrade builds in a new directory and the old directory keeps its disk space. O-12 carries the
+  stage-2 interim conditions. No completion or acceptance is claimed; Stage is not done and no approval entry changes.
