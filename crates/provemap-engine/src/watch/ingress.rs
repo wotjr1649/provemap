@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
-const BATCHES: usize = 256;
-const PATHS: usize = 16;
+pub(super) const BATCHES: usize = 256;
+pub(super) const PATHS: usize = 16;
 pub(super) const BYTES: usize = 16 * 1024;
 
 #[derive(Default)]

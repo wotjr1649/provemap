@@ -357,7 +357,42 @@ impl<W: Watcher> Producer<W> {
 
 impl Producer<notify::RecommendedWatcher> {
     fn start(root: &Path, tx: EventSender) -> io::Result<Self> {
+        #[cfg(windows)]
+        return Self::start_with(root, tx, native::Hooks::default(), name_only);
+        #[cfg(not(windows))]
         Ok(Self::notify(root, name_only(tx).map_err(io::Error::other)?))
+    }
+}
+
+#[cfg(windows)]
+impl<W: Watcher> Producer<W> {
+    /// Starts the native adapter when the root's volume gives identities, else the name-only producer `replace`
+    /// builds, which also replaces the adapter if it fails later.
+    fn start_with(
+        root: &Path,
+        tx: EventSender,
+        hooks: native::Hooks,
+        replace: fn(EventSender) -> notify::Result<W>,
+    ) -> io::Result<Self> {
+        // Stage-3 seam: always name-only until the adapter's lifetime is proven.
+        let _ = hooks;
+        Ok(Self::notify(root, replace(tx).map_err(io::Error::other)?))
+    }
+
+    #[cfg(test)]
+    fn native_stats(&self) -> Option<std::sync::Arc<native::Stats>> {
+        match &self.active {
+            Active::Native(native, _) => Some(native.stats()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn native_injector(&self) -> Option<native::Injector> {
+        match &self.active {
+            Active::Native(native, _) => Some(native.injector()),
+            _ => None,
+        }
     }
 }
 

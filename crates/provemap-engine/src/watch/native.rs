@@ -129,6 +129,11 @@ impl Record<'_> {
     pub(crate) fn role_kind(&self) -> (Role, Kind) {
         (Role::Content, Kind::Unknown)
     }
+
+    /// The name as the OS reported it, unpaired surrogates included.
+    pub(crate) fn name(&self) -> std::ffi::OsString {
+        std::ffi::OsString::new()
+    }
 }
 
 /// A 64-bit NTFS file reference in the 16-byte `FILE_ID_INFO` form.
@@ -145,14 +150,19 @@ pub(crate) fn registration(_volume: u64, _root_id: [u8; 16], _generation: u64) -
     }
 }
 
-/// Sends each record as its own batch: the path notify would report and the record's endpoint.
+/// Validates a whole completion, then sends each record as its own batch: the path notify would report for it and
+/// its endpoint. A malformed completion is loss and sends nothing.
 pub(crate) fn deliver(
     _sender: &EventSender,
     _dir: &Path,
     _registration: Registration,
-    _records: &[Record<'_>],
-) {
+    _bytes: &[u8],
+) -> Result<usize, DecodeError> {
+    Ok(0)
 }
+
+/// The completion key of the worker's own wake packets; registrations use keys from 1.
+pub(crate) const WAKE: usize = 0;
 
 /// What one dequeue from the completion port returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +253,7 @@ pub(crate) struct Stats {
     pub pending: std::sync::atomic::AtomicUsize,
     pub leaked: std::sync::atomic::AtomicUsize,
     pub sent: std::sync::atomic::AtomicUsize,
+    pub stale: std::sync::atomic::AtomicUsize,
     pub joined: std::sync::atomic::AtomicBool,
 }
 
@@ -313,7 +324,14 @@ impl Injector {
     pub(crate) fn inject(&self, _path: &Path, _error: u32, _bytes: u32) -> bool {
         false
     }
+
+    pub(crate) fn fatal(&self) -> Option<Fatal> {
+        None
+    }
 }
+
+#[cfg(test)]
+mod tests;
 
 impl Registrar for NativeWatcher {
     fn install(&mut self, path: &Path, dir: &Directory, mode: RecursiveMode) -> bool {
