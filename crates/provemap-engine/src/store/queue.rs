@@ -156,6 +156,7 @@ pub(super) fn complete_covering(
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
         const DONE: &str = "identity IN (SELECT identity FROM queue WHERE (?1 OR active)
             AND identity NOT IN (SELECT value FROM json_each(?2)))";
+        // An old role (8) is covered by any watch completion: its stat obligation is carried by `watch_stat_pending`.
         const MASK: &str = "(CASE WHEN ?3 THEN 15 ELSE 8 | COALESCE((SELECT value FROM json_each(?4) WHERE key = identity), 0) END)";
         conn.execute(
             &format!("DELETE FROM native_debt WHERE {DONE} AND roles & ~{MASK} = 0"),

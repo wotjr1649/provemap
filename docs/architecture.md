@@ -203,13 +203,21 @@ test fails, the rule is widened, never the test.
   registration of this session, and only after the startup loss mark has committed: a content record first looks up
   the reported file ID in the committed `native_ids` map (the reserving lookup of §10); a sole mapped path is the
   duty, read through the verified handle, and the raw name's own package or ambient signal stays separate; an object
-  the map does not know is read at its reported name only while `native_map_valid` holds, otherwise full recovery. A
-  file target is the separate target branch: its resolved name is the duty and the old name's membership stat work.
-  Directory targets, unknown kinds and records whose guard fails are full recovery; a directory modification whose
-  identity (directory, file ID, parent, volume) verifies reads no children. An old record is stat work, and the
-  current occupant of that name is read as a current observation only, never under the old identity. Each duty is
-  registered as native debt (§5) with its WATCH path in one metadata-only commit; a contradiction with a persisted
-  tuple collapses to full recovery.
+  the map does not know is admitted only while `native_map_valid` holds and only after its reported name, opened
+  without following reparse points, proves to be the reported object (file ID, parent, volume, a file with one link);
+  the spelling found on disk is then classified and also owes stat work, otherwise full recovery. A file target is the
+  separate target branch: its name must first prove to be the reported object in the same way, the verified spelling
+  is the duty and the old name's membership stat work. Directory targets, unknown kinds and records whose guard fails
+  are full recovery; a directory modification whose identity (directory, file ID, parent, volume) verifies reads no
+  children. An old record is stat work and registers no native tuple; the current occupant of the resolved name is an
+  ordinary read, never under the old identity. An old `HEAD` record under an 8.3-shaped first component takes the
+  HEAD branch when that alias resolves to the checked `.git` on the reported volume and the reported parent is that
+  `.git`; an alias proved to name a different directory is ordinary old work, and an unresolvable alias, another
+  volume or an unproved identity is full recovery. Each duty is registered as native debt (§5) with its WATCH path in
+  one metadata-only commit; a contradiction with a persisted tuple collapses to full recovery. Open gap (G-1): a
+  content record whose object is already absent at routing, or vanishes after its registration (the temporary file of
+  an atomic save), is full recovery, which is correct but not the bounded work of a verified absence; that revision
+  is pending.
 - **Stat health.** Old paths whose membership only a stat reconciliation proves set `watch_stat_pending` in the
   metadata commit that registers the batch, before anything is published; the stat reconciliation that proves them
   clears it in its own COMMIT. Startup and every recovery reconcile stat health too, and the startup forced full hash
@@ -255,11 +263,15 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   the identity, in a metadata-only commit. `native_map_valid` is set only by an attested native full read (a native
   session's full, hash-every attempt with no failed input that witnessed every `files` row in the same COMMIT) and
   is deleted by any unwitnessed replacement and with any forgotten identity. Each attempt loads the `native_debt` of its WATCH rows; a
-  content or target duty is read through the verified handle under the recorded tuple. A verified read covers the
-  content and target roles of its tuple, an old role is covered by the row's completion, and a full recovery covers
-  all; coverage clears in the same COMMIT. A refused verified read, or a sweep that no longer finds a duty's object, is
-  full recovery; an I/O failure is the ordinary failed input, and the path's identity row is deleted with its failed
-  read, so a later read must witness it again (an interpretation disclosed for review). Persisted native tuples are
+  content or target duty is read through the verified handle under the recorded tuple. A debt binds the path identity
+  of its obligation: a name whose spelling on disk now has another path identity (a redirected 8.3 or case spelling)
+  is refused, and the read admits only a file whose path has the obligation's identity. A verified read covers the
+  content and target roles of its tuple, an old role is covered by the row's completion (no current code registers
+  one; an old record's stat obligation is carried by `watch_stat_pending`), and a full recovery covers all; coverage
+  clears in the same COMMIT. A refused verified read, or a sweep that no longer finds a duty's object, is full
+  recovery; an I/O failure is the ordinary failed input, and the identity rows of the path and of every committed
+  spelling of the same path identity (case-only variants) are deleted with its failed read, so a later read must
+  witness it again (an interpretation disclosed for review). Persisted native tuples are
   invalidated by the startup loss collapse (deleted in the transaction that persists full-recovery health, before any
   registration; BUSY holds registration), and subsumed by the startup forced full hash.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
