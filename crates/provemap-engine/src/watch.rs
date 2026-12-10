@@ -323,7 +323,6 @@ struct Producer<W> {
 enum Active<W> {
     Notify(W),
     #[cfg(windows)]
-    #[allow(dead_code)] // Stage-3 seam: installed once the adapter's lifetime is proven.
     Native(Box<native::NativeWatcher>, fn(EventSender) -> notify::Result<W>),
     /// A failed handoff left no producer.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -358,7 +357,9 @@ impl<W: Watcher> Producer<W> {
 
 impl Producer<notify::RecommendedWatcher> {
     fn start(root: &Path, tx: EventSender) -> io::Result<Self> {
-        // Stage 3: the native adapter is installed only after its lifetime cases pass.
+        #[cfg(windows)]
+        return Self::start_with(root, tx, native::Hooks::default(), name_only);
+        #[cfg(not(windows))]
         Ok(Self::notify(root, name_only(tx).map_err(io::Error::other)?))
     }
 }
@@ -367,7 +368,6 @@ impl Producer<notify::RecommendedWatcher> {
 impl<W: Watcher> Producer<W> {
     /// Starts the native adapter when the root's volume gives identities, else the name-only producer `replace`
     /// builds, which also replaces the adapter if it fails later.
-    #[cfg_attr(not(test), allow(dead_code))] // Installed in production by a later stage-3 commit.
     fn start_with(
         root: &Path,
         tx: EventSender,

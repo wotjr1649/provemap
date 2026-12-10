@@ -72,7 +72,6 @@ pub(crate) enum WatchTrace {
         outcome: HeadOutcome,
     },
     /// The loop replaced a failed native producer with the name-only one (`ok`), or the replacement failed.
-    #[allow(dead_code)] // Stage-3 seam: emitted once the handoff lands.
     HandedOff {
         ok: bool,
     },

@@ -1,8 +1,6 @@
 //! The Windows native producer (docs/architecture.md §4, §14): `ReadDirectoryChangesExW` extended records read
 //! through one I/O completion port, each bound to its checked registration and delivered with the name-only path batch
 //! notify would build for it. Only a positive local-NTFS answer admits it; otherwise the name-only producer runs.
-// Stage-3 seam: inert until the adapter lands; nothing here is reachable from production yet.
-#![allow(dead_code)]
 
 use super::ingress::{EventSender, NativeBatch};
 use crate::store::native::{Endpoint, NativeId};
@@ -52,12 +50,14 @@ impl std::fmt::Debug for Api {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)] // Payloads are diagnostics, read through Debug.
 pub(crate) enum Capability {
     Native(Api),
     Unsupported(Reason),
 }
 
 #[derive(Debug)]
+#[allow(dead_code)] // Payloads are diagnostics, read through Debug.
 pub(crate) enum Reason {
     MissingApi,
     NotNtfs(String),
@@ -310,14 +310,14 @@ fn walk<'a>(bytes: &'a [u8], mut each: impl FnMut(Record<'a>)) -> Result<(), Dec
             action => return Err(DecodeError::UnknownAction { at, action }),
         };
         let name_len = u32_at(bytes, at + 80) as usize;
-        if name_len % 2 != 0 {
+        if !name_len.is_multiple_of(2) {
             return Err(DecodeError::OddName { at });
         }
         if next != 0 {
             if at + next >= bytes.len() {
                 return Err(DecodeError::PastEnd { at });
             }
-            if next % 4 != 0 {
+            if !next.is_multiple_of(4) {
                 return Err(DecodeError::Misaligned { at });
             }
             if next < PREFIX + name_len {
@@ -362,13 +362,12 @@ impl Record<'_> {
     }
 
     fn units(&self) -> Vec<u16> {
-        self.name
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect()
+        let (pairs, _) = self.name.as_chunks::<2>();
+        pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect()
     }
 
     /// The name as the OS reported it, unpaired surrogates included.
+    #[cfg(test)]
     pub(crate) fn name(&self) -> std::ffi::OsString {
         use std::os::windows::ffi::OsStringExt;
         std::ffi::OsString::from_wide(&self.units())
@@ -546,6 +545,7 @@ pub(crate) fn completion_outcome(error: u32, bytes: u32) -> Outcome {
 
 /// Why an install failed.
 #[derive(Debug)]
+#[allow(dead_code)] // Payloads are diagnostics, read through Debug.
 pub(crate) enum InstallError {
     Unavailable(io::Error),
     Unsupported(Reason),
@@ -935,6 +935,7 @@ pub(crate) struct NativeWatcher {
     sender: Option<EventSender>,
     generation: u64,
     next_key: usize,
+    #[cfg_attr(not(test), allow(dead_code))] // Every hook is test-only.
     hooks: Hooks,
     /// The first shutdown's outcome: `Err` holds the number of unproven reads.
     outcome: Option<Result<(), usize>>,
@@ -954,6 +955,7 @@ fn admission() -> std::sync::MutexGuard<'static, NativeAdmission> {
 }
 
 /// Whether an unproven teardown in this process has refused every later native admission.
+#[cfg(test)]
 pub(crate) fn admission_poisoned() -> bool {
     admission().poisoned
 }
@@ -1284,6 +1286,7 @@ pub(crate) fn open_for_identity(path: &Path) -> io::Result<File> {
 /// S-T: a simulated native provider for tests. It reports the real `FILE_ID_INFO` of owned handles through
 /// `send_native`, and everything it sends is labelled `simulated`: it is never evidence about the adapter.
 #[cfg(test)]
+#[allow(dead_code)] // S-T: provided for the stage-4 consumer's tests.
 pub(crate) struct SimulatedNative {
     pub label: &'static str,
     sender: EventSender,
@@ -1291,6 +1294,7 @@ pub(crate) struct SimulatedNative {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // S-T: provided for the stage-4 consumer's tests.
 impl SimulatedNative {
     pub(crate) fn new(sender: EventSender, root: &Path, generation: u64) -> io::Result<Self> {
         let info = file_id_info(&open_for_identity(root)?)?;

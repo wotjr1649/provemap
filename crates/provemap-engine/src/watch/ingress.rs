@@ -91,13 +91,13 @@ impl EventSender {
     }
 
     /// Sends a native producer's record: `send`'s bounds, with its identity evidence attached.
-    #[allow(dead_code)] // Stage-3 seam: the native adapter and S-T send through it.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn send_native(&self, event: Event, native: NativeBatch) -> Result<(), Disconnected> {
         self.send_with(Ok(event), Some(Box::new(native)))
     }
 
     /// Raises the sticky loss without sending anything.
-    #[allow(dead_code)] // Stage-3 seam: the native adapter raises it before a fatal status.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn raise_loss(&self) {
         self.lost();
     }
