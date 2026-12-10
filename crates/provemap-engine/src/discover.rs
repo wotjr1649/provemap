@@ -567,7 +567,7 @@ mod tests {
         let outside = base.join("info-junction").join("elsewhere");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("exclude"), "x.toy\n").unwrap();
-        junction(&root.join(".git/info"), &outside);
+        junction(&root.join(".git").join("info"), &outside);
         let r = Root::new(&root).unwrap();
         let (admitted, reads) = reads_during(|| Rules::new(&r).admit("x.toy"));
         report += &format!("info junction: {admitted:?} reads {reads:?}\n");
