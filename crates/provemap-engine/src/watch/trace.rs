@@ -6,6 +6,7 @@ use crate::confine::ReadError;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
 
 /// What absorbing one batch did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +139,49 @@ pub(crate) fn head(at: HeadRead, read: &Result<Option<String>, ReadError>) {
     });
 }
 
+/// The observer did not reach its terminal event: never evidence about the watcher.
+#[derive(Debug)]
+pub(crate) struct Inconclusive {
+    pub reason: String,
+    /// Everything read before it gave up, in order.
+    pub seen: Vec<WatchTrace>,
+}
+
+/// Reads `trace` up to and including the first event `end` accepts, all within one `deadline` for the whole
+/// operation: an arriving event never extends it. Each event `held` accepts is passed to `at_hold`, which must release
+/// it.
+pub(crate) fn collect(
+    trace: &Receiver<WatchTrace>,
+    deadline: Instant,
+    held: fn(&WatchTrace) -> bool,
+    end: impl Fn(&WatchTrace) -> bool,
+    at_hold: &mut dyn FnMut(&WatchTrace),
+) -> Result<Vec<WatchTrace>, Inconclusive> {
+    let mut seen = vec![];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let reason = "the deadline passed before the terminal event".into();
+            return Err(Inconclusive { reason, seen });
+        }
+        let event = match trace.recv_timeout(left) {
+            Ok(event) => event,
+            Err(error) => {
+                let reason = format!("the trace stopped: {error}");
+                return Err(Inconclusive { reason, seen });
+            }
+        };
+        if held(&event) {
+            at_hold(&event);
+        }
+        let done = end(&event);
+        seen.push(event);
+        if done {
+            return Ok(seen);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,27 +213,15 @@ mod tests {
         )
     }
 
-    /// Reads the trace up to and including the first event `end` accepts. Each held event is passed to `at_hold`,
-    /// which must release it. A trace that stops arriving is an inconclusive observer, never evidence.
+    /// One operation of the self-check, bounded as a whole by 20 s.
     fn collect(
         trace: &mpsc::Receiver<WatchTrace>,
         end: impl Fn(&WatchTrace) -> bool,
         at_hold: &mut dyn FnMut(&WatchTrace),
     ) -> Vec<WatchTrace> {
-        let mut seen = vec![];
-        loop {
-            let event = trace
-                .recv_timeout(Duration::from_secs(20))
-                .unwrap_or_else(|error| panic!("observer inconclusive ({error}); seen {seen:?}"));
-            if held(&event) {
-                at_hold(&event);
-            }
-            let done = end(&event);
-            seen.push(event);
-            if done {
-                return seen;
-            }
-        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        super::collect(trace, deadline, held, end, at_hold)
+            .unwrap_or_else(|inconclusive| panic!("observer inconclusive: {inconclusive:?}"))
     }
 
     fn reads(seen: &[WatchTrace]) -> Vec<&WatchTrace> {
@@ -358,5 +390,103 @@ mod tests {
         worker.join().unwrap().unwrap();
         drop(reader);
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn revision15_watch_trace_collector_bounds_the_whole_operation() {
+        let busy = WatchTrace::Waiting {
+            pending: true,
+            lost: false,
+            recovering: true,
+            blocked: false,
+        };
+        let never = |_: &WatchTrace| false;
+
+        // A stream that never reaches its terminal ends at the operation's deadline with its prefix kept, although no
+        // gap between events comes near the deadline.
+        let (send, trace) = mpsc::channel();
+        let stream = {
+            let busy = busy.clone();
+            std::thread::spawn(move || {
+                while send.send(busy.clone()).is_ok() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(500);
+        let outcome = super::collect(&trace, deadline, never, |event| *event == IDLE, &mut |_| {});
+        let elapsed = start.elapsed();
+        drop(trace);
+        stream.join().unwrap();
+        let inconclusive = outcome.expect_err("a nonterminal stream reached its terminal");
+        println!(
+            "stream: {elapsed:?}, {} events, {}",
+            inconclusive.seen.len(),
+            inconclusive.reason
+        );
+        assert!(
+            inconclusive.reason.contains("deadline"),
+            "{}",
+            inconclusive.reason
+        );
+        assert!(
+            inconclusive.seen.len() > 5 && inconclusive.seen.iter().all(|event| *event == busy)
+        );
+        assert!(
+            elapsed >= Duration::from_millis(500) && elapsed < Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+
+        // A terminal within the deadline returns everything up to it, releases each held event once and leaves later
+        // events unread.
+        let (send, trace) = mpsc::channel();
+        let written = WatchTrace::Written {
+            version: Some(1),
+            recovery: None,
+        };
+        for event in [
+            busy.clone(),
+            written.clone(),
+            busy.clone(),
+            IDLE,
+            busy.clone(),
+        ] {
+            send.send(event).unwrap();
+        }
+        let mut released = vec![];
+        let seen = super::collect(
+            &trace,
+            Instant::now() + Duration::from_secs(5),
+            held,
+            |event| *event == IDLE,
+            &mut |event| released.push(event.clone()),
+        )
+        .unwrap();
+        assert_eq!(seen, [busy.clone(), written.clone(), busy.clone(), IDLE]);
+        assert_eq!(released, [written]);
+        assert_eq!(trace.try_recv().unwrap(), busy);
+
+        // A disconnected trace is inconclusive at once, with its prefix.
+        drop(send);
+        let (send, trace) = mpsc::channel();
+        send.send(busy.clone()).unwrap();
+        drop(send);
+        let start = Instant::now();
+        let inconclusive = super::collect(
+            &trace,
+            start + Duration::from_secs(5),
+            never,
+            |event| *event == IDLE,
+            &mut |_| {},
+        )
+        .expect_err("a disconnected trace reached its terminal");
+        assert!(
+            inconclusive.reason.contains("stopped"),
+            "{}",
+            inconclusive.reason
+        );
+        assert_eq!(inconclusive.seen, [busy]);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
