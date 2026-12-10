@@ -73,17 +73,154 @@ pub(crate) struct Steps {
 
 impl Steps {
     pub(crate) const OS: Self = Self {
-        api: || None,
-        file_system: |_| Err(io::Error::from(io::ErrorKind::Unsupported)),
-        volume_path: |_, _| Err(io::Error::from(io::ErrorKind::Unsupported)),
-        drive_type: |_| 0,
-        file_id: |_| Err(io::Error::from(io::ErrorKind::Unsupported)),
+        api: os_api,
+        file_system: os_file_system,
+        volume_path: os_volume_path,
+        drive_type: os_drive_type,
+        file_id: file_id_info,
     };
 }
 
-/// Decides whether `handle`'s volume gives the identities the adapter reports.
-pub(crate) fn probe(_handle: &File, _steps: &Steps) -> Capability {
-    Capability::Unsupported(Reason::MissingApi)
+/// Resolves `ReadDirectoryChangesExW` once per process; an import would stop the program from starting where it is
+/// missing. The module handle is borrowed (`GetModuleHandleW`) and never freed.
+fn os_api() -> Option<Api> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static API: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
+    *API.get_or_init(|| {
+        // SAFETY: both strings are NUL-terminated literals; kernel32 stays loaded for the process's lifetime.
+        let address = unsafe {
+            let module = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
+            if module.is_null() {
+                return None;
+            }
+            GetProcAddress(module, windows_sys::s!("ReadDirectoryChangesExW"))?
+        };
+        // SAFETY: the export of this name has the documented signature `ReadDirectoryChangesExFn` spells.
+        Some(Api(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, ReadDirectoryChangesExFn>(
+                address,
+            )
+        }))
+    })
+}
+
+fn os_file_system(handle: &File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let mut name = [0u16; 261];
+    // SAFETY: the handle is open; every out pointer is null except the name buffer, passed with its length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..len]))
+}
+
+fn os_volume_path(handle: &File, buffer: &mut [u16]) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_GUID};
+    // SAFETY: the handle is open and the buffer is writable for the length passed.
+    let written = unsafe {
+        GetFinalPathNameByHandleW(
+            handle.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            VOLUME_NAME_GUID,
+        )
+    };
+    if written == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(written)
+}
+
+fn os_drive_type(root: &[u16]) -> u32 {
+    assert_eq!(root.last(), Some(&0), "the volume root is NUL-terminated");
+    // SAFETY: `root` is a NUL-terminated UTF-16 string.
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) }
+}
+
+/// The longest final path the probe accepts, in UTF-16 units.
+const MAX_FINAL_PATH: usize = 32_768;
+
+/// The handle's volume root, `\\?\Volume{GUID}\` with its trailing backslash and a terminating NUL, read from the
+/// handle's own final path. A path longer than the buffer grows it within the bound; nothing is truncated.
+fn volume_root(handle: &File, steps: &Steps) -> io::Result<Vec<u16>> {
+    let mut buffer = vec![0u16; 64];
+    let written = loop {
+        let n = (steps.volume_path)(handle, &mut buffer)? as usize;
+        if n < buffer.len() {
+            break n;
+        }
+        if n > MAX_FINAL_PATH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the volume GUID path is longer than 32768 units",
+            ));
+        }
+        buffer = vec![0; n.max(buffer.len() + 1)];
+    };
+    const GUID_PREFIX: &str = "\\\\?\\Volume{";
+    let path = &buffer[..written];
+    let prefix: Vec<u16> = GUID_PREFIX.encode_utf16().collect();
+    // `\\?\Volume{`, a 36-character GUID, `}\`.
+    let root_len = prefix.len() + 36 + 2;
+    let guid_ok = path.len() >= root_len
+        && path.starts_with(&prefix)
+        && path[prefix.len()..prefix.len() + 36]
+            .iter()
+            .all(|&unit| unit == u16::from(b'-') || char::from_u32(unit.into()).is_some_and(|c| c.is_ascii_hexdigit()))
+        && path[root_len - 2] == u16::from(b'}')
+        && path[root_len - 1] == u16::from(b'\\');
+    if !guid_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the handle has no volume GUID path",
+        ));
+    }
+    let mut root = path[..root_len].to_vec();
+    root.push(0);
+    Ok(root)
+}
+
+/// Decides whether `handle`'s volume gives the identities the adapter reports: the API exists, the file system is
+/// exactly NTFS, the handle's own volume GUID root is a fixed or removable drive, and `FileIdInfo` is readable.
+pub(crate) fn probe(handle: &File, steps: &Steps) -> Capability {
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+    let Some(api) = (steps.api)() else {
+        return Capability::Unsupported(Reason::MissingApi);
+    };
+    let file_system = match (steps.file_system)(handle) {
+        Ok(name) => name,
+        Err(error) => return Capability::Unsupported(Reason::ProbeFailed(Step::FileSystem, error)),
+    };
+    if file_system != "NTFS" {
+        return Capability::Unsupported(Reason::NotNtfs(file_system));
+    }
+    let root = match volume_root(handle, steps) {
+        Ok(root) => root,
+        Err(error) => return Capability::Unsupported(Reason::ProbeFailed(Step::VolumePath, error)),
+    };
+    let drive = (steps.drive_type)(&root);
+    if drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE {
+        return Capability::Unsupported(Reason::NotLocal(drive));
+    }
+    if let Err(error) = (steps.file_id)(handle) {
+        return Capability::Unsupported(Reason::ProbeFailed(Step::FileId, error));
+    }
+    Capability::Native(api)
 }
 
 /// The fixed part of `FILE_NOTIFY_EXTENDED_INFORMATION`, which ends where `FileName` starts.
