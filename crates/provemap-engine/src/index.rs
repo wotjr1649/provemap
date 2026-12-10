@@ -724,7 +724,10 @@ impl<E: Extractor> Indexer<E> {
         }
         let rels: Vec<String> = rels.into_iter().collect();
         let delayed_head = watch && !retry_head && self.watch_head_observed;
+        // Stat work alone never observes HEAD: a failed HEAD keeps its deadline, and HEAD changes have their own signal.
+        let stat_only = watch && stat_reconcile && !recovery && !retry_head && !watch_paths && rels.is_empty();
         let probe_head = !delayed_head
+            && !stat_only
             && (!watch || !old.watch_recovery_pending || retry_head || old.rehash_owed.is_none());
         if delayed_head {
             new.rehash_owed.get_or_insert(RehashOwed::Unavailable);

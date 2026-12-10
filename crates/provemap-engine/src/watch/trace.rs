@@ -44,8 +44,6 @@ pub(crate) enum Wake {
     Retry,
     /// The debounce of pending work.
     Debounce,
-    /// The periodic sweep, when it is the retry of owed stat work.
-    Stat,
     /// The periodic sweep.
     Periodic,
 }

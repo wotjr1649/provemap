@@ -54,6 +54,8 @@ pub(crate) struct NativeBatch {
 pub(super) struct Batch {
     pub paths: Box<[Box<Path>]>,
     pub modified: bool,
+    /// The reported event kind, which gives each path its name-only role (plan v3 §2.2).
+    pub kind: EventKind,
     /// Ignored by the consumer until stage 4 (O-12).
     #[allow(dead_code)]
     pub native: Option<Box<NativeBatch>>,
@@ -150,6 +152,7 @@ impl EventSender {
             EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_))
         );
         let batch = Batch {
+            kind: event.kind,
             paths: event
                 .paths
                 .into_iter()

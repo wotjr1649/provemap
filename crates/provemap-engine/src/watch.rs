@@ -21,7 +21,7 @@ use crate::store::{self, BackendCause, StoreError};
 use budget::Payload;
 use ingress::Batch;
 pub use ingress::{EventSender, Events, event_channel};
-use notify::{RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -87,6 +87,8 @@ pub enum Signal {
     Packages,
     /// A rule or directory probe was unavailable.
     DiscoveryUnavailable,
+    /// An old path whose membership only a stat reconciliation proves (stat health).
+    Stat,
 }
 
 /// The work collected since the last commit.
@@ -112,6 +114,7 @@ impl Pending {
             Signal::Sweep => self.sweep = true,
             Signal::Packages => (self.sweep, self.packages) = (true, true),
             Signal::DiscoveryUnavailable => self.sweep = true,
+            Signal::Stat => self.stat = true,
         }
         self.first.get_or_insert(now);
         self.last = Some(now);
@@ -762,6 +765,85 @@ fn known_namespace_churn(rel: &str) -> bool {
         || (first.eq_ignore_ascii_case("node_modules") && names.next().is_some_and(package_cache))
 }
 
+/// The role a name-only event gives one of its paths (plan v3 §2.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameRole {
+    Content,
+    Target,
+    Old,
+    Unknown,
+}
+
+fn name_role(kind: &EventKind, index: usize, paths: usize) -> NameRole {
+    use notify::event::{ModifyKind, RenameMode};
+    match kind {
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => NameRole::Old,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => NameRole::Target,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) if paths == 2 => {
+            [NameRole::Old, NameRole::Target][index]
+        }
+        EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+            NameRole::Content
+        }
+        _ => NameRole::Unknown,
+    }
+}
+
+/// What a name-only path asks for: a signal (or nothing), or full recovery, `deferred` when the endpoint is ambiguous
+/// control whose HEAD check waits for the failed-HEAD deadline.
+enum Route {
+    Signal(Option<Signal>),
+    Full { deferred: bool },
+}
+
+/// Name-only endpoint classification (plan v3 §2.2): a spelling with any 8.3-shaped component may name another entry,
+/// so its content or target duty is full recovery and its old path is stat work; control priority comes first.
+fn name_only_route(
+    root: &Root,
+    rules: &mut Rules<'_>,
+    rel: String,
+    role: NameRole,
+    modified: bool,
+) -> Route {
+    let mut parts = rel.split('/');
+    let first = parts.next().unwrap_or_default();
+    // Literal `.git` and `node_modules` spellings keep their lexical signals.
+    if first.eq_ignore_ascii_case(".git")
+        || rel.split('/').any(|p| p.eq_ignore_ascii_case("node_modules"))
+    {
+        return Route::Signal(classify_relative(root, rules, rel, modified));
+    }
+    let alias = short_name_prefix(rel.as_bytes()) != 0;
+    let rest: Vec<String> = parts.map(fold_case).collect();
+    let control = matches!(
+        rest.iter().map(String::as_str).collect::<Vec<_>>()[..],
+        ["HEAD"] | ["INFO"] | ["INFO", "EXCLUDE"]
+    );
+    if role == NameRole::Old && control && short_name_prefix(first.as_bytes()) != 0 {
+        return Route::Full { deferred: true };
+    }
+    match role {
+        NameRole::Old if alias => Route::Signal(Some(Signal::Stat)),
+        NameRole::Old if root.disk_rel(&rel).is_none() => {
+            // A missing literal old path: admission still drops what it ignores; membership is stat work.
+            Route::Signal(match classify_relative(root, rules, rel, modified) {
+                Some(Signal::Path(_)) => Some(Signal::Stat),
+                other => other,
+            })
+        }
+        NameRole::Content if alias => {
+            let dir = resolve_watch_rel(root, rel).is_some_and(|disk| root.is_dir(&disk).is_ok_and(|d| d));
+            if dir && modified {
+                Route::Signal(None)
+            } else {
+                Route::Full { deferred: false }
+            }
+        }
+        NameRole::Target | NameRole::Unknown if alias => Route::Full { deferred: false },
+        _ => Route::Signal(classify_relative(root, rules, rel, modified)),
+    }
+}
+
 /// Reserve the entire batch before classification. One path is classified at a time, with headroom
 /// for its normalized result, folded names, and confined path/rule probes.
 fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
@@ -808,11 +890,13 @@ fn batch_fits(pending: &Pending, batch: &Batch, root: &Root) -> bool {
         })
 }
 
+/// `None` is full recovery; `deferred` is set when it waits for the failed-HEAD deadline.
 fn absorb_batch(
     pending: &mut Pending,
     batch: Batch,
     root: &Root,
     rules: &mut Option<Rules<'_>>,
+    deferred: &mut bool,
 ) -> Option<bool> {
     if !batch_fits(pending, &batch, root) {
         *pending = Pending::default();
@@ -829,7 +913,10 @@ fn absorb_batch(
         Some(_) => "native",
         None => "name-only",
     });
-    for path in &batch.paths {
+    // Every endpoint is classified before full recovery drops the batch.
+    let mut full = false;
+    for (index, path) in batch.paths.iter().enumerate() {
+        let role = name_role(&batch.kind, index, batch.paths.len());
         let signal = match (
             rules.as_mut(),
             path.to_str().and_then(|p| root.to_rel(p).ok()),
@@ -838,13 +925,14 @@ fn absorb_batch(
                 if cfg!(windows) && known_namespace_churn(&rel) {
                     continue;
                 }
-                let Some(disk) = resolve_watch_rel(root, rel) else {
-                    *pending = Pending::default();
-                    #[cfg(test)]
-                    trace::absorbed(&batch.paths, trace::Absorbed::Lost);
-                    return None;
-                };
-                classify_relative(root, rules, disk, batch.modified)
+                match name_only_route(root, rules, rel, role, batch.modified) {
+                    Route::Signal(signal) => signal,
+                    Route::Full { deferred: control } => {
+                        full = true;
+                        *deferred |= control;
+                        continue;
+                    }
+                }
             }
             _ => ancestor(root.path(), path, batch.modified),
         };
@@ -859,6 +947,12 @@ fn absorb_batch(
             admission_pending |= signal == Signal::DiscoveryUnavailable;
             pending.add(signal, Instant::now());
         }
+    }
+    if full {
+        *pending = Pending::default();
+        #[cfg(test)]
+        trace::absorbed(&batch.paths, trace::Absorbed::Lost);
+        return None;
     }
     #[cfg(test)]
     trace::absorbed(
@@ -892,6 +986,8 @@ fn run_with<E: Extractor>(
     let mut packages_current = true;
     // A committed stat transfer this loop has not yet seen cleared: retried on the periodic deadline.
     let mut stat_owed = false;
+    // Full recovery for ambiguous control: HEAD is not retried before the periodic deadline (plan v3 §2.2).
+    let mut control_deferred = false;
     let mut blocked_until = None;
     // A failed producer asked to be replaced: the loss is marked (or attempted) first, then the handoff.
     let mut handoff_due = false;
@@ -1057,7 +1153,8 @@ fn run_with<E: Extractor>(
                     &[],
                     AttemptOptions {
                         sweep: periodic || sweep || recovery || stat_reconcile,
-                        retry_head: recovery || (!recovering && (periodic || head)),
+                        retry_head: recovery && (!control_deferred || periodic)
+                            || (!recovering && (periodic || head)),
                         force_hash: recovery,
                         recovery,
                         watch_paths,
@@ -1070,6 +1167,7 @@ fn run_with<E: Extractor>(
                     &mut || std::mem::replace(&mut packages_current, true),
                 );
                 finish_sweep(&mut next_sweep, timing.sweep_every, periodic, recovery);
+                control_deferred &= !periodic;
                 #[cfg(test)]
                 if let Err(error) = &result {
                     trace::emit(|| trace::WatchTrace::AttemptFailed {
@@ -1115,8 +1213,6 @@ fn run_with<E: Extractor>(
                 trace::Wake::Retry
             } else if pending.due(timing).is_some_and(|due| due <= next_sweep) {
                 trace::Wake::Debounce
-            } else if stat_owed {
-                trace::Wake::Stat
             } else {
                 trace::Wake::Periodic
             },
@@ -1124,7 +1220,7 @@ fn run_with<E: Extractor>(
         #[cfg(test)]
         trace::receive_entered();
         match events.receive(wake.min(now + STOP_POLL).saturating_duration_since(now)) {
-            Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules) {
+            Ok(batch) => match absorb_batch(&mut pending, batch, &root, &mut rules, &mut control_deferred) {
                 None => lost = true,
                 Some(true) => {
                     ix.observe_discovery_pending();
@@ -1401,7 +1497,7 @@ mod tests {
         send.send(Ok(rename())).unwrap();
         let batch = events.receive(Duration::ZERO).unwrap();
         assert_eq!(
-            absorb_batch(&mut pending, batch, &root, &mut rules),
+            absorb_batch(&mut pending, batch, &root, &mut rules, &mut false),
             Some(false)
         );
         assert_eq!(
@@ -1420,7 +1516,7 @@ mod tests {
         }
         send.send(Ok(rename())).unwrap();
         let batch = events.receive(Duration::ZERO).unwrap();
-        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules), None);
+        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules, &mut false), None);
         assert!(pending.paths.is_empty());
 
         pending.add(
@@ -1429,7 +1525,7 @@ mod tests {
         );
         send.send(Ok(rename())).unwrap();
         let batch = events.receive(Duration::ZERO).unwrap();
-        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules), None);
+        assert_eq!(absorb_batch(&mut pending, batch, &root, &mut rules, &mut false), None);
         assert!(pending.is_empty());
 
         #[cfg(windows)]
@@ -1458,7 +1554,7 @@ mod tests {
             let oversized = alias_batch("PARENT~1/CHILD~1/FILE~1.TOY");
             assert!(!batch_fits(&pending, &oversized, &root));
             assert_eq!(
-                absorb_batch(&mut pending, oversized, &root, &mut rules),
+                absorb_batch(&mut pending, oversized, &root, &mut rules, &mut false),
                 None
             );
             assert!(pending.is_empty());
@@ -1466,7 +1562,7 @@ mod tests {
             let unresolved = alias_batch("MISSING.TOY");
             assert!(batch_fits(&pending, &unresolved, &root));
             assert_eq!(
-                absorb_batch(&mut pending, unresolved, &root, &mut rules),
+                absorb_batch(&mut pending, unresolved, &root, &mut rules, &mut false),
                 None
             );
             assert!(pending.is_empty());
@@ -1477,7 +1573,7 @@ mod tests {
                 .unwrap();
             let churn = events.receive(Duration::ZERO).unwrap();
             assert_eq!(
-                absorb_batch(&mut pending, churn, &root, &mut rules),
+                absorb_batch(&mut pending, churn, &root, &mut rules, &mut false),
                 Some(false)
             );
             assert!(pending.is_empty());
