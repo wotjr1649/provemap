@@ -38,6 +38,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
   the writer and runs the watcher and indexer. Other processes open the database read-only and retry the lease every
   2 s. The OS releases the lock when the writer exits; there are no stale lock files and no named pipes.
+- **Watcher threads:** on Windows with the native producer (§4), the writer's watcher owns one completion-port worker
+  thread; it is joined before the watcher's teardown returns, also when the watch loop unwinds.
 - **`index` with a live writer:** `index` waits up to 10 s for the lease, then exits with code 3 and prints the
   writer's status.
 - **First run:** with no graph yet, the writer starts a full build; until the first commit, tools answer with
@@ -162,6 +164,17 @@ test fails, the rule is widened, never the test.
   pinned while configuring watches; an unpinnable or refused component stops descendant registration and defers
   discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
   ancestor notification coverage retains the package-rescan fallback above.
+- **Windows producer (revision 15).** At start, the root's own handle is probed: `ReadDirectoryChangesExW` present,
+  file system exactly `NTFS`, a `\\?\Volume{GUID}\` volume path, drive type fixed or removable, and `FILE_ID_INFO`
+  readable. Only that positive answer, with native admission not poisoned (§14), starts the native adapter; any other
+  answer (missing API, another file system, network or unknown drive type, a failed probe) starts the name-only
+  `notify` producer as before, and the root stays name-only for the session. Every registration probes its own
+  handle again. A registration whose probe or read later reports an unsupported answer or a read failure raises the
+  ingress loss, then a fatal status: the loop marks the loss (attempted at once, also during a BUSY back-off), then
+  shuts the adapter down and starts the name-only producer on the same ingress with no registrations, which the next
+  reconciliation installs. If the adapter cannot prove its reads drained, or the replacement cannot be built, no
+  producer runs and `watch` returns `WatchBackend` with the cause, the loop error and the marker error kept apart.
+  One producer runs at a time.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
   is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
@@ -594,6 +607,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
+- **Native watcher FFI** (`src/watch/native.rs`, Windows only): all `unsafe` code of the adapter is there, each block
+  with its `SAFETY` reason. Each registration owns one boxed request (an `OVERLAPPED` with a null event and a 64 KiB
+  DWORD-aligned buffer) and its own overlapped directory handle; the request is reached only through raw pointers
+  and is freed or re-armed only after its own completion packet. Teardown stops re-arming, cancels each pending read
+  and waits for its packet until one 2 s monotonic deadline; a read with no packet by then keeps its request, handle
+  and the completion port for the rest of the process (a deliberate leak, at most 64 KiB plus one handle per
+  registration), and native admission is poisoned (§14).
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
   `disallowed-types`/`disallowed-methods` forbid `std::net` and `tokio::net`, `deny.toml` bans network client crates
   for them (`reqwest`, `hyper`, `h2`, `ureq`, `attohttpc`, `minreq`, `isahc`, `curl`, `native-tls`, `rustls`,
@@ -834,5 +854,16 @@ is normative for §§4/5/8/10/13 and this section. Independently review all appl
 - Native WATCH debt and a separate `watch_stat_pending` marker persist across BUSY, partial scans, unrelated
   commits and restart; coverage clears in the same COMMIT, including no-version commits, whose WAL growth enters the
   existing checkpoint/deferred protocol. Effective health (admission OR stat OR full) is read in the same snapshot.
+- The native adapter (stage 3): admitted only by the positive local-NTFS predicate of §4; one I/O completion-port
+  worker per watcher, one outstanding `ReadDirectoryChangesExW` extended-information read per registration (64 KiB,
+  notify's filter set), records decoded with bounds checks (a malformed completion is a loss) and sent with the
+  name-only path batch notify would build plus fixed identity metadata bound to the registration's volume serial,
+  root ID and generation. Generations advance with checked arithmetic per session (overflow is a fatal status) and
+  restart with each session, so a repeated generation never proves persisted debt current. A zero-byte completion or
+  `ERROR_NOTIFY_ENUM_DIR` raises the sticky loss and re-arms; a removed watched directory is reported as notify does.
+  Teardown drains within 2 s and joins the worker before reporting success; an unproven drain is
+  `WatchBackend { DrainTimeout }` and poisons native admission for the rest of the process (later watchers start
+  name-only; running ones are untouched; it is never cleared). Until stage 4 the consumer ignores the identity
+  metadata and treats every batch as name-only.
 - Schema component 4 and a separate cache label replace component 3; explicit schema-2/3 directories are refused
   before SQLite. Path budgets are unchanged; fixed native metadata adds at most 272 KiB at the ingress limits.
