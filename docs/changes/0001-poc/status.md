@@ -3794,3 +3794,20 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     - K7/N21 timing after activation;
     - whether E0 needs rebinding after the P7-only change in its file.
   - A round-3 pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1: corrections after the round-3 pre-activation reviews (review 85: Claude one blocking item, E0 rebinding; Codex HOLD with 85-B1–B3). `VERIFIED_ABSENCE_ACTIVE` stays false.
+  - 85-B1 (`4890c90` failing self-check, `ccd70fd` fix): every P7 case verdict checks the record correspondence before the control's or a positive's premises.
+  - Claude N1 (`5f8cd2b` failing rows, `a43c95e` fix): the P7 discriminator's conflict set keys on the whole native tuple, kind included, over records of every kind.
+  - 85-B2, conformed to the approved A1 text (no revision):
+    - `6ddcd53` threads each attempt's probe-buffer reservation to the debt load and the observations, with two failing tests;
+    - `6929c9f` and `24d7816` fix that test's fixture (an 8.3-shaped name, then a missing facts row);
+    - `1c6bcb9`: lookup pressure in the debt load fails the whole attempt with the existing payload-pressure result (full recovery), and the scan is charged to the attempt's reservation.
+  - Final pre-A-ACT runs at `1c6bcb9`, each run once:
+    - K0, K1, K2, C1 and E0 pass; the 12 correction and control rows and this round's three new tests pass.
+    - P7 is inconclusive as predicted (no discriminator branch with the gate off; correspondence intact).
+    - The lib run gives 262 passed, 38 expected failures and 6 ignored, with an unchanged failing set.
+  - Open:
+    - N22;
+    - K7/N21 timing after activation;
+    - Claude N2 and N3 are S11 watch items;
+    - the NB5, NB6 and E2 pressure behaviour go into architecture.md at S12.
+  - A round-4 pre-activation review is required before A-ACT. Stage is not done and no approval entry changes.
