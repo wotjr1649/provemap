@@ -1,0 +1,866 @@
+//! A1 W1 (stage-4 A1 plan r2, delta for S7f answering review 77): the item-10 metadata-only WAL workload, written again
+//! as a lib test with the same constants and gates, where each held group's targets are replaced by fresh staging names
+//! renamed over them while the consumer is held at `Waiting`. Each staging name is an absence duty; the claim is
+//! committed verified-absence coverage per staging identity of each phase, read from the WAL audit at the consumer's
+//! `Written` holds, with zero content reads at any staging path. The unchanged `tests/wal_audit` and
+//! `tests/wal_observer` modules are included as they are. The workload runs in a child process of this test binary,
+//! because the observer registers a default VFS process-wide.
+
+use super::native::tests::{Session, fixture, ready_and_idle, recording};
+use super::native::{Hooks, file_id_info, open_for_identity};
+use super::trace::{self, WatchTrace};
+use crate::confine::Root;
+use crate::index::path_identity;
+use crate::store::{Reader, WAL_CHECKPOINT_BYTES};
+use crate::test_fixtures::{ChildCase, child_test, run_child_within, validate};
+use rusqlite::Connection;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+#[allow(dead_code)]
+#[path = "../../tests/wal_audit/mod.rs"]
+mod wal_audit;
+#[allow(dead_code, unused_imports)]
+#[path = "../../tests/wal_observer/mod.rs"]
+mod wal_observer;
+
+use wal_audit::State;
+
+const CONTENT: i64 = 1;
+const FILE_TARGET: i64 = 2;
+
+/// The W1 hold: the emitter (the loop thread, where the trace is installed) holds the first `Waiting` after `ARMED`
+/// is set, and every `Written` while `PHASE` is set, recording each held event's ordinal among the
+/// `Waiting` and `Written` events; the collector counts the same events and acknowledges exactly those
+/// ordinals. The holds the test acts in are therefore the ones the loop took.
+static ARMED: AtomicBool = AtomicBool::new(false);
+static PHASE: AtomicBool = AtomicBool::new(false);
+static EMITTED: AtomicUsize = AtomicUsize::new(0);
+static COLLECTED: AtomicUsize = AtomicUsize::new(0);
+static HELD: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+fn w1_held(event: &WatchTrace) -> bool {
+    let written = matches!(event, WatchTrace::Written { .. });
+    if !written && !matches!(event, WatchTrace::Waiting { .. }) {
+        return false;
+    }
+    if trace::installed() {
+        let n = EMITTED.fetch_add(1, Ordering::SeqCst) + 1;
+        let hold = if written {
+            PHASE.load(Ordering::SeqCst)
+        } else {
+            ARMED.swap(false, Ordering::SeqCst)
+        };
+        if hold {
+            HELD.lock().unwrap().insert(n);
+        }
+        hold
+    } else {
+        let n = COLLECTED.fetch_add(1, Ordering::SeqCst) + 1;
+        HELD.lock().unwrap().remove(&n)
+    }
+}
+
+/// What one absence phase recorded: the audited commits from its `Waiting` hold on, its events, each held `Written`
+/// (its index in `events` and how many commits were audited at its hold), and the content reads from the arm to the last
+/// held `Written`.
+#[derive(Default)]
+struct PhaseObs {
+    commits: Vec<State>,
+    events: Vec<WatchTrace>,
+    holds: Vec<(usize, usize)>,
+    reads: Vec<String>,
+}
+
+/// The commit-class discriminator for one staging identity, its five checks in order; the first that fails is returned.
+fn discriminate(obs: &PhaseObs, identity: &str, rel: &str) -> Result<(), String> {
+    if let Some(at) = obs.commits.iter().position(|c| c.recovery) {
+        return Err(format!(
+            "check 1: audited commit {at} of {} of the phase holds watch_recovery_pending",
+            obs.commits.len()
+        ));
+    }
+    if obs.events.iter().any(|e| {
+        matches!(
+            e,
+            WatchTrace::Written {
+                recovery: Some(true),
+                ..
+            }
+        )
+    }) {
+        return Err("check 1: a Written { recovery: Some(true) } in the phase".into());
+    }
+    let Some(registered) = obs.commits.iter().position(|c| {
+        c.debt
+            .get(identity)
+            .is_some_and(|(_, roles)| roles & (CONTENT | FILE_TARGET) != 0)
+    }) else {
+        return Err(
+            "check 2: no audited commit holds its debt row with Content or FileTarget".into(),
+        );
+    };
+    let Some(audited) = obs.events.iter().enumerate().find_map(|(at, e)| match e {
+        WatchTrace::AbsenceCovered { identities } if identities.iter().any(|i| i == identity) => {
+            obs.holds
+                .iter()
+                .find(|(held, _)| *held == at + 1)
+                .map(|(_, audited)| *audited)
+        }
+        _ => None,
+    }) else {
+        return Err("check 3: no AbsenceCovered naming it followed by the held Written".into());
+    };
+    let gone =
+        (registered + 1..obs.commits.len()).find(|&c| !obs.commits[c].debt.contains_key(identity));
+    if audited == 0 || gone != Some(audited - 1) {
+        return Err(format!(
+            "check 4: the newest audited commit at that hold is {:?}, registered at {registered}, first gone at {gone:?}",
+            audited.checked_sub(1)
+        ));
+    }
+    if obs.reads.iter().any(|r| r == rel) {
+        return Err("check 5: a content read at its path".into());
+    }
+    Ok(())
+}
+
+fn object_id(path: &Path) -> [u8; 16] {
+    file_id_info(&open_for_identity(path).unwrap())
+        .unwrap()
+        .FileId
+        .Identifier
+}
+
+fn open_db(dir: &Path, vfs: usize) -> Connection {
+    let conn = Connection::open(dir.join("graph.db")).unwrap();
+    wal_observer::check_connection(&conn, vfs);
+    conn
+}
+
+/// The source names of the metadata-only workload.
+fn metadata_names() -> Vec<String> {
+    (0..1024)
+        .map(|i| format!("{i:04}-{}.toy", "m".repeat(48)))
+        .collect()
+}
+
+/// The settle conditions of one snapshot (as the item-10 driver evaluates them).
+struct Assessment {
+    ready: bool,
+    debt: i64,
+    missing: usize,
+    mismatched: usize,
+    report: String,
+}
+
+impl Assessment {
+    fn settled(&self) -> bool {
+        self.ready && self.debt == 0 && self.missing == 0 && self.mismatched == 0
+    }
+}
+
+fn assess(
+    conn: &Connection,
+    names: &[String],
+    ids: Option<&[[u8; 16]]>,
+) -> crate::store::Result<Assessment> {
+    use rusqlite::OptionalExtension;
+    let ready = crate::store::completion(conn)?.index_state() == "ready";
+    let debt: i64 = conn.query_row("SELECT count(*) FROM native_debt", [], |r| r.get(0))?;
+    let markers: Vec<(String, Option<String>)> = conn
+        .prepare(
+            "SELECT key, substr(CAST(value AS TEXT), 1, 200) FROM meta WHERE key IN ('watch_recovery_pending', \
+             'watch_stat_pending', 'native_map_valid', 'discovery_pending') ORDER BY key",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let (mut missing, mut mismatched) = (0, 0);
+    if let Some(ids) = ids {
+        let mut row = conn.prepare_cached("SELECT file_id FROM native_ids WHERE path = ?1")?;
+        for (name, id) in names.iter().zip(ids) {
+            match row
+                .query_row([name], |r| r.get::<_, Vec<u8>>(0))
+                .optional()?
+            {
+                Some(found) if found == id[..] => {}
+                Some(_) => mismatched += 1,
+                None => missing += 1,
+            }
+        }
+    }
+    Ok(Assessment {
+        ready,
+        debt,
+        missing,
+        mismatched,
+        report: format!(
+            "ready {ready}, native_debt {debt}, missing {missing}, mismatched {mismatched}, meta {markers:?}"
+        ),
+    })
+}
+
+/// The audited held interval (as W6's proof) with the scan returning the committed states.
+struct Audited {
+    audit: wal_audit::Audit,
+    last: State,
+    registrations: u64,
+    coverings: u64,
+    debt_bytes: u64,
+    phases: u64,
+}
+
+impl Audited {
+    fn scan(&mut self, what: &str) -> Result<Vec<State>, String> {
+        let commits = self.audit.scan().map_err(|e| format!("{e} ({what})"))?;
+        Ok(commits
+            .into_iter()
+            .map(|commit| {
+                let (old, new) = (&self.last.debt, &commit.state.debt);
+                let registered = new
+                    .iter()
+                    .any(|(k, (f, r))| old.get(k).is_none_or(|(of, or)| of != f || r & !or != 0));
+                let covered = old
+                    .iter()
+                    .any(|(k, (_, or))| new.get(k).is_none_or(|(_, r)| or & !r != 0));
+                self.registrations += u64::from(registered);
+                self.coverings += u64::from(covered);
+                if old != new {
+                    self.debt_bytes += commit.bytes;
+                }
+                self.last = commit.state.clone();
+                commit.state
+            })
+            .collect())
+    }
+
+    /// The commits since the last scan, outside an absence phase: an audited recovery marker stops the workload, as in
+    /// W6.
+    fn scan_checked(&mut self, what: &str) -> Vec<State> {
+        let states = self
+            .scan(what)
+            .unwrap_or_else(|e| panic!("observer inconclusive: {e}"));
+        assert!(
+            !states.iter().any(|s| s.recovery),
+            "W1 {what}: an audited commit holds watch_recovery_pending"
+        );
+        states
+    }
+
+    /// W6's phase evidence for the rewrite step (unchanged): every identity of `group` registered with `role` and its
+    /// expected file ID, then a later commit holding none of them, within 60 s.
+    fn phase(&mut self, group: &[String], ids: &[[u8; 16]], role: i64, what: &str) {
+        let identities: Vec<String> = group
+            .iter()
+            .map(|name| crate::confine::fold_case(name))
+            .collect();
+        let mut seen = BTreeSet::new();
+        let t0 = Instant::now();
+        loop {
+            for state in self.scan_checked(what) {
+                if seen.len() < identities.len() {
+                    for (identity, id) in identities.iter().zip(ids) {
+                        if state
+                            .debt
+                            .get(identity)
+                            .is_some_and(|(file, roles)| roles & role != 0 && file[..] == id[..])
+                        {
+                            seen.insert(identity);
+                        }
+                    }
+                } else if identities.iter().all(|i| !state.debt.contains_key(i)) {
+                    return;
+                }
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "W1 {what}: committed debt evidence unproven in 60 s: {} of {} identities registered with role {role}",
+                seen.len(),
+                identities.len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// One absence phase for the group `targets` (indices from `first`): arm; at the held `Waiting` write each fresh
+/// staging name and rename it over its target, check that every staging name is gone and every target exists, then
+/// release; at each held `Written` scan the audit. The phase ends at the first held `Written` that shows a recovery, or
+/// at which every staging identity was registered and is gone. Returns the targets' new IDs.
+fn absence_phase(
+    session: &Session,
+    audited: &mut Audited,
+    sources: &Path,
+    targets: &[String],
+    first: usize,
+    wave: usize,
+    what: &str,
+) -> Vec<[u8; 16]> {
+    let staged: Vec<String> = (0..targets.len())
+        .map(|k| format!("w{wave:03}-g{first:04}-{k:02}-staging.toy"))
+        .collect();
+    let identities: Vec<String> = staged.iter().map(|s| path_identity(s)).collect();
+    audited.scan_checked(&format!("{what}, before the phase"));
+    let mark = session.counters.reads.lock().unwrap().len();
+    let mut obs = PhaseObs::default();
+    let (mut released, mut audit_error, mut ids) =
+        (None::<Result<(), String>>, None::<String>, vec![]);
+    let (count, done) = (Cell::new(0usize), Cell::new(false));
+    ARMED.store(true, Ordering::SeqCst);
+    let seen = session.until(
+        Duration::from_secs(60),
+        what,
+        |_| {
+            count.set(count.get() + 1);
+            done.get()
+        },
+        &mut |event| match event {
+            WatchTrace::Waiting { .. } => {
+                PHASE.store(true, Ordering::SeqCst);
+                let mut failed = None;
+                for (k, (target, stage)) in targets.iter().zip(&staged).enumerate() {
+                    let written = fs::write(sources.join(stage), format!("def f{}\n", first + k))
+                        .and_then(|()| fs::rename(sources.join(stage), sources.join(target)));
+                    if let Err(e) = written {
+                        failed = Some(e.to_string());
+                        break;
+                    }
+                }
+                let gone = staged.iter().all(|s| {
+                    matches!(fs::symlink_metadata(sources.join(s)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                });
+                let present = targets.iter().all(|t| sources.join(t).is_file());
+                let check = match failed {
+                    Some(e) => Err(format!("an operation failed: {e}")),
+                    None if !gone => Err("a staging name exists at the release".into()),
+                    None if !present => Err("a target is missing at the release".into()),
+                    None => Ok(()),
+                };
+                if check.is_ok() {
+                    ids = targets
+                        .iter()
+                        .map(|t| object_id(&sources.join(t)))
+                        .collect();
+                } else {
+                    PHASE.store(false, Ordering::SeqCst);
+                    done.set(true);
+                }
+                released = Some(check);
+            }
+            WatchTrace::Written { recovery, .. } => {
+                match audited.scan(what) {
+                    Ok(states) => obs.commits.extend(states),
+                    Err(e) => {
+                        audit_error = Some(e);
+                        PHASE.store(false, Ordering::SeqCst);
+                        done.set(true);
+                        return;
+                    }
+                }
+                obs.holds.push((count.get(), obs.commits.len()));
+                obs.reads = session.counters.reads.lock().unwrap()[mark..]
+                    .iter()
+                    .map(|(rel, _, _)| rel.clone())
+                    .collect();
+                let recovered = *recovery == Some(true) || obs.commits.iter().any(|c| c.recovery);
+                let newest = obs.commits.last();
+                let settled = identities.iter().all(|i| {
+                    obs.commits.iter().any(|c| c.debt.contains_key(i))
+                        && newest.is_some_and(|c| !c.debt.contains_key(i))
+                });
+                if recovered || settled {
+                    PHASE.store(false, Ordering::SeqCst);
+                    done.set(true);
+                }
+            }
+            _ => {}
+        },
+    );
+    obs.events = seen;
+    match released {
+        None => panic!("observer inconclusive: {what}: the armed Waiting hold was not reached"),
+        Some(Err(e)) => panic!("observer inconclusive: {what}: {e}"),
+        Some(Ok(())) => {}
+    }
+    if let Some(e) = audit_error {
+        panic!("observer inconclusive: {what}: {e}");
+    }
+    for (stage, identity) in staged.iter().zip(&identities) {
+        if let Err(check) = discriminate(&obs, identity, stage) {
+            let recovery_commits: Vec<usize> = (0..obs.commits.len())
+                .filter(|&c| obs.commits[c].recovery)
+                .collect();
+            panic!(
+                "W1 RED at {check}\n{what}, staging {stage}: the Waiting hold was reached; every staging name was gone and every target present before the release; {} audited commits in the phase (with the recovery marker: {recovery_commits:?}); held Writtens (event, commits audited) {:?}; {} content reads in the phase\nevents {:?}",
+                obs.commits.len(),
+                obs.holds,
+                obs.reads.len(),
+                obs.events
+            );
+        }
+    }
+    audited.phases += 1;
+    ids
+}
+
+fn workload(sources: &Path, data: &Path, staging: &Path, vfs: usize) {
+    const WAVES: usize = 400;
+    const GROUP: usize = 64;
+    let names = metadata_names();
+    let text = |i: usize| format!("def f{i}\n");
+    for (i, name) in names.iter().enumerate() {
+        fs::write(sources.join(name), text(i)).unwrap();
+    }
+    let wal = || fs::metadata(data.join("graph.db-wal")).map_or(0, |m| m.len());
+    let root = Root::new(sources).unwrap();
+    let session = Session::start(&root, data, Hooks::default(), recording, w1_held, false);
+    ready_and_idle(&session);
+    let mut reader = Reader::open(data).unwrap();
+    let mut wait = |group: &[String], ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
+        let t0 = Instant::now();
+        loop {
+            let answer = reader
+                .read(|conn| {
+                    wal_observer::check_connection(conn, vfs);
+                    assess(conn, group, ids)
+                })
+                .unwrap();
+            if answer.value.settled() {
+                return answer.graph_version;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "W1 {what} did not settle in 60 s: WAL {} bytes, graph version {}\n{}",
+                wal(),
+                answer.graph_version,
+                answer.value.report
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // Rewrites in place with the same bytes and modification time (W6's content step, unchanged).
+    let rewrite = |range: std::ops::Range<usize>| {
+        for (name, i) in names[range.clone()].iter().zip(range) {
+            let target = sources.join(name);
+            let before = fs::metadata(&target).unwrap();
+            fs::write(&target, text(i)).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&target)
+                .and_then(|f| f.set_modified(before.modified()?))
+                .unwrap();
+        }
+    };
+    // Replaces with new objects from the separate staging directory (the released wave, unchanged).
+    let replace = |range: std::ops::Range<usize>| -> Vec<[u8; 16]> {
+        names[range.clone()]
+            .iter()
+            .zip(range)
+            .map(|(name, i)| {
+                let target = sources.join(name);
+                let before = fs::metadata(&target).unwrap();
+                let staged = staging.join(name);
+                fs::write(&staged, text(i)).unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(&staged)
+                    .and_then(|f| f.set_modified(before.modified()?))
+                    .unwrap();
+                fs::rename(&staged, &target).unwrap();
+                object_id(&target)
+            })
+            .collect()
+    };
+    let version = wait(&[], None, "the startup build");
+    let mut fence = open_db(data, vfs);
+    let pin = open_db(data, vfs);
+    let (audit, base, pinned, fenced) = wal_audit::establish(Some(&mut fence), &pin, data, || {})
+        .unwrap_or_else(|e| panic!("observer inconclusive: {e}"));
+    drop(fence);
+    assert!(
+        base == pinned,
+        "observer inconclusive: the audit baseline ({} rows) differs from the pin's view ({} rows)",
+        base.debt.len(),
+        pinned.debt.len()
+    );
+    assert!(
+        audit.baseline != "H",
+        "observer inconclusive: an H baseline is not counted"
+    );
+    let baseline = audit.baseline;
+    let mut audited = Audited {
+        audit,
+        last: base,
+        registrations: 0,
+        coverings: 0,
+        debt_bytes: 0,
+        phases: 0,
+    };
+    let mut waves = 0;
+    while wal() <= WAL_CHECKPOINT_BYTES {
+        waves += 1;
+        assert!(
+            waves <= WAVES,
+            "W1: {WAVES} waves left the WAL at {} bytes",
+            wal()
+        );
+        for start in (0..names.len()).step_by(GROUP) {
+            let range = start..(start + GROUP).min(names.len());
+            let what = format!("held wave {waves}, group at {start}");
+            let ids = absence_phase(
+                &session,
+                &mut audited,
+                sources,
+                &names[range.clone()],
+                start,
+                waves,
+                &what,
+            );
+            assert_eq!(
+                wait(&names[range.clone()], Some(&ids), &what),
+                version,
+                "W1: a metadata-only wave moved the graph version"
+            );
+            let what = format!("held wave {waves}, group at {start} rewritten");
+            audited.scan_checked(&what);
+            rewrite(range.clone());
+            audited.phase(&names[range.clone()], &ids, CONTENT, &what);
+            assert_eq!(
+                wait(&names[range], Some(&ids), &what),
+                version,
+                "W1: a metadata-only wave moved the graph version"
+            );
+        }
+    }
+    audited.scan_checked("the end of the held interval");
+    let deferred = wal();
+    pin.execute_batch("COMMIT").unwrap();
+    drop(pin);
+    for start in (0..names.len()).step_by(GROUP) {
+        let range = start..(start + GROUP).min(names.len());
+        let ids = replace(range.clone());
+        assert_eq!(
+            wait(&names[range.clone()], Some(&ids), "the released wave"),
+            version,
+            "W1: a metadata-only wave moved the graph version"
+        );
+        rewrite(range.clone());
+        assert_eq!(
+            wait(&names[range], Some(&ids), "the released wave, rewritten"),
+            version,
+            "W1: a metadata-only wave moved the graph version"
+        );
+    }
+    let after = wal();
+    eprintln!(
+        "W1 diagnostic: {waves} held waves, deferred at {deferred} bytes, {after} bytes after release; audit baseline {baseline}, fence waited {:?} and held {:?}, {} absence phases proven, {} audited commits ({} registration, {} covering), {} logical WAL bytes in commits that changed native_debt",
+        fenced.waited,
+        fenced.held,
+        audited.phases,
+        audited.audit.commits,
+        audited.registrations,
+        audited.coverings,
+        audited.debt_bytes
+    );
+    assert!(
+        after <= WAL_CHECKPOINT_BYTES,
+        "W1: the deferred checkpoint did not reset the WAL: {deferred} bytes held, {after} after release"
+    );
+    drop(reader);
+    session.finish().unwrap();
+}
+
+fn observed() {
+    for counter in [&EMITTED, &COLLECTED] {
+        counter.store(0, Ordering::SeqCst);
+    }
+    HELD.lock().unwrap().clear();
+    ARMED.store(false, Ordering::SeqCst);
+    PHASE.store(false, Ordering::SeqCst);
+    let (base, root, _) = fixture("a1-w1");
+    let sources = root.path().to_path_buf();
+    fs::remove_file(sources.join("a.toy")).unwrap();
+    let (data, staging): (PathBuf, PathBuf) = (base.join("metadata-only"), base.join("staging"));
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&staging).unwrap();
+    let installation = wal_observer::Installation::install();
+    let vfs = installation.address();
+    wal_observer::start(&data);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        workload(&sources, &data, &staging, vfs)
+    }));
+    let proof = wal_observer::finish();
+    eprintln!(
+        "W1 WAL metadata-only/graph.db-wal: peak {} bytes, file peaks {:?}, {:?}",
+        proof.peak(),
+        proof.file_peaks(),
+        proof.counts()
+    );
+    installation.finish();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(
+        proof.complete(),
+        "observer inconclusive: incomplete WAL observation"
+    );
+    assert!(
+        proof.peak() > WAL_CHECKPOINT_BYTES,
+        "W1: the workload never passed the checkpoint threshold: {} bytes",
+        proof.peak()
+    );
+    assert!(
+        proof.peak() < 256 << 20,
+        "W1: physical WAL reached {} bytes",
+        proof.peak()
+    );
+    crate::store::retire_test_dir(&base);
+}
+
+const W1_CHILD: &str = "watch::wal_w1_tests::a1_w1_child_workload";
+
+child_test!(a1_w1_child_workload, W1_CHILD, { observed() });
+
+/// W1: the workload alone in a child of this test binary, bounded at 15 minutes; the child's own verdict lines lead the
+/// failure message.
+#[test]
+fn a1_w1_metadata_only_absence() {
+    let case = ChildCase {
+        name: W1_CHILD,
+        id: "a1-w1",
+    };
+    let run = run_child_within(&case, Duration::from_secs(15 * 60));
+    let verdict = validate(&case, &run);
+    println!("=== child a1-w1: {verdict:?}\n{}", run.report());
+    if let Err(reason) = verdict {
+        let lines: Vec<&str> = run
+            .stderr
+            .lines()
+            .chain(run.stdout.lines())
+            .filter(|l| l.starts_with("W1 ") || l.starts_with("observer inconclusive"))
+            .collect();
+        panic!("{}\n(child: {reason})\n{run:?}", lines.join("\n"));
+    }
+}
+
+fn control_held(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::Registered { .. } | WatchTrace::Written { .. }
+    )
+}
+
+/// W1 binary-read control (an evaluator check, not A1 evidence): a new admitted name whose bytes contain NUL, present
+/// when the consumer reads it, through the real watcher. The committed states are snapshots at the held
+/// `Registered` and `Written` events. The discriminator must reject absence; the shape must be one content read at its
+/// path, its debt registered then cleared, no `AbsenceCovered` for it and no recovery. A verdict of verified absence is a stop.
+#[test]
+fn a1_w1_binary_read_control() {
+    const REL: &str = "binary-control.toy";
+    let (base, root, data) = fixture("a1-w1-binary");
+    let session = Session::start(
+        &root,
+        &data,
+        Hooks::default(),
+        recording,
+        control_held,
+        false,
+    );
+    ready_and_idle(&session);
+    let mut reader = Reader::open(&data).unwrap();
+    let mark = session.counters.reads.lock().unwrap().len();
+    let path = root.path().join(REL);
+    let mut obs = PhaseObs::default();
+    let (count, saw, written) = (Cell::new(0usize), Cell::new(false), Cell::new(false));
+    fs::write(&path, b"def a\0b\n").unwrap();
+    let seen = session.until(
+        Duration::from_secs(20),
+        "the binary control",
+        |e| {
+            count.set(count.get() + 1);
+            match e {
+                WatchTrace::Absorbed { paths, .. } if paths.contains(&path) => saw.set(true),
+                WatchTrace::Written { .. } if saw.get() => written.set(true),
+                _ => {}
+            }
+            written.get() && crate::watch::revision15_tests::idle(e)
+        },
+        &mut |event| {
+            let state = reader
+                .read(|conn| Ok(wal_audit::view(conn)?))
+                .unwrap()
+                .value;
+            obs.commits.push(state);
+            if matches!(event, WatchTrace::Written { .. }) {
+                obs.holds.push((count.get(), obs.commits.len()));
+            }
+        },
+    );
+    obs.events = seen;
+    obs.reads = session.counters.reads.lock().unwrap()[mark..]
+        .iter()
+        .map(|(rel, _, _)| rel.clone())
+        .collect();
+    drop(reader);
+    session.finish().unwrap();
+    let identity = path_identity(REL);
+    let verdict = discriminate(&obs, &identity, REL);
+    let reads = obs.reads.iter().filter(|r| *r == REL).count();
+    let registered = obs
+        .commits
+        .iter()
+        .position(|c| c.debt.contains_key(&identity));
+    let cleared = registered.is_some_and(|r| {
+        obs.commits[r..]
+            .iter()
+            .any(|c| !c.debt.contains_key(&identity))
+    });
+    let covered = obs
+        .events
+        .iter()
+        .any(|e| matches!(e, WatchTrace::AbsenceCovered { identities } if identities.contains(&identity)));
+    let recovered = !crate::watch::revision15_tests::recovery_route(&obs.events).is_empty()
+        || obs.commits.iter().any(|c| c.recovery);
+    let report = format!(
+        "verdict {verdict:?}\nreads at it {reads}, registered at {registered:?}, cleared {cleared}, covered {covered}, recovered {recovered}\ncommits {:?}\nholds {:?}\nevents {:?}\nreads {:?}",
+        obs.commits, obs.holds, obs.events, obs.reads
+    );
+    println!("{report}");
+    assert!(
+        verdict.is_err(),
+        "W1 control: the evaluator accepted a binary read as verified absence (stop)\n{report}"
+    );
+    assert_eq!(reads, 1, "not one content read at its path\n{report}");
+    assert!(
+        registered.is_some() && cleared,
+        "its debt was not registered then cleared\n{report}"
+    );
+    assert!(!covered, "AbsenceCovered for it\n{report}");
+    assert!(!recovered, "recovery\n{report}");
+    crate::store::retire_test_dir(&base);
+}
+
+/// Evaluator unit rows over constructed phases (harness self-checks).
+mod evaluator {
+    use super::*;
+
+    const I: &str = "w001-g0000-00-staging.toy";
+
+    fn state(debt: &[(&str, i64)], recovery: bool) -> State {
+        State {
+            debt: debt
+                .iter()
+                .map(|(rel, roles)| (path_identity(rel), (vec![1; 16], *roles)))
+                .collect(),
+            recovery,
+        }
+    }
+
+    fn written() -> WatchTrace {
+        WatchTrace::Written {
+            version: Some(1),
+            recovery: None,
+        }
+    }
+
+    fn covered() -> WatchTrace {
+        WatchTrace::AbsenceCovered {
+            identities: vec![path_identity(I)],
+        }
+    }
+
+    fn verdict(
+        commits: Vec<State>,
+        events: Vec<WatchTrace>,
+        holds: Vec<(usize, usize)>,
+        reads: &[&str],
+    ) -> Result<(), String> {
+        let obs = PhaseObs {
+            commits,
+            events,
+            holds,
+            reads: reads.iter().map(|r| r.to_string()).collect(),
+        };
+        discriminate(&obs, &path_identity(I), I)
+    }
+
+    fn owed() -> State {
+        state(&[(I, CONTENT | FILE_TARGET)], false)
+    }
+
+    #[test]
+    fn a1_w1_evaluator_accepts_an_absence() {
+        let observed = WatchTrace::AbsenceObserved {
+            identity: path_identity(I),
+            absent: true,
+        };
+        assert_eq!(
+            verdict(
+                vec![state(&[], false), owed(), state(&[], false)],
+                vec![written(), observed, covered(), written()],
+                vec![(0, 2), (3, 3)],
+                &[]
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a1_w1_evaluator_rejects_a_binary_read() {
+        let v = verdict(
+            vec![state(&[], false), owed(), state(&[], false)],
+            vec![written(), written()],
+            vec![(0, 2), (1, 3)],
+            &[I],
+        );
+        assert!(v.as_ref().is_err_and(|e| e.starts_with("check 3")), "{v:?}");
+    }
+
+    #[test]
+    fn a1_w1_evaluator_rejects_observed_without_covered() {
+        let observed = WatchTrace::AbsenceObserved {
+            identity: path_identity(I),
+            absent: true,
+        };
+        let v = verdict(
+            vec![state(&[], false), owed(), state(&[], false)],
+            vec![written(), observed, written()],
+            vec![(0, 2), (2, 3)],
+            &[],
+        );
+        assert!(v.as_ref().is_err_and(|e| e.starts_with("check 3")), "{v:?}");
+    }
+
+    #[test]
+    fn a1_w1_evaluator_rejects_a_held_commit_still_holding_the_debt() {
+        let v = verdict(
+            vec![state(&[], false), owed(), owed()],
+            vec![written(), covered(), written()],
+            vec![(0, 2), (2, 3)],
+            &[],
+        );
+        assert!(v.as_ref().is_err_and(|e| e.starts_with("check 4")), "{v:?}");
+    }
+
+    #[test]
+    fn a1_w1_evaluator_rejects_debt_gone_in_an_earlier_commit() {
+        let v = verdict(
+            vec![
+                owed(),
+                state(&[], false),
+                state(&[("other-name.toy", CONTENT)], false),
+            ],
+            vec![written(), covered(), written()],
+            vec![(0, 1), (2, 3)],
+            &[],
+        );
+        assert!(v.as_ref().is_err_and(|e| e.starts_with("check 4")), "{v:?}");
+    }
+}

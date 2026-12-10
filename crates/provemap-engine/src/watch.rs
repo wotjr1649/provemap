@@ -17,6 +17,8 @@ pub(crate) mod identity_tests;
 pub(crate) mod revision15_tests;
 #[cfg(test)]
 pub(crate) mod trace;
+#[cfg(all(test, windows))]
+mod wal_w1_tests;
 
 use crate::confine::{ReadError, Root, check_rel, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};

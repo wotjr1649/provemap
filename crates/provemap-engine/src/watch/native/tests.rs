@@ -825,7 +825,7 @@ fn revision15_capability_requires_a_positive_local_answer() {
 }
 
 /// The name-only producer with each successful registration recorded.
-struct Recording(notify::RecommendedWatcher);
+pub(in crate::watch) struct Recording(notify::RecommendedWatcher);
 
 static INSTALLED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static REPLACEMENTS: AtomicUsize = AtomicUsize::new(0);
@@ -854,7 +854,7 @@ impl Watcher for Recording {
     }
 }
 
-fn recording(tx: EventSender) -> notify::Result<Recording> {
+pub(in crate::watch) fn recording(tx: EventSender) -> notify::Result<Recording> {
     REPLACEMENTS.fetch_add(1, Ordering::SeqCst);
     crate::watch::name_only(tx).map(Recording)
 }
@@ -1256,7 +1256,7 @@ fn recovery_marked(data: &Path) -> bool {
 type Replace = fn(EventSender) -> notify::Result<Recording>;
 
 /// A watch loop over a native-capable producer, on its own thread with the trace installed there.
-struct Session {
+pub(in crate::watch) struct Session {
     trace: mpsc::Receiver<WatchTrace>,
     held: fn(&WatchTrace) -> bool,
     release: mpsc::Sender<()>,
@@ -1266,7 +1266,7 @@ struct Session {
     stats: Option<Arc<Stats>>,
     injector: Option<Injector>,
     worker: std::thread::JoinHandle<store::Result<()>>,
-    counters: Arc<trace::Counters>,
+    pub(in crate::watch) counters: Arc<trace::Counters>,
     _stop_on_drop: StopOnDrop,
 }
 
@@ -1281,7 +1281,7 @@ impl Drop for StopOnDrop {
 }
 
 impl Session {
-    fn start(
+    pub(in crate::watch) fn start(
         root: &Root,
         data: &Path,
         hooks: Hooks,
@@ -1349,7 +1349,7 @@ impl Session {
     }
 
     /// Reads the trace up to the first event `end` accepts, within `limit`; a held event goes to `at_hold` first.
-    fn until(
+    pub(in crate::watch) fn until(
         &self,
         limit: Duration,
         phase: &str,
@@ -1381,7 +1381,7 @@ impl Session {
             .expect("the session must start the native adapter")
     }
 
-    fn finish(self) -> store::Result<()> {
+    pub(in crate::watch) fn finish(self) -> store::Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         drop(self.release);
         drop(self.trace);
@@ -1392,7 +1392,7 @@ impl Session {
 /// A fixture in an owned venue under the workspace's `target` directory instead of the shared temporary directory:
 /// the name-only producer watches every ancestor of the root, and other tests and processes writing in the
 /// temporary directory reach a session there through that ancestor watch (run 3.11-workspace).
-fn fixture(name: &str) -> (PathBuf, Root, PathBuf) {
+pub(in crate::watch) fn fixture(name: &str) -> (PathBuf, Root, PathBuf) {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -1412,7 +1412,7 @@ fn fixture(name: &str) -> (PathBuf, Root, PathBuf) {
 }
 
 /// Waits for readiness and the first idle cut after it.
-fn ready_and_idle(session: &Session) {
+pub(in crate::watch) fn ready_and_idle(session: &Session) {
     session.until(Duration::from_secs(20), "startup", idle, &mut |_| {});
     session
         .ready

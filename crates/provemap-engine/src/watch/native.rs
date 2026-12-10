@@ -1427,7 +1427,7 @@ impl Injector {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 impl Registrar for NativeWatcher {
     fn install(&mut self, path: &Path, dir: &Directory, mode: RecursiveMode) -> bool {
