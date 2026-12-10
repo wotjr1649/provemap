@@ -3,6 +3,7 @@
 
 #[allow(dead_code)]
 mod store_support;
+mod wal_audit;
 mod wal_observer;
 
 use std::fs;
@@ -18,6 +19,7 @@ use wal_observer::Observation;
 
 #[test]
 fn a4a_observes_the_physical_wal_peak() {
+    let _serial = serial();
     with_fixture(run_observation);
 }
 
@@ -626,6 +628,529 @@ fn assess(
         mismatched,
         report,
     })
+}
+
+/// Serialises the tests of this binary that open SQLite: while an observation is active the observer's VFS is the
+/// process default and counts any other database open, so a concurrent calibration would spoil the A4 counts.
+static SQLITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SQLITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// D6 (stage-4 correction r3, WAL delta §2 with review 72 N2): the audit decodes known commits of a test database
+/// opened through the product's writer (for the schema) and driven by raw SQL with automatic checkpoints off. Expected
+/// states come from fresh snapshots on a comparison connection. Every case runs and is reported on its own.
+#[test]
+fn wal_audit_decodes_known_commits() {
+    type Case = fn(&Path) -> Result<String, String>;
+    let _serial = serial();
+    with_fixture(|root| {
+        let cases: [(&str, Case); 9] = [
+            ("committed-baseline", audit_committed_baseline),
+            ("backfilled-baseline", audit_backfilled_baseline),
+            (
+                "passive-checkpoint-during-fence",
+                audit_passive_checkpoint_during_fence,
+            ),
+            ("empty-wal", audit_empty_wal),
+            ("second-epoch", audit_second_epoch),
+            ("header-only", audit_header_only),
+            ("fence-boundary", audit_fence_boundary),
+            ("uncommitted-tail", audit_uncommitted_tail),
+            ("corruption", audit_corruption),
+        ];
+        let (mut report, mut failed) = (String::new(), Vec::new());
+        for (name, case) in cases {
+            let dir = fresh_case(root, name);
+            drop(
+                store_support::fixture_store(
+                    provemap_engine::store::Writer::open(&dir),
+                    "open the calibration writer",
+                )
+                .expect("calibration writer lease"),
+            );
+            let outcome = catch_unwind(AssertUnwindSafe(|| case(&dir))).unwrap_or_else(|panic| {
+                Err(panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default())
+            });
+            match outcome {
+                Ok(outcome) => report += &format!("{name}: ok: {outcome}\n"),
+                Err(error) => {
+                    failed.push(name);
+                    report += &format!("{name}: FAILED: {error}\n");
+                }
+            }
+        }
+        eprintln!("WAL audit calibration:\n{report}");
+        assert!(failed.is_empty(), "{failed:?}\n{report}");
+    });
+}
+
+fn ensure(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+    if holds { Ok(()) } else { Err(what()) }
+}
+
+fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
+    result.map_err(|e| e.to_string())
+}
+
+/// A calibration connection with automatic checkpoints off, so that every checkpoint is a step of its case.
+fn raw(dir: &Path) -> Connection {
+    let conn = fixture_sqlite(
+        Connection::open(dir.join("graph.db")),
+        "open a calibration connection",
+    );
+    fixture_sqlite(
+        conn.execute_batch("PRAGMA wal_autocheckpoint = 0"),
+        "turn automatic checkpoints off",
+    );
+    conn
+}
+
+/// Commits one `native_debt` row named `identity` with `roles`.
+fn put_debt(conn: &Connection, identity: &str, roles: i64) -> Result<(), String> {
+    sql(conn.execute(
+        "INSERT INTO native_debt VALUES (?1, zeroblob(8), zeroblob(16), 1, zeroblob(8), randomblob(16), zeroblob(16), 1, ?2)",
+        rusqlite::params![identity, roles],
+    ))
+    .map(drop)
+}
+
+/// Two commits, so the WAL is in state C.
+fn seed(conn: &Connection) -> Result<(), String> {
+    put_debt(conn, "seed-a", 1)?;
+    put_debt(conn, "seed-b", 2)
+}
+
+fn checkpoint(conn: &Connection, mode: &str) -> Result<(i64, i64, i64), String> {
+    sql(
+        conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        }),
+    )
+}
+
+fn wal_bytes(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("graph.db-wal")).unwrap_or_default()
+}
+
+fn rows_of(state: &wal_audit::State) -> String {
+    format!("{} rows, recovery {}", state.debt.len(), state.recovery)
+}
+
+/// Scans once and requires exactly one new commit equal to `cmp`'s fresh view.
+fn one_commit(
+    audit: &mut wal_audit::Audit,
+    cmp: &Connection,
+    step: &str,
+) -> Result<wal_audit::State, String> {
+    let fresh = sql(wal_audit::view(cmp))?;
+    let commits = audit.scan()?;
+    ensure(commits.len() == 1, || {
+        format!("{step}: {} commits decoded", commits.len())
+    })?;
+    ensure(commits[0].state == fresh, || {
+        format!(
+            "{step}: decoded {} but fresh {}",
+            rows_of(&commits[0].state),
+            rows_of(&fresh)
+        )
+    })?;
+    Ok(fresh)
+}
+
+/// The known transactions: register 300 rows (interior cells), cover half and change roles, set and delete the
+/// recovery marker, cover the rest; each one commit whose decoded state equals the fresh view.
+fn known(w: &Connection, cmp: &Connection, audit: &mut wal_audit::Audit) -> Result<String, String> {
+    let steps = [
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)
+         INSERT INTO native_debt SELECT printf('identity-%04d-%s', i, hex(zeroblob(24))), zeroblob(8), zeroblob(16), 1,
+         zeroblob(8), randomblob(16), zeroblob(16), 1, 3 FROM n",
+        "DELETE FROM native_debt WHERE identity LIKE 'identity-%' AND substr(identity, 10, 4) % 2 = 0;
+         UPDATE native_debt SET roles = 1 WHERE identity LIKE 'identity-%' AND substr(identity, 10, 4) % 4 = 1",
+        "INSERT INTO meta VALUES ('watch_recovery_pending', 'true')",
+        "DELETE FROM meta WHERE key = 'watch_recovery_pending'",
+        "DELETE FROM native_debt",
+    ];
+    let mut seen = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        sql(w.execute_batch(&format!("BEGIN; {step}; COMMIT")))?;
+        let state = one_commit(audit, cmp, &format!("known step {i}"))?;
+        if i == 0 {
+            ensure(audit.interior()?, || {
+                "300 rows left the native_debt root a leaf".into()
+            })?;
+        }
+        seen.push(rows_of(&state));
+    }
+    Ok(format!(
+        "5 decoded commits equal fresh views ({}), interior root",
+        seen.join("; ")
+    ))
+}
+
+fn audit_committed_baseline(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let (mut audit, base, pinned, f) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "C", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    ensure(base == pinned, || {
+        format!("baseline {} but pin {}", rows_of(&base), rows_of(&pinned))
+    })?;
+    let known = known(&w, &cmp, &mut audit)?;
+    Ok(format!(
+        "baseline C equals the pin ({}), fence {f:?}; {known}",
+        rows_of(&base)
+    ))
+}
+
+fn audit_backfilled_baseline(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let done = checkpoint(&w, "PASSIVE")?;
+    ensure(done.0 == 0 && done.1 > 0 && done.1 == done.2, || {
+        format!("not fully backfilled: {done:?}")
+    })?;
+    let (mut audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "C", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    ensure(base == pinned, || {
+        format!("baseline {} but pin {}", rows_of(&base), rows_of(&pinned))
+    })?;
+    let before = audit.epoch().expect("a C baseline has an epoch");
+    put_debt(&w, "after-backfill", 1)?;
+    match audit.scan() {
+        Ok(commits) => {
+            let fresh = sql(wal_audit::view(&cmp))?;
+            ensure(commits.len() == 1 && commits[0].state == fresh, || {
+                format!(
+                    "appended: {} commits, fresh {}",
+                    commits.len(),
+                    rows_of(&fresh)
+                )
+            })?;
+            Ok(format!(
+                "checkpoint {done:?}; the later commit appended and decodes to the fresh view"
+            ))
+        }
+        Err(error) if error.starts_with("audit inconclusive") => {
+            let now = wal_audit::header(&wal_bytes(dir))?;
+            ensure(now.salts != before.salts, || {
+                format!("inconclusive without a new header: {error}")
+            })?;
+            Ok(format!(
+                "checkpoint {done:?}; the later commit reset the WAL (salts {:08x?} to {:08x?}): {error}",
+                before.salts, now.salts
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn audit_passive_checkpoint_during_fence(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let third = raw(dir);
+    let ran = std::cell::Cell::new(None);
+    let (mut audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {
+        ran.set(Some(checkpoint(&third, "PASSIVE")))
+    })?;
+    let done = ran.take().expect("the checkpoint ran")?;
+    ensure(done.0 == 0 && done.2 > 0 && done.1 == done.2, || {
+        format!("the checkpoint did not backfill the committed frames: {done:?}")
+    })?;
+    ensure(audit.baseline == "C", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    ensure(base == pinned, || {
+        format!("baseline {} but pin {}", rows_of(&base), rows_of(&pinned))
+    })?;
+    put_debt(&w, "after-checkpoint", 1)?;
+    one_commit(&mut audit, &cmp, "after the fenced checkpoint")?;
+    Ok(format!(
+        "a PASSIVE checkpoint under the fence backfilled {done:?}; baseline C equals the pin; the next commit decodes"
+    ))
+}
+
+fn audit_empty_wal(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let done = checkpoint(&w, "TRUNCATE")?;
+    ensure(done == (0, 0, 0) && wal_bytes(dir).is_empty(), || {
+        format!("not empty after TRUNCATE: {done:?}")
+    })?;
+    let (mut audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "E", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    ensure(base == pinned, || {
+        format!("baseline {} but pin {}", rows_of(&base), rows_of(&pinned))
+    })?;
+    let known = known(&w, &cmp, &mut audit)?;
+    ensure(audit.initial, || "no initial epoch accepted".into())?;
+    Ok(format!(
+        "baseline E equals the pin ({}); initial epoch accepted; {known}",
+        rows_of(&base)
+    ))
+}
+
+/// Continues the empty-wal sequence on its own fixture: after an initial epoch, the pin is released, the WAL is
+/// truncated, a new pin is taken without a new baseline and a commit is made.
+fn audit_second_epoch(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    checkpoint(&w, "TRUNCATE")?;
+    let (mut audit, _, _, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "E", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    put_debt(&w, "first-epoch", 1)?;
+    one_commit(&mut audit, &cmp, "the initial epoch")?;
+    let first = audit.epoch().expect("the initial epoch");
+    sql(pin.execute_batch("COMMIT"))?;
+    let done = checkpoint(&w, "TRUNCATE")?;
+    ensure(done == (0, 0, 0), || format!("second TRUNCATE {done:?}"))?;
+    sql(pin.execute_batch("BEGIN"))?;
+    sql(pin.query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0)))?;
+    put_debt(&w, "second-epoch", 1)?;
+    let now = wal_audit::header(&wal_bytes(dir))?;
+    ensure(now.salts != first.salts, || {
+        "the second epoch kept the first epoch's salts".into()
+    })?;
+    match audit.scan() {
+        Err(error) if error.starts_with("audit inconclusive") => Ok(format!(
+            "new header observed (salts {:08x?} to {:08x?}); {error}",
+            first.salts, now.salts
+        )),
+        other => Err(format!(
+            "the second epoch was not refused: {:?}",
+            other.map(|c| c.len())
+        )),
+    }
+}
+
+/// Spills an uncommitted write transaction of 300 large rows named with `prefix` on `conn` (cache_size 1), leaving it open.
+fn spill(conn: &Connection, prefix: &str) -> Result<(), String> {
+    sql(conn.execute_batch(&format!(
+        "PRAGMA cache_size = 1; BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)
+         INSERT INTO native_debt SELECT printf('{prefix}-%04d-%s', i, hex(randomblob(100))), zeroblob(8), zeroblob(16),
+         1, zeroblob(8), randomblob(16), zeroblob(16), 1, 1 FROM n;"
+    )))
+}
+
+/// State H by an owned sequence: TRUNCATE (so the checkpoint sequence is non-zero and a rewritten header keeps its
+/// salts), then a spilled transaction writes the header and non-commit frames and is rolled back.
+fn audit_header_only(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence, s) = (raw(dir), raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    checkpoint(&w, "TRUNCATE")?;
+    spill(&s, "abandoned")?;
+    sql(s.execute_batch("ROLLBACK"))?;
+    let bytes = wal_bytes(dir);
+    let h = wal_audit::header(&bytes)?;
+    let (txns, frames) = wal_audit::transactions(&h, &bytes[32..], 32, header_sum(&bytes));
+    ensure(txns.is_empty() && frames > 0, || {
+        format!("not state H: {} commits, {frames} valid frames", txns.len())
+    })?;
+    let (mut audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "H", || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    ensure(base == pinned, || {
+        format!("baseline {} but pin {}", rows_of(&base), rows_of(&pinned))
+    })?;
+    put_debt(&w, "after-header", 1)?;
+    let now = wal_audit::header(&wal_bytes(dir))?;
+    if now == h {
+        one_commit(&mut audit, &cmp, "after the header-only baseline")?;
+        let known = known(&w, &cmp, &mut audit)?;
+        Ok(format!(
+            "H with {frames} valid non-commit frames; the header was kept; baseline equals the pin; {known}"
+        ))
+    } else {
+        match audit.scan() {
+            Err(error) if error.starts_with("audit inconclusive") => Ok(format!(
+                "H with {frames} valid non-commit frames; the header was re-initialized (legal, pre-registered): {error}"
+            )),
+            other => Err(format!(
+                "a re-initialized header was not refused: {:?}",
+                other.map(|c| c.len())
+            )),
+        }
+    }
+}
+
+/// The stored header checksum of a WAL copy, the seed of its first frame.
+fn header_sum(bytes: &[u8]) -> [u32; 2] {
+    [24, 28].map(|at| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()))
+}
+
+fn audit_fence_boundary(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence) = (raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let (_, base, pinned, _) = wal_audit::establish(None, &pin, dir, || {
+        put_debt(&w, "unfenced", 1).expect("the unfenced commit")
+    })?;
+    let fresh = sql(wal_audit::view(&cmp))?;
+    ensure(
+        base == fresh && base != pinned && base.debt.len() == pinned.debt.len() + 1,
+        || {
+            format!(
+                "unfenced: baseline {}, pin {}, fresh {}",
+                rows_of(&base),
+                rows_of(&pinned),
+                rows_of(&fresh)
+            )
+        },
+    )?;
+    sql(pin.execute_batch("COMMIT"))?;
+    sql(w.busy_timeout(std::time::Duration::ZERO))?;
+    let attempt = std::cell::RefCell::new(None);
+    let (_, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {
+        *attempt.borrow_mut() = Some(put_debt(&w, "fenced", 1))
+    })?;
+    let attempt = attempt.take().expect("the fenced attempt ran");
+    ensure(
+        attempt
+            .as_ref()
+            .is_err_and(|e| e.contains("locked") || e.contains("busy")),
+        || format!("the fenced commit was not refused BUSY: {attempt:?}"),
+    )?;
+    ensure(base == pinned, || {
+        format!(
+            "fenced: baseline {} but pin {}",
+            rows_of(&base),
+            rows_of(&pinned)
+        )
+    })?;
+    Ok(format!(
+        "unfenced: the raw prefix holds one more commit than the pin ({} against {}); fenced: the commit attempt failed ({}) and the baseline equals the pin",
+        rows_of(&fresh),
+        rows_of(&pinned),
+        attempt.unwrap_err()
+    ))
+}
+
+fn audit_uncommitted_tail(dir: &Path) -> Result<String, String> {
+    let (w, cmp, pin, mut fence, s) = (raw(dir), raw(dir), raw(dir), raw(dir), raw(dir));
+    seed(&w)?;
+    let (mut audit, base, pinned, _) = wal_audit::establish(Some(&mut fence), &pin, dir, || {})?;
+    ensure(audit.baseline == "C" && base == pinned, || {
+        format!("baseline {}", audit.baseline)
+    })?;
+    let committed = audit.extent();
+    spill(&s, "abandoned")?;
+    let copy = wal_bytes(dir);
+    ensure(copy.len() as u64 > committed, || {
+        "the transaction spilled no frames".into()
+    })?;
+    let open = audit.scan()?;
+    ensure(open.is_empty(), || {
+        format!("{} commits decoded from an open transaction", open.len())
+    })?;
+    let h = wal_audit::header(&copy)?;
+    let (txns, frames) = wal_audit::transactions(&h, &copy[32..], 32, header_sum(&copy));
+    ensure(txns.last().map(|t| t.end) == Some(committed), || {
+        "the copy's last commit is not the baseline's".into()
+    })?;
+    sql(s.execute_batch("ROLLBACK"))?;
+    put_debt(&w, "reuse-a", 1)?;
+    let after = one_commit(&mut audit, &cmp, "the commit after the rollback")?;
+    ensure(
+        after.debt.keys().all(|k| !k.starts_with("abandoned")),
+        || "abandoned rows decoded".into(),
+    )?;
+    ensure(audit.extent() < copy.len() as u64, || {
+        "the new commit did not reuse the abandoned frame positions".into()
+    })?;
+    Ok(format!(
+        "the open transaction's {} spilled frames were not reported ({} valid frames in the copy, {} commits); after the rollback a different commit reused their positions (extent {} within {} bytes) and decodes to the fresh view ({})",
+        frames - (committed as usize - 32) / (24 + h.page),
+        frames,
+        txns.len(),
+        audit.extent(),
+        copy.len(),
+        rows_of(&after)
+    ))
+}
+
+fn audit_corruption(dir: &Path) -> Result<String, String> {
+    let w = raw(dir);
+    seed(&w)?;
+    for i in 0..4 {
+        put_debt(&w, &format!("more-{i}"), 1)?;
+    }
+    let copy = wal_bytes(dir);
+    let h = wal_audit::header(&copy)?;
+    let sum = header_sum(&copy);
+    let count = |bytes: &[u8]| wal_audit::transactions(&h, &bytes[32..], 32, sum).0;
+    let txns = count(&copy);
+    let n = txns.len();
+    ensure(n == 6, || format!("{n} commits in the copy"))?;
+    let k = txns[2].end as usize;
+    let frame = 24 + h.page;
+    let mut out = Vec::new();
+    let mut prefix = |what: &str, change: &dyn Fn(&mut Vec<u8>)| -> Result<(), String> {
+        let mut bytes = copy.clone();
+        change(&mut bytes);
+        ensure(bytes != copy, || format!("{what}: the copy did not change"))?;
+        let got = count(&bytes);
+        ensure(got.len() == 3 && got[2].end as usize == k, || {
+            format!("{what}: {} commits", got.len())
+        })?;
+        out.push(format!("{what}: the prefix ends before frame at {k}"));
+        Ok(())
+    };
+    prefix("flipped checksum", &|b| b[k + 16] ^= 1)?;
+    prefix("changed salt", &|b| b[k + 8] ^= 1)?;
+    prefix("torn frame", &|b| {
+        b[k + 24 + frame / 2..k + frame]
+            .iter_mut()
+            .for_each(|x| *x ^= 0xff)
+    })?;
+    let cut = (txns[n - 2].end + txns[n - 1].end) as usize / 2;
+    let got = count(&copy[..cut]);
+    ensure(got.len() == n - 1, || format!("cut: {} commits", got.len()))?;
+    out.push(format!(
+        "cut at {cut} inside the last transaction: {} commits",
+        got.len()
+    ));
+    let mut bad = copy.clone();
+    bad[24] ^= 1;
+    let refused = wal_audit::header(&bad);
+    ensure(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.starts_with("audit inconclusive")),
+        || "a bad header checksum was accepted".into(),
+    )?;
+    out.push(format!("bad header checksum: {}", refused.unwrap_err()));
+    // A leaf index page whose one cell has a 5000-byte payload, 908 bytes of it local, and a record header whose first
+    // field (4990 bytes of text) runs past the local payload.
+    let mut page = vec![0u8; 4096];
+    page[0] = 0x0a;
+    page[3..5].copy_from_slice(&1u16.to_be_bytes());
+    page[8..10].copy_from_slice(&200u16.to_be_bytes());
+    page[200..205].copy_from_slice(&[0xa7, 0x08, 0x03, 0xce, 0x09]);
+    let decoded = wal_audit::rows(&|_| Ok(page.clone()), 4096, 2, 1);
+    ensure(
+        decoded
+            .as_ref()
+            .is_err_and(|e| e.contains("exceeds the local payload")),
+        || format!("an overflowing row decoded as {decoded:?}"),
+    )?;
+    out.push(format!("overflowing row: {}", decoded.unwrap_err()));
+    Ok(out.join("; "))
 }
 
 /// The file ID of the object now at `path`.
