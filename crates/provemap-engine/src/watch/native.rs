@@ -940,14 +940,31 @@ pub(crate) struct NativeWatcher {
     outcome: Option<Result<(), usize>>,
 }
 
+/// The process-wide native admission. Starting the adapter and poisoning it are serialized by this lock, which is held
+/// only to read or write the state, never across a drain or a join.
+struct NativeAdmission {
+    /// An adapter could not prove its reads drained: no new adapter starts in this process. Never cleared.
+    poisoned: bool,
+}
+
+static ADMISSION: Mutex<NativeAdmission> = Mutex::new(NativeAdmission { poisoned: false });
+
+fn admission() -> std::sync::MutexGuard<'static, NativeAdmission> {
+    ADMISSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Whether an unproven teardown in this process has refused every later native admission.
 pub(crate) fn admission_poisoned() -> bool {
-    false
+    admission().poisoned
 }
 
 impl NativeWatcher {
     /// Admits the adapter unless an earlier teardown in this process could not prove its reads drained.
     pub(crate) fn start(sender: EventSender, hooks: Hooks) -> Result<Self, Reason> {
+        let admission = admission();
+        if admission.poisoned {
+            return Err(Reason::Poisoned);
+        }
         #[cfg(test)]
         let api = hooks.steps.as_ref().map_or(Steps::OS.api, |steps| steps.api);
         #[cfg(not(test))]
@@ -974,6 +991,7 @@ impl NativeWatcher {
                 .spawn(move || worker(shared))
                 .map_err(|error| Reason::ProbeFailed(Step::Start, error))?
         };
+        drop(admission);
         #[cfg(test)]
         let generation = hooks.generation.unwrap_or(0);
         #[cfg(not(test))]
@@ -1144,6 +1162,10 @@ impl NativeWatcher {
             #[cfg(test)]
             self.shared.stats.joined.store(true, Ordering::SeqCst);
             let leaked = self.shared.lock().leaked;
+            if leaked != 0 {
+                // Published before this shutdown (or the Drop running it) returns; running healthy adapters go on.
+                admission().poisoned = true;
+            }
             self.outcome = Some(if leaked == 0 { Ok(()) } else { Err(leaked) });
         }
         match self.outcome {
