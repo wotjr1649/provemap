@@ -148,6 +148,7 @@ pub(super) fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::native::{Endpoint, Kind, NativeId, Registration, Role};
     use crate::store::{Reader, Writer, completion, new_epoch, queued_path, queued_paths};
     use std::fs;
     use std::path::PathBuf;
@@ -170,6 +171,215 @@ mod tests {
 
     fn inspect<T>(dir: &Fixture, query: impl FnOnce(&Connection) -> Result<T>) -> T {
         Reader::open(&dir.0).unwrap().read(query).unwrap().value
+    }
+
+    fn revision15_entry(path: &str, role: Role) -> (String, Registration, Endpoint) {
+        (
+            path.into(),
+            Registration {
+                volume: [1, 0, 0, 0, 0, 0, 0, 0],
+                root_id: [2; 16],
+                generation: 7,
+            },
+            Endpoint {
+                role,
+                id: NativeId {
+                    volume: [1, 0, 0, 0, 0, 0, 0, 0],
+                    file_id: [3; 16],
+                },
+                parent_id: [4; 16],
+                kind: Kind::File,
+            },
+        )
+    }
+
+    fn revision15_register(
+        writer: &mut Writer,
+        entries: &[(String, Registration, Endpoint)],
+    ) -> bool {
+        let mut tx = writer.begin().unwrap();
+        let fits = tx.register_native(entries).unwrap();
+        tx.finish().unwrap();
+        fits
+    }
+
+    /// The persisted tuple of a path: file ID, parent ID, kind and uncovered-role bits.
+    fn revision15_tuple(dir: &Fixture, path: &str) -> Option<(Vec<u8>, Vec<u8>, i64, i64)> {
+        let identity = path_identity(path);
+        inspect(dir, |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT file_id, parent_id, kind, roles FROM native_debt WHERE identity = ?1",
+                    [identity],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?)
+        })
+    }
+
+    fn revision15_tuples(dir: &Fixture) -> i64 {
+        inspect(dir, |conn| {
+            Ok(conn.query_row("SELECT count(*) FROM native_debt", [], |row| row.get(0))?)
+        })
+    }
+
+    #[test]
+    fn revision15_native_debt_tuple_persists_with_watch_registration() {
+        let (dir, mut writer) = Fixture::open();
+        assert!(revision15_register(
+            &mut writer,
+            &[revision15_entry("a.toy", Role::Content)]
+        ));
+        assert_eq!(
+            writer.queue_origins(&path_identity("a.toy")).unwrap(),
+            WATCH
+        );
+        assert_eq!(
+            revision15_tuple(&dir, "a.toy"),
+            Some((
+                vec![3; 16],
+                vec![4; 16],
+                Kind::File as i64,
+                Role::Content as i64
+            ))
+        );
+        assert!(
+            writer
+                .register_watch(&BTreeSet::from(["b.toy".into()]))
+                .unwrap()
+        );
+        assert_eq!(revision15_tuple(&dir, "b.toy"), None);
+        assert_eq!(revision15_tuples(&dir), 1);
+    }
+
+    #[test]
+    fn revision15_compatible_content_and_file_target_merge_roles() {
+        let (dir, mut writer) = Fixture::open();
+        // Coalesced in one registration, then a separate one.
+        assert!(revision15_register(
+            &mut writer,
+            &[
+                revision15_entry("a.toy", Role::FileTarget),
+                revision15_entry("a.toy", Role::Content),
+            ]
+        ));
+        assert!(revision15_register(
+            &mut writer,
+            &[revision15_entry("b.toy", Role::FileTarget)]
+        ));
+        assert!(revision15_register(
+            &mut writer,
+            &[revision15_entry("b.toy", Role::Content)]
+        ));
+        let both = (Role::Content as i64) | (Role::FileTarget as i64);
+        for path in ["a.toy", "b.toy"] {
+            assert_eq!(
+                revision15_tuple(&dir, path).map(|tuple| tuple.3),
+                Some(both),
+                "{path}"
+            );
+        }
+        assert_eq!(revision15_tuples(&dir), 2);
+        assert!(!inspect(&dir, completion).discovery_pending);
+    }
+
+    #[test]
+    fn revision15_contradictory_tuple_components_collapse_debt() {
+        type Change = fn(&mut (String, Registration, Endpoint));
+        let changes: [(&str, Change); 6] = [
+            ("file id", |e| e.2.id.file_id[15] ^= 1),
+            ("parent id", |e| e.2.parent_id[15] ^= 1),
+            ("generation", |e| e.1.generation += 1),
+            ("root", |e| e.1.root_id[15] ^= 1),
+            ("volume high byte", |e| e.2.id.volume[7] = 9),
+            ("kind", |e| e.2.kind = Kind::Dir),
+        ];
+        for (case, change) in changes {
+            let (dir, mut writer) = Fixture::open();
+            writer.set_queue(&["other.toy".into()]).unwrap();
+            let mut tx = writer.begin().unwrap();
+            tx.set_meta("failed_inputs", r#"[["locked.toy","io_error"]]"#)
+                .unwrap();
+            tx.finish().unwrap();
+            assert!(
+                revision15_register(&mut writer, &[revision15_entry("a.toy", Role::Content)]),
+                "{case}"
+            );
+            assert_eq!(revision15_tuples(&dir), 1, "{case}");
+            let mut contradictory = revision15_entry("a.toy", Role::Content);
+            change(&mut contradictory);
+            assert!(
+                !revision15_register(&mut writer, &[contradictory]),
+                "{case}"
+            );
+            let health = inspect(&dir, completion);
+            assert!(health.discovery_pending, "{case}");
+            assert_eq!(health.failed_inputs.len(), 1, "{case}");
+            assert_eq!(inspect(&dir, usage), (0, 0), "{case}");
+            assert_eq!(inspect(&dir, queued_paths), ["other.toy"], "{case}");
+            assert_eq!(revision15_tuples(&dir), 0, "{case}");
+        }
+    }
+
+    #[test]
+    fn revision15_set_queue_and_quota_collapse_preserve_native_obligations() {
+        // Replace-all with watch debt sets recovery and drops only the watch tuples.
+        let (dir, mut writer) = Fixture::open();
+        assert!(revision15_register(
+            &mut writer,
+            &[revision15_entry("a.toy", Role::Content)]
+        ));
+        assert_eq!(revision15_tuples(&dir), 1);
+        writer.set_queue(&["x.toy".into()]).unwrap();
+        assert!(inspect(&dir, completion).discovery_pending);
+        assert_eq!(inspect(&dir, queued_paths), ["x.toy"]);
+        assert_eq!(revision15_tuples(&dir), 0);
+
+        // The 4,096-row overflow collapses the same way.
+        let (dir, mut writer) = Fixture::open();
+        writer.set_queue(&["other.toy".into()]).unwrap();
+        assert!(revision15_register(
+            &mut writer,
+            &[revision15_entry("a.toy", Role::Content)]
+        ));
+        assert_eq!(revision15_tuples(&dir), 1);
+        let excess: BTreeSet<String> = (0..MAX_PATHS).map(|n| format!("w{n}.toy")).collect();
+        assert!(!writer.register_watch(&excess).unwrap());
+        assert_eq!(inspect(&dir, usage), (0, 0));
+        assert_eq!(inspect(&dir, queued_paths), ["other.toy"]);
+        assert_eq!(revision15_tuples(&dir), 0);
+
+        // Origin transitions: 3 -> 1 keeps the tuple with the watch bit, 3 -> 2 drops it.
+        let (dir, mut writer) = Fixture::open();
+        writer.set_queue(&["c.toy".into()]).unwrap();
+        assert!(revision15_register(
+            &mut writer,
+            &[
+                revision15_entry("c.toy", Role::Content),
+                revision15_entry("d.toy", Role::Content),
+            ]
+        ));
+        let c = path_identity("c.toy");
+        assert_eq!(writer.queue_origins(&c).unwrap(), 3);
+        let tx = writer.begin().unwrap();
+        complete(
+            tx.conn(),
+            false,
+            false,
+            &BTreeSet::from([c.clone()]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        tx.finish().unwrap();
+        assert_eq!(writer.queue_origins(&c).unwrap(), WATCH);
+        assert!(revision15_tuple(&dir, "c.toy").is_some());
+        writer.register(&["c.toy".into()]).unwrap();
+        assert_eq!(writer.queue_origins(&c).unwrap(), 3);
+        writer.mark_watch_loss().unwrap();
+        assert_eq!(writer.queue_origins(&c).unwrap(), 2);
+        assert_eq!(revision15_tuple(&dir, "c.toy"), None);
+        assert_eq!(revision15_tuple(&dir, "d.toy"), None);
+        assert_eq!(revision15_tuples(&dir), 0);
     }
 
     #[test]

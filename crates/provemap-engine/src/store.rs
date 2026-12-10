@@ -1124,6 +1124,403 @@ mod tests {
         assert_eq!(revision15_foreign_keys(&writer.conn), 1);
     }
 
+    fn revision15_native_row(conn: &Connection, path: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT volume, file_id FROM native_ids WHERE path = ?1",
+            [path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .unwrap()
+    }
+
+    fn revision15_id(volume: u8, file_id: u8) -> super::native::NativeId {
+        super::native::NativeId {
+            volume: [volume; 8],
+            file_id: [file_id; 16],
+        }
+    }
+
+    #[test]
+    fn revision15_identity_lookup_reads_at_most_two_rows_in_one_snapshot() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        // The seed gives each of these paths the same identity (volume 1, file ID 2).
+        for path in ["a.toy", "b.toy", "c.toy"] {
+            revision15_seed_native_row(&mut writer, path);
+        }
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("d.toy")).unwrap();
+        tx.conn()
+            .execute(
+                "INSERT INTO native_ids (path, volume, file_id) VALUES ('d.toy', ?1, ?2)",
+                rusqlite::params![vec![3u8; 8], vec![4u8; 16]],
+            )
+            .unwrap();
+        tx.commit().unwrap();
+        let (shared, sole) = Reader::open(&dir.0)
+            .unwrap()
+            .read(|conn| {
+                Ok((
+                    super::native::native_paths(conn, revision15_id(1, 2))?,
+                    super::native::native_paths(conn, revision15_id(3, 4))?,
+                ))
+            })
+            .unwrap()
+            .value;
+        assert_eq!(shared.len(), 2, "{shared:?}");
+        assert!(
+            shared
+                .iter()
+                .all(|path| ["a.toy", "b.toy", "c.toy"].contains(&path.as_str())),
+            "{shared:?}"
+        );
+        assert_eq!(sole, ["d.toy"]);
+    }
+
+    #[test]
+    fn revision15_witnessed_replace_and_identity_only_write_keep_the_map_valid() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        revision15_seed_native_row(&mut writer, "a.toy");
+        let witnessed = revision15_id(5, 6);
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file_witnessed(&revision15_facts("a.toy"), witnessed)
+            .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            revision15_native_row(&writer.conn, "a.toy"),
+            Some((vec![5; 8], vec![6; 16]))
+        );
+        assert_eq!(
+            super::meta(&writer.conn, "native_map_valid")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+
+        let version = writer.graph_version().unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.put_native_id("a.toy", revision15_id(7, 8)).unwrap();
+        let outcome = tx.finish_metadata().unwrap();
+        assert_eq!(outcome.version, version);
+        assert_eq!(writer.graph_version().unwrap(), version);
+        assert_eq!(
+            revision15_native_row(&writer.conn, "a.toy"),
+            Some((vec![7; 8], vec![8; 16]))
+        );
+        assert_eq!(
+            super::meta(&writer.conn, "native_map_valid")
+                .unwrap()
+                .as_deref(),
+            Some("true")
+        );
+
+        let mut tx = writer.begin().unwrap();
+        tx.replace_file_witnessed(&revision15_facts("a.toy"), witnessed)
+            .unwrap();
+        drop(tx);
+        assert_eq!(
+            revision15_native_row(&writer.conn, "a.toy"),
+            Some((vec![7; 8], vec![8; 16])),
+            "a rolled-back witnessed replace changed the identity"
+        );
+    }
+
+    /// A store whose WAL is past the real checkpoint threshold while `pin` holds a read snapshot taken first.
+    struct Padded {
+        writer: Writer,
+        pin: Option<Connection>,
+        dir: TestStore,
+    }
+
+    fn revision15_wal_bytes(dir: &TestStore) -> u64 {
+        std::fs::metadata(dir.0.join("graph.db-wal")).unwrap().len()
+    }
+
+    fn revision15_padded(marker: bool) -> Padded {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let pin = Connection::open_with_flags(
+            dir.0.join("graph.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        pin.execute_batch("BEGIN").unwrap();
+        let _: i64 = pin
+            .query_row("SELECT count(*) FROM meta", [], |row| row.get(0))
+            .unwrap();
+        let padding = "p".repeat(1 << 20);
+        let mut rounds = 0;
+        while revision15_wal_bytes(&dir) <= super::WAL_CHECKPOINT_BYTES + (4 << 20) {
+            rounds += 1;
+            assert!(rounds <= 200, "the WAL did not grow past the threshold");
+            let mut tx = writer.begin().unwrap();
+            tx.set_meta("revision15_padding", &format!("{rounds}{padding}"))
+                .unwrap();
+            tx.finish().unwrap();
+        }
+        if marker {
+            let mut tx = writer.begin().unwrap();
+            tx.set_meta("watch_stat_pending", "true").unwrap();
+            tx.finish().unwrap();
+        }
+        Padded {
+            writer,
+            pin: Some(pin),
+            dir,
+        }
+    }
+
+    impl Padded {
+        /// A separate, fresh read snapshot.
+        fn fresh<T>(
+            &self,
+            query: impl FnOnce(&Connection) -> super::Result<T>,
+        ) -> super::Answer<T> {
+            Reader::open(&self.dir.0).unwrap().read(query).unwrap()
+        }
+
+        /// Checkpoint is deferred while the setup pin holds, then performed once it is released.
+        fn deferred_then_performed(&mut self, version: u64) {
+            assert!(revision15_wal_bytes(&self.dir) > super::WAL_CHECKPOINT_BYTES);
+            assert!(self.writer.checkpoint(version).unwrap(), "not deferred");
+            self.release();
+            assert!(!self.writer.checkpoint(version).unwrap(), "not performed");
+        }
+
+        fn release(&mut self) {
+            if let Some(pin) = self.pin.take() {
+                pin.execute_batch("COMMIT").unwrap();
+            }
+        }
+    }
+
+    fn revision15_stat(conn: &Connection) -> super::Result<Option<String>> {
+        super::meta(conn, "watch_stat_pending")
+    }
+
+    #[test]
+    fn revision15_store_stat_marker_clear_without_version_reaches_checkpoint() {
+        let mut p = revision15_padded(true);
+        let seeded = p.fresh(revision15_stat);
+        assert_eq!(seeded.value.as_deref(), Some("true"));
+        let mut tx = p.writer.begin().unwrap();
+        tx.set_stat_pending(false).unwrap();
+        let outcome = tx.finish_metadata().unwrap();
+        let cleared = p.fresh(revision15_stat);
+        assert_eq!(cleared.value, None, "the clear did not commit");
+        assert_eq!(cleared.db_epoch, seeded.db_epoch);
+        assert_eq!(cleared.graph_version, seeded.graph_version);
+        assert_eq!(outcome.version, seeded.graph_version);
+        p.deferred_then_performed(outcome.version);
+
+        let mut tx = p.writer.begin().unwrap();
+        tx.set_stat_pending(true).unwrap();
+        tx.finish_metadata().unwrap();
+        assert_eq!(p.fresh(revision15_stat).value.as_deref(), Some("true"));
+    }
+
+    fn revision15_registration() -> (super::native::Registration, super::native::Endpoint) {
+        use super::native::{Endpoint, Kind, Registration, Role};
+        (
+            Registration {
+                volume: [1; 8],
+                root_id: [2; 16],
+                generation: 7,
+            },
+            Endpoint {
+                role: Role::Content,
+                id: revision15_id(1, 3),
+                parent_id: [4; 16],
+                kind: Kind::File,
+            },
+        )
+    }
+
+    type Revision15Tuple = (Vec<u8>, Vec<u8>, i64, Vec<u8>, Vec<u8>, Vec<u8>, i64, i64);
+
+    fn revision15_tuple(conn: &Connection, path: &str) -> super::Result<Option<Revision15Tuple>> {
+        use rusqlite::OptionalExtension;
+        Ok(conn
+            .query_row(
+                "SELECT reg_volume, root_id, generation, volume, file_id, parent_id, kind, roles
+                 FROM native_debt WHERE identity = ?1",
+                [crate::index::path_identity(path)],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    #[test]
+    fn revision15_store_native_debt_registration_reaches_checkpoint() {
+        let mut p = revision15_padded(false);
+        let before = p.fresh(|_| Ok(()));
+        let (registration, endpoint) = revision15_registration();
+        let mut tx = p.writer.begin().unwrap();
+        assert!(
+            tx.register_native(&[("a.toy".into(), registration, endpoint)])
+                .unwrap()
+        );
+        let outcome = tx.finish_metadata().unwrap();
+        let after = p.fresh(|conn| {
+            Ok((
+                super::queue::origins(conn, &crate::index::path_identity("a.toy"))?,
+                revision15_tuple(conn, "a.toy")?,
+            ))
+        });
+        assert_eq!(after.value.0 & super::queue::WATCH, super::queue::WATCH);
+        assert_eq!(
+            after.value.1,
+            Some((
+                vec![1; 8],
+                vec![2; 16],
+                7,
+                vec![1; 8],
+                vec![3; 16],
+                vec![4; 16],
+                0,
+                1
+            ))
+        );
+        assert_eq!(after.db_epoch, before.db_epoch);
+        assert_eq!(after.graph_version, before.graph_version);
+        assert_eq!(outcome.version, before.graph_version);
+        p.deferred_then_performed(outcome.version);
+    }
+
+    #[test]
+    fn revision15_store_identity_row_write_reaches_checkpoint() {
+        let mut p = revision15_padded(false);
+        let mut tx = p.writer.begin().unwrap();
+        tx.replace_file(&revision15_facts("a.toy")).unwrap();
+        tx.conn()
+            .execute(
+                "INSERT INTO native_ids (path, volume, file_id) VALUES ('a.toy', ?1, ?2)",
+                rusqlite::params![vec![1u8; 8], vec![2u8; 16]],
+            )
+            .unwrap();
+        tx.finish().unwrap();
+        let before = p.fresh(|conn| Ok(revision15_native_row(conn, "a.toy")));
+        assert_eq!(before.value, Some((vec![1; 8], vec![2; 16])));
+        let mut tx = p.writer.begin().unwrap();
+        tx.put_native_id("a.toy", revision15_id(9, 10)).unwrap();
+        let outcome = tx.finish_metadata().unwrap();
+        let after = p.fresh(|conn| Ok(revision15_native_row(conn, "a.toy")));
+        assert_eq!(after.value, Some((vec![9; 8], vec![10; 16])));
+        assert_eq!(after.db_epoch, before.db_epoch);
+        assert_eq!(after.graph_version, before.graph_version);
+        assert_eq!(outcome.version, before.graph_version);
+        p.deferred_then_performed(outcome.version);
+    }
+
+    #[test]
+    fn revision15_store_metadata_only_post_commit_maintenance_keeps_the_commit() {
+        let mut p = revision15_padded(true);
+        let seeded = p.fresh(revision15_stat);
+        assert_eq!(seeded.value.as_deref(), Some("true"));
+        let mut tx = p.writer.begin().unwrap();
+        tx.set_stat_pending(false).unwrap();
+        let outcome = tx.finish_metadata().unwrap();
+        deny_sql(&p.writer.conn, true);
+        let maintenance = p.writer.checkpoint(outcome.version);
+        deny_sql(&p.writer.conn, false);
+        assert!(
+            matches!(maintenance, Err(StoreError::Maintenance { version, .. }) if version == seeded.graph_version),
+            "{maintenance:?}"
+        );
+        let after = p.fresh(revision15_stat);
+        assert_eq!(after.value, None, "the committed clear was lost");
+        assert_eq!(after.graph_version, seeded.graph_version);
+        p.release();
+    }
+
+    /// Limited guard: the write fails at BEGIN IMMEDIATE, before any revision-15 method runs.
+    #[test]
+    fn revision15_store_metadata_only_pre_commit_busy_keeps_the_state() {
+        let dir = TestStore::new();
+        let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+        writer.conn.busy_timeout(Duration::ZERO).unwrap();
+        let mut tx = writer.begin().unwrap();
+        tx.set_meta("watch_stat_pending", "true").unwrap();
+        tx.conn()
+            .execute_batch(
+                "INSERT INTO queue (identity, path, origins, active) VALUES ('a.toy', 'a.toy', 1, 1);
+                 INSERT INTO native_debt VALUES ('a.toy', zeroblob(8), zeroblob(16), 1, zeroblob(8),
+                     zeroblob(16), zeroblob(16), 0, 1);",
+            )
+            .unwrap();
+        tx.finish().unwrap();
+        let state = |dir: &TestStore| {
+            Reader::open(&dir.0)
+                .unwrap()
+                .read(|conn| {
+                    let tuples: i64 =
+                        conn.query_row("SELECT count(*) FROM native_debt", [], |row| row.get(0))?;
+                    Ok((revision15_stat(conn)?, tuples))
+                })
+                .unwrap()
+        };
+        let before = state(&dir);
+        let other = Connection::open(dir.0.join("graph.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let busy = writer.begin().and_then(|mut tx| {
+            tx.set_stat_pending(false)?;
+            tx.finish_metadata()
+        });
+        assert!(matches!(&busy, Err(error) if error.is_busy()), "{busy:?}");
+        writer.confirm_cleanup().unwrap();
+        other.execute_batch("ROLLBACK").unwrap();
+        let after = state(&dir);
+        assert_eq!(after.value, before.value);
+        assert_eq!(after.value, (Some("true".into()), 1));
+        assert_eq!(after.graph_version, before.graph_version);
+    }
+
+    /// Guard: physical provenance and debt never enter the canonical dump.
+    #[test]
+    fn revision15_canonical_dump_excludes_native_provenance() {
+        let dumps: Vec<String> = [false, true]
+            .into_iter()
+            .map(|native| {
+                let dir = TestStore::new();
+                let mut writer = Writer::open(&dir.0).unwrap().unwrap();
+                let mut tx = writer.begin().unwrap();
+                tx.replace_file(&revision15_facts("a.toy")).unwrap();
+                if native {
+                    tx.conn()
+                        .execute_batch(
+                            "INSERT INTO native_ids VALUES ('a.toy', zeroblob(8), zeroblob(16));
+                             INSERT INTO queue (identity, path, origins, active) VALUES ('a.toy', 'a.toy', 1, 1);
+                             INSERT INTO native_debt VALUES ('a.toy', zeroblob(8), zeroblob(16), 1,
+                                 zeroblob(8), zeroblob(16), zeroblob(16), 0, 1);",
+                        )
+                        .unwrap();
+                }
+                tx.commit().unwrap();
+                Reader::open(&dir.0)
+                    .unwrap()
+                    .read(super::dump)
+                    .unwrap()
+                    .value
+            })
+            .collect();
+        assert_eq!(dumps[0], dumps[1]);
+    }
+
     /// A ready store with one persisted pending marker written without a new graph version.
     struct Marked {
         writer: Writer,
