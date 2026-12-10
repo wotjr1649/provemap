@@ -1506,9 +1506,10 @@ fn revision15_deferred_control_makes_no_head_observation() {
     let root_handle = Root::new(&root).unwrap();
     let (watch, startup) = Watch::start(toy_indexer(&root_handle, &data), Duration::from_secs(60), never, idle);
     inconclusive("startup", startup);
+    // The alias is set before HEAD is locked: SetFileShortNameW on .git is denied while a child is held open.
+    set_short_name(&root.join(".git"), "GITALS");
     let mut reader = Reader::open(&data).unwrap();
     let lock = fail_head(&watch, &root_handle, &mut reader);
-    set_short_name(&root.join(".git"), "GITALS");
     let before = head_observations(&watch);
     watch
         .send
