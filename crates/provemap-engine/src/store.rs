@@ -2503,7 +2503,15 @@ impl WriteTxn<'_> {
     /// Checks that every site of a changed file has an edge and no edge targets a removed symbol, then commits the
     /// next `graph_version` and returns it. A maintenance error names the already committed version.
     pub fn commit(mut self) -> Result<u64> {
-        let version = self.commit_graph(|_| Ok(()))?;
+        // A1 invariant W: this public commit resolves no WATCH native debt, so with debt present the map stops being valid.
+        let version = self.commit_graph(|c| {
+            if c.query_row("SELECT EXISTS (SELECT 1 FROM native_debt)", [], |r| {
+                r.get::<_, bool>(0)
+            })? {
+                c.execute("DELETE FROM meta WHERE key = ?1", [native::MAP_VALID])?;
+            }
+            Ok(())
+        })?;
         self.writer.checkpoint(version)?;
         Ok(version)
     }

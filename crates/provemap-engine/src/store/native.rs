@@ -250,7 +250,7 @@ impl WriteTxn<'_> {
     }
 
     /// Deletes the validity marker on every unwitnessed replace, since the map may be marked valid again in between.
-    pub(super) fn invalidate_native_map(&mut self) -> Result<()> {
+    pub(crate) fn invalidate_native_map(&mut self) -> Result<()> {
         self.conn()
             .prepare_cached("DELETE FROM meta WHERE key = ?1")?
             .execute([MAP_VALID])?;

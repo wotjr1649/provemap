@@ -294,13 +294,14 @@ impl Default for Invalidation {
 }
 
 /// An attempt's native outcome for its COMMIT: witnessed identities, covered debt roles, map completeness, paths
-/// whose identity is forgotten, and the identities observed absent (A1).
+/// whose identity is forgotten, the identities observed absent (A1), and whether its loaded snapshot held native debt.
 type NativeOutcome = (
     BTreeMap<String, crate::store::native::NativeId>,
     BTreeMap<String, u8>,
     bool,
     BTreeSet<String>,
     BTreeSet<String>,
+    bool,
 );
 
 /// What one sweep or update did.
@@ -854,6 +855,7 @@ impl<E: Extractor> Indexer<E> {
                 (attempt, inputs, None, false)
             }
         };
+        let debt_loaded = !attempt.debt.is_empty();
         let Attempt {
             changes,
             skipped: attempted_skips,
@@ -924,7 +926,14 @@ impl<E: Extractor> Indexer<E> {
         let map_complete = native_session && full && hash_every && new.failed_inputs.is_empty();
         let report = self.apply(
             changes,
-            (witnesses, covered, map_complete, unidentified, absent),
+            (
+                witnesses,
+                covered,
+                map_complete,
+                unidentified,
+                absent,
+                debt_loaded,
+            ),
             skipped,
             head,
             inputs,
@@ -1663,7 +1672,7 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
-        (witnesses, native_covered, map_complete, unidentified, _absent): NativeOutcome,
+        (witnesses, native_covered, map_complete, unidentified, _absent, debt_loaded): NativeOutcome,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
@@ -1749,6 +1758,13 @@ impl<E: Extractor> Indexer<E> {
         let rules = self.invalidation;
         let paths: Vec<String> = changes.keys().cloned().collect();
         let mut tx = self.writer.begin()?;
+        // A1 invariant W, interim rule (A1:220–222): a non-watch attempt resolves no WATCH native debt, so with debt in its
+        // loaded snapshot its COMMIT deletes the map's validity, and nothing in the same COMMIT restores it.
+        let unresolved = !watch && debt_loaded;
+        if unresolved {
+            tx.invalidate_native_map()?;
+        }
+        let map_complete = map_complete && !unresolved;
         tx.set_progress(old, &new)?;
         // A covering full recovery covers every native-debt role; other completions cover Old and what their verified
         // reads covered.

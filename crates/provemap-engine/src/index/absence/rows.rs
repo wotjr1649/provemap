@@ -309,6 +309,7 @@ fn run_effect(ix: &mut Indexer<Toy>, duty: &Duty, loss: bool) -> crate::store::R
     let mut attempt = Attempt::new(&stored);
     attempt.debt = ix.writer.native_debt()?;
     attempt.apply_absent(duty, Observation::Absent);
+    let debt_loaded = !attempt.debt.is_empty();
     let Attempt {
         changes,
         skipped,
@@ -332,7 +333,14 @@ fn run_effect(ix: &mut Indexer<Toy>, duty: &Duty, loss: bool) -> crate::store::R
     let mut cut = || loss;
     ix.apply(
         changes,
-        (witnesses, covered, false, BTreeSet::new(), absent),
+        (
+            witnesses,
+            covered,
+            false,
+            BTreeSet::new(),
+            absent,
+            debt_loaded,
+        ),
         skipped,
         None,
         inputs,

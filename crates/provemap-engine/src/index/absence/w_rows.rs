@@ -273,6 +273,7 @@ fn a1_w_c_completion_keeps_a_duty_registered_after_the_load() {
             .unwrap()
     );
     tx.finish().unwrap();
+    let debt_loaded = !attempt.debt.is_empty();
     let Attempt {
         changes,
         skipped,
@@ -295,7 +296,14 @@ fn a1_w_c_completion_keeps_a_duty_registered_after_the_load() {
     let mut cut = || false;
     ix.apply(
         changes,
-        (witnesses, covered, false, BTreeSet::new(), absent),
+        (
+            witnesses,
+            covered,
+            false,
+            BTreeSet::new(),
+            absent,
+            debt_loaded,
+        ),
         skipped,
         None,
         inputs,
