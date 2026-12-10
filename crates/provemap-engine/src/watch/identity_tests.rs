@@ -1576,9 +1576,41 @@ fn revision15_native_stat_transfer_with_named_debt() {
 fn revision15_native_old_head_under_an_aliased_parent() {
     use super::revision15_tests::{fail_head, head_observations};
     use crate::test_fixtures::short_name;
+    // The HEAD branch, not the periodic retry, observed HEAD: the batch's first attempt is a HEAD retry that neither
+    // sweeps nor recovers (a periodic attempt sweeps), no wait before it was a periodic one, no HEAD observation came
+    // before it, and the whole interval is bounded by 20 s, inside the session's 60 s periodic deadline.
+    fn head_branch(seen: &[WatchTrace]) -> bool {
+        let Some(start) = seen
+            .iter()
+            .position(|e| matches!(e, WatchTrace::AttemptStarted { .. }))
+        else {
+            return false;
+        };
+        matches!(
+            seen[start],
+            WatchTrace::AttemptStarted {
+                recovery: false,
+                retry_head: true,
+                sweep: false,
+                ..
+            }
+        ) && !seen[..start].iter().any(|e| {
+            matches!(
+                e,
+                WatchTrace::HeadObserved { .. }
+                    | WatchTrace::Waiting {
+                        wake: trace::Wake::Periodic,
+                        ..
+                    }
+            )
+        })
+    }
     let mut report = String::new();
     let mut failures = vec![];
-    for case in ["alias-git", "alias-other", "unresolvable"] {
+    let mut unproved = vec![];
+    // The literal `.git/HEAD` control's HEAD-observation delta, which the alias case must equal.
+    let mut literal = None;
+    for case in ["literal-git", "alias-git", "alias-other", "unresolvable"] {
         let mut s = session(&format!("aliased-head-{case}"), &[], never);
         let git_alias = short_name(&s.path(".git"));
         if git_alias.eq_ignore_ascii_case(".git") {
@@ -1600,6 +1632,10 @@ fn revision15_native_old_head_under_an_aliased_parent() {
                 format!("{git_alias}/HEAD"),
                 endpoint(&s.path(".git/HEAD"), Role::Old),
             ),
+            "literal-git" => (
+                ".git/HEAD".to_string(),
+                endpoint(&s.path(".git/HEAD"), Role::Old),
+            ),
             _ => {
                 if s.root.join("GITZZZ~9").exists() {
                     panic!("fixture precondition: {case}: GITZZZ~9 resolves");
@@ -1614,7 +1650,7 @@ fn revision15_native_old_head_under_an_aliased_parent() {
         drop(lock);
         match case {
             "alias-other" => std::fs::remove_file(s.path("gitother-longname/HEAD")).unwrap(),
-            "alias-git" => std::fs::remove_file(s.path(".git/HEAD")).unwrap(),
+            "alias-git" | "literal-git" => std::fs::remove_file(s.path(".git/HEAD")).unwrap(),
             _ => {}
         }
         let before = head_observations(&s.watch);
@@ -1648,7 +1684,23 @@ fn revision15_native_old_head_under_an_aliased_parent() {
         let base = s.close(&report);
         let failed_kept = owed == Some(crate::store::RehashOwed::Unavailable);
         let ok = match case {
-            "alias-git" => traced > 0 && after == before + 1,
+            "literal-git" => {
+                if traced == 0 || !head_branch(&seen) {
+                    unproved.push(format!(
+                        "{case}: the literal control did not take the HEAD branch"
+                    ));
+                }
+                literal = Some(after - before);
+                true
+            }
+            "alias-git" => {
+                if traced > 0 && !head_branch(&seen) {
+                    unproved.push(format!(
+                        "{case}: HEAD was observed, but not by the record's HEAD-branch attempt"
+                    ));
+                }
+                traced > 0 && literal == Some(after - before)
+            }
             "alias-other" => {
                 seen.iter()
                     .any(|e| matches!(e, WatchTrace::StatTransfer { busy: false }))
@@ -1678,6 +1730,9 @@ fn revision15_native_old_head_under_an_aliased_parent() {
         } else {
             failures.push(case);
         }
+    }
+    if !unproved.is_empty() {
+        panic!("observer inconclusive: {unproved:?}\n{report}");
     }
     assert!(failures.is_empty(), "{failures:?}\n{report}");
 }
