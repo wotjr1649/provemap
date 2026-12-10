@@ -1369,8 +1369,22 @@ impl<E: Extractor> Indexer<E> {
         attempt: &mut Attempt,
         remember_path: bool,
     ) -> store::Result<Vec<String>> {
+        // The obligation is the identity of the spelling the work names, taken before an alias can redirect it.
+        let obligation = path_identity(rel);
+        let duty = |identity: &str| {
+            attempt
+                .debt
+                .get(identity)
+                .copied()
+                .filter(|debt| debt.roles & DUTIES != 0)
+        };
+        let named = duty(&obligation);
         let disk = self.root.disk_rel(rel);
         let rel = disk.as_deref().unwrap_or(rel);
+        // A duty whose spelling now names another object was redirected: no read can cover it.
+        if named.is_some() && path_identity(rel) != obligation {
+            return Err(StoreError::WatchUnverified);
+        }
         if attempt.paths.contains(rel) {
             return Ok(vec![]);
         }
@@ -1395,16 +1409,14 @@ impl<E: Extractor> Indexer<E> {
                 }
             }
         };
-        let looked = match attempt
-            .debt
-            .get(&identity)
-            .copied()
-            .filter(|debt| debt.roles & DUTIES != 0)
-        {
+        let looked = match named.or_else(|| duty(&identity)) {
             Some(debt) => {
                 let rules = std::cell::RefCell::new(&mut *rules);
-                let admit =
-                    |path: &str| matches!(rules.borrow_mut().admit(path), Admission::Admitted);
+                // Checked on the opened handle before any byte: the object's actual path is the obligation's.
+                let admit = |path: &str| {
+                    path_identity(path) == identity
+                        && matches!(rules.borrow_mut().admit(path), Admission::Admitted)
+                };
                 let expected = crate::confine::Expected::Native {
                     id: debt.id,
                     parent_id: Some(debt.parent_id),
