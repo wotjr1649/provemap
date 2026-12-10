@@ -699,7 +699,6 @@ impl Writer {
             writer: self,
             touched: BTreeSet::new(),
             done: false,
-            map_invalidated: false,
         })
     }
 
@@ -1800,8 +1799,6 @@ pub struct WriteTxn<'a> {
     /// A step failed: its partial writes stay in the transaction, so `commit` refuses it.
     failed: bool,
     done: bool,
-    /// `native_map_valid` was already deleted in this transaction.
-    map_invalidated: bool,
 }
 
 impl WriteTxn<'_> {
