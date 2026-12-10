@@ -514,6 +514,8 @@ struct Attempt {
     absent: BTreeSet<String>,
     /// What A1's E2 and E3 read with `debt`, in the same read transaction.
     inputs: AbsenceInputs,
+    /// Directory entries this attempt's observations examined, against B_SCAN (A1 O3).
+    scanned: usize,
 }
 
 /// A1 E2/E3 inputs of an attempt's debt load: each row's registration, `native_map_valid` as stored, and the reserving
@@ -1001,6 +1003,54 @@ impl<E: Extractor> Indexer<E> {
             self.packages = Some(packages);
         }
         Ok(report)
+    }
+
+    /// A1 observation wiring: each (identity, logical path, trigger) must be eligible (E1–E6) and is observed with the
+    /// others, grouped by expected parent, under the attempt's remaining scan budget; each Absent one takes the Effect
+    /// of Absent. An ineligible duty (before any observation) or a result other than Absent is full recovery.
+    #[allow(dead_code)] // Called from the run sites at I5.
+    fn observe_absence(
+        &self,
+        attempt: &mut Attempt,
+        duties: &[(String, String, absence::Trigger)],
+        stop: Option<&std::sync::atomic::AtomicBool>,
+    ) -> store::Result<()> {
+        let mut observed = Vec::new();
+        for (identity, path, trigger) in duties {
+            let (Ok(()), Some(live), Some(debt)) = (
+                attempt.eligibility(identity, path, *trigger, self.live),
+                self.live,
+                attempt.debt.get(identity),
+            ) else {
+                return Err(StoreError::WatchUnverified);
+            };
+            observed.push(absence::Duty {
+                registration: live,
+                identity: identity.clone(),
+                path: path.clone(),
+                spellings: attempt.spellings.get(identity).cloned().unwrap_or_default(),
+                id: debt.id,
+                parent_id: debt.parent_id,
+            });
+        }
+        let mut budget = absence::ScanBudget {
+            entries: absence::B_SCAN.saturating_sub(attempt.scanned),
+            payload: Payload::default(),
+        };
+        let results = absence::observe_all(&self.root, &observed, &mut budget, &mut || {
+            stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed))
+        });
+        attempt.scanned = absence::B_SCAN - budget.entries;
+        let mut all = true;
+        for (duty, observation) in observed.iter().zip(results) {
+            all &= observation == absence::Observation::Absent;
+            attempt.apply_absent(duty, observation);
+        }
+        if all {
+            Ok(())
+        } else {
+            Err(StoreError::WatchUnverified)
+        }
     }
 
     /// The attempt's debt load with A1's E2/E3 inputs, from one read transaction.

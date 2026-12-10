@@ -253,26 +253,67 @@ pub(crate) fn observe(
     budget: &mut ScanBudget,
     stop: &mut dyn FnMut() -> bool,
 ) -> Observation {
-    #[cfg(windows)]
-    let result = nt::observe(root, duty, budget, stop);
-    #[cfg(not(windows))]
-    let result = {
-        let _ = (root, duty, budget, stop);
-        Err(Reason::Unsupported)
-    };
-    let observation = match result {
-        Ok(()) => Observation::Absent,
-        Err(reason) => Observation::NotAbsent(Some(reason)),
-    };
-    #[cfg(test)]
-    OBSERVATIONS.with_borrow(|sink| {
-        if let Some(sink) = sink {
-            sink.lock()
-                .unwrap()
-                .push((duty.identity.clone(), observation));
+    observe_all(root, std::slice::from_ref(duty), budget, stop)[0]
+}
+
+/// I3: observes `duties` grouped by their expected parent (V, Q), one O3 scan per group under the shared `budget`,
+/// with `AbsenceObserving` before each group and `AbsenceObserved` after it; the results in `duties` order.
+pub(crate) fn observe_all(
+    root: &crate::confine::Root,
+    duties: &[Duty],
+    budget: &mut ScanBudget,
+    stop: &mut dyn FnMut() -> bool,
+) -> Vec<Observation> {
+    let mut groups: std::collections::BTreeMap<([u8; 8], [u8; 16]), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (i, duty) in duties.iter().enumerate() {
+        groups
+            .entry((duty.id.volume, duty.parent_id))
+            .or_default()
+            .push(i);
+    }
+    let mut results = vec![Observation::NotAbsent(None); duties.len()];
+    for members in groups.values() {
+        #[cfg(test)]
+        for &i in members {
+            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::AbsenceObserving {
+                identity: duties[i].identity.clone(),
+            });
         }
-    });
-    observation
+        let group: Vec<&Duty> = members.iter().map(|&i| &duties[i]).collect();
+        #[cfg(windows)]
+        let observed = nt::observe_group(root, &group, budget, stop);
+        #[cfg(not(windows))]
+        let observed = {
+            let _ = (root, &budget, &stop);
+            vec![Err(Reason::Unsupported); group.len()]
+        };
+        for (&i, result) in members.iter().zip(observed) {
+            let observation = match result {
+                Ok(()) => Observation::Absent,
+                Err(reason) => Observation::NotAbsent(Some(reason)),
+            };
+            results[i] = observation;
+            #[cfg(test)]
+            OBSERVATIONS.with_borrow(|sink| {
+                if let Some(sink) = sink {
+                    sink.lock()
+                        .unwrap()
+                        .push((duties[i].identity.clone(), observation));
+                }
+            });
+            #[cfg(test)]
+            crate::watch::trace::emit(|| crate::watch::trace::WatchTrace::AbsenceObserved {
+                identity: duties[i].identity.clone(),
+                absent: observation == Observation::Absent,
+            });
+        }
+    }
+    #[cfg(test)]
+    if results.contains(&Observation::Absent) {
+        step(Step::AfterObserved);
+    }
+    results
 }
 
 /// What triggered an observation (E6).
@@ -629,52 +670,49 @@ mod nt {
         Ok((state, rel))
     }
 
-    pub(super) fn observe(
+    /// A prepared duty: its H (`None` is H_0), what O1 accepted and the retained O1b proofs.
+    struct Prepared {
+        h: Option<File>,
+        prel: Vec<String>,
+        accepted: State,
+        accepted_rel: Option<String>,
+        proofs: Vec<(File, State)>,
+    }
+
+    /// O1, O1b and O2 for one duty relative to the checked root handle `h0`; its folded leaves are added to `leaves`.
+    fn prepare(
         root: &crate::confine::Root,
+        h0: &File,
+        root_state: State,
         duty: &Duty,
-        budget: &mut ScanBudget,
-        stop: &mut dyn FnMut() -> bool,
-    ) -> Result<(), Reason> {
-        use std::os::windows::fs::OpenOptionsExt;
-        if budget.entries == 0 {
-            return Err(Reason::Budget);
-        }
-        let (prel, leaf) = split(&duty.path);
-        super::leaf_name(leaf)?;
-        // H_0: the registered root, a checked directory with the live registration's volume and root ID.
-        let h0 = std::fs::OpenOptions::new()
-            .access_mode(LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE)
-            .share_mode(SHARE_ALL)
-            // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-            .custom_flags(0x0200_0000 | 0x0020_0000)
-            .open(root.path())
-            .map_err(|e| Reason::ParentOpen(e.raw_os_error().unwrap_or(-1)))?;
-        let root_state = checked(&h0)?;
+        leaves: &mut Vec<String>,
+    ) -> Result<Prepared, Reason> {
         if root_state.volume != duty.registration.volume
             || root_state.file_id != duty.registration.root_id
         {
             return Err(Reason::ParentMismatch);
         }
+        let (prel, leaf) = split(&duty.path);
+        super::leaf_name(leaf)?;
         // O1: H, with volume V and file ID Q.
-        let descended = descend(&h0, &prel)?;
-        let h = descended.as_ref().unwrap_or(&h0);
-        let (accepted, accepted_rel) = recheck(root, h, &prel)?;
+        let h = descend(h0, &prel)?;
+        let (accepted, accepted_rel) = recheck(root, h.as_ref().unwrap_or(h0), &prel)?;
         if accepted.volume != duty.id.volume || accepted.file_id != duty.parent_id {
             return Err(Reason::ParentMismatch);
         }
         #[cfg(test)]
         super::step(super::Step::AfterO1);
         // O1b: every committed spelling's parent, proved to be the same object (V, Q).
-        let mut leaves = vec![leaf.to_string()];
+        let mut own = vec![leaf.to_string()];
         let mut proofs = vec![];
         for spelling in &duty.spellings {
             let (prel_s, leaf_s) = split(spelling);
             super::leaf_name(leaf_s)?;
-            leaves.push(leaf_s.to_string());
+            own.push(leaf_s.to_string());
             if prel_s == prel {
                 continue;
             }
-            let proof = descend(&h0, &prel_s)?;
+            let proof = descend(h0, &prel_s)?;
             let state = match &proof {
                 Some(proof) => checked(proof)?,
                 None => root_state,
@@ -687,8 +725,8 @@ mod nt {
             }
         }
         // O2: every leaf looked up relative to H; only STATUS_OBJECT_NAME_NOT_FOUND is not found.
-        for name in &leaves {
-            match super::hro(h, &wide(name)) {
+        for name in &own {
+            match super::hro(h.as_ref().unwrap_or(h0), &wide(name)) {
                 Ok(found) => {
                     drop(found);
                     return Err(Reason::LeafFound);
@@ -697,10 +735,54 @@ mod nt {
                 Err(status) => return Err(Reason::LeafStatus(status)),
             }
         }
+        leaves.extend(own.iter().map(|l| path_identity(l)));
+        Ok(Prepared {
+            h,
+            prel: prel.iter().map(|c| c.to_string()).collect(),
+            accepted,
+            accepted_rel,
+            proofs,
+        })
+    }
+
+    /// O1–O4 for `duties`, which share one expected parent (V, Q): each is prepared on its own, then one O3 scan of the
+    /// accepted directory compares every prepared duty's leaves, and O4 rechecks each. A name match or a scan failure is
+    /// every prepared duty's result.
+    pub(super) fn observe_group(
+        root: &crate::confine::Root,
+        duties: &[&Duty],
+        budget: &mut ScanBudget,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Vec<Result<(), Reason>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        if budget.entries == 0 {
+            return vec![Err(Reason::Budget); duties.len()];
+        }
+        // H_0: the registered root, a checked directory with the live registration's volume and root ID.
+        let opened = std::fs::OpenOptions::new()
+            .access_mode(LIST_DIRECTORY | READ_ATTRIBUTES | SYNCHRONIZE)
+            .share_mode(SHARE_ALL)
+            // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(root.path())
+            .map_err(|e| Reason::ParentOpen(e.raw_os_error().unwrap_or(-1)))
+            .and_then(|h0| checked(&h0).map(|state| (h0, state)));
+        let (h0, root_state) = match opened {
+            Ok(opened) => opened,
+            Err(reason) => return vec![Err(reason); duties.len()],
+        };
+        let mut leaves = Vec::new();
+        let prepared: Vec<Result<Prepared, Reason>> = duties
+            .iter()
+            .map(|duty| prepare(root, &h0, root_state, duty, &mut leaves))
+            .collect();
+        let Some(first) = prepared.iter().flatten().next() else {
+            return prepared.into_iter().map(|p| p.map(|_| ())).collect();
+        };
         #[cfg(test)]
         super::step(super::Step::BetweenO2O3);
-        // O3: a complete fold scan of H.
-        let folded: Vec<String> = leaves.iter().map(|l| path_identity(l)).collect();
+        // O3: one complete fold scan of the accepted directory.
+        let h = first.h.as_ref().unwrap_or(&h0);
         let mut next = |buffer: &mut [u64], restart: bool| {
             let class = if restart {
                 FileIdBothDirectoryRestartInfo
@@ -722,19 +804,28 @@ mod nt {
             }
             Ok(buffer.len() * 8)
         };
-        super::scan(&mut next, &folded, budget, stop)?;
+        let scanned = super::scan(&mut next, &leaves, budget, stop);
         #[cfg(test)]
         super::step(super::Step::BetweenO3O4);
-        // O4: H and every retained H_s unchanged.
-        let (again, again_rel) = recheck(root, h, &prel).map_err(|_| Reason::ParentChanged)?;
-        if again != accepted || again_rel != accepted_rel {
-            return Err(Reason::ParentChanged);
-        }
-        for (proof, state) in &proofs {
-            if checked(proof).map_err(|_| Reason::ParentChanged)? != *state {
-                return Err(Reason::ParentChanged);
-            }
-        }
-        Ok(())
+        prepared
+            .into_iter()
+            .map(|p| {
+                let p = p?;
+                scanned?;
+                // O4: H and every retained H_s unchanged.
+                let prel: Vec<&str> = p.prel.iter().map(String::as_str).collect();
+                let (again, again_rel) = recheck(root, p.h.as_ref().unwrap_or(&h0), &prel)
+                    .map_err(|_| Reason::ParentChanged)?;
+                if again != p.accepted || again_rel != p.accepted_rel {
+                    return Err(Reason::ParentChanged);
+                }
+                for (proof, state) in &p.proofs {
+                    if checked(proof).map_err(|_| Reason::ParentChanged)? != *state {
+                        return Err(Reason::ParentChanged);
+                    }
+                }
+                Ok(())
+            })
+            .collect()
     }
 }
