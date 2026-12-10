@@ -361,6 +361,39 @@ fn now_ms() -> i64 {
 }
 
 /// A random 64-bit identifier: SipHash with the process's random keys over the time and process id.
+/// Removes a test's directory, or keeps it with an `evidence.txt` while its test is failing (panicking).
+#[cfg(test)]
+pub(crate) fn retire_test_dir(dir: &Path) {
+    if !std::thread::panicking() {
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    let test = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_owned();
+    let mut files = String::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let len = entry.metadata().map_or(0, |m| m.len());
+        let _ = writeln!(
+            files,
+            "  {} ({len} bytes)",
+            entry.file_name().to_string_lossy()
+        );
+    }
+    let evidence = format!(
+        "test: {test}\nkept because the test panicked; the run log naming this directory binds the source \
+         commit, and the test's code is the setup and operation\nfiles when the fixture was dropped:\n{files}"
+    );
+    match std::fs::write(dir.join("evidence.txt"), evidence) {
+        Ok(()) => eprintln!("kept failing fixture {}", dir.display()),
+        Err(e) => eprintln!(
+            "kept failing fixture {} without evidence.txt: {e}",
+            dir.display()
+        ),
+    }
+}
+
 fn new_epoch() -> String {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(
@@ -738,7 +771,7 @@ mod tests {
 
     impl Drop for TestStore {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            super::retire_test_dir(&self.0);
         }
     }
 
@@ -1311,6 +1344,27 @@ mod tests {
             writer,
             pin: Some(pin),
             dir,
+        }
+    }
+
+    impl Drop for Padded {
+        /// A failing test copies the database and its WAL before its connections close and checkpoint them.
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                let at = self.dir.0.join("at-failure");
+                let copied = std::fs::create_dir(&at).and_then(|()| {
+                    for name in ["graph.db", "graph.db-wal", "graph.db-shm"] {
+                        std::fs::copy(self.dir.0.join(name), at.join(name))?;
+                    }
+                    Ok(())
+                });
+                if let Err(e) = copied {
+                    eprintln!(
+                        "could not copy the failing WAL state to {}: {e}",
+                        at.display()
+                    );
+                }
+            }
         }
     }
 

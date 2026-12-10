@@ -150,7 +150,6 @@ mod tests {
     use super::*;
     use crate::store::native::{Endpoint, Kind, NativeId, Registration, Role};
     use crate::store::{Reader, Writer, completion, new_epoch, queued_path, queued_paths};
-    use std::fs;
     use std::path::PathBuf;
 
     struct Fixture(PathBuf);
@@ -165,7 +164,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
+            crate::store::retire_test_dir(&self.0);
         }
     }
 
