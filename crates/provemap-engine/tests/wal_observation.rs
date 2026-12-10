@@ -332,17 +332,13 @@ fn check_size_hint(dir: &Path, vfs: usize) {
 fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
     use provemap_engine::confine::Root;
     use provemap_engine::index::Indexer;
-    use provemap_engine::store::{self, Reader, WAL_CHECKPOINT_BYTES, Writer};
+    use provemap_engine::store::{Reader, WAL_CHECKPOINT_BYTES, Writer};
     use provemap_engine::toy::Toy;
     use provemap_engine::watch::{Timing, watch_ready};
-    use rusqlite::OptionalExtension;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
-    const FILES: usize = 1024;
     const WAVES: usize = 400;
-    let names: Vec<String> = (0..FILES)
-        .map(|i| format!("{i:04}-{}.toy", "m".repeat(48)))
-        .collect();
+    let names = metadata_names();
     let text = |i: usize| format!("def f{i}\n");
     for (i, name) in names.iter().enumerate() {
         fs::write(sources.join(name), text(i)).expect("write metadata-only source");
@@ -372,46 +368,38 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let stop_on_unwind = StopWatcher(&stop);
         let mut reader =
             store_support::fixture_store(Reader::open(dir), "open metadata-only reader");
-        // The graph version, and whether every name carries `ids` (when given) with no native debt and no pending work.
-        let mut settled = |ids: Option<&[[u8; 16]]>| -> (u64, bool) {
+        // One snapshot: the graph version and each settle condition, evaluated separately (review 64).
+        let mut assessed = |ids: Option<&[[u8; 16]]>| -> (u64, Assessment) {
             let answer = store_support::fixture_store(
                 reader.read(|conn| {
                     wal_observer::check_connection(conn, vfs);
-                    if store::completion(conn)?.index_state() != "ready" {
-                        return Ok(false);
-                    }
-                    let debt: i64 =
-                        conn.query_row("SELECT count(*) FROM native_debt", [], |r| r.get(0))?;
-                    let Some(ids) = ids else { return Ok(debt == 0) };
-                    let mut row =
-                        conn.prepare_cached("SELECT file_id FROM native_ids WHERE path = ?1")?;
-                    for (name, id) in names.iter().zip(ids) {
-                        let found: Option<Vec<u8>> =
-                            row.query_row([name], |r| r.get(0)).optional()?;
-                        if found.as_deref() != Some(&id[..]) {
-                            return Ok(false);
-                        }
-                    }
-                    Ok(debt == 0)
+                    assess(conn, &names, ids)
                 }),
                 "read metadata-only state",
             );
             (answer.graph_version, answer.value)
         };
+        // Settled: the index is ready, no native debt is left, and every name carries `ids` (when given).
         let mut wait = |ids: Option<&[[u8; 16]]>, what: &str| -> u64 {
             let t0 = Instant::now();
             loop {
                 if ready.load(Ordering::SeqCst) {
-                    let (version, done) = settled(ids);
-                    if done {
+                    let (version, state) = assessed(ids);
+                    if state.settled() {
                         return version;
                     }
                 }
-                assert!(!watcher.is_finished(), "the watcher ended during {what}");
-                assert!(
-                    t0.elapsed() < Duration::from_secs(60),
-                    "{what} did not settle in 60 s"
-                );
+                let finished = watcher.is_finished();
+                if finished || t0.elapsed() >= Duration::from_secs(60) {
+                    let (version, state) = assessed(ids);
+                    panic!(
+                        "{what} did not settle in 60 s: elapsed {:?}, ready callback {}, watcher finished {finished}, WAL {} bytes, graph version {version}\n{}",
+                        t0.elapsed(),
+                        ready.load(Ordering::SeqCst),
+                        wal(),
+                        state.report
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -452,7 +440,7 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
             );
             let ids = wave();
             assert_eq!(
-                wait(Some(&ids), "a held wave"),
+                wait(Some(&ids), &format!("held wave {waves}")),
                 version,
                 "a metadata-only wave moved the graph version"
             );
@@ -479,6 +467,164 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
         let outcome = watcher.join().expect("the watcher panicked");
         store_support::fixture_store(outcome, "the metadata-only watcher");
     });
+}
+
+/// The source names of the metadata-only workload.
+fn metadata_names() -> Vec<String> {
+    (0..1024)
+        .map(|i| format!("{i:04}-{}.toy", "m".repeat(48)))
+        .collect()
+}
+
+/// The settle conditions of one metadata-only snapshot, each evaluated, with what explains them.
+struct Assessment {
+    ready: bool,
+    debt: i64,
+    /// Names whose committed file ID matches, is missing, or differs from the expected one.
+    matched: usize,
+    missing: usize,
+    mismatched: usize,
+    report: String,
+}
+
+impl Assessment {
+    fn settled(&self) -> bool {
+        self.ready && self.debt == 0 && self.missing == 0 && self.mismatched == 0
+    }
+}
+
+/// Reads, in the caller's snapshot, the completion assessment, the watch and map markers, queue and debt counts, and
+/// the expected-ID comparison with a bounded sample.
+fn assess(
+    conn: &Connection,
+    names: &[String],
+    ids: Option<&[[u8; 16]]>,
+) -> provemap_engine::store::Result<Assessment> {
+    use rusqlite::OptionalExtension;
+    use std::fmt::Write as _;
+    let completion = provemap_engine::store::completion(conn)?;
+    let ready = completion.index_state() == "ready";
+    let mut report = format!("completion {:.1500}\n", format!("{completion:?}"));
+    let mut meta = conn.prepare(
+        "SELECT key, substr(CAST(value AS TEXT), 1, 200) FROM meta WHERE key IN ('watch_recovery_pending', \
+         'watch_stat_pending', 'native_map_valid', 'discovery_pending', 'rehash_owed', 'full_sweep_seen') ORDER BY key",
+    )?;
+    let markers: Vec<(String, Option<String>)> = meta
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let _ = writeln!(report, "meta {markers:?}");
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+    let _ = writeln!(
+        report,
+        "files {}, native_ids {}",
+        count("SELECT count(*) FROM files")?,
+        count("SELECT count(*) FROM native_ids")?
+    );
+    let mut queue = conn.prepare(
+        "SELECT origins, active, count(*) FROM queue GROUP BY origins, active ORDER BY origins, active",
+    )?;
+    let queue: Vec<(i64, i64, i64)> = queue
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut sample =
+        conn.prepare("SELECT path, origins, active FROM queue ORDER BY identity LIMIT 5")?;
+    let sample: Vec<(String, i64, i64)> = sample
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let _ = writeln!(
+        report,
+        "queue (origins, active, count) {queue:?}, first {sample:?}"
+    );
+    let mut debt = conn.prepare(
+        "SELECT roles, kind, generation, count(*) FROM native_debt GROUP BY roles, kind, generation",
+    )?;
+    let debt_rows: Vec<(i64, i64, i64, i64)> = debt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let debt: i64 = debt_rows.iter().map(|row| row.3).sum();
+    let _ = writeln!(
+        report,
+        "native_debt (roles, kind, generation, count) {debt_rows:?}"
+    );
+    let (mut matched, mut missing, mut mismatched, mut differing) = (0, 0, 0, Vec::new());
+    if let Some(ids) = ids {
+        let mut row = conn.prepare_cached("SELECT file_id FROM native_ids WHERE path = ?1")?;
+        for (name, id) in names.iter().zip(ids) {
+            let found: Option<Vec<u8>> = row.query_row([name], |r| r.get(0)).optional()?;
+            match found {
+                Some(found) if found == id[..] => matched += 1,
+                found => {
+                    if found.is_some() {
+                        mismatched += 1;
+                    } else {
+                        missing += 1;
+                    }
+                    if differing.len() < 3 {
+                        let hex =
+                            |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+                        differing.push(format!(
+                            "{}: expected {} found {:?}",
+                            &name[..4],
+                            hex(id),
+                            found.as_deref().map(hex)
+                        ));
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            report,
+            "ids matched {matched}, missing {missing}, mismatched {mismatched}; first {differing:?}"
+        );
+    }
+    Ok(Assessment {
+        ready,
+        debt,
+        matched,
+        missing,
+        mismatched,
+        report,
+    })
+}
+
+/// Read-only forensics of a retained metadata-only fixture (review 64): `PROVEMAP_WAL_FORENSICS` names
+/// `<directory holding a copy of graph.db>|<retained source directory>`. The copy opens immutable, so nothing is
+/// written; the sources are opened only for their file IDs.
+#[test]
+#[ignore = "forensics of a retained fixture: run explicitly with PROVEMAP_WAL_FORENSICS"]
+fn metadata_only_forensics() {
+    let spec = std::env::var("PROVEMAP_WAL_FORENSICS").expect("PROVEMAP_WAL_FORENSICS");
+    let (copy, sources) = spec.split_once('|').expect("<copy>|<sources>");
+    let db = Path::new(copy).join("graph.db");
+    let uri = format!(
+        "file:///{}?immutable=1",
+        db.to_string_lossy().replace('\\', "/")
+    );
+    let conn = fixture_sqlite(
+        Connection::open_with_flags(
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        ),
+        "open the copied database immutable",
+    );
+    let names = metadata_names();
+    let ids: Vec<[u8; 16]> = names
+        .iter()
+        .map(|name| object_id(&Path::new(sources).join(name)))
+        .collect();
+    let version: String = fixture_sqlite(
+        conn.query_row(
+            "SELECT value FROM meta WHERE key = 'graph_version'",
+            [],
+            |r| r.get(0),
+        ),
+        "read the graph version",
+    );
+    let state = store_support::fixture_store(assess(&conn, &names, Some(&ids)), "assess the copy");
+    println!(
+        "forensics: graph version {version}, ready {}, debt {}, ids matched {} missing {} mismatched {}\n{}",
+        state.ready, state.debt, state.matched, state.missing, state.mismatched, state.report
+    );
 }
 
 /// The file ID of the object now at `path`.
