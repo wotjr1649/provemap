@@ -2371,6 +2371,24 @@ struct Save {
     held_present: Option<bool>,
     /// An old endpoint (`Removed` or `RenamedOld`) arrived with attributes 0: the F5c trigger.
     unknown_old: bool,
+    /// Same-directory case: the committed debt at the first held registration that owes the tmp duty (A1 own-duty
+    /// witness).
+    own: Option<DebtRows>,
+    /// Same-directory case: at the held `AbsenceCovered`, its identities, the committed debt and the tmp's facts rows.
+    covered: Option<Covered>,
+}
+
+/// Debt rows as `identity_tests::debt` reads them: (identity, generation, roles).
+type DebtRows = Vec<(String, i64, i64)>;
+/// At the held `AbsenceCovered`: its identities, the committed debt and the tmp's facts rows.
+type Covered = (Vec<String>, DebtRows, i64);
+
+/// The tmp's identity owes Content or FileTarget in `rows`.
+fn owes_tmp(rows: &[(String, i64, i64)]) -> bool {
+    let identity = crate::index::path_identity("a.toy.tmp");
+    let duty = (Role::Content as i64) | (Role::FileTarget as i64);
+    rows.iter()
+        .any(|(id, _, roles)| *id == identity && roles & duty != 0)
 }
 
 fn atomic_save(name: &str, same_dir: bool) -> Save {
@@ -2379,9 +2397,19 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         matches!(event, WatchTrace::Absorbed { paths, .. }
             if paths.iter().any(|p| p.to_string_lossy().ends_with("a.toy.tmp")))
     }
+    fn same_dir_held(event: &WatchTrace) -> bool {
+        tmp_absorbed(event)
+            || matches!(
+                event,
+                WatchTrace::Registered {
+                    busy: false,
+                    fits: true
+                } | WatchTrace::AbsenceCovered { .. }
+            )
+    }
     let (base, root, data) = fixture(name);
     std::fs::write(root.path().join(CANARY), OLD_CANARY).unwrap();
-    let held = if same_dir { tmp_absorbed } else { never };
+    let held = if same_dir { same_dir_held } else { never };
     let session = Session::start(&root, &data, Hooks::default(), recording, held, false);
     ready_and_idle(&session);
     let a = root.path().join("a.toy");
@@ -2399,6 +2427,8 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         std::fs::rename(staging.join("a.toy"), &a).unwrap();
     }
     let mut held_present = None;
+    let (mut own, mut covered) = (None, None);
+    let mut reader = Reader::open(&data).unwrap();
     let (saw_a, written) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
     let seen = session.until(
         Duration::from_secs(10),
@@ -2414,11 +2444,37 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
             }
             written.get() && crate::watch::revision15_tests::idle(event)
         },
-        &mut |_| {
-            if held_present.is_none() {
-                held_present = Some(tmp.exists());
-                if tmp.exists() {
-                    std::fs::rename(&tmp, &a).unwrap();
+        &mut |event| match event {
+            WatchTrace::Registered { .. } => {
+                if own.is_none() {
+                    let rows = crate::watch::identity_tests::debt(&mut reader);
+                    if owes_tmp(&rows) {
+                        own = Some(rows);
+                    }
+                }
+            }
+            WatchTrace::AbsenceCovered { identities } => {
+                if covered.is_none() {
+                    let facts = reader
+                        .read(|conn| {
+                            Ok(conn.query_row(
+                                "SELECT count(*) FROM files WHERE path = 'a.toy.tmp'",
+                                [],
+                                |r| r.get::<_, i64>(0),
+                            )?)
+                        })
+                        .unwrap()
+                        .value;
+                    let rows = crate::watch::identity_tests::debt(&mut reader);
+                    covered = Some((identities.clone(), rows, facts));
+                }
+            }
+            _ => {
+                if held_present.is_none() {
+                    held_present = Some(tmp.exists());
+                    if tmp.exists() {
+                        std::fs::rename(&tmp, &a).unwrap();
+                    }
                 }
             }
         },
@@ -2454,9 +2510,10 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         .collect();
     eprintln!("{name}: records\n{records}");
     let report = format!(
-        "records\n{records}held present {held_present:?}\nunknown old {unknown_old}\n{seen:?}\nreads {reads:?}\n{dump}"
+        "records\n{records}held present {held_present:?}\nunknown old {unknown_old}\nown-duty snapshot {own:?}\npost-COMMIT snapshot {covered:?}\n{seen:?}\nreads {reads:?}\n{dump}"
     );
     evidence(&base, &report);
+    drop(reader);
     session.finish().unwrap();
     Save {
         base,
@@ -2466,6 +2523,8 @@ fn atomic_save(name: &str, same_dir: bool) -> Save {
         report,
         held_present,
         unknown_old,
+        own,
+        covered,
     }
 }
 
@@ -2501,29 +2560,32 @@ fn revision15_real_adapter_cross_directory_atomic_save_keeps_the_target_branch()
     crate::store::retire_test_dir(&save.base);
 }
 
-/// C-B5 R5, documented gap G-1 through the real adapter: a.toy.tmp written in the root and renamed over a.toy at the
-/// hold of its absorption. The witness (route evidence) first, then correctness, then the requirement.
+/// C-B5 R5, documented gap G-1 through the real adapter, adapted to A1's witness (stage-4 A1 plan r2, S7b): a.toy.tmp
+/// written in the root and renamed over a.toy at the hold of its absorption, so the tmp name is gone before routing (AR
+/// by construction). E0 decision for this operation (a rename over the existing a.toy, MoveFileExW-replace shape): A1+
+/// under held AR (P7 expectations r3, §3). Witnesses first (the tmp present at the hold, then the own-duty Registered
+/// snapshot, else inconclusive), then correctness, then the requirement and A1's positive evidence. `g1_route` is
+/// diagnostic only; the real records are dumped to the evidence.
 #[test]
 fn revision15_real_adapter_same_directory_atomic_save_gap_g1() {
     let save = atomic_save("native-same-directory-save", true);
     let report = &save.report;
+    let start = save.seen.iter().position(|e| {
+        matches!(e, WatchTrace::Absorbed { paths, .. }
+            if paths.iter().any(|p| p.to_string_lossy().ends_with("a.toy.tmp")))
+    });
+    let route = start.and_then(|start| crate::watch::identity_tests::g1_route(&save.seen, start));
     if save.held_present != Some(true) {
         panic!(
             "observer inconclusive: the tmp was not present at the hold of its absorption\n{report}"
         );
     }
-    let start = save.seen.iter().position(|e| {
-        matches!(e, WatchTrace::Absorbed { paths, .. }
-            if paths.iter().any(|p| p.to_string_lossy().ends_with("a.toy.tmp")))
-    });
-    let Some(route) =
-        start.and_then(|start| crate::watch::identity_tests::g1_route(&save.seen, start))
-    else {
+    if save.own.is_none() {
         panic!(
-            "observer inconclusive: no recovery route was witnessed (unknown old endpoints: {})\n{report}",
+            "observer inconclusive: own-duty witness not reached (diagnostic route: {route:?}, unknown old endpoints: {})\n{report}",
             save.unknown_old
         );
-    };
+    }
     assert!(
         save.dump.contains("symbol\t\"a.toy\"\t\"toy_def\"\t\"b\""),
         "{report}"
@@ -2531,11 +2593,24 @@ fn revision15_real_adapter_same_directory_atomic_save_gap_g1() {
     assert!(!save.dump.contains("\"a.toy.tmp\""), "{report}");
     assert!(
         crate::watch::revision15_tests::recovery_route(&save.seen).is_empty(),
-        "G-1 (route: {route}, unknown old endpoints: {}): {report}",
+        "G-1 (diagnostic route: {route:?}, unknown old endpoints: {}): {report}",
         save.unknown_old
     );
     assert!(canary_kept(&save), "{report}");
     assert_eq!(native_reads_of_a(&save), 1, "{report}");
+    let identity = crate::index::path_identity("a.toy.tmp");
+    assert!(
+        save.seen.iter().any(|e| matches!(e, WatchTrace::AbsenceObserved { identity: i, absent: true } if *i == identity)),
+        "no AbsenceObserved {{ tmp, absent: true }}: {report}"
+    );
+    assert!(
+        save.covered
+            .as_ref()
+            .is_some_and(|(ids, rows, facts)| ids.contains(&identity)
+                && !owes_tmp(rows)
+                && *facts == 0),
+        "no held post-COMMIT snapshot with the tmp duty covered and its spellings retired: {report}"
+    );
     crate::store::retire_test_dir(&save.base);
 }
 
