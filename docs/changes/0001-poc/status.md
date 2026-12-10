@@ -3879,3 +3879,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Under a held reader, each RESTART checkpoint waits out the 5 s busy timeout, and the WAL is truncated to 64 MiB after a reset.
   O-12 records that G-1 is closed only for A1-eligible duties, and that N22 stays open.
   Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1 S12: the final-source `cargo test --workspace --locked --no-fail-fast` at `72d1f1c` (final-a1) is NOT as predicted, and work stops.
+  - Every predicted failure appeared and nothing else, except one extra failure: W1 (`a1_w1_metadata_only_absence`) failed at check 1, held wave 5, subphase 784.
+  - In that subphase an ordinary attempt failed with a non-BUSY error (`AttemptFailed { busy: false }`), the loss was marked, and full recovery followed.
+  - W1 ran here beside the other lib tests. It had passed alone in act-w1c.
+  - The cause is unproven. The evidence is kept; nothing is rerun or changed.
+  - Stage is not done and no approval entry changes.
