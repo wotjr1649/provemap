@@ -2318,6 +2318,8 @@ fn revision15_busy_stat_transfer_holds_publication() {
     rewrite_same_stat(&root.join(CANARY), OLD_CANARY);
     assert_eq!(cut.dump, full_dump(&root, &base.join("full")));
     drop(reader);
+    // ROLLBACK ends the lock's transaction but keeps its database handles open until the connection closes.
+    drop(lock);
     std::fs::remove_dir_all(base).unwrap();
 }
 
