@@ -46,6 +46,10 @@ const CHILD_HANDOFF: &str =
     "watch::native::tests::revision15_child_handoff_refused_when_drain_fails";
 const CHILD_UNWIND: &str =
     "watch::native::tests::revision15_child_unwind_with_drain_timeout_poisons";
+const CHILD_RETIRE: &str =
+    "watch::native::tests::revision15_child_unproven_retirement_fails_and_poisons";
+const CHILD_PANIC: &str =
+    "watch::native::tests::revision15_child_worker_panic_is_not_a_proven_drain";
 
 /// One record as the OS lays it out; `name_len` may disagree with `name` to build malformed input.
 struct Raw {
@@ -1885,7 +1889,11 @@ child_test!(
             session.worker.join().is_err(),
             "the ready callback's panic unwound the loop"
         );
-        assert!(started.elapsed() < Duration::from_secs(20));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= crate::watch::DRAIN && elapsed < crate::watch::DRAIN + Duration::from_secs(4),
+            "teardown waited for the drain deadline and no longer: {elapsed:?}"
+        );
         assert!(
             stats.joined.load(Ordering::SeqCst),
             "the worker was joined within the deadline"
@@ -1898,7 +1906,171 @@ child_test!(
     }
 );
 
-const CHILDREN: [ChildCase; 4] = [
+child_test!(
+    revision15_child_unproven_retirement_fails_and_poisons,
+    CHILD_RETIRE,
+    {
+        let (base, root, _data) = fixture("child-retire");
+        let (tx, events) = event_channel();
+        let mut watcher = NativeWatcher::start(tx, suppressed()).expect("native admission");
+        let stats = watcher.stats();
+        let dir = Directory::probe(root.path()).unwrap().unwrap();
+        watcher
+            .install(root.path(), &dir, RecursiveMode::Recursive)
+            .unwrap();
+        let started = Instant::now();
+        assert!(
+            !crate::watch::Registrar::retire(&mut watcher, root.path()),
+            "a retirement whose read never completed is not a success"
+        );
+        assert!(
+            started.elapsed() >= crate::watch::DRAIN,
+            "it waited for its own completion until the deadline"
+        );
+        assert!(
+            admission_poisoned(),
+            "the poison is published as soon as the retirement is unproven"
+        );
+        assert!(watcher.fatal().is_some(), "the session asks to be replaced");
+        assert!(events.take_loss(), "the loss is raised");
+        assert!(
+            !crate::watch::Registrar::retire(&mut watcher, root.path()),
+            "the failed retirement is kept, so no replacement installs over it"
+        );
+        assert_eq!(
+            stats.leaked.load(Ordering::SeqCst),
+            1,
+            "the unproven request is retained"
+        );
+        let outcome = watcher.shutdown(Instant::now() + crate::watch::DRAIN);
+        assert!(
+            matches!(
+                outcome,
+                Err(store::BackendCause::DrainTimeout { unproven: 1 })
+            ),
+            "{outcome:?}"
+        );
+        assert!(stats.joined.load(Ordering::SeqCst));
+        drop(dir);
+        assert_admission_refused(&base, &root);
+    }
+);
+
+child_test!(
+    revision15_child_worker_panic_is_not_a_proven_drain,
+    CHILD_PANIC,
+    {
+        let (base, root, _data) = fixture("child-panic");
+        let (tx, events) = event_channel();
+        let mut watcher = NativeWatcher::start(tx, Hooks::default()).expect("native admission");
+        let stats = watcher.stats();
+        let dir = Directory::probe(root.path()).unwrap().unwrap();
+        watcher
+            .install(root.path(), &dir, RecursiveMode::Recursive)
+            .unwrap();
+        assert!(watcher.injector().inject(root.path(), PANIC, 0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while watcher.fatal().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "a worker panic raised no fatal status"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(events.take_loss(), "a worker panic raises the loss");
+        let outcome = watcher.shutdown(Instant::now() + crate::watch::DRAIN);
+        assert!(
+            matches!(outcome, Err(store::BackendCause::DrainTimeout { .. })),
+            "a panicked worker proves no drain: {outcome:?}"
+        );
+        assert!(stats.joined.load(Ordering::SeqCst));
+        drop(dir);
+        assert_admission_refused(&base, &root);
+    }
+);
+
+/// A backend whose fatal status comes with a loss raised after the loop's pass took the ingress loss, as the
+/// worker's `fail` can: the loss first, then the fatal status.
+struct Racy {
+    inner: Producer<Recording>,
+    sender: EventSender,
+    fire: Arc<AtomicBool>,
+}
+
+impl crate::watch::Backend for Racy {
+    fn resync(&mut self) -> crate::watch::Coverage {
+        crate::watch::Backend::resync(&mut self.inner)
+    }
+
+    fn poll_fatal(&self) -> Option<crate::watch::Fatal> {
+        self.fire.swap(false, Ordering::SeqCst).then(|| {
+            self.sender.raise_loss();
+            crate::watch::Fatal::Unsupported
+        })
+    }
+
+    fn handoff(&mut self) -> Result<(), store::BackendCause> {
+        Ok(())
+    }
+}
+
+#[test]
+fn revision15_a_loss_raised_with_the_fatal_does_not_outlive_the_handoff() {
+    let (base, root, data) = fixture("native-loss-race");
+    let (tx, events) = event_channel();
+    let fire = Arc::new(AtomicBool::new(false));
+    let mut backend = Racy {
+        inner: Producer::notify(root.path(), recording(tx.clone()).unwrap()),
+        sender: tx,
+        fire: fire.clone(),
+    };
+    let mut ix = Indexer::new(root.clone(), Writer::open(&data).unwrap().unwrap(), Toy);
+    let (traced, trace) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            trace::install(Tracer {
+                send: traced,
+                hold: None,
+            });
+            let timing = Timing {
+                sweep_every: Duration::from_secs(60),
+                ..Timing::default()
+            };
+            crate::watch::run_with(&mut ix, events, &timing, &stop, &mut backend, || {})
+        })
+    };
+    let until = |limit: Duration, phase: &str, end: fn(&WatchTrace) -> bool| {
+        trace::collect(&trace, Instant::now() + limit, never, end, &mut |_| {})
+            .unwrap_or_else(|inconclusive| panic!("observer inconclusive at {phase}: {inconclusive:?}"))
+    };
+    until(Duration::from_secs(20), "startup", idle);
+    fire.store(true, Ordering::SeqCst);
+    let seen = until(Duration::from_secs(5), "the handoff", handed_off);
+    assert_eq!(seen.last(), Some(&WatchTrace::HandedOff { ok: true }), "{seen:?}");
+    let seen = until(Duration::from_secs(5), "the recovery after the handoff", |event| {
+        matches!(event, WatchTrace::Written { recovery: Some(_), .. })
+    });
+    assert!(
+        matches!(
+            seen.last(),
+            Some(WatchTrace::Written {
+                recovery: Some(false),
+                ..
+            })
+        ),
+        "a loss the adapter raised before the handoff was sampled at the covering recovery's cut: {seen:?}"
+    );
+    // Well before the 60 s periodic sweep: the recovery itself cleared the health.
+    until(Duration::from_secs(5), "idle after the recovery", idle);
+    stop.store(true, Ordering::Relaxed);
+    drop(trace);
+    worker.join().unwrap().unwrap();
+    crate::store::retire_test_dir(&base);
+}
+
+const CHILDREN: [ChildCase; 6] = [
     ChildCase {
         name: CHILD_TEARDOWN,
         id: "teardown",
@@ -1914,6 +2086,14 @@ const CHILDREN: [ChildCase; 4] = [
     ChildCase {
         name: CHILD_UNWIND,
         id: "unwind",
+    },
+    ChildCase {
+        name: CHILD_RETIRE,
+        id: "retire",
+    },
+    ChildCase {
+        name: CHILD_PANIC,
+        id: "panic",
     },
 ];
 

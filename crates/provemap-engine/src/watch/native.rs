@@ -575,6 +575,10 @@ pub(crate) struct Hooks {
     pub generation: Option<u64>,
 }
 
+/// An injected completion error that makes the worker panic.
+#[cfg(test)]
+pub(crate) const PANIC: u32 = u32::MAX;
+
 /// Counters a test reads after the adapter stopped.
 #[cfg(test)]
 #[derive(Debug, Default)]
@@ -812,6 +816,8 @@ impl Shared {
                 (bytes, error)
             }
         };
+        #[cfg(test)]
+        assert_ne!(error, PANIC, "injected worker panic");
         let slot = state.slots.get_mut(&key).expect("slot still present");
         if state.stopping || slot.retiring {
             self.free(state, key);
@@ -1178,7 +1184,13 @@ impl NativeWatcher {
         }
         slot.retiring = true;
         let slot = state.slots.get(&key).expect("present");
-        shared.cancel(slot);
+        #[cfg(test)]
+        let suppress = self.hooks.suppress_cancel;
+        #[cfg(not(test))]
+        let suppress = false;
+        if !suppress {
+            shared.cancel(slot);
+        }
         let deadline = Instant::now() + super::DRAIN;
         while state.slots.contains_key(&key) {
             let left = deadline.saturating_duration_since(Instant::now());
