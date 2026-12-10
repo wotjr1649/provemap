@@ -99,6 +99,18 @@ and their `node_modules` are also watched (§4). Nothing is written, and nothing
 inside the root is read where it points, from its own reparse data and without following it, only to decide whether
 that target lies inside the root.
 
+Control reads and verified reads (revision 15). A control read (`.git/HEAD`, `.git/info/exclude`, a `.gitignore`, a
+nested `.git` file or marker directory) is never subject to ignore admission and is bound to its logical path: after
+the syntax checks the leaf is opened as a metadata handle whose final path must equal that path component for
+component (case-only spellings equal); a component reached through an 8.3 alias of a differently named entry is the
+confined refusal `short_name`. The bytes are read through `ReOpenFile` on that handle, never by a new name lookup,
+and the same object's final path and attributes are checked again after the read. The verified read has two forms:
+Control, which is the control read above, with no admission and no witness; and Native, which proves on the metadata
+handle that the object is the one a native record reported (final path in the root, attributes, type, volume, file
+ID, one live link, the parent when given) and that its actual path is admitted by the current rules, reads through
+`ReOpenFile`, checks the same object again, and returns the file ID it read as the witness. Any mismatch is the
+refusal `unverified` (or the attribute refusal) with no bytes.
+
 ### Identity
 
 - A **symbol key** is `(path, kind, qualified name, ordinal)`, where ordinal numbers definitions that share path, kind
@@ -180,6 +192,28 @@ test fails, the rule is widened, never the test.
   covering recovery. If the adapter cannot prove its reads drained, or the replacement cannot be built, no
   producer runs and `watch` returns `WatchBackend` with the cause, the loop error and the marker error kept apart.
   One producer runs at a time.
+- **Endpoint classification (revision 15).** Every path of a batch has an endpoint role: content (the bytes now at
+  the name), file target or directory target (the new name of a rename), old (a name that may no longer exist) or
+  unknown. Lexical drops come first, then control priority: a literal `.git` first component keeps its signals (an
+  old `.git/HEAD` takes the HEAD branch only when its reported parent is the checked `.git` directory, otherwise it
+  is stat work). For a name-only producer, a spelling with any 8.3-shaped component may name another entry, so its
+  content or target duty is full recovery, an old path under it is stat work, and an old control path behind an
+  ambiguous `.git` spelling is full recovery whose HEAD check waits for the failed-HEAD (periodic) deadline; a
+  verified modification of an existing directory reads no children. For a native producer whose batch carries the
+  registration of this session, and only after the startup loss mark has committed: a content record first looks up
+  the reported file ID in the committed `native_ids` map (the reserving lookup of §10); a sole mapped path is the
+  duty, read through the verified handle, and the raw name's own package or ambient signal stays separate; an object
+  the map does not know is read at its reported name only while `native_map_valid` holds, otherwise full recovery. A
+  file target is the separate target branch: its resolved name is the duty and the old name's membership stat work.
+  Directory targets, unknown kinds and records whose guard fails are full recovery; a directory modification whose
+  identity (directory, file ID, parent, volume) verifies reads no children. An old record is stat work, and the
+  current occupant of that name is read as a current observation only, never under the old identity. Each duty is
+  registered as native debt (§5) with its WATCH path in one metadata-only commit; a contradiction with a persisted
+  tuple collapses to full recovery.
+- **Stat health.** Old paths whose membership only a stat reconciliation proves set `watch_stat_pending` in the
+  metadata commit that registers the batch, before anything is published; the stat reconciliation that proves them
+  clears it in its own COMMIT. Startup and every recovery reconcile stat health too, and the startup forced full hash
+  also clears it. Owed stat work is retried on the periodic deadline, never by a forced hash.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
   is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
@@ -209,8 +243,25 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Metadata-only commits:** a write that changes only native identity, native debt or the stat-health marker
   commits without bumping `graph_version`, and a transaction that also replaced or removed a file or set an edge is
   refused and rolled back (`HEAD` and other `meta` keys are not checked); it reports the current version for the
-  same 64 MiB checkpoint and reader-deferral protocol as a versioned commit. No production caller hands that version
-  to the checkpoint yet (revision 15 stage 4).
+  same 64 MiB checkpoint and reader-deferral protocol as a versioned commit. Such a commit also refuses, and rolls
+  back, a write of a key versioned with the graph (`HEAD`, `walk_inputs`, `failed_inputs`, `full_sweep_seen`,
+  `rehash_owed`). An attempt that publishes no new version commits through this path, and the watch loop's own
+  metadata commits (registration, stat transfer) use one indexer helper; each hands `Report.version`, else
+  `Report.committed` (the current version after a successful commit that published none), else an owed checkpoint
+  to the writer's checkpoint. `Report.stat_pending` is `watch_stat_pending` as the attempt committed it (or, with
+  nothing committed, as read).
+- **Native provenance (revision 15).** On Windows every content read records the file ID it read (its witness), and a
+  commit stores the witness of each file it replaced in `native_ids`; equal bytes under a new identity commit only
+  the identity, in a metadata-only commit. `native_map_valid` is set only by an attested native full read (a native
+  session's full, hash-every attempt with no failed input that witnessed every `files` row in the same COMMIT) and
+  is deleted by any unwitnessed replacement and with any forgotten identity. Each attempt loads the `native_debt` of its WATCH rows; a
+  content or target duty is read through the verified handle under the recorded tuple. A verified read covers the
+  content and target roles of its tuple, an old role is covered by the row's completion, and a full recovery covers
+  all; coverage clears in the same COMMIT. A refused verified read, or a sweep that no longer finds a duty's object, is
+  full recovery; an I/O failure is the ordinary failed input, and the path's identity row is deleted with its failed
+  read, so a later read must witness it again (an interpretation disclosed for review). Persisted native tuples are
+  invalidated by the startup loss collapse (deleted in the transaction that persists full-recovery health, before any
+  registration; BUSY holds registration), and subsumed by the startup forced full hash.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
   read `db_epoch` and `graph_version` → queries → `COMMIT`, so one answer never mixes versions. Read transactions stay
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
@@ -562,7 +613,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
   `graph_version`, `index_state` (`ready` or `building`), `reached` (when `fresh_paths` or `min_version` was given),
   `pending` (`{count, files[]}`), `unchecked` (`{count, files[]}`), `skipped` (`{count, files[]}` with reasons:
-  size, binary, placeholder, `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
+  size, binary, placeholder, `reparse_point`, `short_name` (a confined refusal of an aliased control path, distinct from
+  the edge reason `short_name` of §6), encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
   `db_epoch` and `graph_version`; a cursor from another version is rejected with an error).
 - Common optional inputs: `fresh_paths` (at most 16 paths), `min_version` (with `db_epoch`), `wait_ms` (0–2,000,
   default 0), `cursor`.
@@ -612,6 +664,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
+- **Native lookups:** a native content record's lookup of its mapped paths is reserved against the consumer's batch
+  budget (the encoded length, case folds and probe buffers) before the first owned copy is allocated; a lookup that
+  would not fit is full recovery.
 - **Native watcher FFI** (`src/watch/native.rs`, Windows only): all `unsafe` code of the adapter is there, each block
   with its `SAFETY` reason. Each registration owns one boxed request (an `OVERLAPPED` with a null event and a 64 KiB
   DWORD-aligned buffer) and its own overlapped directory handle; the request is reached only through raw pointers
@@ -873,7 +928,12 @@ is normative for §§4/5/8/10/13 and this section. Independently review all appl
   worker) is `WatchBackend { DrainTimeout }` and poisons native admission for the rest of the process (later watchers
   start name-only; running ones are untouched; it is never cleared). A retirement whose read is not proven drained
   returns failure, so reconciliation keeps that path retiring and installs nothing over it; it poisons admission at
-  once, and the session then ends with `WatchBackend { DrainTimeout }` (its leak makes the handoff's shutdown fail). Until stage 4 the consumer ignores the identity
-  metadata and treats every batch as name-only.
+  once, and the session then ends with `WatchBackend { DrainTimeout }` (its leak makes the handoff's shutdown fail). A
+  completion-port failure moves every registered path to the failed-retirement set and poisons admission, so no later
+  retirement reports success without a completion witness; after any fatal status or worker panic a further
+  retirement of a pending read fails at once instead of waiting its 2 s deadline. The consumer classifies native
+  batches as §4 describes; a failed verification (`StoreError::WatchUnverified`) is handled like a payload overflow:
+  the loss is marked and full recovery follows. `AttemptOptions.native_session` tells the indexer that its reads may
+  restore `native_map_valid`.
 - Schema component 4 and a separate cache label replace component 3; explicit schema-2/3 directories are refused
   before SQLite. Path budgets are unchanged; fixed native metadata adds at most 272 KiB at the ingress limits.
