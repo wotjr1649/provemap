@@ -924,3 +924,196 @@ fn revision15_genuine_lexical_head_signal_keeps_its_retry_across_unrelated_stat_
     drop(reader);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// Waits that end an interval while recovery may stay pending: nothing pending, lost or blocked.
+fn quiet(event: &WatchTrace) -> bool {
+    matches!(
+        event,
+        WatchTrace::Waiting {
+            pending: false,
+            lost: false,
+            blocked: false,
+            ..
+        }
+    )
+}
+
+#[test]
+fn revision15_indexed_unrelated_long_name_edit_commits_while_stat_health_stays_pending() {
+    use crate::store::InputFailure;
+    use crate::typescript::TypeScript;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let base = temp_fixture("indexed-long-name-edit");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let (edited, removed) = ("unrelated-longname.ts", "unaliased-removed-longname.ts");
+    let declaration = "node_modules/lib/index.d.ts";
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    );
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, edited, "export const stale = 1;\n");
+    put(&root, removed, "export const removed = 1;\n");
+    put(&root, declaration, "export {};\ndeclare module 'x' {}\n");
+    let root_handle = Root::new(&root).unwrap();
+    let ix = Indexer::new(
+        root_handle.clone(),
+        Writer::open(&data).unwrap().unwrap(),
+        TypeScript::default(),
+    );
+    let (watch, startup) = Watch::start(
+        ix,
+        Duration::from_secs(60),
+        |e| {
+            matches!(
+                e,
+                WatchTrace::Written {
+                    version: Some(_),
+                    ..
+                }
+            )
+        },
+        idle,
+    );
+    inconclusive("startup", startup);
+    let mut reader = Reader::open(&data).unwrap();
+    let baseline = snapshot(&mut reader);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(declaration))
+        .unwrap();
+    watch
+        .send
+        .send(Ok(event(modify_data(), &root_handle, &[declaration])))
+        .unwrap();
+    let mut seen = vec![];
+    let (mut before, mut edit) = (None, None);
+    let outcome = (|| -> Result<(), String> {
+        let failure = watch.interval(|e, p| p.absorbed == 1 && p.written && quiet(e), &mut |_| {});
+        let failure =
+            failure.map_err(|i| format!("observer inconclusive at the package failure: {i:?}"))?;
+        seen.extend(failure);
+        let health = reader.read(store::completion).unwrap().value;
+        if health.failed_inputs.get("node_modules") != Some(&InputFailure::ScanIoError) {
+            return Err(format!(
+                "fixture: the package scan failure was not established: {health:?}"
+            ));
+        }
+        before = Some(
+            reader
+                .read(|conn| {
+                    Ok((
+                        store::completion(conn)?.failed_inputs,
+                        store::has_retryable_parse(conn)?,
+                    ))
+                })
+                .unwrap()
+                .value,
+        );
+        std::fs::remove_file(root.join(removed)).unwrap();
+        watch
+            .send
+            .send(Ok(event(remove_any(), &root_handle, &[removed])))
+            .unwrap();
+        let removal = watch.interval(
+            |e, p| {
+                p.absorbed == 1
+                    && (matches!(e, WatchTrace::StatTransfer { .. })
+                        || matches!(
+                            e,
+                            WatchTrace::LossMarked { .. }
+                                | WatchTrace::AttemptStarted { recovery: true, .. }
+                        )
+                        || p.written && quiet(e))
+            },
+            &mut |_| {},
+        );
+        let removal = removal
+            .map_err(|i| format!("observer inconclusive at the unrelated removal: {i:?}"))?;
+        let last = removal.last().cloned();
+        seen.extend(removal);
+        if last != Some(WatchTrace::StatTransfer { busy: false }) {
+            return Err(format!(
+                "the unaliased long-name removal took no committed stat transfer; the interval reached {last:?}"
+            ));
+        }
+        std::fs::write(root.join(edited), "export const fresh = 1;\n").unwrap();
+        watch
+            .send
+            .send(Ok(event(modify_data(), &root_handle, &[edited])))
+            .unwrap();
+        let absorbed = Cell::new(false);
+        let committed = watch.interval(
+            |e, p| {
+                absorbed.set(p.absorbed == 1);
+                p.absorbed == 1
+                    && matches!(
+                        e,
+                        WatchTrace::Written {
+                            version: Some(_),
+                            ..
+                        }
+                    )
+            },
+            &mut |_| {
+                if absorbed.get() && edit.is_none() {
+                    edit = Some(gates(&mut reader, &root_handle));
+                }
+            },
+        );
+        let committed =
+            committed.map_err(|i| format!("observer inconclusive at the edit: {i:?}"))?;
+        seen.extend(committed);
+        Ok(())
+    })();
+    let finished = watch.finish();
+    drop(held);
+    evidence(
+        &base,
+        &format!(
+            "outcome: {outcome:?}\ntrace: {seen:?}\nbaseline: {baseline:?}\nbefore the edit: {before:?}\nat the edit: {edit:?}\n"
+        ),
+    );
+    if let Err(failure) = outcome {
+        panic!("{failure}: {seen:?}");
+    }
+    finished.unwrap();
+    let edit = edit.expect("observer inconclusive: the edit's commit was not held");
+    let (failed_before, retryable_before) = before.unwrap();
+    let after = reader
+        .read(|conn| {
+            Ok((
+                store::completion(conn)?.failed_inputs,
+                store::has_retryable_parse(conn)?,
+            ))
+        })
+        .unwrap()
+        .value;
+    // The stat gate is attributed only when full recovery is not also pending.
+    let gate = if edit.snapshot.recovery.as_deref() == Some("true") {
+        "stat and full-recovery markers"
+    } else {
+        "stat marker alone"
+    };
+    assert!(
+        edit.snapshot.dump.contains("\"fresh\""),
+        "the edit was not committed: {edit:?}"
+    );
+    assert_eq!(
+        edit.snapshot.stat.as_deref(),
+        Some("true"),
+        "{gate}: {edit:?}"
+    );
+    assert_eq!(
+        edit.snapshot.completion.failed_inputs, failed_before,
+        "{gate}: {edit:?}"
+    );
+    assert_eq!(after, (failed_before, retryable_before), "{gate}");
+    assert_gated(&edit);
+    drop(reader);
+    std::fs::remove_dir_all(base).unwrap();
+}
