@@ -407,6 +407,20 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        // Rewrites the sources of `range` in place with the same bytes and modification time: the same objects, whose
+        // content records register native debt that a verified read covers with no fact change.
+        let rewrite = |range: std::ops::Range<usize>| {
+            for (name, i) in names[range.clone()].iter().zip(range) {
+                let target = sources.join(name);
+                let before = fs::metadata(&target).expect("source metadata");
+                fs::write(&target, text(i)).expect("rewrite a source in place");
+                fs::File::options()
+                    .write(true)
+                    .open(&target)
+                    .and_then(|f| f.set_modified(before.modified()?))
+                    .expect("keep the modification time");
+            }
+        };
         // Replaces the sources of `range` with new objects holding the same bytes and modification time.
         let replace = |range: std::ops::Range<usize>| -> Vec<[u8; 16]> {
             names[range.clone()]
@@ -436,9 +450,19 @@ fn metadata_only(dir: &Path, sources: &Path, staging: &Path, vfs: usize) {
                 let ids = replace(range.clone());
                 assert_eq!(
                     wait(
-                        &names[range],
+                        &names[range.clone()],
                         Some(&ids),
                         &format!("{label}, group at {start}")
+                    ),
+                    version,
+                    "a metadata-only wave moved the graph version"
+                );
+                rewrite(range.clone());
+                assert_eq!(
+                    wait(
+                        &names[range],
+                        Some(&ids),
+                        &format!("{label}, group at {start} rewritten")
                     ),
                     version,
                     "a metadata-only wave moved the graph version"
