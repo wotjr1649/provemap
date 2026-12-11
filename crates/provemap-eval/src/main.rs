@@ -4,6 +4,7 @@
 mod a1;
 mod corpora;
 mod differential;
+mod differential_ts;
 mod editcost;
 mod fetch;
 mod freshness;
@@ -144,6 +145,31 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         first: u64,
         /// Disable each rule of docs/architecture.md §3 in turn and require a failing seed among --seeds.
+        #[arg(long)]
+        mutation: bool,
+        /// With --mutation, disable only this rule.
+        #[arg(long)]
+        rule: Option<u8>,
+        /// Seeds run at once; defaults to the available parallelism.
+        #[arg(long)]
+        jobs: Option<usize>,
+        /// With --mutation, print each failure's operations and first difference.
+        #[arg(long)]
+        verbose: bool,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// The TypeScript differential test (spec B4): seeded edit scripts on a scratch copy of a fetched TypeScript development
+    /// corpus; after every operation the incremental graph must equal a full build. With --mutation, each invalidation rule
+    /// disabled in turn is checked against the TypeScript column of the matrix in architecture §11 (owner decision Q6): an
+    /// independent rule must fail a seed, a redundant or no-op rule must not.
+    DifferentialTypescript {
+        id: String,
+        #[arg(long, default_value_t = 50)]
+        seeds: u64,
+        #[arg(long, default_value_t = 0)]
+        first: u64,
+        /// Check the matrix: every rule disabled in turn.
         #[arg(long)]
         mutation: bool,
         /// With --mutation, disable only this rule.
@@ -565,6 +591,109 @@ fn main() -> Result<()> {
                 }
                 println!(
                     "A2 ({id}): seeds {first}..{}, {} operations, every dump equal to a full build, {:.1} s on {jobs} threads\noperations: {:?}",
+                    first + seeds,
+                    found.operations,
+                    started.elapsed().as_secs_f64(),
+                    found.kinds
+                );
+            }
+        }
+        Command::DifferentialTypescript {
+            id,
+            seeds,
+            first,
+            mutation,
+            rule,
+            jobs,
+            verbose,
+            paths,
+        } => {
+            use differential_ts::Expect;
+            let list = corpora::load(&paths.corpora)?;
+            let c = list
+                .iter()
+                .find(|c| c.id == id)
+                .with_context(|| format!("{id} is not listed"))?;
+            if c.held_out {
+                bail!("{id} is held out: it is run only at P9 with the owner's approval (spec A2)");
+            }
+            if c.language != "typescript" {
+                bail!("{id} is not a TypeScript corpus");
+            }
+            // re-hashes the fetched tree, or fetches it
+            let dir = paths.dest()?.join(&id).join(&c.commit);
+            let tree = fetch::fetch(&c.repository, &c.commit, &dir)?;
+            if tree.digest != c.tree_digest {
+                bail!(
+                    "{id}@{}: tree digest {} differs from the listed one",
+                    c.commit,
+                    tree.digest
+                );
+            }
+            let base = differential::load(&dir)?;
+            let jobs = jobs.unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+            });
+            let started = std::time::Instant::now();
+            let run = |invalidation: provemap_engine::index::Invalidation, tag: &str| {
+                differential::search_with(
+                    first..first + seeds,
+                    tag,
+                    jobs,
+                    &|seed, scratch, kinds| {
+                        differential_ts::run_seed(seed, &base, invalidation, scratch, kinds)
+                    },
+                )
+            };
+            if mutation {
+                let mut bad = vec![];
+                for (n, expect) in differential_ts::MATRIX {
+                    if rule.is_some_and(|r| r != n) {
+                        continue;
+                    }
+                    let found = run(differential::without(n), &format!("rule{n}"))?;
+                    match (&found.failure, expect) {
+                        (Some(f), Expect::MustFail) => {
+                            println!(
+                                "rule {n} off, must fail: seed {} fails after operation {} ({})",
+                                f.seed,
+                                f.operations.len() - 1,
+                                f.operations.last().map_or("", String::as_str)
+                            );
+                            if verbose {
+                                println!("{f}");
+                            }
+                        }
+                        (None, Expect::MustFail) => {
+                            println!(
+                                "rule {n} off, must fail: no seed in {first}..{} fails",
+                                first + seeds
+                            );
+                            bad.push(format!("rule {n} must fail a seed and none did"));
+                        }
+                        (None, e) => {
+                            println!("rule {n} off, {e:?}: silent over {seeds} seeds, as asserted")
+                        }
+                        (Some(f), e) => {
+                            println!("rule {n} off, {e:?}: seed {} fails\n{f}", f.seed);
+                            bad.push(format!("rule {n} is {e:?} but seed {} fails", f.seed));
+                        }
+                    }
+                    if let Some(f) = found.failure {
+                        let _ = std::fs::remove_dir_all(&f.scratch);
+                    }
+                }
+                println!("{:.1} s on {jobs} threads", started.elapsed().as_secs_f64());
+                if !bad.is_empty() {
+                    bail!("the TypeScript matrix (architecture §11) does not hold: {bad:?}");
+                }
+            } else {
+                let found = run(provemap_engine::index::Invalidation::default(), "ts")?;
+                if let Some(f) = found.failure {
+                    bail!("{f}");
+                }
+                println!(
+                    "B4 ({id}): seeds {first}..{}, {} operations, every dump equal to a full build, {:.1} s on {jobs} threads\noperations: {:?}",
                     first + seeds,
                     found.operations,
                     started.elapsed().as_secs_f64(),

@@ -149,7 +149,7 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
   (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test` (the whole workspace
   test run, the tier-table check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
-  `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
+  `differential-ts`, `mutation-ts-a`, `mutation-ts-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
   cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
   with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
   informational and not part of `ci`.
@@ -160,6 +160,11 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - The `eval` legs build `provemap-eval` in release and fetch what they need into the runner's temporary directory:
   `differential` runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `mutation` runs `--mutation --seeds 100`
   (with each invalidation rule disabled in turn, some seed must fail), both on rust-crawdad and its `alt_commit`;
+  `differential-ts` runs `differential-typescript typescript-tsyringe --seeds 50` (spec B4: 87 files, 63 of them sources; the
+  corpus is a development corpus and has no `alt_commit`) and `mutation-ts-a` (rules 1, 3, 4 and 2) and `mutation-ts-b`
+  (rules 5 and 6) run `--mutation --rule R --seeds 100` on it, one rule after the other, against the TypeScript column of
+  the matrix of architecture §11: a rule that must fail some seed does, a redundant or no-op rule stays silent over all
+  100 seeds;
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
   `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
   there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
@@ -240,6 +245,8 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches | 4 tests |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
+| `a2-typescript` | PR | same | job `eval`, leg `differential-ts`: `provemap-eval differential-typescript typescript-tsyringe --seeds 50` | 0002 B4 (TypeScript, 50 seeds on a development corpus of 87 files) | release build and fetched corpus |
+| `a2-typescript-mutation` | PR | same | job `eval`, legs `mutation-ts-a` and `mutation-ts-b`: `provemap-eval differential-typescript typescript-tsyringe --mutation --rule R --seeds 100` for R in 1, 3, 4, 2 and 5, 6 | 0002 B4, the TypeScript column of the matrix in architecture §11 (owner decision Q6) | |
 | `a1-rust-dev` | PR | same | job `eval`, leg `a1-rust`: `provemap-eval a1-rust <the 12 Rust development corpora>` | 0001 A1, development part, Rust | exit code is the gate |
 | `a1-typescript-dev` | PR | same | job `eval`, leg `a1-typescript`: `provemap-eval a1-typescript <the 10 TypeScript development corpora>` | 0001 A1, development part, TypeScript | exit code is the gate |
 | `linux` | INFO | same | job `linux`: `cargo build --workspace --all-targets --locked`, `cargo test --workspace --locked` | portability only | not part of `ci` |
@@ -247,7 +254,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/watch::latency_spike_5000_files` | NIGHTLY | same | same | 0001 A3 development diagnostic (5,000 files, 200 saves) | about 80 s locally |
 | `provemap-engine:test/watch::save_patterns` | NIGHTLY | same | same | save-pattern and event-shape observation (architecture §4) | about 410 s locally |
 | `acc-pr-tier` | ACC | exact head, before an acceptance claim | every PR-tier command above | all PR-tier rows at that head | |
-| `acc-a2-1000` | ACC | same | `provemap-eval differential-rust <corpus> --seeds 1000`, and `--mutation` | 0001 A2 and 0002 B4: 1,000 seeds per language on the full corpora | the corpora are registered before acceptance (S8, S10); none is chosen here |
+| `acc-a2-1000` | ACC | same | `provemap-eval differential-rust <corpus> --seeds 1000`, `provemap-eval differential-typescript <corpus> --seeds 1000`, and each with `--mutation` | 0001 A2 and 0002 B4: 1,000 seeds per language on the full corpora | the corpora are registered before acceptance (S8, S10); none is chosen here |
 | `acc-a1-dev` | ACC | same | the two A1 commands above | 0001 A1, development part, at that head | |
 | `acc-ignored` | ACC | same | `cargo test --release --locked --workspace -- --ignored` | the NIGHTLY rows at that head (a nightly pass at another commit is not acceptance) | |
 | `acc-a1-heldout` | ACC | the owner's approval in the session, once per language (0001 P9, S10) | not built: the `a1-*` commands refuse held-out corpora | 0001 A1 held-out | never in a schedule or a script |
@@ -353,6 +360,10 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   [--mutation [--rule R] [--verbose]]` runs spec A2 on a scratch copy in the system temporary directory (held-out
   corpora are refused); a failure prints the seed, its operations, the first dump difference and the kept scratch path.
   `edit-cost-rust <id> [--name new] [--reps N]` prints the edit fan-out and commit times of definitions with that name.
+- `cargo run -p provemap-eval --locked --release -- differential-typescript <id> [--seeds N] [--first S] [--jobs N]
+  [--mutation [--rule R] [--verbose]]` is the same for a fetched TypeScript development corpus (spec B4; held-out and
+  non-TypeScript corpora are refused): its operations are text edits of source, resolution-input and ignore files and
+  need no parser; with `--mutation` the run checks the TypeScript column of the matrix of architecture §11.
 - `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
   --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
   [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
