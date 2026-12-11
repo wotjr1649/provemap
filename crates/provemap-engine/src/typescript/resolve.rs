@@ -8,7 +8,7 @@
 use super::extract::{MAX_DECLS, NS, TYPE, VALUE, meanings};
 use super::modules::{IndexFs, Modules, bare};
 use super::{Qual, kind, role, vis};
-use crate::index::SiteRow;
+use crate::index::{Foreign, SiteRow};
 use crate::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
@@ -183,10 +183,12 @@ pub(super) struct World {
 }
 
 impl World {
-    fn new(conn: &Connection, stamp: (usize, u64)) -> store::Result<World> {
+    fn new(conn: &Connection, stamp: (usize, u64), foreign: &Foreign) -> store::Result<World> {
         let mut stmt = conn.prepare_cached("SELECT path FROM files")?;
+        // a path another partition owns is not in this view: it may exist, whatever the index holds of it
         let paths = stmt
             .query_map([], |r| r.get::<_, String>(0))?
+            .filter(|p| p.as_ref().map_or(true, |p| !foreign(p)))
             .collect::<rusqlite::Result<Vec<String>>>()?;
         let mut stmt = conn.prepare_cached(
             "SELECT path, signature FROM symbols WHERE language = 'typescript' AND kind = ?1",
@@ -201,20 +203,11 @@ impl World {
                 Err(e) => Some(Err(e)),
             })
             .collect::<rusqlite::Result<HashMap<String, String>>>()?;
-        let walked: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'walk_inputs'",
-                [],
-                |r| r.get(0),
-            )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                e => Err(e),
-            })?;
+        let walked = store::walk_inputs_for(conn, "typescript")?;
         Ok(World {
             stamp,
-            modules: Modules::new(IndexFs::new(paths, texts)).walked(walked.as_deref()),
+            modules: Modules::new(IndexFs::new(paths, texts).foreign(foreign.clone()))
+                .walked(walked.as_deref()),
             files: HashMap::new(),
             exports: HashMap::new(),
             by_name: HashMap::new(),
@@ -276,10 +269,11 @@ pub(super) fn resolve(
     world: &mut Option<World>,
     conn: &Connection,
     site: &SiteRow,
+    foreign: &Foreign,
 ) -> store::Result<Edge> {
     let stamp = (std::ptr::from_ref(conn) as usize, conn.total_changes());
     if world.as_ref().is_none_or(|w| w.stamp != stamp) {
-        *world = Some(World::new(conn, stamp)?);
+        *world = Some(World::new(conn, stamp, foreign)?);
     }
     let w = world.as_mut().expect("just built");
     let mut r = R {

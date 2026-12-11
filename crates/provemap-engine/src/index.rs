@@ -11,6 +11,7 @@ use crate::store::{
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Weak};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
@@ -139,6 +140,10 @@ mod tests {
     }
 }
 
+/// Whether a path is owned by another partition than the resolver's own: a pure function of the path
+/// ([Extractor::language] of the other members).
+pub type Foreign = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -157,6 +162,17 @@ pub trait Extractor: Sync {
     fn reset_resolution_cache(&self) {}
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
+    /// [Extractor::resolve] as a member of a [Dispatch]: `foreign` says which paths another partition owns. A resolver whose
+    /// proofs read which paths exist treats such a path as unknown (it may exist), never as present or absent, so that a
+    /// file of another language cannot change its answer.
+    fn resolve_in(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        _foreign: &Foreign,
+    ) -> store::Result<Edge> {
+        self.resolve(conn, site)
+    }
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
     /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
     fn importers(
@@ -193,6 +209,10 @@ pub trait Extractor: Sync {
     fn ancestor_packages(&self) -> bool {
         false
     }
+    /// The members of a composite extractor ([Dispatch]), each owning one partition; empty for a single language.
+    fn members(&self) -> Vec<&dyn Extractor> {
+        vec![]
+    }
     /// Rule 5: sites whose looked-up path refers to a file that was added, removed or renamed (`files`), or whose
     /// declaration of a file changed.
     fn path_dependents(
@@ -216,6 +236,182 @@ impl Reach {
     pub fn add(&mut self, other: Reach) {
         self.every |= other.every;
         self.names.extend(other.names);
+    }
+}
+
+/// The partitions of an extractor: its members, or itself.
+fn members_of<E: Extractor>(extractor: &E) -> Vec<&dyn Extractor> {
+    let members = extractor.members();
+    if members.is_empty() {
+        vec![extractor]
+    } else {
+        members
+    }
+}
+
+/// The extractors of one graph, one per partition (language): mixed indexing. A path belongs to the first member, by
+/// name, that claims it; extraction, resolution and invalidation of a path go to its owner only. Constructing a
+/// `Dispatch` is what turns mixed indexing on; the indexer records the member names as `meta.partitions` and
+/// refuses a graph built by another set.
+pub struct Dispatch {
+    members: Vec<Arc<dyn Extractor + Send>>,
+    /// Per member, in the same order: the paths the other members own.
+    foreign: Vec<Foreign>,
+}
+
+impl Dispatch {
+    /// Members are ordered by name; two members of one name are a programming error.
+    pub fn new(mut members: Vec<Box<dyn Extractor + Send>>) -> Dispatch {
+        members.sort_by_key(|m| m.name());
+        assert!(
+            members.windows(2).all(|w| w[0].name() != w[1].name()),
+            "two members own the same partition"
+        );
+        let members: Vec<Arc<dyn Extractor + Send>> = members.into_iter().map(Arc::from).collect();
+        // a member caches its resolver state, which holds its predicate: the predicate must not own the members back
+        let all: Arc<Vec<Weak<dyn Extractor + Send>>> =
+            Arc::new(members.iter().map(Arc::downgrade).collect());
+        let foreign = members
+            .iter()
+            .map(|m| {
+                let (all, me) = (all.clone(), m.name());
+                Arc::new(move |p: &str| {
+                    all.iter()
+                        .find_map(|w| w.upgrade().filter(|m| m.language(p).is_some()))
+                        .is_some_and(|m| m.name() != me)
+                }) as Foreign
+            })
+            .collect();
+        Dispatch { members, foreign }
+    }
+
+    fn owner_member(&self, path: &str) -> Option<&(dyn Extractor + Send)> {
+        self.members
+            .iter()
+            .find(|m| m.language(path).is_some())
+            .map(|m| &**m)
+    }
+}
+
+/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns or that no
+/// partition owns (a path-only file may be what a module specifier names).
+fn partition_scope<'a>(
+    owner: &dyn Fn(&str) -> Option<&'static str>,
+    name: &str,
+    changed: &[SymbolChange<'a>],
+    files: &[String],
+) -> (Vec<SymbolChange<'a>>, Vec<String>) {
+    (
+        changed
+            .iter()
+            .filter(|c| owner(&c.key.path) == Some(name))
+            .map(|c| SymbolChange {
+                key: c.key,
+                before: c.before,
+                after: c.after,
+            })
+            .collect(),
+        files
+            .iter()
+            .filter(|f| owner(f).is_none_or(|o| o == name))
+            .cloned()
+            .collect(),
+    )
+}
+
+impl Extractor for Dispatch {
+    fn name(&self) -> &'static str {
+        "dispatch"
+    }
+    fn owner(&self, path: &str) -> Option<&'static str> {
+        self.owner_member(path).and_then(|m| m.owner(path))
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        self.owner_member(path).and_then(|m| m.language(path))
+    }
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        match self.owner_member(path) {
+            Some(m) => m.extract(language, path, text),
+            None => Ok((vec![], vec![])),
+        }
+    }
+    fn reset_resolution_cache(&self) {
+        for m in &self.members {
+            m.reset_resolution_cache();
+        }
+    }
+    fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        match self
+            .members
+            .iter()
+            .zip(&self.foreign)
+            .find(|(m, _)| m.language(&site.key.path).is_some())
+        {
+            Some((m, foreign)) => m.resolve_in(conn, site, foreign),
+            None => Err(StoreError::Invalid(format!(
+                "no partition owns the file of the site in {}",
+                site.key.path
+            ))),
+        }
+    }
+    fn importers(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+    ) -> store::Result<Reach> {
+        let mut reach = Reach::default();
+        for m in &self.members {
+            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            reach.add(m.importers(conn, &c, &f)?);
+        }
+        Ok(reach)
+    }
+    fn resolution_input(&self, path: &str) -> bool {
+        self.owner_member(path)
+            .is_some_and(|m| m.resolution_input(path))
+    }
+    fn walk_input(&self, path: &str) -> bool {
+        self.members.iter().any(|m| m.walk_input(path))
+    }
+    /// An object keyed by member, each member's scan under its own name; `None` when no member needs the entry.
+    fn packages(
+        &self,
+        root: &Root,
+        rel: &str,
+        hidden: Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        let mut out = serde_json::Map::new();
+        for m in &self.members {
+            if let Some(v) = m.packages(root, rel, hidden)? {
+                out.insert(m.name().to_string(), v);
+            }
+        }
+        Ok((!out.is_empty()).then(|| serde_json::Value::Object(out)))
+    }
+    /// True when any member's is: ancestor `node_modules` directories are scanned for all of them, and each member
+    /// reads its own part of the result.
+    fn ancestor_packages(&self) -> bool {
+        self.members.iter().any(|m| m.ancestor_packages())
+    }
+    fn members(&self) -> Vec<&dyn Extractor> {
+        self.members
+            .iter()
+            .map(|m| &**m as &dyn Extractor)
+            .collect()
+    }
+    fn path_dependents(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+    ) -> store::Result<Reach> {
+        let mut reach = Reach::default();
+        for m in &self.members {
+            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            reach.add(m.path_dependents(conn, &c, &f)?);
+        }
+        Ok(reach)
     }
 }
 
@@ -280,6 +476,8 @@ pub struct Report {
     pub skipped: Vec<(String, String)>,
     /// Sites re-resolved.
     pub resolved: usize,
+    /// The same count by the partition that owns the site's file; the sum is `resolved`.
+    pub resolved_by_partition: BTreeMap<String, usize>,
     pub discovery_pending: bool,
     pub failed_inputs: FailedInputs,
     pub rehash_owed: Option<RehashOwed>,
@@ -520,6 +718,87 @@ impl<E: Extractor> Indexer<E> {
         &self.root
     }
 
+    /// The partitions of this graph: the members of a [Dispatch], or the one extractor.
+    fn members(&self) -> Vec<&dyn Extractor> {
+        members_of(&self.extractor)
+    }
+
+    /// The member names as the JSON text of `meta` `partitions`.
+    fn partition_names(&self) -> String {
+        let names: Vec<&str> = self.members().iter().map(|m| m.name()).collect();
+        serde_json::json!(names).to_string()
+    }
+
+    /// Orphan rows of a partition this build no longer has would be unsound: a graph is read only by the set of
+    /// partitions that built it.
+    fn check_partitions(&self) -> store::Result<()> {
+        let now = self.partition_names();
+        match self.writer.meta("partitions")? {
+            Some(stored) if stored != now => Err(StoreError::Invalid(format!(
+                "the graph was built by the partitions {stored}, this indexer has {now}"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// `meta` `walk_inputs` stores packages by directory and partition; a [Dispatch] already answers as an object keyed by
+    /// member, a single extractor's answer is its own.
+    fn partition_packages(&self, packages: &Packages) -> serde_json::Value {
+        let members = self.extractor.members();
+        let mut out = serde_json::Map::new();
+        for (dir, value) in packages {
+            let by_member = if members.is_empty() {
+                serde_json::json!({ self.extractor.name(): value })
+            } else if value.is_object() {
+                value.clone()
+            } else {
+                // unknown for the whole directory (a failed scan, an unsafe path): unknown for every member
+                let unknown: serde_json::Map<String, serde_json::Value> = members
+                    .iter()
+                    .map(|m| (m.name().to_string(), serde_json::Value::Null))
+                    .collect();
+                serde_json::Value::Object(unknown)
+            };
+            out.insert(dir.clone(), by_member);
+        }
+        serde_json::Value::Object(out)
+    }
+
+    /// The partitions whose `walk_inputs` differ between two stored texts; all of them when the shared `exclude` text
+    /// differs or there is no old text.
+    fn changed_partitions(&self, old: Option<&str>, new: &str) -> BTreeSet<String> {
+        let all = || {
+            self.members()
+                .iter()
+                .map(|m| m.name().to_string())
+                .collect()
+        };
+        let (Some(old), Ok(new)) = (
+            old.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()),
+            serde_json::from_str::<serde_json::Value>(new),
+        ) else {
+            return all();
+        };
+        if old.get("exclude") != new.get("exclude") {
+            return all();
+        }
+        let view = |v: &serde_json::Value, name: &str| {
+            let packages: BTreeMap<&str, &serde_json::Value> = v["packages"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(dir, by)| by.get(name).map(|p| (dir.as_str(), p)))
+                .collect();
+            (v["skipped"].get(name).cloned(), format!("{packages:?}"))
+        };
+        self.members()
+            .iter()
+            .map(|m| m.name())
+            .filter(|n| view(&old, n) != view(&new, n))
+            .map(String::from)
+            .collect()
+    }
+
     pub fn writer(&mut self) -> &mut Writer {
         &mut self.writer
     }
@@ -597,6 +876,7 @@ impl<E: Extractor> Indexer<E> {
         force_hash: bool,
         resync: &mut dyn FnMut() -> bool,
     ) -> store::Result<Report> {
+        self.check_partitions()?;
         if self.discovery_observed {
             self.discovery_pending()?;
         }
@@ -935,35 +1215,6 @@ impl<E: Extractor> Indexer<E> {
                 a == b
             }
         };
-        let mut paths: BTreeSet<String> = match scope {
-            None => BTreeSet::new(),
-            Some(scope) => old["skipped"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p.as_str())
-                .filter(|p| !scope.iter().any(|s| same(s, p)))
-                .map(String::from)
-                .collect(),
-        };
-        paths.extend(
-            skipped
-                .iter()
-                .filter(|(p, why)| {
-                    why != "unsupported_encoding"
-                        && check_rel(p).is_ok()
-                        && (self.extractor.walk_input(p)
-                            || [
-                                Refusal::ReparsePoint.as_str(),
-                                Refusal::Placeholder.as_str(),
-                                REPOSITORY,
-                            ]
-                            .contains(&why.as_str()))
-                })
-                .map(|(p, _)| p.clone()),
-        );
-        // a path under a directory the walk did not enter adds nothing: an update lists such paths, a sweep only the
-        // directory (each path folded once; its parent directories looked up)
         let fold = |p: &str| {
             if cfg!(windows) {
                 fold_case(p)
@@ -971,15 +1222,49 @@ impl<E: Extractor> Indexer<E> {
                 p.to_string()
             }
         };
-        let folded: BTreeSet<String> = paths.iter().map(|p| fold(p)).collect();
-        paths.retain(|p| {
-            let f = fold(p);
-            !f.match_indices('/').any(|(i, _)| folded.contains(&f[..i]))
-        });
-        let mut inputs = serde_json::json!({ "skipped": paths });
+        let mut by_partition = serde_json::Map::new();
+        for m in self.members() {
+            let name = m.name();
+            let mut paths: BTreeSet<String> = match scope {
+                None => BTreeSet::new(),
+                Some(scope) => old["skipped"][name]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.as_str())
+                    .filter(|p| !scope.iter().any(|s| same(s, p)))
+                    .map(String::from)
+                    .collect(),
+            };
+            paths.extend(
+                skipped
+                    .iter()
+                    .filter(|(p, why)| {
+                        why != "unsupported_encoding"
+                            && check_rel(p).is_ok()
+                            && (m.walk_input(p)
+                                || [
+                                    Refusal::ReparsePoint.as_str(),
+                                    Refusal::Placeholder.as_str(),
+                                    REPOSITORY,
+                                ]
+                                .contains(&why.as_str()))
+                    })
+                    .map(|(p, _)| p.clone()),
+            );
+            // a path under a directory the walk did not enter adds nothing: an update lists such paths, a sweep only
+            // the directory (each path folded once; its parent directories looked up)
+            let folded: BTreeSet<String> = paths.iter().map(|p| fold(p)).collect();
+            paths.retain(|p| {
+                let f = fold(p);
+                !f.match_indices('/').any(|(i, _)| folded.contains(&f[..i]))
+            });
+            by_partition.insert(name.to_string(), serde_json::json!(paths));
+        }
+        let mut inputs = serde_json::json!({ "skipped": by_partition });
         // an update keeps the packages of the last sweep (a change under `node_modules` makes it a sweep)
         let packages = match packages {
-            Some(p) => (!p.is_empty()).then(|| serde_json::json!(p)),
+            Some(p) => (!p.is_empty()).then(|| self.partition_packages(p)),
             None => old.get("packages").cloned(),
         };
         if let Some(p) = packages {
@@ -1316,7 +1601,15 @@ impl<E: Extractor> Indexer<E> {
     ) -> store::Result<Report> {
         skipped.sort();
         skipped.dedup();
-        let new_inputs = self.writer.meta("walk_inputs")?.as_deref() != Some(inputs.as_str());
+        let old_inputs = self.writer.meta("walk_inputs")?;
+        let new_inputs = old_inputs.as_deref() != Some(inputs.as_str());
+        let inputs_changed = if new_inputs {
+            self.changed_partitions(old_inputs.as_deref(), &inputs)
+        } else {
+            BTreeSet::new()
+        };
+        let recorded_partitions = self.writer.meta("partitions")?;
+        let partitions = self.partition_names();
         // a new HEAD to record commits even without a file change
         let new_head = match &head {
             Some(h) => self.writer.head()? != *h,
@@ -1354,6 +1647,9 @@ impl<E: Extractor> Indexer<E> {
         if new_inputs {
             tx.set_meta("walk_inputs", &inputs)?;
         }
+        if recorded_partitions.is_none() {
+            tx.set_meta("partitions", &partitions)?;
+        }
         let before = symbol_rows(tx.conn(), &paths)?;
         // files added or removed
         let mut files = vec![];
@@ -1374,13 +1670,11 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         let after = symbol_rows(tx.conn(), &paths)?;
-        let mut names = BTreeSet::new();
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
         for key in keys {
             let (b, a) = (before.get(key), after.get(key));
             if b != a {
-                names.extend(b.into_iter().chain(a).map(|r| r.0.clone()));
                 changed.push(SymbolChange {
                     key,
                     before: b,
@@ -1389,20 +1683,8 @@ impl<E: Extractor> Indexer<E> {
             }
         }
         let conn = tx.conn();
-        let mut reach = Reach::default();
-        let some = !changed.is_empty() || !files.is_empty();
-        if proof_changed
-            || rules.inputs
-                && (new_inputs || paths.iter().any(|p| self.extractor.resolution_input(p)))
-        {
-            reach.every = true;
-        }
-        if rules.paths && some && !reach.every {
-            reach.add(self.extractor.path_dependents(conn, &changed, &files)?);
-        }
-        if rules.exports && some && !reach.every {
-            reach.add(self.extractor.importers(conn, &changed, &files)?);
-        }
+        let members = members_of(&self.extractor);
+        let owner = |p: &str| self.extractor.owner(p);
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
         if rules.changed_files {
             for p in &paths {
@@ -1414,7 +1696,8 @@ impl<E: Extractor> Indexer<E> {
                 )?;
             }
         }
-        if reach.every {
+        // An unproven input re-resolves every site of every partition (O-5 scope is engine-wide, S4-6).
+        if proof_changed {
             load_sites(
                 conn,
                 "SELECT path, start, end, kind, name, qualifier FROM sites",
@@ -1422,10 +1705,46 @@ impl<E: Extractor> Indexer<E> {
                 &mut sites,
             )?;
         }
-        // rule 2, and the names rules 3 and 5 add
-        let mut names = if rules.names { names } else { BTreeSet::new() };
-        names.extend(std::mem::take(&mut reach.names));
-        sites_named(conn, &names, &mut sites)?;
+        // Each partition is reached by what changed in its own files and inputs only.
+        for m in &members {
+            let name = m.name();
+            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files);
+            let mut reach = Reach::default();
+            let some = !mine.is_empty() || !mine_files.is_empty();
+            if rules.inputs
+                && (inputs_changed.contains(name)
+                    || paths
+                        .iter()
+                        .any(|p| owner(p) == Some(name) && m.resolution_input(p)))
+            {
+                reach.every = true;
+            }
+            if rules.paths && some && !reach.every {
+                reach.add(m.path_dependents(conn, &mine, &mine_files)?);
+            }
+            if rules.exports && some && !reach.every {
+                reach.add(m.importers(conn, &mine, &mine_files)?);
+            }
+            if reach.every {
+                load_sites(
+                    conn,
+                    "SELECT path, start, end, kind, name, qualifier FROM sites WHERE language = ?1",
+                    [name],
+                    &mut sites,
+                )?;
+            }
+            // rule 2, and the names rules 3 and 5 add
+            let mut names: BTreeSet<String> = if rules.names {
+                mine.iter()
+                    .flat_map(|c| c.before.into_iter().chain(c.after))
+                    .map(|r| r.0.clone())
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            names.extend(std::mem::take(&mut reach.names));
+            sites_named(conn, &names, name, &mut sites)?;
+        }
         if rules.targets {
             for p in &paths {
                 load_sites(
@@ -1469,6 +1788,10 @@ impl<E: Extractor> Indexer<E> {
         report.version = Some(tx.publish()?);
         report.changed = paths;
         report.resolved = edges.len();
+        for edge in &edges {
+            let partition = owner(&edge.site.path).unwrap_or("").to_string();
+            *report.resolved_by_partition.entry(partition).or_default() += 1;
+        }
         Ok(report)
     }
 }
@@ -1522,6 +1845,7 @@ fn symbol_rows(
 fn sites_named(
     conn: &Connection,
     names: &BTreeSet<String>,
+    language: &str,
     into: &mut BTreeMap<SiteKey, SiteRow>,
 ) -> store::Result<()> {
     if names.is_empty() {
@@ -1530,16 +1854,16 @@ fn sites_named(
     for n in names {
         load_sites(
             conn,
-            "SELECT path, start, end, kind, name, qualifier FROM sites WHERE name = ?1",
-            [n],
+            "SELECT path, start, end, kind, name, qualifier FROM sites WHERE language = ?1 AND name = ?2",
+            [language, n.as_str()],
             into,
         )?;
     }
     let mut all = BTreeMap::new();
     load_sites(
         conn,
-        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE qualifier IS NOT NULL",
-        [],
+        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE language = ?1 AND qualifier IS NOT NULL",
+        [language],
         &mut all,
     )?;
     for (k, s) in all {

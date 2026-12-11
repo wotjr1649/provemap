@@ -8,6 +8,7 @@
 //! governs a file is [Modules::governing].
 
 use crate::confine::check_component;
+use crate::index::Foreign;
 use crate::model::Reason;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -59,6 +60,9 @@ pub struct IndexFs {
     /// one, the KELVIN SIGN with `k`).
     folded: Arc<BTreeMap<String, Vec<String>>>,
     walk: Arc<Walk>,
+    /// Which paths another partition owns (mixed indexing): they are not in `files`, and each one may exist
+    /// ([IndexFs::is_foreign]). `None` for a graph of TypeScript alone.
+    foreign: Option<Foreign>,
 }
 
 /// What the walk hides from the index ([IndexFs::may_exist]).
@@ -127,6 +131,47 @@ impl IndexFs {
                 ignores,
                 ..Walk::default()
             }),
+            foreign: None,
+        }
+    }
+
+    /// Marks the paths another partition owns as unknown to this view. Its caller leaves them out of `files`.
+    pub fn foreign(mut self, foreign: Foreign) -> IndexFs {
+        self.foreign = Some(foreign);
+        self
+    }
+
+    /// Whether another partition owns the path, or on Windows, whose file systems ignore case, a spelling of it that
+    /// differs only in case. Such a path may exist for tsc whether or not the index holds it, so a lookup of it proves
+    /// nothing: no answer here depends on which files another language has.
+    // shortcut: the spellings tried are the path as written, in lower and upper case and with each name capitalised
+    // (`cargo.toml`, `CARGO.TOML`, `Cargo.toml`, `.RS`); a mixed spelling of a foreign name that is none of those
+    // reads as absent. Widen it when a partition owns names by a pattern those spellings miss.
+    fn is_foreign(&self, path: &str) -> bool {
+        let Some(f) = &self.foreign else {
+            return false;
+        };
+        if f(path) {
+            return true;
+        }
+        cfg!(windows) && {
+            let capitalised = path
+                .split('/')
+                .map(|c| {
+                    let mut cs = c.chars();
+                    cs.next().map_or(String::new(), |h| {
+                        h.to_ascii_uppercase().to_string() + &cs.as_str().to_ascii_lowercase()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            [
+                path.to_ascii_lowercase(),
+                path.to_ascii_uppercase(),
+                capitalised,
+            ]
+            .iter()
+            .any(|p| f(p))
         }
     }
 
@@ -181,6 +226,9 @@ impl IndexFs {
     /// walk decides: by the deepest indexed `.gitignore` rule that matches it (one whose text is not held matches
     /// anything), else by `.git/info/exclude` (one not read matches anything), as a file or a directory.
     pub fn may_exist(&self, path: &str) -> bool {
+        if self.is_foreign(path) {
+            return true;
+        }
         if path.split('/').any(|c| {
             crate::data_name::is_data_component(c)
                 || crate::discover::BUILT_IN
@@ -380,6 +428,10 @@ impl IndexFs {
         let Some(t) = join_inside(dir, &v) else {
             return Extended::Outside;
         };
+        // a file of another partition at the exact path may shadow the `.json` fallback: unknown
+        if self.is_foreign(&t) {
+            return Extended::Unread;
+        }
         let file = |p: &str| self.spelling(p).filter(|s| self.files.contains(s));
         let found = file(&t).or_else(|| {
             (!t.ends_with(".json"))
