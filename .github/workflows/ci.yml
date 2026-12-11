@@ -287,7 +287,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $limit = 600; $margin = 15
-          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           $jq = '.jobs[] | [.name, (.run_attempt | tostring), (.created_at | fromdateiso8601 | tostring), (if .started_at then (.started_at | fromdateiso8601 | tostring) else "" end), (if .completed_at then (.completed_at | fromdateiso8601 | tostring) else "" end)] | @tsv'
           $listing = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=all&per_page=100" --paginate --jq $jq
           if ($LASTEXITCODE -ne 0) { throw "gh api failed with exit code $LASTEXITCODE" }
@@ -298,6 +297,8 @@ jobs:
           $started = @($jobs | Where-Object { $null -ne $_.Started })
           if ($started.Count -eq 0) { throw 'no required job has started: cannot measure the run' }
           $first = ($started | Measure-Object -Property Started -Minimum).Minimum
+          # The clock is read after the API answer is parsed, so the time spent getting it counts.
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           $elapsed = $now - $first
           $queue = $first - ($jobs | Measure-Object -Property Created -Minimum).Minimum
           $rows = $jobs | Sort-Object Started | ForEach-Object {

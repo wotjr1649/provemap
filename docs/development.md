@@ -57,9 +57,17 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 
    The gate's rule: an outstanding failure is the most recent completed nightly run on `main` whose conclusion is not
    `success`, when no successful nightly run on `main` created after it ran at a different head commit (a pass on unchanged
-   inputs does not clear it). It is also `BLOCKED` when no completed run exists on `main` or the latest is older than 72 hours.
-   Nothing else is read. After a fix merges, dispatch nightly on `main` once (`gh workflow run nightly.yml --ref main`); after
-   the pull request that added the workflow merges, dispatch it once to start the record.
+   inputs does not clear it). It reads the whole completed history of `nightly.yml` on `main`, page by page, so an old failure
+   stays visible however many runs followed it; when that history cannot be read the gate is `BLOCKED`. It is also `BLOCKED` when
+   no completed run exists on `main` or the latest is older than 72 hours. Nothing else is read. After a fix merges, dispatch
+   nightly on `main` once (`gh workflow run nightly.yml --ref main`).
+
+   **First installation.** The pull request that adds `nightly.yml` meets the gate with no nightly workflow on `main` and an
+   empty history, which the gate reports as `BLOCKED`, and there is no failed run to name. That one pull request merges only
+   under the owner's approval naming it and its head commit, given as the owner's decision for the empty-history state and quoted
+   in a pull-request comment like a merge approval. Right after it merges, dispatch nightly on `main`
+   (`gh workflow run nightly.yml --ref main`); once that run has completed successfully the gate applies as above. An empty
+   history never clears the gate for any other pull request.
 
 ## Tools
 

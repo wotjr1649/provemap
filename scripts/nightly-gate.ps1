@@ -4,7 +4,7 @@
 # An outstanding failure is the most recent completed nightly run on main whose conclusion is not success, when no
 # successful nightly run on main created after it ran at a different head commit (a pass on unchanged inputs does not clear
 # it). It is also BLOCKED when no completed run exists on main, or the latest is older than 72 hours.
-# -RunsJson reads the runs from a file in the format of `gh run list --json databaseId,conclusion,headSha,createdAt,url`
+# -RunsJson reads the runs from a file (a JSON array of objects with databaseId, conclusion, headSha, createdAt and url)
 # (used to check this script); -Now fixes the clock for the same purpose.
 param([string]$RunsJson, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow, [int]$StaleHours = 72)
 $ErrorActionPreference = 'Stop'
@@ -23,8 +23,11 @@ function Created($run) {
 if ($RunsJson) {
     $text = Get-Content -Raw -LiteralPath $RunsJson
 } else {
-    $text = gh run list --workflow nightly.yml --branch main --status completed --limit 100 --json databaseId,conclusion,headSha,createdAt,url | Out-String
+    # The whole completed history on main, page by page: an old failure must stay visible however many runs followed it.
+    $jq = '.workflow_runs[] | {databaseId: .id, conclusion: .conclusion, headSha: .head_sha, createdAt: .created_at, url: .html_url}'
+    $lines = gh api 'repos/{owner}/{repo}/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=100' --paginate --jq $jq
     if ($LASTEXITCODE -ne 0) { Block 'cannot read the nightly runs with gh' $null }
+    $text = "[$(@($lines | Where-Object { $_ }) -join ',')]"
 }
 $runs = @($text | ConvertFrom-Json | Sort-Object { Created $_ } -Descending)
 if ($runs.Count -eq 0) { Block 'no completed nightly run on main' $null }
