@@ -11,7 +11,7 @@ use crate::store::{
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
@@ -268,14 +268,16 @@ impl Dispatch {
             "two members own the same partition"
         );
         let members: Vec<Arc<dyn Extractor + Send>> = members.into_iter().map(Arc::from).collect();
-        let all = Arc::new(members.clone());
+        // a member caches its resolver state, which holds its predicate: the predicate must not own the members back
+        let all: Arc<Vec<Weak<dyn Extractor + Send>>> =
+            Arc::new(members.iter().map(Arc::downgrade).collect());
         let foreign = members
             .iter()
             .map(|m| {
                 let (all, me) = (all.clone(), m.name());
                 Arc::new(move |p: &str| {
                     all.iter()
-                        .find(|m| m.language(p).is_some())
+                        .find_map(|w| w.upgrade().filter(|m| m.language(p).is_some()))
                         .is_some_and(|m| m.name() != me)
                 }) as Foreign
             })
