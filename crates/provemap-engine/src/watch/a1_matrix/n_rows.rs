@@ -783,7 +783,7 @@ fn a1_n17b_name_only_ordinary_long_name() {
 
 /// Sets `native_map_valid` in the committed store through a separate connection (a test-only forgery of the stored
 /// value, not a writer path).
-fn force_validity(data: &Path, value: Option<&str>) {
+pub(super) fn force_validity(data: &Path, value: Option<&str>) {
     let c = rusqlite::Connection::open(data.join("graph.db")).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     match value {

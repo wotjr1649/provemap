@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 mod k_rows;
 mod n_rows;
+mod w1_rows;
 
 pub(crate) type DebtRows = Vec<(String, i64, i64)>;
 /// A fixture action run under a hold, with the session's simulated provider.

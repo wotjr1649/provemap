@@ -673,6 +673,123 @@ fn revision15_obligation_identity_binds_the_duty_read() {
     assert!(failures.is_empty(), "{failures:?}\n{report}");
 }
 
+/// Review 103 §3 rank 2 (100-B1, a deterministic pair): a named watch update's native verified read on its reader thread,
+/// with the BEFORE_VERIFIED_OPEN and AFTER_VERIFIED_READ hooks. The stable mate keeps the expected object, one link, its
+/// parent and its admission across both hooks and must cover the Content duty with one verified read; a different object
+/// at the duty's spelling before the open, or a second link after the read, must refuse with the deciding proof fact,
+/// read no bytes of the other object and cover nothing (the refusal is the watch loop's full recovery).
+#[test]
+fn a1_w1_native_proof_stable_and_mismatch_pair() {
+    use crate::index::path_identity;
+    use crate::watch::identity_tests::registration_of;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const T: &str = "pair-target-longname.toy";
+    const TWIN: &str = "pair-twin-longname.toy";
+    let counters = std::sync::Arc::new(crate::watch::trace::Counters::default());
+    crate::watch::trace::install_counters(counters.clone());
+    let mut report = String::new();
+    let mut failures = vec![];
+    for case in ["stable", "replaced", "linked"] {
+        let (base, data, mut ix) = indexer(&format!("a1-w1-pair-{case}"), &[(T, "def pairone\n")]);
+        let root = base.join("root");
+        let key = base.file_name().unwrap().to_string_lossy().into_owned();
+        crate::index::absence::diag(|| format!("native proof pair under {key}"));
+        let tuple = endpoint(&root.join(T), Role::Content);
+        let mut tx = ix.writer().begin().unwrap();
+        assert!(
+            tx.register_native(&[(T.to_string(), registration_of(&root, 1), tuple)])
+                .unwrap()
+        );
+        tx.finish().unwrap();
+        let (opened, read) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (at_open, at_read) = (opened.clone(), read.clone());
+        let (open_root, read_root) = (root.clone(), root.clone());
+        crate::confine::BEFORE_VERIFIED_OPEN.set(Some(Box::new(move || {
+            at_open.set(true);
+            if case == "replaced" {
+                put(&open_root, "pair-staged-longname.toy", "def pairtwo\n");
+                std::fs::rename(
+                    open_root.join("pair-staged-longname.toy"),
+                    open_root.join(T),
+                )
+                .unwrap();
+            }
+        })));
+        crate::confine::AFTER_VERIFIED_READ.set(Some(Box::new(move || {
+            at_read.set(true);
+            if case == "linked" {
+                std::fs::hard_link(read_root.join(T), read_root.join(TWIN)).unwrap();
+            }
+        })));
+        let stored = ix.writer().files().unwrap();
+        let old = ix.writer().progress().unwrap();
+        counters.reads.lock().unwrap().clear();
+        let result = ix.update_with(&[], &stored, &old, true, None);
+        let _ = crate::confine::BEFORE_VERIFIED_OPEN.take();
+        let _ = crate::confine::AFTER_VERIFIED_READ.take();
+        let reads = std::mem::take(&mut *counters.reads.lock().unwrap());
+        let lines = crate::index::absence::diags_for(&key).join("\n");
+        let identity = path_identity(T);
+        let covered = match &result {
+            Ok((attempt, _)) => Some((
+                attempt.covered.get(&identity).copied().unwrap_or(0),
+                attempt.absent.is_empty(),
+            )),
+            Err(_) => None,
+        };
+        let unverified = matches!(result, Err(StoreError::WatchUnverified));
+        drop(result);
+        let at = |verified: bool| {
+            reads
+                .iter()
+                .filter(|(rel, _, v)| rel.eq_ignore_ascii_case(T) && (*v || !verified))
+                .count()
+        };
+        report += &format!(
+            "{case}: covered {covered:?}, unverified {unverified}, hooks (open {}, read {}), reads {reads:?}\n{lines}\n",
+            opened.get(),
+            read.get()
+        );
+        evidence(&base, &report);
+        drop((ix, data));
+        let refused = |proof: &str| {
+            lines.contains(&format!("native proof failed: identity: {T}: {proof}"))
+                && lines.contains("refusal WatchUnverified at consider/verified-read")
+        };
+        let (fired, ok) = match case {
+            "stable" => (
+                opened.get() && read.get(),
+                covered.is_some_and(|(roles, none_absent)| {
+                    roles & Role::Content as u8 != 0 && none_absent
+                }) && at(true) == 1
+                    && !lines.contains("native proof failed"),
+            ),
+            "replaced" => (
+                opened.get(),
+                unverified
+                    && !read.get()
+                    && at(false) == 0
+                    && refused("volume true, file ID false, links not evaluated, parent true"),
+            ),
+            _ => (
+                opened.get() && read.get(),
+                unverified && refused("volume true, file ID true, links 2, parent true"),
+            ),
+        };
+        if !fired {
+            failures.push(format!(
+                "{case}: observer inconclusive: a hook did not fire"
+            ));
+        } else if !ok {
+            failures.push(format!("{case}: RED"));
+        } else {
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}\n{report}");
+}
+
 /// A Toy indexer over a fresh fixture holding `files`, built once.
 fn indexer(name: &str, files: &[(&str, &str)]) -> (PathBuf, PathBuf, Indexer<Toy>) {
     let base = temp_fixture(name);
