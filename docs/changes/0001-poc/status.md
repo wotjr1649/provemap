@@ -3908,3 +3908,11 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - The bounded deterministic investigation of review 103 §3 is prepared, test-only: three legal W1-shape record partitions, four negative controls and the native-proof stable/mismatch pair, in commit 4fafcde.
   - It is registered in the stage-4 ledger and not run.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 104 (HOLD 104-B1, 104-B2; 100-B1 still blocking).
+  - The rank-1 rows were repaired test-only in d4b2abd:
+    - a witnessed stat premise (W1's changed stat and a same-stat mate);
+    - per-segment witnesses and claims;
+    - the legal mapped outcome registered as "Outside" with its causal witness;
+    - a verdict that never treats a product refusal as a failed premise, with its oracle self-check.
+  - Plan revision 2 and the run bindings are registered in the stage-4 ledger; nothing was run.
+  - Stage is not done and no approval entry changes.
