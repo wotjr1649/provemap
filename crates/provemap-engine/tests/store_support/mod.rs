@@ -129,6 +129,7 @@ fn store_failure(error: &store::StoreError) -> String {
         store::StoreError::Corrupt(_) => "corrupt database".into(),
         store::StoreError::Cleanup(_) => "could not confirm transaction cleanup".into(),
         store::StoreError::DiscoveryUnavailable => "discovery unavailable".into(),
+        store::StoreError::Placement(_) => "data location refused".into(),
         store::StoreError::Maintenance { version, error } => {
             format!(
                 "checkpoint failed after commit {version}: {}",
