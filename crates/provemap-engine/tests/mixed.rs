@@ -1152,6 +1152,46 @@ fn mixed_locked_cargo_withdraws_everything() {
     locked_input_withdraws_everything("p3_locked_cargo", "Cargo.toml");
 }
 
+/// O-5 on the mixed graph when discovery cannot complete: an unreadable '.git/info/exclude' publishes nothing for either
+/// language, a healthy Rust edit and a TypeScript edit included, and the current answer stays refused until a sweep
+/// recovers; the recovered graph equals a full build.
+#[cfg(windows)]
+#[test]
+fn mixed_unreadable_discovery_blocks_current_answers_until_recovery() {
+    let (mut ix, base, root, data) = mixed("p3_f2_discovery");
+    let old = common::raw_dump(&data);
+    let ready = |data: &Path| {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| store::completion(c)?.require_ready())
+    };
+    assert!(ready(&data).is_ok());
+    put(&root, ".git/info/exclude", "web/ui/\n");
+    let held = lock(&root.join(".git/info/exclude"));
+    assert!(
+        ix.update(&[".git/info/exclude".into()])
+            .unwrap()
+            .discovery_pending
+    );
+    put(
+        &root,
+        "src/a.rs",
+        "pub fn helper() {}\npub fn healthy() {}\n",
+    );
+    assert!(ix.update(&["src/a.rs".into()]).unwrap().discovery_pending);
+    put(&root, "web/a.ts", format!("{TS_A}export const k = 2;\n"));
+    assert!(ix.update(&["web/a.ts".into()]).unwrap().discovery_pending);
+    assert!(
+        common::raw_dump(&data) == old,
+        "nothing of either language is published while discovery is unavailable"
+    );
+    assert!(ready(&data).is_err(), "the current answer must be refused");
+    drop(held);
+    assert!(!ix.sweep().unwrap().discovery_pending);
+    assert!(ready(&data).is_ok());
+    assert!(dump_of(&data) == full_dump_of(&root, &base, dispatch()));
+}
+
 /// What 'walk_inputs' holds: skipped paths and packages by partition, the shared exclude text.
 fn walk_inputs(ix: &mut Indexer<Dispatch>) -> serde_json::Value {
     serde_json::from_str(&ix.writer().meta("walk_inputs").unwrap().unwrap()).unwrap()
@@ -1259,76 +1299,131 @@ fn ts_projection_keeps_skipped_configs() {
     }
 }
 
-#[test]
-fn ts_projection_known_empty_vs_unknown_scan() {
-    let base = tmp("p3_f1_scan");
+/// The tree of the scan tests: a path alias that proves \x for 'main.ts', and a package whose manifest the scan reads.
+fn scan_tree(
+    case: &str,
+) -> (
+    Indexer<Dispatch>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let base = tmp(case);
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, "Cargo.toml", CARGO);
     put(&root, "src/lib.rs", "pub fn f() {}\n");
-    put(&root, "tsconfig.json", "{}");
-    put(&root, "main.ts", "import 'x';\n");
     put(
         &root,
-        "node_modules/lib/index.d.ts",
-        "declare module 'x';\n",
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
     );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    put(&root, "node_modules/lib/package.json", r#"{"name":"lib"}"#);
     let mut ix = open(&root, &data, dispatch());
     ix.sweep().unwrap();
-    let projected = |data: &Path| -> serde_json::Value {
-        let text = Reader::open(data)
-            .unwrap()
-            .read(|c| store::walk_inputs_for(c, "typescript"))
-            .unwrap()
-            .value
-            .unwrap();
-        serde_json::from_str(&text).unwrap()
-    };
-    let with_module = projected(&data);
-    assert_eq!(
-        with_module["packages"]["node_modules"],
-        serde_json::json!(["x"]),
-        "{with_module}"
-    );
-    assert!(
-        with_module["packages"]
-            .as_object()
-            .is_some_and(|p| p.values().all(|v| !v.is_null())),
-        "{with_module}"
-    );
-    // the Rust partition has no scan of its own
-    let rust_view = Reader::open(&data)
+    (ix, base, root, data)
+}
+
+/// What the TypeScript partition reads of the scan of 'node_modules': an array of names (empty: known to declare none), 'null'
+/// (unknown), or nothing; the Rust partition reads no scan at all.
+fn scan_of(data: &Path, partition: &str) -> Option<serde_json::Value> {
+    let text = Reader::open(data)
         .unwrap()
-        .read(|c| store::walk_inputs_for(c, "rust"))
+        .read(|c| store::walk_inputs_for(c, partition))
         .unwrap()
         .value
         .unwrap();
-    assert!(!rust_view.contains("\"packages\""), "{rust_view}");
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["packages"].get("node_modules").cloned()
 }
 
+fn resolve_after_rescan(ix: &mut Indexer<Dispatch>) {
+    ix.packages_changed();
+    ix.sweep().unwrap();
+}
+
+/// Review 178 F2: known-empty, unknown and healthy scans are three states, kept apart by the projection ('[]' is not
+/// 'null') and by the edges that depend on them: a proven alias stays proven when no package declares the module, is
+/// withdrawn while the scan is unknown, comes back when the scan is healthy again, and is withdrawn by a declaration.
 #[test]
-fn ts_projection_survives_update_and_sweep_recovery() {
-    let base = tmp("p3_f1_update");
-    let (root, data) = (base.join("root"), base.join("data"));
-    put(&root, "Cargo.toml", CARGO);
-    put(&root, "src/lib.rs", "pub fn f() {}\n");
-    put(&root, "tsconfig.json", "{}");
-    put(&root, "main.ts", "export const m = 1;\n");
+fn ts_projection_known_empty_vs_unknown_scan() {
+    let (mut ix, base, root, data) = scan_tree("p3_f2_scan");
+    let proven = |data: &Path| {
+        ts_statuses(data)
+            .iter()
+            .all(|(s, r)| s == "resolved" && r.is_none())
+    };
+    let unproven = |data: &Path| {
+        ts_statuses(data)
+            .iter()
+            .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("cfg_unknown"))
+    };
+    // known empty
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::json!([])));
+    assert_eq!(scan_of(&data, "rust"), None);
+    assert!(proven(&data), "{:?}", ts_statuses(&data));
+    // unknown: the manifest cannot be parsed
+    put(&root, "node_modules/lib/package.json", "{\"name\": ");
+    resolve_after_rescan(&mut ix);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::Value::Null));
+    assert_eq!(scan_of(&data, "rust"), None);
+    assert!(unproven(&data), "{:?}", ts_statuses(&data));
+    equals_full(&mut ix, &base, &root, &data, "unknown");
+    // healthy again: known empty
+    put(&root, "node_modules/lib/package.json", r#"{"name":"lib"}"#);
+    resolve_after_rescan(&mut ix);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::json!([])));
+    assert!(proven(&data), "{:?}", ts_statuses(&data));
+    equals_full(&mut ix, &base, &root, &data, "healthy again");
+    // healthy with a declaration
     put(
         &root,
         "node_modules/lib/index.d.ts",
         "declare module 'x';\n",
     );
-    put(&root, "web/bin.ts", "export {}\0");
-    let mut ix = open(&root, &data, dispatch());
-    ix.sweep().unwrap();
+    resolve_after_rescan(&mut ix);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::json!(["x"])));
+    assert!(unproven(&data), "{:?}", ts_statuses(&data));
+    equals_full(&mut ix, &base, &root, &data, "declared");
+}
+
+/// An update of an unrelated file keeps the last sweep's scan, 'null' stays 'null', and the next sweep after the repair
+/// recovers the known-empty state with the proven alias.
+#[test]
+fn ts_projection_survives_update_and_sweep_recovery() {
+    let (mut ix, base, root, data) = scan_tree("p3_f2_survive");
+    put(&root, "node_modules/lib/package.json", "{\"name\": ");
+    resolve_after_rescan(&mut ix);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::Value::Null));
     let before = walk_inputs(&mut ix);
-    // an update of an unrelated file keeps the sweep's per-partition packages and skipped paths
-    put(&root, "main.ts", "export const m = 2;\n");
-    ix.update(&["main.ts".into()]).unwrap();
+    put(&root, "src/lib.rs", "pub fn f() {}\npub fn g() {}\n");
+    ix.update(&["src/lib.rs".into()]).unwrap();
     assert_eq!(walk_inputs(&mut ix), before);
-    // a sweep recovers the same text
-    ix.sweep().unwrap();
-    assert_eq!(walk_inputs(&mut ix), before);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::Value::Null));
+    assert!(
+        ts_statuses(&data)
+            .iter()
+            .all(|(_, r)| r.as_deref() == Some("cfg_unknown")),
+        "{:?}",
+        ts_statuses(&data)
+    );
+    equals_full(
+        &mut ix,
+        &base,
+        &root,
+        &data,
+        "unrelated update while unknown",
+    );
+    put(&root, "node_modules/lib/package.json", r#"{"name":"lib"}"#);
+    resolve_after_rescan(&mut ix);
+    assert_eq!(scan_of(&data, "typescript"), Some(serde_json::json!([])));
+    assert!(
+        ts_statuses(&data).iter().all(|(s, _)| s == "resolved"),
+        "{:?}",
+        ts_statuses(&data)
+    );
+    equals_full(&mut ix, &base, &root, &data, "recovered");
 }
 
 /// Review 166 F2: an ancestor 'node_modules' that declares an ambient module 'x' makes a path alias to './a.ts'

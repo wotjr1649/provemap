@@ -260,13 +260,16 @@ impl Dispatch {
     }
 }
 
-/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns or that no
-/// partition owns (a path-only file may be what a module specifier names).
+/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns, that no
+/// partition owns (a path-only file may be what a module specifier names) or that `shared` lists (a file of another
+/// partition whose addition or removal changed which directories hold indexed files: every partition's view of the
+/// file table, and a TypeScript proof that a path cannot exist, depends on that).
 fn partition_scope<'a>(
     owner: &dyn Fn(&str) -> Option<&'static str>,
     name: &str,
     changed: &[SymbolChange<'a>],
     files: &[String],
+    shared: &BTreeSet<&str>,
 ) -> (Vec<SymbolChange<'a>>, Vec<String>) {
     (
         changed
@@ -280,7 +283,7 @@ fn partition_scope<'a>(
             .collect(),
         files
             .iter()
-            .filter(|f| owner(f).is_none_or(|o| o == name))
+            .filter(|f| owner(f).is_none_or(|o| o == name) || shared.contains(f.as_str()))
             .cloned()
             .collect(),
     )
@@ -324,7 +327,13 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            let (c, f) = partition_scope(
+                &|p| self.owner(p),
+                m.name(),
+                changed,
+                files,
+                &BTreeSet::new(),
+            );
             reach.add(m.importers(conn, &c, &f)?);
         }
         Ok(reach)
@@ -370,7 +379,13 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            let (c, f) = partition_scope(
+                &|p| self.owner(p),
+                m.name(),
+                changed,
+                files,
+                &BTreeSet::new(),
+            );
             reach.add(m.path_dependents(conn, &c, &f)?);
         }
         Ok(reach)
@@ -1625,12 +1640,31 @@ impl<E: Extractor> Indexer<E> {
                 files.push(path.clone());
             }
         }
+        // the directories above the files added or removed, and whether each holds an indexed file
+        let ancestors: BTreeSet<String> = files
+            .iter()
+            .flat_map(|f| f.match_indices('/').map(move |(i, _)| f[..i].to_string()))
+            .collect();
+        let held_before = held_directories(tx.conn(), &ancestors)?;
         for (path, change) in &changes {
             match change {
                 Some(facts) => tx.replace_file(facts)?,
                 None => tx.remove_file(path)?,
             }
         }
+        let held_after = held_directories(tx.conn(), &ancestors)?;
+        let moved: BTreeSet<&str> = ancestors
+            .iter()
+            .filter(|d| held_before[*d] != held_after[*d])
+            .map(String::as_str)
+            .collect();
+        // a file whose addition or removal makes a directory hold or stop holding any indexed file is a file event for
+        // every partition, whoever owns it: whether a path may exist is read from those directories
+        let shared: BTreeSet<&str> = files
+            .iter()
+            .filter(|f| f.match_indices('/').any(|(i, _)| moved.contains(&f[..i])))
+            .map(String::as_str)
+            .collect();
         let after = symbol_rows(tx.conn(), &paths)?;
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
@@ -1670,7 +1704,7 @@ impl<E: Extractor> Indexer<E> {
         // Each partition is reached by what changed in its own files and inputs only.
         for m in &members {
             let name = m.name();
-            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files);
+            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files, &shared);
             let mut reach = Reach::default();
             let some = !mine.is_empty() || !mine_files.is_empty();
             if rules.inputs
@@ -1768,6 +1802,22 @@ pub type SymbolRow = (
     Option<String>,
     (Option<String>, Option<String>, Option<i64>),
 );
+
+/// Whether each directory holds an indexed file at any depth.
+fn held_directories(
+    conn: &Connection,
+    dirs: &BTreeSet<String>,
+) -> store::Result<BTreeMap<String, bool>> {
+    // '0' follows '/', so the paths below `dir/` are exactly those from `dir/` up to `dir0`
+    let mut stmt =
+        conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM files WHERE path >= ?1 AND path < ?2)")?;
+    let mut out = BTreeMap::new();
+    for d in dirs {
+        let held: bool = stmt.query_row([format!("{d}/"), format!("{d}0")], |r| r.get(0))?;
+        out.insert(d.clone(), held);
+    }
+    Ok(out)
+}
 
 /// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(

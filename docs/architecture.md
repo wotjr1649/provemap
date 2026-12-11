@@ -218,7 +218,7 @@ test fails, the rule is widened, never the test.
   (rule 2 matches names among its own sites only). The owner of a deleted or renamed path is the one that owned it
   before. A file added or removed by discovery (an ignore edit that admits or drops a `.rs` file) reaches the owner of
   that file by rule 5 as an add or a remove does; ignore files themselves are TypeScript inputs, so an edit that changes
-  no file's admission reaches only TypeScript. A change of `.git/info/exclude` text reaches every partition. Rule 6 is
+  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition, and so is a file of any partition whose addition or removal makes a directory hold, or stop holding, an indexed file at any depth: a TypeScript proof that a path cannot exist reads those directories from the file table, whoever owns the files in them (a Rust-only directory whose last file is deleted turns `may_exist` true for its paths). Every other add or remove of a file reaches its owner only. A change of `.git/info/exclude` text reaches every partition. Rule 6 is
   unchanged (a site and its targets are of one partition). What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
   by partition (`resolved_by_partition`; the counts sum to `resolved`), which is how a test shows that an edit reached
