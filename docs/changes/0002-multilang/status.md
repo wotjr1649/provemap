@@ -6,7 +6,7 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Build (S1 next) |
 | Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
-| Approved records | intent.md (revision 2), spec.md and plan.md (revision 4), approved 2026-12-11 as the revision-4 record set; D-032 to D-038 accepted. |
+| Approved records | The revision-4 record set, approved 2026-12-11: intent.md revision 2, spec.md revision 4, plan.md revision 3; D-032 to D-038 accepted. |
 | Current step | S0: records approved; PR #33 waits for exact-head review, `ci` and the owner's merge approval. |
 | Next action | After merge: S1's registered measurement plan (tool qualification, main versus frozen branch, test-time accounting), reviewed before any run. |
 
