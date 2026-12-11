@@ -211,6 +211,20 @@ On a commit the set of reference sites to re-resolve is the union of:
 The differential test (§11) is the proof that this set is sufficient; a mutation test shows each rule is needed. If the
 test fails, the rule is widened, never the test.
 
+- **Per partition (mixed indexing).** When the indexer has several extractors (`index::Dispatch`: one per partition, the
+  language id of §5), each rule is evaluated for each partition on its own inputs. A path belongs to the first extractor, by
+  name, that claims it, so a changed symbol or file feeds only its owner's rules 3 and 5, a resolution input (rule 4)
+  reaches the sites of its owner, and the sites rules 1 to 6 load are read with the partition's `language` predicate
+  (rule 2 matches names among its own sites only). The owner of a deleted or renamed path is the one that owned it
+  before. A file added or removed by discovery (an ignore edit that admits or drops a `.rs` file) reaches the owner of
+  that file by rule 5 as an add or a remove does; ignore files themselves are TypeScript inputs, so an edit that changes
+  no file's admission reaches only TypeScript. A change of `.git/info/exclude` text reaches every partition. Rule 6 is
+  unchanged (a site and its targets are of one partition). What the O-5 gate (§13) withdraws stays engine-wide: a failed
+  input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
+  by partition (`resolved_by_partition`; the counts sum to `resolved`), which is how a test shows that an edit reached
+  no site of another language. The set of partitions is recorded in `meta.partitions`; an indexer with another set
+  refuses the graph.
+
 ## 4. Change detection
 
 - `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
@@ -243,7 +257,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text) |
+| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the partitions that built the graph (`partitions`: the member names of the indexer's dispatch, or the one extractor's), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
 | `files` | path, language (the partition that owns the file; null for a path no extractor owns), encoding, size, mtime, BLAKE3, parse status, error ranges |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
@@ -257,6 +271,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `Cargo.toml` is `rust`, a `.tsx` file `typescript`). The store derives the language of a file's symbols and sites
   from the file's record in the same write, and refuses a symbol or site of a file that has no language; ownership is
   fixed by the extractor and never configurable. Edges and their targets stay keyed by site.
+- **`walk_inputs` layout:** `{"skipped": {partition: [paths]}, "packages": {directory: {partition: names|null}}, "exclude": text}`. A partition's `skipped` holds the paths its own `walk_input` says it may probe, plus the linked, placeholder and nested-repository entries (every partition probes those). A partition reads its own part through one projection, `store::walk_inputs_for(conn, partition)`, which returns the single-extractor shape (`skipped` as an array, `packages` by directory with that partition's value, `exclude`), so a language's resolution does not depend on whether it runs alone or beside another. A change in one partition's part, or of `exclude`, is a new-inputs event for that partition (§3: `exclude` for every partition).
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
@@ -309,6 +324,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   give it the same edge). There are no cross-language rules: no edge connects a site to a symbol of another language. A test scans
   the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
   languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone.
+- **Mixed indexing dispatches by owner.** `Dispatch` sends extraction and resolution of a path to the member that owns it, a
+  resolution input to its owner, `walk_input` to any member, and resets every member's cache. It scans the ancestors of the
+  root for `node_modules` when any member asks to (`ancestor_packages`), and each member reads its own part of what the
+  scan found (§5). A language with no extractor in the set has no partition: its files are path-only.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
@@ -808,6 +827,10 @@ limits and trust boundaries remain.
   bytes, directory names and watcher events are unchanged. Reuse packages_changed to rescan existing roots at the
   periodic retry if necessary; per-root dirty-cache optimization is not required. Permanent unknown behavior and
   existing root/file/depth/size limits stay unchanged.
+- **Mixed indexing (0002 S4).** The proof gate and the committed failed set stay engine-wide: "an Indexer" above is the
+  whole dispatch, so a transient failure of an input of any partition (a locked `.ts` file, a locked `Cargo.toml`)
+  makes every site of every partition `input_pending` and completion not ready, and recovery re-resolves every
+  partition. Per-partition scope is a later, separate decision; the reach of ordinary edits is per partition (§3).
 
 ### Retry, HEAD and per-request freshness (sections 4, 5, 8 and 10)
 
