@@ -7,8 +7,8 @@ Working handoff. Update it whenever work stops.
 | Stage | Build (S1 next) |
 | Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
 | Approved records | The revision-4 record set, approved 2026-12-11: intent.md revision 2, spec.md revision 4, plan.md revision 3; D-032 to D-038 accepted. |
-| Current step | S0: records approved; PR #33 waits for exact-head review, `ci` and the owner's merge approval. |
-| Next action | After merge: S1's registered measurement plan (tool qualification, main versus frozen branch, test-time accounting), reviewed before any run. |
+| Current step | S1: measurement plan registered ([s1-measurement-plan.md](s1-measurement-plan.md), revision 4) with its probe-harness change; adversarial reviews 121–123 HOLD, 124 PASS (0 open findings). Nothing has run. |
+| Next action | Merge the S1 plan pull request (owner approval: it touches `crates/provemap-eval/`); then write and independently review the S1(b) driver, and run the units in the plan's order. |
 
 ## Open questions for the owner
 
@@ -63,3 +63,6 @@ head `25204a8` keep the full records; this map only routes them.
   spec, plan, decisions D-032 to D-038, docs/development.md condition 2), selected "revision 4 승인 (추천)". Applied: the three records'
   status lines read approved, D-032 to D-038 read accepted, Stage moves to Build. Merge of PR #33 is not approved by this
   and needs the owner's approval at its final head.
+- 2026-12-11 — PR #33 merged as `6820796` after the owner's merge approval at head `fd55dcb` (quoted in the pull request).
+- 2026-12-11 — S1 measurement plan drafted and reviewed: 121 HOLD (8), 122 HOLD (4), 123 HOLD (2), 124 PASS (0). The
+  probe harness now checks each tool's initial definitions and stops at its first harness failure.
