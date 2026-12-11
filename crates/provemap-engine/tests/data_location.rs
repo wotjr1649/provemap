@@ -7,8 +7,8 @@
 
 use provemap_engine::confine::Root;
 use provemap_engine::data_dir::{
-    COMPONENTS, Hooks, INIT_WINDOW, Kind, OWNER_RECORD, Placement, Point, Reason, data_dir,
-    engine_id, overlaps, owner_record, repo_id,
+    COMPONENTS, Hooks, INIT_WINDOW, Kind, OWNER_RECORD, Placement, Point, ProbeResult, Reason,
+    data_dir, engine_id, overlaps, owner_record, repo_id,
 };
 use provemap_engine::store::{Reader, StoreError, Writer};
 use std::fs;
@@ -16,6 +16,7 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, mpsc};
 use std::time::{Duration, Instant};
 
@@ -96,31 +97,50 @@ fn assert_refused<T>(result: Result<T, StoreError>, want: Reason) {
     assert_eq!(reason(&result), Some(want), "got {shown}");
 }
 
-/// Every entry under `dir`, with file bytes; a link or junction is listed, never followed.
+/// Every entry under `dir`, with file bytes; a link or junction is listed, never followed. Any I/O failure panics:
+/// two equal snapshots must come from reading everything, not from failing to read.
 fn snapshot(dir: &Path) -> Vec<(String, String)> {
-    fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
+    snapshot_with(dir, &|_| false)
+}
+
+/// Like [`snapshot`], but a path for which `skip` is true is listed as skipped and neither read nor entered (a
+/// directory a creator holds exclusively, a file SQLite keeps mapped).
+fn snapshot_with(dir: &Path, skip: &dyn Fn(&Path) -> bool) -> Vec<(String, String)> {
+    fn walk(dir: &Path, rel: &str, skip: &dyn Fn(&Path) -> bool, out: &mut Vec<(String, String)>) {
+        let entries = fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("snapshot: cannot list {}: {e}", dir.display()));
         for e in entries {
             let e = e.unwrap();
             let name = format!("{rel}/{}", e.file_name().to_string_lossy());
             let meta = fs::symlink_metadata(e.path()).unwrap();
-            if meta.file_attributes() & 0x400 != 0 {
+            if skip(&e.path()) {
+                out.push((name, "skipped".into()));
+            } else if meta.file_attributes() & 0x400 != 0 {
                 out.push((name, "link".into()));
             } else if meta.is_dir() {
                 out.push((name.clone(), "dir".into()));
-                walk(&e.path(), &name, out);
+                walk(&e.path(), &name, skip, out);
             } else {
-                let bytes = fs::read(e.path()).unwrap_or_default();
+                let bytes = fs::read(e.path()).unwrap_or_else(|err| {
+                    panic!("snapshot: cannot read {}: {err}", e.path().display())
+                });
                 out.push((name, format!("file {bytes:?}")));
             }
         }
     }
     let mut out = Vec::new();
-    walk(dir, "", &mut out);
+    walk(dir, "", skip, &mut out);
     out.sort();
     out
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    let f = |p: &Path| {
+        p.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_lowercase()
+    };
+    f(a) == f(b)
 }
 
 fn junction(link: &Path, target: &Path) {
@@ -277,7 +297,7 @@ fn a10_a_junction_on_the_data_path_refuses_before_any_pin_and_touches_nothing() 
             fs::create_dir_all(c.base.join("provemap")).unwrap();
             junction(&c.base.join("provemap").join("repos"), &elsewhere);
         }
-        let before = snapshot(&elsewhere);
+        let before = snapshot(&c.top);
         let pinned = std::cell::Cell::new(false);
         let at = |p: Point| {
             if matches!(p, Point::BeforePin(_)) {
@@ -294,7 +314,7 @@ fn a10_a_junction_on_the_data_path_refuses_before_any_pin_and_touches_nothing() 
             !pinned.get(),
             "no pin is opened while a component is a link"
         );
-        assert_eq!(snapshot(&elsewhere), before);
+        assert_eq!(snapshot(&c.top), before);
     }
 }
 
@@ -315,9 +335,13 @@ fn a11_a_probe_that_says_reparse_point_refuses_without_creating() {
 #[test]
 fn a12_a_probe_error_is_unknown_never_absent() {
     let c = case("a12");
+    // every `.git` probe fails, wherever the fixture lives (no ACL, privilege or 8.3 spelling is involved)
+    let probed = std::cell::Cell::new(0);
     let probe = |p: &Path| {
-        (p.file_name().is_some_and(|n| n == ".git") && p.starts_with(std::env::temp_dir()))
-            .then(|| Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+        p.file_name().is_some_and(|n| n == ".git").then(|| {
+            probed.set(probed.get() + 1);
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
     };
     let hooks = Hooks {
         probe: &probe,
@@ -325,14 +349,20 @@ fn a12_a_probe_error_is_unknown_never_absent() {
     };
     let before = snapshot(&c.top);
     assert_refused(c.open_with(&hooks), Reason::Undecidable);
+    assert!(probed.get() > 0, "the injected probe error was reached");
     assert_eq!(snapshot(&c.top), before);
 }
 
 #[test]
-fn a13_relative_unc_and_device_locations_are_undecidable() {
+fn a13_relative_drive_relative_unc_and_device_locations_are_undecidable() {
     let c = case("a13");
+    let before = snapshot(&c.top);
     for base in [
         r"relative\dir",
+        r"D:relative",
+        r"D:",
+        r"C:x\y",
+        r"\rooted\x",
         r"\\?\UNC\server\share\x",
         r"\\.\C:\x",
         r"\\server\share\x",
@@ -340,8 +370,24 @@ fn a13_relative_unc_and_device_locations_are_undecidable() {
         let p = Placement::External {
             base: PathBuf::from(base),
         };
-        let r = Writer::open_placed(&c.root(), &p, &c.engine());
+        // no pin may be attempted: the form is refused before anything is opened
+        let pins = std::cell::Cell::new(0);
+        let at = |pt: Point| {
+            if matches!(pt, Point::BeforePin(_)) {
+                pins.set(pins.get() + 1);
+            }
+            Ok(())
+        };
+        let hooks = Hooks {
+            at: &at,
+            ..Hooks::none()
+        };
+        let w = Writer::open_placed_with(&c.root(), &p, &c.engine(), &hooks);
+        assert_refused(w, Reason::Undecidable);
+        let r = Reader::open_placed_with(&c.root(), &p, &c.engine(), &hooks);
         assert_refused(r, Reason::Undecidable);
+        assert_eq!(pins.get(), 0, "{base}: a pin was attempted");
+        assert_eq!(snapshot(&c.top), before, "{base}");
     }
 }
 
@@ -385,7 +431,9 @@ fn a15_a_record_that_is_not_exactly_ours_refuses_and_stays_as_found() {
 fn a16_an_unlabelled_engine_directory_refuses_and_stays() {
     let c = case("a16");
     fs::create_dir_all(c.data()).unwrap();
+    let empty = snapshot(&c.top);
     assert_refused(c.open(), Reason::NotOwned);
+    assert_eq!(snapshot(&c.top), empty);
     fs::write(c.data().join("graph.db"), b"data").unwrap();
     let before = snapshot(&c.top);
     assert_refused(c.open(), Reason::NotOwned);
@@ -455,15 +503,18 @@ fn a18_a_crash_at_each_point_leaves_a_state_the_next_call_decides_without_a_cloc
     }
 }
 
-/// Runs a creator that stops at `point`, calls `f` while it is stopped, releases it after `hold`, and returns
-/// what the creator and `f` answered.
+/// Runs a creator that stops at `point`, then a follower (`f`, given hooks that count its contacts with the held directory `held`).
+/// The creator is released only after the follower has reached the held directory, has retried and is still pending.
 fn with_stopped_creator<R: Send>(
     c: &Case,
     point: Point,
-    f: impl FnOnce() -> R + Send,
+    held: &Path,
+    f: impl FnOnce(&Hooks<'_>) -> R + Send,
 ) -> (Result<Option<Writer>, StoreError>, R) {
     let (stopped_tx, stopped_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = mpsc::channel::<()>();
+    let tries = AtomicUsize::new(0);
     std::thread::scope(|s| {
         let creator = s.spawn(move || {
             let at = move |p: Point| {
@@ -479,17 +530,52 @@ fn with_stopped_creator<R: Send>(
             })
         });
         stopped_rx.recv().unwrap();
-        let other = s.spawn(f);
-        // the follower is released only after it has had to wait
-        std::thread::sleep(Duration::from_millis(400));
+        // a second actor can neither list the held directory nor find a lock in it
+        let listed = fs::read_dir(held).expect_err("a held directory cannot be listed");
+        assert_eq!(listed.raw_os_error(), Some(32), "{listed}");
+        assert!(!held.join("writer.lock").exists());
+        let (tries, seen_tx) = (&tries, &seen_tx);
+        let follower = s.spawn(move || {
+            let touched = || {
+                if tries.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = seen_tx.send(());
+                }
+            };
+            let at = |p: Point| {
+                if let Point::BeforePin(path) = &p
+                    && same(path, held)
+                {
+                    touched();
+                }
+                Ok(())
+            };
+            let probe = |p: &Path| -> Option<ProbeResult> {
+                if p.parent().is_some_and(|d| same(d, held)) {
+                    touched();
+                }
+                None
+            };
+            f(&Hooks {
+                at: &at,
+                probe: &probe,
+                ..Hooks::none()
+            })
+        });
+        seen_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the follower reached the held directory");
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!follower.is_finished(), "the follower is still waiting");
+        assert!(tries.load(Ordering::SeqCst) >= 2, "the follower retried");
         let _ = go_tx.send(());
-        (creator.join().unwrap(), other.join().unwrap())
+        (creator.join().unwrap(), follower.join().unwrap())
     })
 }
 
 #[test]
 fn a19_a_creator_that_outlives_the_window_makes_a_follower_refuse_init_incomplete() {
     let c = case("a19");
+    let data = c.data();
     let (stopped_tx, stopped_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     std::thread::scope(|s| {
@@ -507,11 +593,19 @@ fn a19_a_creator_that_outlives_the_window_makes_a_follower_refuse_init_incomplet
             })
         });
         stopped_rx.recv().unwrap();
+        // the creator's own directory is not entered; everything else must stay as it is
+        let skip = |p: &Path| same(p, &data);
+        let before = snapshot_with(&c.top, &skip);
         let started = Instant::now();
         let r = c.open();
         assert!(started.elapsed() >= INIT_WINDOW, "waited the whole window");
         assert!(started.elapsed() < INIT_WINDOW + Duration::from_secs(2));
         assert_refused(r, Reason::InitIncomplete);
+        assert_eq!(
+            snapshot_with(&c.top, &skip),
+            before,
+            "the follower wrote nothing"
+        );
         go_tx.send(()).unwrap();
         assert!(
             creator.join().unwrap().unwrap().is_some(),
@@ -522,40 +616,57 @@ fn a19_a_creator_that_outlives_the_window_makes_a_follower_refuse_init_incomplet
 
 #[test]
 fn a25_a_follower_waits_for_a_creator_that_holds_the_base() {
-    let c = case("a25");
     let other_engine = "b".repeat(16);
-    let started = Instant::now();
-    let (creator, follower) = with_stopped_creator(&c, Point::FirstFileOpen(Kind::Base), || {
-        Writer::open_placed(&c.root(), &c.placement(), &other_engine)
-    });
-    assert!(creator.unwrap().is_some());
-    assert!(follower.unwrap().is_some());
-    assert!(started.elapsed() >= Duration::from_millis(350));
+    for point in [
+        Point::DirCreated(Kind::Base),
+        Point::FirstFileOpen(Kind::Base),
+    ] {
+        let c = case("a25");
+        let held = c.base.join("provemap");
+        let (creator, follower) = with_stopped_creator(&c, point.clone(), &held, |h| {
+            Writer::open_placed_with(&c.root(), &c.placement(), &other_engine, h)
+        });
+        assert!(creator.unwrap().is_some(), "{point:?}");
+        assert!(follower.unwrap().is_some(), "{point:?}");
+        assert_eq!(fs::read(held.join(".gitignore")).unwrap(), b"*\n");
+        assert_eq!(fs::read(c.data().join(OWNER_RECORD)).unwrap(), c.record());
+    }
 }
 
 #[test]
 fn a26_a_follower_waits_for_a_creator_that_holds_the_engine_directory() {
-    let c = case("a26");
-    let started = Instant::now();
-    let (creator, follower) =
-        with_stopped_creator(&c, Point::FirstFileOpen(Kind::Engine), || c.open());
-    assert!(creator.unwrap().is_some());
-    // the creator keeps the lease, so the follower is admitted and then finds the lease taken
-    assert!(follower.unwrap().is_none());
-    assert!(started.elapsed() >= Duration::from_millis(350));
+    for point in [
+        Point::DirCreated(Kind::Engine),
+        Point::FirstFileOpen(Kind::Engine),
+    ] {
+        let c = case("a26");
+        let held = c.data();
+        let (creator, follower) =
+            with_stopped_creator(&c, point.clone(), &held, |h| c.open_with(h));
+        assert!(creator.unwrap().is_some(), "{point:?}");
+        // the creator keeps the lease, so the follower is admitted and then finds the lease taken
+        assert!(follower.unwrap().is_none(), "{point:?}");
+        assert_eq!(fs::read(held.join(OWNER_RECORD)).unwrap(), c.record());
+    }
 }
 
 #[test]
 fn a27_a_placed_reader_waits_for_a_creator_and_never_creates() {
-    let c = case("a27");
-    let (creator, reader) = with_stopped_creator(&c, Point::FirstFileOpen(Kind::Engine), || {
-        Reader::open_placed(&c.root(), &c.placement(), &c.engine())
-    });
-    assert!(creator.unwrap().is_some());
-    // the reader was admitted after the hand-over; the database is there or not yet, never an init or pin error
-    match reader {
-        Ok(_) => {}
-        Err(e) => assert_eq!(reason(&Err::<(), _>(e)), Some(Reason::NotCreated)),
+    for point in [
+        Point::DirCreated(Kind::Engine),
+        Point::FirstFileOpen(Kind::Engine),
+    ] {
+        let c = case("a27");
+        let held = c.data();
+        let (creator, reader) = with_stopped_creator(&c, point.clone(), &held, |h| {
+            Reader::open_placed_with(&c.root(), &c.placement(), &c.engine(), h)
+        });
+        assert!(creator.unwrap().is_some(), "{point:?}");
+        // admitted after the hand-over; the database is there or not yet, never an init or pin error
+        match reader {
+            Ok(_) => {}
+            Err(e) => assert_eq!(reason(&Err::<(), _>(e)), Some(Reason::NotCreated)),
+        }
     }
 }
 
@@ -714,31 +825,40 @@ fn a36_the_low_level_constructors_keep_their_explicit_paths() {
 
 #[test]
 fn a37_a_directory_swapped_during_the_hand_over_is_never_adopted() {
-    let c = case("a37");
-    let data = c.data();
-    let moved = c.top.join("moved");
-    let record = c.record();
-    let at = |p: Point| {
-        if p == Point::HandOver(Kind::Engine) {
-            // nothing holds the new directory in this gap: put a look-alike in its place
-            fs::rename(&data, &moved)?;
-            fs::create_dir(&data)?;
-            fs::write(data.join(OWNER_RECORD), &record)?;
-        }
-        Ok(())
-    };
-    assert_refused(
-        c.open_with(&Hooks {
-            at: &at,
-            ..Hooks::none()
-        }),
-        Reason::Undecidable,
-    );
-    assert_eq!(
-        names(&data),
-        ["owner.record"],
-        "the look-alike was not written into"
-    );
+    for kind in [Kind::Base, Kind::Engine] {
+        let c = case("a37");
+        let (held, first, bytes) = match kind {
+            Kind::Base => (c.base.join("provemap"), ".gitignore", b"*\n".to_vec()),
+            Kind::Engine => (c.data(), OWNER_RECORD, c.record()),
+        };
+        let moved = c.top.join("moved");
+        let at = |p: Point| {
+            if p == Point::HandOver(kind) {
+                // nothing holds the new directory in this gap: put a look-alike, first file and all, in its place
+                fs::rename(&held, &moved)?;
+                fs::create_dir(&held)?;
+                fs::write(held.join(first), &bytes)?;
+            }
+            Ok(())
+        };
+        assert_refused(
+            c.open_with(&Hooks {
+                at: &at,
+                ..Hooks::none()
+            }),
+            Reason::Undecidable,
+        );
+        assert_eq!(
+            names(&held),
+            [first],
+            "{kind:?}: the look-alike was not written into"
+        );
+        assert_eq!(
+            fs::read(moved.join(first)).unwrap(),
+            bytes,
+            "{kind:?}: the creator's file is intact"
+        );
+    }
 }
 
 /// A22: at every point where a creator holds its new directory (exclusively, with its first file open or not), nobody

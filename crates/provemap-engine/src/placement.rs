@@ -68,6 +68,17 @@ pub(crate) fn admit(
     hooks: &Hooks<'_>,
 ) -> Result<Admitted, PlacementError> {
     let Placement::External { base } = placement;
+    // a drive-relative (`D:x`), rooted (`\x`) or plain relative base names a place that depends on process state:
+    // refused before anything is probed or opened
+    if !base.is_absolute() {
+        return Err(refuse(
+            Reason::Undecidable,
+            format!(
+                "the base {:?} is not an absolute path",
+                base.display().to_string()
+            ),
+        ));
+    }
     let root_text = root.path().to_string_lossy().into_owned();
     let dir = data_dir(base, &root_text, engine_id);
     let record = owner_record(&repo_id(&root_text), engine_id);
