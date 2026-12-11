@@ -1,0 +1,363 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.ts",
+   "symbols": [
+    "class|Beta|Beta|:",
+    "function|alpha|alpha|:",
+    "module|valid.ts|valid.ts|:",
+    "property|Beta.x|x|class:Beta"
+   ],
+   "sites": []
+  },
+  {
+   "name": "error",
+   "path": "parse/error.ts",
+   "symbols": [
+    "module|error.ts|error.ts|:"
+   ],
+   "sites": []
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.ts",
+   "symbols": [
+    "function|after|after|:",
+    "function|naïve|naïve|:",
+    "module|nonascii.ts|nonascii.ts|:"
+   ],
+   "sites": []
+  },
+  {
+   "name": "jsx",
+   "path": "parse/valid.tsx",
+   "symbols": [
+    "function|Card|Card|:",
+    "module|valid.tsx|valid.tsx|:"
+   ],
+   "sites": [
+    "references.value|div|~.ext.cl",
+    "references.value|div|~.ext.cl"
+   ]
+  }
+ ],
+ "extract": {
+  "package.json": {
+   "symbols": [
+    "config|package.json|package.json|:",
+    "module|package.json|package.json|:"
+   ],
+   "sites": []
+  },
+  "src/barrel.ts": {
+   "symbols": [
+    "export_star|*|*|:",
+    "module|barrel.ts|barrel.ts|:"
+   ],
+   "sites": []
+  },
+  "src/consumer.ts": {
+   "symbols": [
+    "import|dbl|dbl|:",
+    "import|pi|pi|:",
+    "module|consumer.ts|consumer.ts|:",
+    "variable|four|four|:",
+    "variable|pie|pie|:"
+   ],
+   "sites": [
+    "calls.value|dbl|~.at:19.n:1",
+    "imports.import|PI|~.at:57",
+    "imports.import|dbl|~.at:19",
+    "imports.import|double|~.at:19",
+    "imports.import|pi|~.at:57",
+    "references.value|pi|~.at:57"
+   ]
+  },
+  "src/data/config.json": {
+   "symbols": [
+    "config|config.json|config.json|:",
+    "module|config.json|config.json|:"
+   ],
+   "sites": []
+  },
+  "src/globals.d.ts": {
+   "symbols": [
+    "function|legacy|legacy|:",
+    "module|globals.d.ts|globals.d.ts|:"
+   ],
+   "sites": []
+  },
+  "src/index.ts": {
+   "symbols": [
+    "export|run|run|:",
+    "export|total|total|:",
+    "function|run|run|:",
+    "import|PI|PI|:",
+    "import|User|User|:",
+    "import|double|double|:",
+    "import|missing|missing|:",
+    "import|twice|twice|:",
+    "import|util|util|:",
+    "module|index.ts|index.ts|:",
+    "parameter|run.n|n|function:run",
+    "variable|run.local|local|function:run",
+    "variable|total|total|:",
+    "variable|unknown|unknown|:",
+    "variable|user|user|:"
+   ],
+   "sites": [
+    "calls.member|double|util.~.at:165.n:1",
+    "calls.member|greet|user.~.at:192.n:0",
+    "calls.member|nothing|user.~.at:192.n:0",
+    "calls.value|User|~.at:46.n:1",
+    "calls.value|double|~.at:9.n:1",
+    "calls.value|legacy|~.g.n:0",
+    "calls.value|twice|~.at:94.n:1",
+    "imports.import|PI|~.at:17",
+    "imports.import|User|~.at:46",
+    "imports.import|double|~.at:9",
+    "imports.import|double|~.at:94",
+    "imports.import|missing|~.at:127",
+    "imports.import|twice|~.at:94",
+    "imports.import|util|~.at:165",
+    "references.export|run|~.at:393",
+    "references.export|total|~.at:398",
+    "references.value|PI|~.at:17",
+    "references.value|local|~.at:313",
+    "references.value|missing|~.at:127",
+    "references.value|n|~.at:284",
+    "references.value|user|~.at:192",
+    "references.value|user|~.at:192",
+    "references.value|util|~.at:165"
+   ]
+  },
+  "src/models/user.ts": {
+   "symbols": [
+    "class|User|User|:",
+    "interface|Named|Named|:",
+    "method|User.constructor|constructor|class:User",
+    "method|User.greet|greet|class:User",
+    "method|User.shout|shout|class:User",
+    "method|User.whisper|whisper|class:User",
+    "module|user.ts|user.ts|:",
+    "parameter|User.constructor.name|name|method:User.constructor",
+    "property|Named.name|name|interface:Named"
+   ],
+   "sites": [
+    "calls.member|greet|this.~.cls:57.n:0",
+    "calls.member|toUpperCase|~.x.n:0",
+    "implements.type|Named|~.at:17",
+    "references.member|absent|this.~.cls:57",
+    "references.member|name|this.~.cls:57"
+   ]
+  },
+  "src/ui/App.tsx": {
+   "symbols": [
+    "function|App|App|:",
+    "import|Button|Button|:",
+    "import|run|run|:",
+    "module|App.tsx|App.tsx|:"
+   ],
+   "sites": [
+    "calls.value|run|~.at:44.n:1",
+    "imports.import|Button|~.at:9",
+    "imports.import|run|~.at:44",
+    "references.property|label|~.x",
+    "references.value|Button|~.at:9.cl",
+    "references.value|Missing|~.g.cl",
+    "references.value|div|~.ext.cl",
+    "references.value|div|~.ext.cl"
+   ]
+  },
+  "src/ui/Button.tsx": {
+   "symbols": [
+    "function|Button|Button|:",
+    "module|Button.tsx|Button.tsx|:",
+    "parameter|Button.props|props|function:Button",
+    "property|Button.props.label|label|parameter:Button.props"
+   ],
+   "sites": [
+    "references.member|label|props.~.at:23",
+    "references.value|button|~.ext.cl",
+    "references.value|button|~.ext.cl",
+    "references.value|props|~.at:23"
+   ]
+  },
+  "src/util.ts": {
+   "symbols": [
+    "function|double|double|:",
+    "module|util.ts|util.ts|:",
+    "parameter|double.x|x|function:double",
+    "type|Pair|Pair|:",
+    "variable|PI|PI|:"
+   ],
+   "sites": [
+    "references.value|x|~.at:23"
+   ]
+  },
+  "tsconfig.json": {
+   "symbols": [
+    "config|tsconfig.json|tsconfig.json|:",
+    "module|tsconfig.json|tsconfig.json|:"
+   ],
+   "sites": []
+  }
+ },
+ "resolve": [
+  {
+   "rule": "ts.import",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "import { ^double, PI } from \"./util\";",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "src/util.ts:double"
+   ]
+  },
+  {
+   "rule": "ts.import",
+   "polarity": "negative",
+   "path": "src/index.ts",
+   "needle": "import ^missing from \"./nowhere\";",
+   "status": "unresolved",
+   "reason": "missing_file",
+   "decider": "ts.import",
+   "targets": []
+  },
+  {
+   "rule": "ts.local",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "  const local = ^n + 1;",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.local",
+   "targets": [
+    "src/index.ts:run.n"
+   ]
+  },
+  {
+   "rule": "ts.local",
+   "polarity": "negative",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Missing />",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.global",
+   "targets": []
+  },
+  {
+   "rule": "ts.member",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "const total = double(PI) + twice(2) + util.^double(1);",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.member",
+   "targets": [
+    "src/util.ts:double"
+   ]
+  },
+  {
+   "rule": "ts.member",
+   "polarity": "negative",
+   "path": "src/index.ts",
+   "needle": "export const unknown = user.^nothing();",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.member",
+   "targets": []
+  },
+  {
+   "rule": "ts.this",
+   "polarity": "positive",
+   "path": "src/models/user.ts",
+   "needle": "    return this.^greet().toUpperCase();",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.this",
+   "targets": [
+    "src/models/user.ts:User.greet"
+   ]
+  },
+  {
+   "rule": "ts.this",
+   "polarity": "negative",
+   "path": "src/models/user.ts",
+   "needle": "    return this.^absent;",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.this",
+   "targets": []
+  },
+  {
+   "rule": "ts.name",
+   "polarity": "positive",
+   "path": "src/ui/App.tsx",
+   "needle": "      <Button ^label={run(1)} />",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "ts.name",
+   "targets": [
+    "src/ui/Button.tsx:Button.props.label"
+   ]
+  },
+  {
+   "rule": "ts.name",
+   "polarity": "negative",
+   "path": "src/models/user.ts",
+   "needle": "    return this.greet().^toUpperCase();",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.name",
+   "targets": []
+  },
+  {
+   "rule": "ts.global",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "  ^legacy();",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "ts.global",
+   "targets": [
+    "src/globals.d.ts:legacy"
+   ]
+  },
+  {
+   "rule": "ts.global",
+   "polarity": "negative",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Missing />",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.global",
+   "targets": []
+  },
+  {
+   "rule": "ts.jsx",
+   "polarity": "negative",
+   "path": "src/ui/Button.tsx",
+   "needle": "  return <^button>{props.label}</button>;",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.jsx",
+   "targets": []
+  },
+  {
+   "rule": "ts.jsx",
+   "polarity": "positive",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Button label={run(1)} />",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "src/ui/Button.tsx:Button"
+   ]
+  }
+ ]
+}

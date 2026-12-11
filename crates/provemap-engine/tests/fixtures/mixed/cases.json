@@ -1,0 +1,698 @@
+{
+ "parse": [],
+ "extract": {
+  ".gitignore": {
+   "symbols": [
+    "config|.gitignore|.gitignore|:"
+   ],
+   "sites": []
+  },
+  "Cargo.toml": {
+   "symbols": [
+    "dependency|serde|serde|:",
+    "package|shapes|shapes|:"
+   ],
+   "sites": []
+  },
+  "crates/extra/Cargo.toml": {
+   "symbols": [
+    "dependency|serde|serde|:",
+    "package|extra|extra|:"
+   ],
+   "sites": []
+  },
+  "crates/extra/src/lib.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "fn|run|run|:",
+    "mod|model|model|:",
+    "mod|util|util|:"
+   ],
+   "sites": [
+    "calls.value|f|util",
+    "references.type|util|"
+   ]
+  },
+  "crates/extra/src/model.rs": {
+   "symbols": [
+    "field|model::Point::name|name|struct:model::Point",
+    "fn|model::Point::get|get|impl:model::Point",
+    "impl|model::Point|Point|:",
+    "struct|model::Point|Point|:"
+   ],
+   "sites": [
+    "references.field|name|.r:Self.self:Point",
+    "type_ref.type|Point|"
+   ]
+  },
+  "crates/extra/src/util.rs": {
+   "symbols": [
+    "fn|util::f|f|:",
+    "fn|util::h|h|:"
+   ],
+   "sites": [
+    "calls.value|f|"
+   ]
+  },
+  "src/aliasuse.rs": {
+   "symbols": [
+    "fn|aliasuse::round|round|:",
+    "use|aliasuse::Round|Round|:"
+   ],
+   "sites": [
+    "calls.value|unit|Round",
+    "imports.any|Circle|crate::circle",
+    "imports.type|circle|crate",
+    "references.type|Round|",
+    "type_ref.type|Round|"
+   ]
+  },
+  "src/circle.rs": {
+   "symbols": [
+    "field|circle::Circle::radius|radius|struct:circle::Circle",
+    "fn|circle::Circle::checked|checked|impl:circle::Circle",
+    "fn|circle::Circle::diameter|diameter|impl:circle::Circle",
+    "fn|circle::Circle::unit|unit|impl:circle::Circle",
+    "impl|circle::Circle|Circle|:",
+    "local|circle::Circle::checked::r|r|fn:circle::Circle::checked",
+    "struct|circle::Circle|Circle|:",
+    "use|circle::ShapeError|ShapeError|:",
+    "use|circle::double|double|:"
+   ],
+   "sites": [
+    "calls.value|Err|",
+    "calls.value|Ok|",
+    "calls.value|double|",
+    "imports.any|ShapeError|crate::errors",
+    "imports.any|double|crate::util",
+    "imports.type|errors|crate",
+    "imports.type|util|crate",
+    "references.field|radius|.r:Circle",
+    "references.field|radius|.r:Circle",
+    "references.field|radius|.r:Self.self:Circle",
+    "references.type|ShapeError|",
+    "references.value|Negative|ShapeError",
+    "references.value|r|.at:273.pat",
+    "references.value|r|.at:273.pat",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Result|",
+    "type_ref.type|ShapeError|"
+   ]
+  },
+  "src/errors.rs": {
+   "symbols": [
+    "enum|errors::ShapeError|ShapeError|:",
+    "fn|errors::ShapeError::describe|describe|impl:errors::ShapeError",
+    "impl|errors::ShapeError|ShapeError|:",
+    "variant|errors::ShapeError::Nan|Nan|enum:errors::ShapeError",
+    "variant|errors::ShapeError::Negative|Negative|enum:errors::ShapeError"
+   ],
+   "sites": [
+    "references.type|ShapeError|",
+    "references.type|ShapeError|",
+    "references.value|Nan|ShapeError",
+    "references.value|Negative|ShapeError",
+    "type_ref.type|ShapeError|"
+   ]
+  },
+  "src/hidden.rs": {
+   "symbols": [
+    "fn|hidden::secret|secret|:"
+   ],
+   "sites": []
+  },
+  "src/inner.rs": {
+   "symbols": [
+    "fn|inner::deep|deep|:"
+   ],
+   "sites": []
+  },
+  "src/legacy.rs": {
+   "symbols": [
+    "fn|legacy::old|old|:",
+    "use|legacy::double|double|:"
+   ],
+   "sites": [
+    "calls.value|double|",
+    "imports.any|double|util",
+    "imports.type|util|"
+   ]
+  },
+  "src/lib.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "field|Square::label|label|struct:Square",
+    "field|Square::side|side|struct:Square",
+    "fn|Area::area|area|trait:Area",
+    "fn|Square::area|area|impl:Square",
+    "fn|Square::grow|grow|impl:Square",
+    "fn|Square::new|new|impl:Square",
+    "fn|make|make|:",
+    "fn|peek|peek|:",
+    "fn|total|total|:",
+    "impl|Square|Square|:",
+    "impl|Square|Square|:#1",
+    "local|Square::new::label|label|fn:Square::new",
+    "local|Square::new::side|side|fn:Square::new",
+    "local|peek::n|n|fn:peek",
+    "local|peek::s|s|fn:peek",
+    "local|total::shapes|shapes|fn:total",
+    "local|total::sum|sum|fn:total",
+    "local|total::s|s|fn:total",
+    "macro|twice|twice|:",
+    "mod|aliasuse|aliasuse|:",
+    "mod|circle|circle|:",
+    "mod|empty|empty|:",
+    "mod|errors|errors|:",
+    "mod|hidden|hidden|:",
+    "mod|inner|inner|:",
+    "mod|legacy|legacy|:",
+    "mod|model|model|:",
+    "mod|reexp|reexp|:",
+    "mod|util|util|:",
+    "struct|Square|Square|:",
+    "trait|Area|Area|:",
+    "use|Circle|Circle|:",
+    "use|double|double|:"
+   ],
+   "sites": [
+    "calls.method|area|",
+    "calls.method|vanish|.r:Square",
+    "calls.value|deep|reexp",
+    "calls.value|double|",
+    "calls.value|later|util",
+    "calls.value|new|String",
+    "calls.value|nothing|empty",
+    "calls.value|unit|Circle",
+    "implements.type|Area|",
+    "imports.any|Circle|circle",
+    "imports.any|double|crate::util",
+    "imports.type|circle|",
+    "imports.type|util|crate",
+    "references.field|missing|.r:Square",
+    "references.field|side|.r:Self.self:Square",
+    "references.field|side|.r:Self.self:Square.trait:Area",
+    "references.field|side|.r:Self.self:Square.trait:Area",
+    "references.macro|twice|",
+    "references.macro|undefined_macro|",
+    "references.type|Circle|",
+    "references.type|String|",
+    "references.type|empty|",
+    "references.type|reexp|",
+    "references.type|util|",
+    "references.value|label|.at:492.pat",
+    "references.value|n|.at:869.pat",
+    "references.value|shapes|.at:699.pat",
+    "references.value|side|.at:457.pat",
+    "references.value|sum|.at:739",
+    "references.value|sum|.at:739",
+    "references.value|s|.at:758.pat",
+    "references.value|s|.at:840.pat",
+    "references.value|s|.at:840.pat",
+    "type_ref.type|Circle|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|String|"
+   ]
+  },
+  "src/main.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "fn|main|main|:",
+    "use|double|double|:"
+   ],
+   "sites": [
+    "imports.any|double|shapes::util",
+    "imports.type|shapes|",
+    "imports.type|util|shapes",
+    "references.any|double|.bm:println.mac",
+    "references.macro|println|"
+   ]
+  },
+  "src/model.rs": {
+   "symbols": [
+    "enum|model::Color|Color|:",
+    "field|model::Point::name|name|struct:model::Point",
+    "fn|model::Point::get|get|impl:model::Point",
+    "fn|model::paint|paint|:",
+    "fn|model::probe|probe|:",
+    "impl|model::Point|Point|:",
+    "local|model::paint::c|c|fn:model::paint",
+    "local|model::paint::f|f|fn:model::paint",
+    "local|model::probe::x|x|fn:model::probe",
+    "struct|model::Point|Point|:",
+    "type|model::Foo|Foo|:",
+    "use|model::Serialize|Serialize|:",
+    "variant|model::Color::Red|Red|enum:model::Color"
+   ],
+   "sites": [
+    "calls.method|get|.r:Unknown",
+    "imports.any|Serialize|serde",
+    "imports.type|serde|",
+    "references.field|name|.r:Self.self:Point",
+    "references.field|name|.r:Unknown",
+    "references.value|c|.at:195.pat",
+    "references.value|f|.at:205.pat",
+    "references.value|x|.at:258.pat",
+    "references.value|x|.at:258.pat",
+    "type_ref.type|Color|",
+    "type_ref.type|Foo|",
+    "type_ref.type|Point|",
+    "type_ref.type|Unknown|"
+   ]
+  },
+  "src/reexp.rs": {
+   "symbols": [
+    "use_glob|reexp::*|*|:"
+   ],
+   "sites": [
+    "imports.type|inner|crate"
+   ]
+  },
+  "src/stray.rs": {
+   "symbols": [
+    "fn|stray::stray_one|stray_one|:",
+    "fn|stray::stray_two|stray_two|:"
+   ],
+   "sites": [
+    "calls.value|stray_one|"
+   ]
+  },
+  "src/util.rs": {
+   "symbols": [
+    "fn|util::double|double|:",
+    "fn|util::lost|lost|:",
+    "local|util::double::x|x|fn:util::double"
+   ],
+   "sites": [
+    "calls.value|nothing_here|",
+    "references.value|x|.at:14.pat"
+   ]
+  },
+  "src/util.ts": {
+   "symbols": [
+    "module|util.ts|util.ts|:",
+    "variable|u|u|:"
+   ],
+   "sites": []
+  },
+  "web/package.json": {
+   "symbols": [
+    "config|package.json|package.json|:",
+    "module|package.json|package.json|:"
+   ],
+   "sites": []
+  },
+  "web/src/barrel.ts": {
+   "symbols": [
+    "export_star|*|*|:",
+    "module|barrel.ts|barrel.ts|:"
+   ],
+   "sites": []
+  },
+  "web/src/call.ts": {
+   "symbols": [
+    "function|h|h|:",
+    "module|call.ts|call.ts|:"
+   ],
+   "sites": [
+    "calls.value|f|~.g.n:0"
+   ]
+  },
+  "web/src/consumer.ts": {
+   "symbols": [
+    "import|dbl|dbl|:",
+    "import|pi|pi|:",
+    "module|consumer.ts|consumer.ts|:",
+    "variable|four|four|:",
+    "variable|pie|pie|:"
+   ],
+   "sites": [
+    "calls.value|dbl|~.at:19.n:1",
+    "imports.import|PI|~.at:57",
+    "imports.import|dbl|~.at:19",
+    "imports.import|double|~.at:19",
+    "imports.import|pi|~.at:57",
+    "references.value|pi|~.at:57"
+   ]
+  },
+  "web/src/data/config.json": {
+   "symbols": [
+    "config|config.json|config.json|:",
+    "module|config.json|config.json|:"
+   ],
+   "sites": []
+  },
+  "web/src/f.d.ts": {
+   "symbols": [
+    "function|f|f|:",
+    "module|f.d.ts|f.d.ts|:"
+   ],
+   "sites": []
+  },
+  "web/src/globals.d.ts": {
+   "symbols": [
+    "function|legacy|legacy|:",
+    "module|globals.d.ts|globals.d.ts|:"
+   ],
+   "sites": []
+  },
+  "web/src/imp.ts": {
+   "symbols": [
+    "import|x|x|:",
+    "module|imp.ts|imp.ts|:",
+    "variable|y|y|:"
+   ],
+   "sites": [
+    "imports.import|x|~.at:7",
+    "references.value|x|~.at:7"
+   ]
+  },
+  "web/src/index.ts": {
+   "symbols": [
+    "export|run|run|:",
+    "export|total|total|:",
+    "function|run|run|:",
+    "import|PI|PI|:",
+    "import|User|User|:",
+    "import|double|double|:",
+    "import|missing|missing|:",
+    "import|twice|twice|:",
+    "import|util|util|:",
+    "module|index.ts|index.ts|:",
+    "parameter|run.n|n|function:run",
+    "variable|run.local|local|function:run",
+    "variable|total|total|:",
+    "variable|unknown|unknown|:",
+    "variable|user|user|:"
+   ],
+   "sites": [
+    "calls.member|double|util.~.at:165.n:1",
+    "calls.member|greet|user.~.at:192.n:0",
+    "calls.member|nothing|user.~.at:192.n:0",
+    "calls.value|User|~.at:46.n:1",
+    "calls.value|double|~.at:9.n:1",
+    "calls.value|legacy|~.g.n:0",
+    "calls.value|twice|~.at:94.n:1",
+    "imports.import|PI|~.at:17",
+    "imports.import|User|~.at:46",
+    "imports.import|double|~.at:9",
+    "imports.import|double|~.at:94",
+    "imports.import|missing|~.at:127",
+    "imports.import|twice|~.at:94",
+    "imports.import|util|~.at:165",
+    "references.export|run|~.at:393",
+    "references.export|total|~.at:398",
+    "references.value|PI|~.at:17",
+    "references.value|local|~.at:313",
+    "references.value|missing|~.at:127",
+    "references.value|n|~.at:284",
+    "references.value|user|~.at:192",
+    "references.value|user|~.at:192",
+    "references.value|util|~.at:165"
+   ]
+  },
+  "web/src/lib.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "fn|f|f|:"
+   ],
+   "sites": []
+  },
+  "web/src/model.ts": {
+   "symbols": [
+    "class|Point|Point|:",
+    "enum_member|Color.Red|Red|enum:Color",
+    "enum|Color|Color|:",
+    "function|probe|probe|:",
+    "method|Point.get|get|class:Point",
+    "module|model.ts|model.ts|:",
+    "parameter|probe.y|y|function:probe",
+    "property|Point.name|name|class:Point",
+    "type|Foo|Foo|:"
+   ],
+   "sites": [
+    "calls.member|get|y.~.at:143.n:0",
+    "references.member|name|y.~.at:143",
+    "references.value|y|~.at:143",
+    "references.value|y|~.at:143"
+   ]
+  },
+  "web/src/models/user.ts": {
+   "symbols": [
+    "class|User|User|:",
+    "interface|Named|Named|:",
+    "method|User.constructor|constructor|class:User",
+    "method|User.greet|greet|class:User",
+    "method|User.shout|shout|class:User",
+    "method|User.whisper|whisper|class:User",
+    "module|user.ts|user.ts|:",
+    "parameter|User.constructor.name|name|method:User.constructor",
+    "property|Named.name|name|interface:Named"
+   ],
+   "sites": [
+    "calls.member|greet|this.~.cls:57.n:0",
+    "calls.member|toUpperCase|~.x.n:0",
+    "implements.type|Named|~.at:17",
+    "references.member|absent|this.~.cls:57",
+    "references.member|name|this.~.cls:57"
+   ]
+  },
+  "web/src/serde_use.ts": {
+   "symbols": [
+    "import|Serialize|Serialize|:",
+    "module|serde_use.ts|serde_use.ts|:",
+    "variable|s|s|:"
+   ],
+   "sites": [
+    "imports.import|Serialize|~.at:9",
+    "references.value|Serialize|~.at:9"
+   ]
+  },
+  "web/src/ui/App.tsx": {
+   "symbols": [
+    "function|App|App|:",
+    "import|Button|Button|:",
+    "import|run|run|:",
+    "module|App.tsx|App.tsx|:"
+   ],
+   "sites": [
+    "calls.value|run|~.at:44.n:1",
+    "imports.import|Button|~.at:9",
+    "imports.import|run|~.at:44",
+    "references.property|label|~.x",
+    "references.value|Button|~.at:9.cl",
+    "references.value|Missing|~.g.cl",
+    "references.value|div|~.ext.cl",
+    "references.value|div|~.ext.cl"
+   ]
+  },
+  "web/src/ui/Button.tsx": {
+   "symbols": [
+    "function|Button|Button|:",
+    "module|Button.tsx|Button.tsx|:",
+    "parameter|Button.props|props|function:Button",
+    "property|Button.props.label|label|parameter:Button.props"
+   ],
+   "sites": [
+    "references.member|label|props.~.at:23",
+    "references.value|button|~.ext.cl",
+    "references.value|button|~.ext.cl",
+    "references.value|props|~.at:23"
+   ]
+  },
+  "web/src/util.ts": {
+   "symbols": [
+    "function|double|double|:",
+    "module|util.ts|util.ts|:",
+    "parameter|double.x|x|function:double",
+    "type|Pair|Pair|:",
+    "variable|PI|PI|:"
+   ],
+   "sites": [
+    "references.value|x|~.at:23"
+   ]
+  },
+  "web/tsconfig.json": {
+   "symbols": [
+    "config|tsconfig.json|tsconfig.json|:",
+    "module|tsconfig.json|tsconfig.json|:"
+   ],
+   "sites": []
+  }
+ },
+ "resolve": [
+  {
+   "rule": "N3",
+   "polarity": "guard",
+   "path": "src/model.rs",
+   "needle": "pub fn paint(c: Color, f: ^Foo) -> u8 {",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.path",
+   "targets": [
+    "src/model.rs:model::Foo"
+   ]
+  },
+  {
+   "rule": "N5",
+   "polarity": "guard",
+   "path": "src/model.rs",
+   "needle": "    x.^get() + x.name",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "rust.method",
+   "targets": [
+    "crates/extra/src/model.rs:model::Point::get",
+    "src/model.rs:model::Point::get"
+   ]
+  },
+  {
+   "rule": "N6",
+   "polarity": "guard",
+   "path": "src/model.rs",
+   "needle": "    x.get() + x.^name",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "rust.field",
+   "targets": [
+    "crates/extra/src/model.rs:model::Point::name",
+    "src/model.rs:model::Point::name"
+   ]
+  },
+  {
+   "rule": "N5",
+   "polarity": "guard",
+   "path": "web/src/model.ts",
+   "needle": "  return y.^get() + y.name;",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "ts.member",
+   "targets": [
+    "web/src/model.ts:Point.get"
+   ]
+  },
+  {
+   "rule": "N6",
+   "polarity": "guard",
+   "path": "web/src/model.ts",
+   "needle": "  return y.get() + y.^name;",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "ts.member",
+   "targets": [
+    "web/src/model.ts:Point.name",
+    "web/src/models/user.ts:Named.name",
+    "web/src/models/user.ts:User.constructor.name"
+   ]
+  },
+  {
+   "rule": "N7",
+   "polarity": "guard",
+   "path": "web/src/call.ts",
+   "needle": "  ^f();",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "ts.global",
+   "targets": [
+    "web/src/f.d.ts:f"
+   ]
+  },
+  {
+   "rule": "N7",
+   "polarity": "guard",
+   "path": "crates/extra/src/util.rs",
+   "needle": "    ^f();",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.path",
+   "targets": [
+    "crates/extra/src/util.rs:util::f"
+   ]
+  },
+  {
+   "rule": "N8",
+   "polarity": "guard",
+   "path": "web/src/imp.ts",
+   "needle": "import ^x from \"./lib.rs\";",
+   "status": "unresolved",
+   "reason": "cfg_unknown",
+   "decider": "ts.import",
+   "targets": []
+  },
+  {
+   "rule": "N9",
+   "polarity": "guard",
+   "path": "src/lib.rs",
+   "needle": "    util::^later();",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "rust.path",
+   "targets": []
+  },
+  {
+   "rule": "N10",
+   "polarity": "guard",
+   "path": "src/model.rs",
+   "needle": "use serde::^Serialize;",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "rust.path",
+   "targets": []
+  },
+  {
+   "rule": "N10",
+   "polarity": "guard",
+   "path": "web/src/serde_use.ts",
+   "needle": "import { ^Serialize } from \"serde\";",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.import",
+   "targets": []
+  },
+  {
+   "rule": "stems",
+   "polarity": "positive",
+   "path": "crates/extra/src/lib.rs",
+   "needle": "    util::^f();",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.path",
+   "targets": [
+    "crates/extra/src/util.rs:util::f"
+   ]
+  },
+  {
+   "rule": "stems",
+   "polarity": "positive",
+   "path": "web/src/consumer.ts",
+   "needle": "export const four = ^dbl(2);",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "web/src/util.ts:double"
+   ]
+  },
+  {
+   "rule": "alias",
+   "polarity": "positive",
+   "path": "web/src/consumer.ts",
+   "needle": "export const pie = ^pi;",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "web/src/util.ts:PI"
+   ]
+  }
+ ]
+}

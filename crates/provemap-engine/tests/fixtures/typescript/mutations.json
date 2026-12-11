@@ -1,0 +1,48 @@
+[
+ {
+  "name": "touch-index",
+  "path": "src/index.ts",
+  "a": "const user = new User(\"ada\");",
+  "b": "// note\nconst user = new User(\"ada\");"
+ },
+ {
+  "name": "toggle-member",
+  "path": "src/models/user.ts",
+  "a": "  shout(): string {",
+  "b": "  nothing(): number {\n    return 1;\n  }\n\n  shout(): string {"
+ },
+ {
+  "name": "toggle-star-reexport",
+  "path": "src/barrel.ts",
+  "a": "export * from \"./util\";",
+  "b": "export {};"
+ },
+ {
+  "name": "toggle-alias",
+  "path": "tsconfig.json",
+  "a": "\"@app/*\": [\"src/*\"]",
+  "b": "\"@app/*\": [\"lib/*\"]"
+ },
+ {
+  "name": "toggle-path-x",
+  "path": "tsconfig.json",
+  "a": "\"x\": [\"src/util.ts\"]",
+  "b": "\"x\": [\"src/missing.ts\"]"
+ },
+ {
+  "name": "toggle-ambient-package",
+  "path": "node_modules/lib/index.d.ts",
+  "text": "declare module 'x';\n"
+ },
+ {
+  "name": "toggle-file",
+  "path": "src/extra.ts",
+  "text": "export const extra = 1;\n"
+ },
+ {
+  "name": "toggle-export",
+  "path": "src/util.ts",
+  "a": "export const PI = 3.14;",
+  "b": "const PI = 3.14;"
+ }
+]

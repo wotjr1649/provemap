@@ -1,0 +1,67 @@
+[
+ {
+  "name": "touch-total",
+  "path": "src/lib.rs",
+  "a": "    sum + twice!(1.0)",
+  "b": "    // note\n    sum + twice!(1.0)"
+ },
+ {
+  "name": "edit-double-call",
+  "path": "src/lib.rs",
+  "a": "double(self.side)",
+  "b": "double(self.side) + 0.0"
+ },
+ {
+  "name": "toggle-later",
+  "path": "src/util.rs",
+  "a": "pub fn lost() {",
+  "b": "pub fn later() {}\n\npub fn lost() {"
+ },
+ {
+  "name": "toggle-glob-reexport",
+  "path": "src/reexp.rs",
+  "a": "pub use crate::inner::*;",
+  "b": "// nothing re-exported"
+ },
+ {
+  "name": "toggle-edition",
+  "path": "Cargo.toml",
+  "a": "edition = \"2021\"",
+  "b": "edition = \"2015\""
+ },
+ {
+  "name": "toggle-empty-file",
+  "path": "src/empty.rs",
+  "text": "// intentionally empty\n"
+ },
+ {
+  "name": "rename-aliased-target",
+  "path": "src/circle.rs",
+  "a": "pub struct Circle {",
+  "b": "pub struct Disc {"
+ },
+ {
+  "name": "toggle-cfg-target",
+  "path": "src/circle.rs",
+  "a": "pub struct Circle {",
+  "b": "#[cfg(feature = \"wide\")]\npub struct Circle {"
+ },
+ {
+  "name": "toggle-use-line",
+  "path": "src/circle.rs",
+  "a": "use crate::util::double;\n",
+  "b": "// no use\n"
+ },
+ {
+  "name": "toggle-method",
+  "path": "src/circle.rs",
+  "a": "    pub fn diameter(&self) -> f64 {",
+  "b": "    pub fn spare(&self) -> f64 {\n        1.0\n    }\n\n    pub fn diameter(&self) -> f64 {"
+ },
+ {
+  "name": "toggle-inner-cfg",
+  "path": "src/util.rs",
+  "a": "pub fn double(x: f64) -> f64 {",
+  "b": "#![cfg(feature = \"x\")]\npub fn double(x: f64) -> f64 {"
+ }
+]

@@ -223,6 +223,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/git_index` | PR | same | same | 0002 B10(b) (git index reader: SHA-1, grammar, limits, real indexes of versions 2–4 and git's extensions, linear work on adversarial names) | 12 tests; the largest builds a 64 MB index (about 6 s) |
 | `provemap-engine:test/in_repository` | PR | same | same | 0002 B10(b) (in-repository data location: index-gated creation, `GIT_*` refusal, gitdir files and worktrees, container and sibling admission, hand-over; Windows; uses the git command line) | 17 tests |
 | `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2); language of indexed rows (0002 S4) | 12 tests |
+| `provemap-engine:test/conformance` | PR | same | same | 0002 S4 PR 4a: the runner rows 1 to 5 (parse, extract, resolve, composition, partitions alone) and row 6 `query` pending S7, for the Rust and TypeScript adapters on hand-written fixtures and the mixed fixture; B4 on the fixtures (`*_incremental_equals_full`, 50 seeds each, every operation checked against a fresh full build made through the shared empty-store helper); the mutation matrix as data (`*_mutation_matrix`, owner Q6); B5 `b5_rebuild_identity` (Windows; fixture part) | 10 tests (1 Windows only) |
 | `provemap-engine:test/mixed` | PR | same | same | 0002 B2 (cross-language negatives N1–N11 on a test-local composite extractor; source scan of resolver queries); 0002 S4 PR 3 (dispatch, per-partition reach with the `resolved_by_partition` counter and N12, `walk_inputs` per partition and its TypeScript projection, `meta.partitions`, ancestor `node_modules` through `Dispatch` and the composite, engine-wide O-5 scope on mixed locked inputs) | 50 tests (4 Windows only) |
 | `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |
 | `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
@@ -247,7 +248,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `acc-a1-dev` | ACC | same | the two A1 commands above | 0001 A1, development part, at that head | |
 | `acc-ignored` | ACC | same | `cargo test --release --locked --workspace -- --ignored` | the NIGHTLY rows at that head (a nightly pass at another commit is not acceptance) | |
 | `acc-a1-heldout` | ACC | the owner's approval in the session, once per language (0001 P9, S10) | not built: the `a1-*` commands refuse held-out corpora | 0001 A1 held-out | never in a schedule or a script |
-| `acc-registered` | ACC | S4 to S10, each from its registered plan | per plan | 0002 B4 (1,000 seeds per language), B5 (corpora), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | rows are added by their steps |
+| `acc-registered` | ACC | S4 to S10, each from its registered plan | per plan | 0002 B4 (1,000 seeds per language), B5 (the corpora part; its fixture part is `provemap-engine:test/conformance`), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | rows are added by their steps |
 
 Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
 somewhere): 0001 A4(b) (S7), A6 and A7 (S9), A8 (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B1 (S5), B2, B3 and B5

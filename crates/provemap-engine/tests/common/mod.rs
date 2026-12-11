@@ -50,7 +50,7 @@ pub fn ts_indexer(root: &Path, data: &Path) -> Indexer<TypeScript> {
     indexer_with(root, data, TypeScript::default())
 }
 
-fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
+pub fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
     let _ = std::fs::remove_dir_all(data);
     copy_empty_store(data);
     let writer = Writer::open(data).unwrap().expect("lease");
