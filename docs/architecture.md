@@ -71,7 +71,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     directory is refused (`foreign_entry`); otherwise it is admitted as found, **without reading the git index again**
     (a `git add -f` made later is not noticed: a documented limit). A missing `.provemap` is created only by a writer,
     and only after the git index has been read and proven well formed: through the confined reader as `.git/index`, or,
-    when `.git` is a file `gitdir: <path>` (a linked worktree, a submodule), as the file `index` of that git directory
+    when `.git` is a file `gitdir: <path>` (a linked worktree, a submodule; read as git reads it: the exact prefix, only the line ending removed, every other byte part of the path), as the file `index` of that git directory
     after the same checks as a data path (local absolute path, or relative to the root with only leading `..`
     components; top-down refusal of every reparse point and placeholder; pin; probe again; §3's exception). An index that
     is absent, locked, over 64 MiB, of another format or not provably well formed makes the answer unknown

@@ -8,16 +8,26 @@
 //! pinned (see [`crate::pin`]). A sharing violation anywhere means a creator holds a new directory exclusively: the whole
 //! attempt is repeated until one deadline, then it refuses with `init_incomplete`.
 
-use crate::confine::{Root, attribute_refusal, local_components, probe_attributes};
+use crate::confine::Root;
+#[cfg(windows)]
+use crate::confine::{attribute_refusal, local_components, probe_attributes};
+use crate::data_dir::{Admitted, Hooks, Placement, PlacementError, Reason};
+#[cfg(windows)]
 use crate::data_dir::{
-    Admitted, ENGINE_FILES, Hooks, IGNORE_BYTES, IGNORE_FILE, Kind, OWNER_RECORD, Placement,
-    PlacementError, Point, Reason, data_dir, overlaps, owner_record, repo_id,
+    ENGINE_FILES, IGNORE_BYTES, IGNORE_FILE, Kind, OWNER_RECORD, Point, data_dir, overlaps,
+    owner_record, repo_id,
 };
+#[cfg(windows)]
 use crate::git_index::{MAX_INDEX_BYTES, first_component_tracked};
+#[cfg(windows)]
 use crate::pin::{CreateError, Pin, PinError};
+#[cfg(windows)]
 use crate::store::POLL;
+#[cfg(windows)]
 use std::io::{self, Write};
+#[cfg(windows)]
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::time::Instant;
 
 #[cfg(not(windows))]
@@ -198,6 +208,7 @@ struct Located {
     pin: Pin,
 }
 
+#[cfg(windows)]
 impl Located {
     /// Whether the whole path exists (the pin is the path itself).
     fn complete(&self) -> bool {
@@ -460,10 +471,13 @@ fn admit_engine_path(dir: &Path, record: &[u8]) -> Result<(), Step> {
 
 // ---- in-repository mode (architecture §2, spec B10(b)) ----
 
+#[cfg(windows)]
 const PROVEMAP: &str = ".provemap";
+#[cfg(windows)]
 const GIT_ENV: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
 
 /// An engine id as a directory name: sixteen lowercase hex digits.
+#[cfg(windows)]
 fn is_engine_name(name: &str) -> bool {
     name.len() == 16 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -614,6 +628,7 @@ fn attempt_in_repository(
     })
 }
 
+#[cfg(windows)]
 fn index_unknown(message: String) -> Step {
     Step::Fail(refuse(
         Reason::IndexUnknown,
@@ -656,16 +671,19 @@ fn read_index(root: &Root, hooks: &Hooks<'_>) -> Result<Vec<u8>, Step> {
     read(&gitdir, "index", MAX_INDEX_BYTES)
 }
 
-/// The git directory a `.git` file names: `gitdir: <path>`, absolute and local, or relative to the root. Of the
-/// relative form only leading `..` components are followed (they leave the root by its own, already final, path); a
-/// `..` after a name could cross a link and is refused.
+/// The git directory a `.git` file names, read as git's `read_gitfile_gently` does (git v2.55.0, setup.c): the exact prefix
+/// `gitdir: `, then the path with only the trailing CR and LF bytes removed; every other byte, a leading or a trailing
+/// space included, belongs to the path. The path is absolute and local, or relative to the root; of the relative form
+/// only leading `..` components are followed (they leave the root by its own, already final, path), because a `..` after
+/// a name could cross a link. Anything else is an error, never another path.
+#[cfg(windows)]
 fn gitdir_path(root: &Path, file: &[u8]) -> Result<PathBuf, String> {
     use std::path::Component;
     let text = std::str::from_utf8(file).map_err(|_| ".git is not UTF-8".to_string())?;
     let line = text
-        .strip_prefix("gitdir:")
-        .ok_or_else(|| ".git is not a gitdir file".to_string())?
-        .trim();
+        .strip_prefix("gitdir: ")
+        .ok_or_else(|| ".git does not start with \"gitdir: \"".to_string())?
+        .trim_end_matches(['\n', '\r']);
     if line.is_empty() || line.contains(['\n', '\r', '\0']) {
         return Err(".git does not hold one gitdir path".into());
     }
@@ -691,6 +709,48 @@ fn gitdir_path(root: &Path, file: &[u8]) -> Result<PathBuf, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::gitdir_path;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn the_gitdir_file_is_read_as_git_reads_it() {
+        let root = Path::new(r"C:\r");
+        let at = |text: &str| gitdir_path(root, text.as_bytes());
+        assert_eq!(at("gitdir: meta\n").unwrap(), PathBuf::from(r"C:\r\meta"));
+        assert_eq!(at("gitdir: meta\r\n").unwrap(), PathBuf::from(r"C:\r\meta"));
+        assert_eq!(at("gitdir: meta").unwrap(), PathBuf::from(r"C:\r\meta"));
+        // every other byte belongs to the path: a leading space names another directory
+        assert_eq!(at("gitdir:  meta\n").unwrap(), PathBuf::from(r"C:\r\ meta"));
+        assert_eq!(at("gitdir: meta \n").unwrap(), PathBuf::from(r"C:\r\meta "));
+        // a lone space is a path to git too (a name Windows then cannot resolve: the pin refuses it later)
+        assert_eq!(at("gitdir:  \n").unwrap(), PathBuf::from(r"C:\r\ "));
+        assert_eq!(at("gitdir: ../up/x\n").unwrap(), PathBuf::from(r"C:\up\x"));
+        assert_eq!(
+            at("gitdir: D:/abs/dir\n").unwrap(),
+            PathBuf::from("D:/abs/dir")
+        );
+        // other forms are errors, never another path
+        for bad in [
+            "gitdir:meta\n",
+            "gitdir: \n",
+            "gitdir: ",
+            " gitdir: meta",
+            "GITDIR: meta",
+            "gitdir:\tmeta",
+            "gitdir: a\nb\n",
+            "gitdir: a\0b",
+            "gitdir: a/../b",
+            "gitdir: \\x",
+            "gitdir: C:x",
+        ] {
+            assert!(at(bad).is_err(), "{bad:?}");
+        }
+        assert!(gitdir_path(root, b"gitdir: \xff").is_err());
+    }
 }
 
 /// Read-only admission of the `.provemap` directory under its pin: only `.gitignore` with the exact bytes and engine

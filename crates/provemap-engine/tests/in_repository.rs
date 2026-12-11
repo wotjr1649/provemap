@@ -428,6 +428,34 @@ fn c12_an_index_or_git_directory_that_cannot_be_read_is_unknown_and_nothing_is_c
     run_unknown(&c, &noprobe);
 }
 
+/// Review 161 F1: the path after "gitdir: " keeps every byte but the line ending, a leading space included. Git reads the
+/// directory " meta"; reading "meta" instead would judge another repository's index.
+#[test]
+fn c12b_a_gitdir_path_keeps_its_leading_space() {
+    for ending in ["\n", "\r\n"] {
+        let c = clean("c12b");
+        fs::rename(c.root.join(".git"), c.root.join(" meta")).unwrap();
+        fs::write(c.root.join(".git"), format!("gitdir:  meta{ending}")).unwrap();
+        track(&c.root, ".provemap/absent");
+        // a clean index, without the space, where a trimmed path would look
+        fs::create_dir(c.root.join("meta")).unwrap();
+        fs::write(c.root.join("meta/index"), names_index(&["a.txt"])).unwrap();
+        // git's own choice first
+        let gd = git(&c.root, &["rev-parse", "--absolute-git-dir"]);
+        assert!(gd.trim_end().ends_with("/ meta"), "git chose {gd:?}");
+        assert!(git(&c.root, &["ls-files", "--", ".provemap/absent"]).contains(".provemap/absent"));
+        let before = snapshot(&c.top);
+        assert_refused(c.open(), Reason::IndexTracked);
+        assert!(!c.prov().exists());
+        assert_eq!(snapshot(&c.top), before);
+        // and a gitdir file without the exact prefix is unknown, not another path
+        fs::write(c.root.join(".git"), "gitdir:meta\n").unwrap();
+        let before = snapshot(&c.top);
+        assert_refused(c.open(), Reason::IndexUnknown);
+        assert_eq!(snapshot(&c.top), before);
+    }
+}
+
 #[test]
 fn c6_an_index_over_the_limit_is_unknown_by_its_size_alone() {
     for len in [64 * 1024 * 1024 + 1, 248_000_032] {
