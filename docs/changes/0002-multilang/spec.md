@@ -1,6 +1,6 @@
 # 0002-multilang — Spec
 
-Status: **draft** (revision 4, 2026-12-11; not approved — see status.md)
+Status: **approved** (revision 4, 2026-12-11; approved with the change's revision-4 record set — see status.md)
 
 Venues, the oracle contract, contracts and preservation rules of [0001-poc/spec.md](../0001-poc/spec.md) apply unless
 a criterion below says otherwise. 0001's A1, A4, A6, A7, A8, A10 and A11 carry over as written; A2 and A3 are

@@ -1,6 +1,6 @@
 # 0002-multilang — Intent
 
-Status: **draft** (revision 2, 2026-12-11; not approved — see status.md)
+Status: **approved** (revision 2, 2026-12-11; approved with the change's revision-4 record set — see status.md)
 
 ## Goal
 

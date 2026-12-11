@@ -1,6 +1,6 @@
 # 0002-multilang — Plan
 
-Status: **draft** (revision 3, 2026-12-11; not approved — see status.md)
+Status: **approved** (revision 3, 2026-12-11; approved with the change's revision-4 record set — see status.md)
 
 ## Execution
 

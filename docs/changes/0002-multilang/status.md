@@ -4,11 +4,11 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Design (S0) |
-| Approval | none yet |
-| Approved records | none; intent.md, spec.md and plan.md are revision 4 drafts (intent unchanged since revision 2) |
-| Current step | S0: revision 4 answers review 116 (HOLD, 1 finding); re-review pending. The frozen branch is archived (see Log). |
-| Next action | Independent re-review of revision 4; then owner approval of the exact text. |
+| Stage | Build (S1 next) |
+| Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
+| Approved records | intent.md (revision 2), spec.md and plan.md (revision 4), approved 2026-12-11 as the revision-4 record set; D-032 to D-038 accepted. |
+| Current step | S0: records approved; PR #33 waits for exact-head review, `ci` and the owner's merge approval. |
+| Next action | After merge: S1's registered measurement plan (tool qualification, main versus frozen branch, test-time accounting), reviewed before any run. |
 
 ## Open questions for the owner
 
@@ -58,3 +58,8 @@ head `25204a8` keep the full records; this map only routes them.
   not 13 and 14.
 - 2026-12-11 — Review 116 of revision 3 (`c589dc7`): HOLD, 1 open finding (the engine-directory allow-list omitted
   the reset marker `graph.db.reset`). Revision 4 admits it and tests the blocked-replacement case.
+- 2026-12-11 — PR #33 opened at `67bae88`; Reviewer report (Codex) at that head: 0 open findings, posted to the pull request.
+- 2026-12-11 — **Approval.** Owner, asked whether to approve the exact revision-4 text at PR #33 head `67bae88` (intent,
+  spec, plan, decisions D-032 to D-038, docs/development.md condition 2), selected "revision 4 승인 (추천)". Applied: the three records'
+  status lines read approved, D-032 to D-038 read accepted, Stage moves to Build. Merge of PR #33 is not approved by this
+  and needs the owner's approval at its final head.
