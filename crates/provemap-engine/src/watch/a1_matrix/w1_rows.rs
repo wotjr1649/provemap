@@ -272,6 +272,16 @@ fn premise(f: &Facts, live: &(Vec<u8>, Vec<u8>, i64)) -> Result<(), String> {
     }
 }
 
+/// One product refusal line: its hold index, variant, site, the duty it names (when it names one) and the line.
+#[derive(Clone, Debug, Default)]
+struct Refused {
+    hold: usize,
+    variant: String,
+    site: String,
+    duty: Option<String>,
+    line: String,
+}
+
 /// Everything the verdict reads, as plain data (the oracle self-check constructs it).
 #[derive(Debug, Default)]
 struct Evidence {
@@ -284,17 +294,22 @@ struct Evidence {
     holds: Vec<Hold>,
     /// Each target's `native_ids` file ID at each held `Written`, with the segment of that attempt.
     written: Vec<(usize, Vec<Option<Vec<u8>>>)>,
-    /// The product's eligibility lines as (hold index, identity, Ok) and refusal lines as (hold index, line); a line
-    /// belongs to the last held registration before it.
-    eligibility: Vec<(usize, String, bool)>,
-    refusals: Vec<(usize, String)>,
+    /// The product's eligibility lines as (hold index, identity, typed result such as `Ok(())` or `Err(Mapped)`); every
+    /// diagnostic line belongs to the last held registration before it.
+    eligibility: Vec<(usize, String, String)>,
+    /// Every refusal line, in order.
+    refusals: Vec<Refused>,
+    /// Each failed attempt as (the hold index before it, busy).
+    failures: Vec<(usize, bool)>,
+    /// A committed loss mark (`LossMarked { busy: false }`).
+    loss_marked: bool,
+    /// A full-recovery route event.
+    route: bool,
     /// For each later segment: the identities covered in the previous segment before it was released.
     released: Vec<(usize, Vec<String>)>,
     /// Identities covered by verified absence and no longer owed at a held post-COMMIT snapshot, with the segment.
     covered: Vec<(String, usize)>,
     observed_absent: BTreeSet<String>,
-    /// A recovery route event or a failed attempt.
-    recovered: bool,
     staging_reads: Vec<String>,
     canary_read: bool,
     version_moved: bool,
@@ -303,23 +318,33 @@ struct Evidence {
     equal: bool,
 }
 
-// The payloads are read through `Debug`, in the verdict line and the panic message.
+// The payloads are read through `Debug`, in the verdict line, the retained verdict file and the panic message.
 #[allow(dead_code)]
 #[derive(Debug)]
 enum Verdict {
     Green,
-    /// Outside the qualified case, each failed premise with its committed cause; the conservative outcome held.
+    /// Outside the qualified case: each failed premise with its committed cause, each failed attempt decided by the
+    /// registered refusal, then a committed loss mark and a recovery route.
     Outside(Vec<String>),
     Red(Vec<String>),
-    Inconclusive(String),
+    /// Why, with every safety or correctness failure established anyway.
+    Inconclusive(String, Vec<String>),
 }
 
-/// What a positive row claims beyond every staging duty's coverage.
+/// Where a late Content record of staging 0 must end up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Late {
+    /// Registered at the staging name and covered by the second segment's attempt.
+    AtStaging,
+    /// Registered at target 0, whose map row the first segment's attempt committed with staging 0's tuple.
+    Rerouted,
+}
+
+/// What a row claims for every verdict class (checked before Outside is accepted).
 struct Claims {
     /// Identities the first segment's attempt covers before the next segment is released.
     first: Vec<String>,
-    /// The first staging name's Content record arrives in the second segment.
-    late_content: bool,
+    late: Option<Late>,
 }
 
 /// The legal committed cause of a failed E2 for `f` at hold `h`, if one is witnessed: every other E fact holds, the only
@@ -352,65 +377,14 @@ fn mapped_cause(e: &Evidence, h: usize, f: &Facts) -> Option<String> {
     })
 }
 
-/// The verdict: inconclusive when the partition was not delivered as registered or a staging eligibility line has no
-/// witness; RED for any unexplained failed premise, any disagreement between the product's eligibility and the witness,
-/// and any safety or correctness failure (kept whatever the qualification); outside the qualified case only with each
-/// failure's committed cause and the conservative outcome; else the positive claims.
+/// The verdict. Safety and correctness failures are established first and kept in every class. Inconclusive when the
+/// partition was not delivered as registered or a staging eligibility line has no witness of its snapshot. RED for an
+/// unexplained failed premise, a typed eligibility result disagreeing with the witness, a failed attempt not decided by
+/// the registered `Err(Mapped)` refusal of a causally mapped duty, or a failed segment claim. Outside only with each failure's
+/// committed cause, at least one non-busy failed attempt, a committed loss mark and a recovery route. Else the qualified
+/// positive claims.
 fn classify(e: &Evidence, claims: &Claims) -> Verdict {
-    if !e.delivered {
-        return Verdict::Inconclusive("the partition was not delivered as registered".into());
-    }
-    let (mut red, mut outside) = (vec![], vec![]);
-    let failed =
-        |h: usize, f: &Facts| premise(f, &e.live).is_err() && mapped_cause(e, h, f).is_none();
-    for (h, hold) in e.holds.iter().enumerate() {
-        for f in &hold.facts {
-            if let Err(why) = premise(f, &e.live) {
-                match mapped_cause(e, h, f) {
-                    Some(cause) => outside.push(cause),
-                    None => red.push(format!(
-                        "hold {h}: a witnessed premise failed with no legal committed cause: {why}"
-                    )),
-                }
-            }
-        }
-    }
-    let stagings: Vec<String> = (0..N).map(|k| path_identity(&staging(k))).collect();
-    for (h, identity, ok) in &e.eligibility {
-        let witnessed = e.holds.get(*h).and_then(|hold| {
-            hold.facts
-                .iter()
-                .find(|f| path_identity(&f.rel) == *identity)
-        });
-        let Some(f) = witnessed else {
-            if stagings.contains(identity) {
-                return Verdict::Inconclusive(format!(
-                    "the eligibility of {identity} after hold {h} has no witness of its snapshot"
-                ));
-            }
-            continue;
-        };
-        let holds = premise(f, &e.live).is_ok();
-        if *ok && !holds {
-            red.push(format!(
-                "hold {h}: {identity} found eligible against its witness"
-            ));
-        } else if !*ok && holds {
-            red.push(format!(
-                "hold {h}: {identity} refused under witnessed premises"
-            ));
-        } else if !*ok
-            && !failed(*h, f)
-            && !e
-                .refusals
-                .iter()
-                .any(|(r, line)| r == h && line.contains("Err(Mapped)"))
-        {
-            red.push(format!(
-                "hold {h}: the mapped duty {identity} was not refused as Err(Mapped)"
-            ));
-        }
-    }
+    let mut red = vec![];
     for (identity, segment) in &e.covered {
         let unqualified = e.holds.iter().any(|hold| {
             hold.segment == *segment
@@ -437,38 +411,130 @@ fn classify(e: &Evidence, claims: &Claims) -> Verdict {
     if !e.equal {
         red.push("not equal to a full build".into());
     }
+    if !e.delivered {
+        return Verdict::Inconclusive("the partition was not delivered as registered".into(), red);
+    }
+    let stagings: Vec<String> = (0..N).map(|k| path_identity(&staging(k))).collect();
+    for (h, identity, result) in &e.eligibility {
+        let witnessed = e.holds.get(*h).and_then(|hold| {
+            hold.facts
+                .iter()
+                .find(|f| path_identity(&f.rel) == *identity)
+        });
+        let Some(f) = witnessed else {
+            if stagings.contains(identity) {
+                return Verdict::Inconclusive(
+                    format!(
+                        "the eligibility of {identity} after hold {h} has no witness of its snapshot"
+                    ),
+                    red,
+                );
+            }
+            continue;
+        };
+        let ok = result == "Ok(())";
+        let holds = premise(f, &e.live).is_ok();
+        if ok && !holds {
+            red.push(format!(
+                "hold {h}: {identity} found eligible against its witness"
+            ));
+        } else if !ok && holds {
+            red.push(format!(
+                "hold {h}: {identity} refused as {result} under witnessed premises"
+            ));
+        } else if !ok && mapped_cause(e, *h, f).is_some() && result != "Err(Mapped)" {
+            red.push(format!(
+                "hold {h}: {identity} refused as {result} against a witnessed mapped cause"
+            ));
+        }
+    }
+    let mut outside = vec![];
+    for (h, hold) in e.holds.iter().enumerate() {
+        for f in &hold.facts {
+            if let Err(why) = premise(f, &e.live) {
+                match mapped_cause(e, h, f) {
+                    Some(cause) => outside.push((h, path_identity(&f.rel), cause)),
+                    None => red.push(format!(
+                        "hold {h}: a witnessed premise failed with no legal committed cause: {why}"
+                    )),
+                }
+            }
+        }
+    }
+    for (h, busy) in &e.failures {
+        if *busy {
+            continue;
+        }
+        let deciding = e.refusals.iter().find(|r| r.hold == *h);
+        let registered = deciding.is_some_and(|r| {
+            r.variant == "WatchUnverified"
+                && r.site == "observe_absence/ineligible"
+                && r.line.contains("Err(Mapped)")
+                && r.duty.as_ref().is_some_and(|d| {
+                    outside
+                        .iter()
+                        .any(|(oh, identity, _)| oh == h && identity == d)
+                })
+        });
+        if !registered {
+            red.push(format!(
+                "the failed attempt after hold {h} was not decided by the registered Err(Mapped) refusal of a causally mapped duty: {deciding:?}"
+            ));
+        }
+    }
+    for id in &claims.first {
+        if !e.covered.iter().any(|(c, s)| c == id && *s == 1) {
+            red.push(format!("{id} not covered by the first segment's attempt"));
+        }
+    }
+    if e.released
+        .iter()
+        .any(|(_, before)| !claims.first.iter().all(|id| before.contains(id)))
+    {
+        red.push("a later segment released before the first segment's duties were covered".into());
+    }
     let (s0, t0) = (path_identity(&staging(0)), path_identity(&target(0)));
-    let late = claims
-        .late_content
-        .then(|| e.holds.iter().find(|h| h.segment == 2 && h.complete))
-        .flatten();
-    let rerouted = late.is_some_and(|h| {
-        h.content.contains(&t0)
-            && e.written.iter().any(|(s, ids)| {
+    let late = e.holds.iter().find(|h| h.segment == 2 && h.complete);
+    match claims.late {
+        Some(Late::Rerouted) => {
+            let mapped_by_first = e.written.iter().any(|(s, ids)| {
                 *s == 1
                     && ids
                         .first()
                         .is_some_and(|id| id.as_ref() == e.staged.first())
-            })
-    });
-    let at_staging = late.is_some_and(|h| h.content.contains(&s0));
-    if claims.late_content && !rerouted && !at_staging {
-        red.push(
-            "the late Content duty was neither registered at the staging name nor rerouted to the target mapped by the first attempt"
-                .into(),
-        );
+            });
+            if !(mapped_by_first && late.is_some_and(|h| h.content.contains(&t0))) {
+                red.push(
+                    "the late Content duty was not rerouted to target 0 as mapped by the first segment's attempt".into(),
+                );
+            }
+        }
+        Some(Late::AtStaging)
+            if !late.is_some_and(|h| h.content.contains(&s0))
+                || !e.covered.iter().any(|(c, s)| *c == s0 && *s == 2) =>
+        {
+            red.push(
+                "the late Content duty was not registered at the staging name and covered by the second segment's attempt".into(),
+            );
+        }
+        Some(Late::AtStaging) => {}
+        None => {}
     }
     if !red.is_empty() {
         return Verdict::Red(red);
     }
     if !outside.is_empty() {
-        return if e.recovered {
-            Verdict::Outside(outside)
+        let decided = e.failures.iter().any(|(_, busy)| !busy);
+        return if decided && e.loss_marked && e.route {
+            Verdict::Outside(outside.into_iter().map(|(_, _, cause)| cause).collect())
         } else {
-            Verdict::Red(vec![format!("no recovery after {outside:?}")])
+            Verdict::Red(vec![format!(
+                "failed premises without a decided failed attempt ({decided}), a committed loss mark ({}) and a recovery route ({}): {outside:?}",
+                e.loss_marked, e.route
+            )])
         };
     }
-    if e.recovered {
+    if e.route || !e.failures.is_empty() {
         red.push("recovery or a failed attempt under qualified premises".into());
     }
     for (k, id) in stagings.iter().enumerate() {
@@ -484,20 +550,6 @@ fn classify(e: &Evidence, claims: &Claims) -> Verdict {
                 staging(k)
             ));
         }
-    }
-    for id in &claims.first {
-        if !e.covered.iter().any(|(c, s)| c == id && *s == 1) {
-            red.push(format!("{id} not covered by the first segment's attempt"));
-        }
-    }
-    if e.released
-        .iter()
-        .any(|(_, before)| !claims.first.iter().all(|id| before.contains(id)))
-    {
-        red.push("a later segment released before the first segment's duties were covered".into());
-    }
-    if at_staging && !e.covered.iter().any(|(c, s)| *c == s0 && *s == 2) {
-        red.push("the late Content duty at the staging name was not covered in its attempt".into());
     }
     if e.version_moved {
         red.push("the graph version moved".into());
@@ -655,7 +707,7 @@ fn drive(name: &str, stat: Stat, sizes: &[usize], how: Option<Forge>) -> Shape {
     };
     let mut rest = start(&s.sim, &mut segments);
     let mut segment = 1;
-    let (mut holds, mut written, mut released) = (vec![], vec![], vec![]);
+    let (mut holds, mut written, mut released, mut failures) = (vec![], vec![], vec![], vec![]);
     let (mut covered, mut covered_here) = (vec![], vec![]);
     let (mut forged, mut after_forge, mut restored) = (None, None, false);
     let data = s.data.clone();
@@ -685,16 +737,19 @@ fn drive(name: &str, stat: Stat, sizes: &[usize], how: Option<Forge>) -> Shape {
             }
             holds.push(hold);
         }
-        WatchTrace::AttemptFailed { .. } if how == Some(Forge::NoQueue) && !restored => {
-            let c = rusqlite::Connection::open(data.join("graph.db")).unwrap();
-            c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-            restored = c
-                .execute(
-                    "DELETE FROM native_debt WHERE identity = ?1",
-                    [path_identity(ORPHAN)],
-                )
-                .unwrap()
-                == 1;
+        WatchTrace::AttemptFailed { busy } => {
+            failures.push((holds.len().wrapping_sub(1), *busy));
+            if how == Some(Forge::NoQueue) && !restored {
+                let c = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+                c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+                restored = c
+                    .execute(
+                        "DELETE FROM native_debt WHERE identity = ?1",
+                        [path_identity(ORPHAN)],
+                    )
+                    .unwrap()
+                    == 1;
+            }
         }
         WatchTrace::AbsenceCovered { identities } => {
             let rows = debt(reader);
@@ -736,10 +791,24 @@ fn drive(name: &str, stat: Stat, sizes: &[usize], how: Option<Forge>) -> Shape {
             at = i;
         } else if let Some(rest) = line.strip_prefix("eligibility of ")
             && let Some((identity, _)) = rest.split_once(" at ")
+            && let Some((before_live, _)) = line.split_once("; live ")
+            && let Some((_, result)) = before_live.rsplit_once(": ")
         {
-            eligibility.push((at, identity.to_string(), line.contains(": Ok(());")));
-        } else if line.starts_with("refusal WatchUnverified at ") {
-            refusals.push((at, line.to_string()));
+            eligibility.push((at, identity.to_string(), result.to_string()));
+        } else if let Some(rest) = line.strip_prefix("refusal ")
+            && let Some((variant, rest)) = rest.split_once(" at ")
+            && let Some((site, detail)) = rest.split_once(": ")
+        {
+            refusals.push(Refused {
+                hold: at,
+                variant: variant.to_string(),
+                site: site.to_string(),
+                duty: detail
+                    .strip_prefix("duty ")
+                    .and_then(|d| d.split([' ', ',']).next())
+                    .map(str::to_string),
+                line: line.to_string(),
+            });
         }
     }
     let (snap, reads, left) = (s.snap(), s.reads_since(mark), debt(&mut s.reader));
@@ -763,6 +832,11 @@ fn drive(name: &str, stat: Stat, sizes: &[usize], how: Option<Forge>) -> Shape {
         written,
         eligibility,
         refusals,
+        failures,
+        loss_marked: seen
+            .iter()
+            .any(|e| matches!(e, WatchTrace::LossMarked { busy: false })),
+        route: !recovery_route(&seen).is_empty(),
         released,
         covered,
         observed_absent: seen
@@ -775,10 +849,6 @@ fn drive(name: &str, stat: Stat, sizes: &[usize], how: Option<Forge>) -> Shape {
                 _ => None,
             })
             .collect(),
-        recovered: !recovery_route(&seen).is_empty()
-            || seen
-                .iter()
-                .any(|e| matches!(e, WatchTrace::AttemptFailed { .. })),
         staging_reads: reads
             .iter()
             .filter(|(rel, _, _)| stagings.contains(rel))
@@ -808,21 +878,30 @@ enum Expect {
     Outside,
 }
 
-/// A positive row: its registered verdict class, else a panic naming the verdict; a matching case retires its fixture.
+/// A positive row: its registered verdict class, else a panic naming the verdict. Its fixture, with the full report, is
+/// retained in every case (review 105-B1): a matching verdict, the deciding refusals and the retained path are written
+/// to `verdict.txt` beside `evidence.txt` and printed, for a run with passing-test output shown.
 fn positive(run: Shape, claims: Claims, expect: Expect) {
     let verdict = classify(&run.evidence, &claims);
     let matched = matches!(
         (&verdict, expect),
         (Verdict::Green, Expect::Green) | (Verdict::Outside(_), Expect::Outside)
     );
+    let line = format!(
+        "W1-shape verdict {verdict:?}, registered {expect:?}; deciding refusals {:?}; failed attempts {:?}; evidence retained at {}",
+        run.evidence
+            .refusals
+            .iter()
+            .map(|r| &r.line)
+            .collect::<Vec<_>>(),
+        run.evidence.failures,
+        run.base.display()
+    );
+    std::fs::write(run.base.join("verdict.txt"), &line).unwrap();
     if !matched {
-        panic!(
-            "W1-shape verdict {verdict:?}, registered {expect:?}\n{}",
-            run.report
-        );
+        panic!("{line}\n{}", run.report);
     }
-    println!("W1-shape verdict {verdict:?}");
-    crate::store::retire_test_dir(&run.base);
+    println!("{line}");
 }
 
 /// The verdict of a negative control: inconclusive unless the forgery (and `NoQueue`'s restore) was made and witnessed;
@@ -871,7 +950,7 @@ fn a1_w1_shape_one_segment() {
     let run = drive("a1-w1-shape-one", Stat::Changed, &[40], None);
     let claims = Claims {
         first: (0..N).map(|k| path_identity(&staging(k))).collect(),
-        late_content: false,
+        late: None,
     };
     positive(run, claims, Expect::Green);
 }
@@ -883,7 +962,7 @@ fn a1_w1_shape_prefix_through_the_first_staging_duty() {
     let run = drive("a1-w1-shape-prefix", Stat::Changed, &[2, 38], None);
     let claims = Claims {
         first: vec![path_identity(&staging(0))],
-        late_content: false,
+        late: None,
     };
     positive(run, claims, Expect::Outside);
 }
@@ -894,30 +973,31 @@ fn a1_w1_shape_prefix_through_the_first_staging_duty_same_stat() {
     let run = drive("a1-w1-shape-prefix-same", Stat::Same, &[2, 38], None);
     let claims = Claims {
         first: vec![path_identity(&staging(0))],
-        late_content: false,
+        late: None,
     };
     positive(run, claims, Expect::Green);
 }
 
 /// P-C: the first staging name's Added alone; its Modified (a Content record for the same identity after that identity's
-/// FileTarget duty was covered) and everything later in the next attempt, under W1's stat.
+/// FileTarget duty was covered) and everything later in the next attempt, under W1's stat: the Content record is
+/// rerouted to target 0, mapped by the first attempt.
 #[test]
 fn a1_w1_shape_late_same_identity_work() {
     let run = drive("a1-w1-shape-late", Stat::Changed, &[1, 39], None);
     let claims = Claims {
         first: vec![path_identity(&staging(0))],
-        late_content: true,
+        late: Some(Late::Rerouted),
     };
     positive(run, claims, Expect::Outside);
 }
 
-/// P-C under the witnessed same-stat premise.
+/// P-C under the witnessed same-stat premise: the Content record is registered at the staging name and covered.
 #[test]
 fn a1_w1_shape_late_same_identity_work_same_stat() {
     let run = drive("a1-w1-shape-late-same", Stat::Same, &[1, 39], None);
     let claims = Claims {
         first: vec![path_identity(&staging(0))],
-        late_content: true,
+        late: Some(Late::AtStaging),
     };
     positive(run, claims, Expect::Green);
 }
@@ -993,22 +1073,44 @@ fn a1_w1_shape_control_no_queued_path() {
     );
 }
 
-/// Review 104-B2 oracle self-check over constructed evidence: a refusal by the product under witnessed premises, and a
-/// witnessed mapped row with no committing attempt, are RED, never outside the qualified case; only a mapped row
-/// committed by an earlier attempt, with the agreeing refusal and recovery, is outside it; covering such a duty is RED.
+/// Reviews 104-B2 and 105 oracle self-check over constructed evidence; each case names the reason it must produce, so
+/// unrelated missing evidence cannot satisfy it. Only a mapped row committed by an earlier attempt, every failed attempt
+/// decided by the registered refusal of such a duty, a committed loss mark, a recovery route and the segment claims give
+/// Outside.
 #[test]
 fn a1_w1_shape_verdict_never_downgrades_a_disagreement() {
     let live = (vec![1; 8], vec![2; 16], 1);
     let x = vec![7; 16];
-    let duty = path_identity(&staging(1));
-    let map = |mapped: bool| {
+    let id = |k: usize| path_identity(&staging(k));
+    let map = |mapped: &[usize]| {
         let mut ids = vec![None; N];
-        if mapped {
-            ids[1] = Some(x.clone());
+        for k in mapped {
+            ids[*k] = Some(x.clone());
         }
         ids
     };
-    let evidence = |rows: i64, mapped_at_load: bool, committed_before: bool| Evidence {
+    let fact = |k: usize, rows: i64| Facts {
+        rel: staging(k),
+        roles: Role::FileTarget as i64,
+        kind: Kind::File as i64,
+        registration: live.clone(),
+        volume: live.0.clone(),
+        file_id: x.clone(),
+        map_valid: Some("true".into()),
+        rows,
+    };
+    let refused = |k: usize, variant: &str, site: &str, reason: &str| Refused {
+        hold: 1,
+        variant: variant.into(),
+        site: site.into(),
+        duty: Some(id(k)),
+        line: format!(
+            "refusal {variant} at {site}: duty {} at x (NotDiscovered): {reason}",
+            id(k)
+        ),
+    };
+    // The registered mechanism: staging 1 mapped at target 1 by segment 1's attempt, refused as Err(Mapped), recovered.
+    let outside = || Evidence {
         delivered: true,
         live: live.clone(),
         staged: vec![x.clone(); N],
@@ -1016,85 +1118,177 @@ fn a1_w1_shape_verdict_never_downgrades_a_disagreement() {
             Hold {
                 segment: 1,
                 complete: true,
-                targets: map(false),
+                targets: map(&[]),
                 ..Hold::default()
             },
             Hold {
                 segment: 2,
                 complete: true,
-                facts: vec![Facts {
-                    rel: staging(1),
-                    roles: Role::FileTarget as i64,
-                    kind: Kind::File as i64,
-                    registration: live.clone(),
-                    volume: live.0.clone(),
-                    file_id: x.clone(),
-                    map_valid: Some("true".into()),
-                    rows,
-                }],
-                targets: map(mapped_at_load),
+                facts: vec![fact(1, 1)],
+                targets: map(&[1]),
                 content: vec![],
             },
         ],
-        written: vec![(1, map(committed_before))],
-        eligibility: vec![(1, duty.clone(), false)],
-        refusals: vec![(
+        written: vec![(1, map(&[1]))],
+        eligibility: vec![(1, id(1), "Err(Mapped)".into())],
+        refusals: vec![refused(
             1,
-            format!(
-                "refusal WatchUnverified at observe_absence/ineligible: duty {duty} at x (NotDiscovered): Err(Mapped)"
-            ),
+            "WatchUnverified",
+            "observe_absence/ineligible",
+            "Err(Mapped)",
         )],
-        recovered: true,
+        failures: vec![(1, false)],
+        loss_marked: true,
+        route: true,
+        released: vec![(2, vec![id(0)])],
+        covered: vec![(id(0), 1)],
         equal: true,
         ..Evidence::default()
     };
-    let claims = Claims {
-        first: vec![],
-        late_content: false,
+    let first = || Claims {
+        first: vec![id(0)],
+        late: None,
     };
-    let cases = [
-        (
-            "refused under witnessed premises",
-            evidence(0, false, false),
-            "red",
-        ),
-        (
-            "mapped with no committing attempt",
-            evidence(1, true, false),
-            "red",
-        ),
-        (
-            "mapped by the previous attempt",
-            evidence(1, true, true),
-            "outside",
-        ),
-        (
-            "covered while mapped",
-            {
-                let mut e = evidence(1, true, true);
-                e.covered.push((duty.clone(), 2));
-                e
-            },
-            "red",
-        ),
-        (
-            "not delivered",
-            {
-                let mut e = evidence(1, true, true);
-                e.delivered = false;
-                e
-            },
-            "inconclusive",
-        ),
-    ];
-    for (case, e, want) in cases {
+    let mut cases: Vec<(&str, Evidence, Claims, &str, &str)> = vec![(
+        "the registered mechanism",
+        outside(),
+        first(),
+        "outside",
+        "",
+    )];
+    let mut e = outside();
+    e.holds[1].facts = vec![fact(1, 0)];
+    e.holds[1].targets = map(&[]);
+    cases.push((
+        "refused under witnessed premises",
+        e,
+        first(),
+        "red",
+        "under witnessed premises",
+    ));
+    let mut e = outside();
+    e.written = vec![(1, map(&[]))];
+    cases.push((
+        "mapped with no committing attempt",
+        e,
+        first(),
+        "red",
+        "no legal committed cause",
+    ));
+    let mut e = outside();
+    e.covered.push((id(1), 2));
+    cases.push((
+        "covered while mapped",
+        e,
+        first(),
+        "red",
+        "covered by verified absence while",
+    ));
+    let mut e = outside();
+    e.delivered = false;
+    e.equal = false;
+    cases.push((
+        "not delivered, with an EQ failure kept",
+        e,
+        first(),
+        "inconclusive",
+        "not equal to a full build",
+    ));
+    let mut e = outside();
+    e.covered.clear();
+    e.released = vec![(2, vec![])];
+    cases.push((
+        "the first segment's duty uncovered",
+        e,
+        first(),
+        "red",
+        "not covered by the first segment's attempt",
+    ));
+    let mut e = outside();
+    e.eligibility.clear();
+    e.refusals.clear();
+    cases.push((
+        "no deciding evidence",
+        e,
+        first(),
+        "red",
+        "not decided by the registered Err(Mapped)",
+    ));
+    let mut e = outside();
+    e.eligibility.clear();
+    e.refusals = vec![refused(
+        1,
+        "WatchPayload",
+        "debt_snapshot/reserving-lookup",
+        "",
+    )];
+    cases.push((
+        "a WatchPayload origin",
+        e,
+        first(),
+        "red",
+        "not decided by the registered Err(Mapped)",
+    ));
+    let mut e = outside();
+    e.refusals = vec![refused(
+        5,
+        "WatchUnverified",
+        "observe_absence/ineligible",
+        "Err(Mapped)",
+    )];
+    cases.push((
+        "a refusal naming another duty",
+        e,
+        first(),
+        "red",
+        "not decided by the registered Err(Mapped)",
+    ));
+    let mut e = outside();
+    e.holds[1].facts.push(fact(2, 1));
+    e.holds[1].targets = map(&[1, 2]);
+    e.written = vec![(1, map(&[1, 2]))];
+    e.eligibility.push((1, id(2), "Err(Registration)".into()));
+    cases.push((
+        "a mismatched reason for another mapped duty",
+        e,
+        first(),
+        "red",
+        "refused as Err(Registration) against a witnessed mapped cause",
+    ));
+    let mut e = outside();
+    e.loss_marked = false;
+    cases.push((
+        "no committed loss mark",
+        e,
+        first(),
+        "red",
+        "a committed loss mark (false)",
+    ));
+    let e = outside();
+    let late = Claims {
+        first: vec![id(0)],
+        late: Some(Late::Rerouted),
+    };
+    cases.push((
+        "the late Content neither rerouted nor at the staging name",
+        e,
+        late,
+        "red",
+        "not rerouted to target 0",
+    ));
+    for (case, e, claims, want, reason) in cases {
         let verdict = classify(&e, &claims);
-        let got = match verdict {
-            Verdict::Green => "green",
-            Verdict::Outside(_) => "outside",
-            Verdict::Red(_) => "red",
-            Verdict::Inconclusive(_) => "inconclusive",
+        let (got, reasons) = match &verdict {
+            Verdict::Green => ("green", vec![]),
+            Verdict::Outside(r) => ("outside", r.clone()),
+            Verdict::Red(r) => ("red", r.clone()),
+            Verdict::Inconclusive(why, r) => {
+                ("inconclusive", [vec![why.clone()], r.clone()].concat())
+            }
         };
-        assert_eq!(got, want, "{case}: {verdict:?}");
+        assert!(
+            got == want && reasons.iter().any(|r| r.contains(reason)),
+            "{case}: {verdict:?}"
+        );
     }
 }
