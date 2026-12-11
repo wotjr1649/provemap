@@ -15,7 +15,7 @@ pub(crate) mod resolve;
 
 use crate::confine::Root;
 use crate::discover::Hidden;
-use crate::index::{Extraction, Extractor, Reach, SiteRow, SymbolChange};
+use crate::index::{Extraction, Extractor, Foreign, Reach, SiteRow, SymbolChange};
 use crate::model::{Edge, Span, Symbol};
 use crate::store;
 use rusqlite::Connection;
@@ -84,8 +84,18 @@ impl Extractor for TypeScript {
     }
 
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        let alone: Foreign = std::sync::Arc::new(|_: &str| false);
+        self.resolve_in(conn, site, &alone)
+    }
+
+    fn resolve_in(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        foreign: &Foreign,
+    ) -> store::Result<Edge> {
         let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
-        resolve::resolve(&mut world, conn, site)
+        resolve::resolve(&mut world, conn, site, foreign)
     }
 
     // shortcut: any change to a TypeScript or JSON symbol, and any file added or removed, re-resolves every site

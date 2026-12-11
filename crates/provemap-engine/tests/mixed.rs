@@ -1572,44 +1572,46 @@ fn ts_statuses(data: &Path) -> Vec<(String, Option<String>)> {
         .value
 }
 
+/// Review 178 F1, under the owner's rule (review 181): the directory holds only a file of another partition, which says nothing
+/// to TypeScript: the proof is the same whether the file is there or not, and no TypeScript site is re-resolved.
 #[test]
-fn f1_deleting_the_only_rust_file_of_a_directory_updates_typescript_proofs() {
+fn f1_deleting_the_only_rust_file_of_a_directory_changes_no_typescript_proof() {
     let (mut ix, base, root, data) = bucket("p3_f1_delete", "bucket/marker.rs");
+    let before = ts_statuses(&data);
     assert!(
-        ts_statuses(&data).iter().all(|(s, _)| s == "resolved"),
-        "{:?}",
-        ts_statuses(&data)
-    );
-    std::fs::remove_file(root.join("bucket/marker.rs")).unwrap();
-    ix.update(&["bucket/marker.rs".into()]).unwrap();
-    equals_full(&mut ix, &base, &root, &data, "delete");
-    assert!(
-        ts_statuses(&data)
+        before
             .iter()
             .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("cfg_unknown")),
-        "{:?}",
-        ts_statuses(&data)
+        "{before:?}"
     );
+    std::fs::remove_file(root.join("bucket/marker.rs")).unwrap();
+    let report = ix.update(&["bucket/marker.rs".into()]).unwrap();
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "delete");
+    assert_eq!(ts_statuses(&data), before);
 }
 
 #[test]
-fn f1_adding_the_first_rust_file_of_a_directory_updates_typescript_proofs() {
+fn f1_adding_the_first_rust_file_of_a_directory_changes_no_typescript_proof() {
     let (mut ix, base, root, data) = bucket("p3_f1_add", "");
+    let before = ts_statuses(&data);
     assert!(
-        ts_statuses(&data)
+        before
             .iter()
             .all(|(_, r)| r.as_deref() == Some("cfg_unknown")),
-        "{:?}",
-        ts_statuses(&data)
+        "{before:?}"
     );
     put(&root, "bucket/marker.rs", "pub fn marker() {}\n");
-    ix.update(&["bucket/marker.rs".into()]).unwrap();
-    equals_full(&mut ix, &base, &root, &data, "add");
+    let report = ix.update(&["bucket/marker.rs".into()]).unwrap();
     assert!(
-        ts_statuses(&data).iter().all(|(s, _)| s == "resolved"),
-        "{:?}",
-        ts_statuses(&data)
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
     );
+    equals_full(&mut ix, &base, &root, &data, "add");
+    assert_eq!(ts_statuses(&data), before);
 }
 
 #[test]
@@ -1690,7 +1692,11 @@ fn tree(case: &str, files: &[(&str, &str)]) -> Tree {
 }
 
 /// Writes (Some) or deletes (None) the files, reports them to an update and compares with a full build at once.
-fn step(t: &mut Tree, label: &str, edits: &[(&str, Option<&str>)]) {
+fn step(
+    t: &mut Tree,
+    label: &str,
+    edits: &[(&str, Option<&str>)],
+) -> provemap_engine::index::Report {
     let (ix, base, root, data) = t;
     let mut paths = vec![];
     for (path, text) in edits {
@@ -1704,8 +1710,20 @@ fn step(t: &mut Tree, label: &str, edits: &[(&str, Option<&str>)]) {
         }
         paths.push(path.to_string());
     }
-    ix.update(&paths).unwrap();
+    let report = ix.update(&paths).unwrap();
     equals_full(ix, base, root, data, label);
+    report
+}
+
+/// A change of files of another partition only: the TypeScript answers stay as they were and no TypeScript site is re-resolved.
+fn foreign_step(t: &mut Tree, label: &str, edits: &[(&str, Option<&str>)]) {
+    let before = ts_statuses(&t.3);
+    let report = step(t, label, edits);
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{label}: {report:?}"
+    );
+    assert_eq!(ts_statuses(&t.3), before, "{label}");
 }
 
 const EXTENDS_BASE: &[(&str, &str)] = &[
@@ -1723,22 +1741,25 @@ const EXTENDS_BASE: &[(&str, &str)] = &[
 #[test]
 fn f1b_a_rust_file_shadowing_an_extends_fallback() {
     let mut t = tree("p3_f1b_extends", EXTENDS_BASE);
+    // an extends target that may be a file of another language is not read: unproven, with or without that file
     assert!(
-        ts_statuses(&t.3).iter().all(|(s, _)| s == "resolved"),
+        ts_statuses(&t.3)
+            .iter()
+            .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("parse_error")),
         "{:?}",
         ts_statuses(&t.3)
     );
-    step(
+    foreign_step(
         &mut t,
         "base.rs added",
         &[("base.rs", Some("pub fn marker() {}\n"))],
     );
-    step(
+    foreign_step(
         &mut t,
         "base.rs edited",
         &[("base.rs", Some("pub fn other() {}\n"))],
     );
-    step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    foreign_step(&mut t, "base.rs removed", &[("base.rs", None)]);
 }
 
 #[test]
@@ -1746,8 +1767,8 @@ fn f1b_the_same_with_the_file_present_from_the_start() {
     let mut files = EXTENDS_BASE.to_vec();
     files.push(("base.rs", "pub fn marker() {}\n"));
     let mut t = tree("p3_f1b_start", &files);
-    step(&mut t, "base.rs removed", &[("base.rs", None)]);
-    step(
+    foreign_step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    foreign_step(
         &mut t,
         "base.rs added back",
         &[("base.rs", Some("pub fn marker() {}\n"))],
@@ -1768,9 +1789,17 @@ fn f1b_a_path_alias_candidate_that_is_a_rust_file() {
             ("main.ts", "import { f } from 'x';\nf();\n"),
         ],
     );
-    step(&mut t, "c.rs added", &[("c.rs", Some("pub fn c() {}\n"))]);
-    step(&mut t, "c.rs removed", &[("c.rs", None)]);
-    step(
+    // the candidate names a path another language owns: it may exist, so the later candidate is not proven
+    assert!(
+        ts_statuses(&t.3)
+            .iter()
+            .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("cfg_unknown")),
+        "{:?}",
+        ts_statuses(&t.3)
+    );
+    foreign_step(&mut t, "c.rs added", &[("c.rs", Some("pub fn c() {}\n"))]);
+    foreign_step(&mut t, "c.rs removed", &[("c.rs", None)]);
+    foreign_step(
         &mut t,
         "c.rs added in a new directory",
         &[("sub/c.rs", Some("pub fn c() {}\n"))],
@@ -1814,7 +1843,7 @@ fn f1b_a_directory_of_rust_files_renamed() {
             ("old/two.rs", "pub fn two() {}\n"),
         ],
     );
-    step(
+    foreign_step(
         &mut t,
         "directory renamed",
         &[
@@ -1824,7 +1853,7 @@ fn f1b_a_directory_of_rust_files_renamed() {
             ("new/two.rs", Some("pub fn two() {}\n")),
         ],
     );
-    step(
+    foreign_step(
         &mut t,
         "one file back",
         &[("old/one.rs", Some("pub fn one() {}\n"))],
@@ -1838,12 +1867,13 @@ fn f1b_a_rust_file_that_differs_only_in_case() {
     let mut files = EXTENDS_BASE.to_vec();
     files[0] = ("tsconfig.json", r#"{"extends":"./Base.rs"}"#);
     let mut t = tree("p3_f1b_case", &files);
-    step(
+    foreign_step(
         &mut t,
         "base.rs added",
         &[("base.rs", Some("pub fn marker() {}\n"))],
     );
-    step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    foreign_step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    // BASE.RS is owned by no partition (ownership is by exact spelling): a file event for every partition
     step(
         &mut t,
         "BASE.RS added",

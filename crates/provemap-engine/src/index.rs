@@ -11,6 +11,7 @@ use crate::store::{
 };
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
@@ -139,6 +140,10 @@ mod tests {
     }
 }
 
+/// Whether a path is owned by another partition than the resolver's own: a pure function of the path
+/// ([Extractor::language] of the other members).
+pub type Foreign = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -157,6 +162,17 @@ pub trait Extractor: Sync {
     fn reset_resolution_cache(&self) {}
     /// The edge of one site, from the graph as it is inside the write transaction.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge>;
+    /// [Extractor::resolve] as a member of a [Dispatch]: `foreign` says which paths another partition owns. A resolver whose
+    /// proofs read which paths exist treats such a path as unknown (it may exist), never as present or absent, so that a
+    /// file of another language cannot change its answer.
+    fn resolve_in(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        _foreign: &Foreign,
+    ) -> store::Result<Edge> {
+        self.resolve(conn, site)
+    }
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
     /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
     fn importers(
@@ -238,7 +254,9 @@ fn members_of<E: Extractor>(extractor: &E) -> Vec<&dyn Extractor> {
 /// `Dispatch` is what turns mixed indexing on; the indexer records the member names as `meta.partitions` and
 /// refuses a graph built by another set.
 pub struct Dispatch {
-    members: Vec<Box<dyn Extractor + Send>>,
+    members: Vec<Arc<dyn Extractor + Send>>,
+    /// Per member, in the same order: the paths the other members own.
+    foreign: Vec<Foreign>,
 }
 
 impl Dispatch {
@@ -249,7 +267,20 @@ impl Dispatch {
             members.windows(2).all(|w| w[0].name() != w[1].name()),
             "two members own the same partition"
         );
-        Dispatch { members }
+        let members: Vec<Arc<dyn Extractor + Send>> = members.into_iter().map(Arc::from).collect();
+        let all = Arc::new(members.clone());
+        let foreign = members
+            .iter()
+            .map(|m| {
+                let (all, me) = (all.clone(), m.name());
+                Arc::new(move |p: &str| {
+                    all.iter()
+                        .find(|m| m.language(p).is_some())
+                        .is_some_and(|m| m.name() != me)
+                }) as Foreign
+            })
+            .collect();
+        Dispatch { members, foreign }
     }
 
     fn owner_member(&self, path: &str) -> Option<&(dyn Extractor + Send)> {
@@ -260,16 +291,13 @@ impl Dispatch {
     }
 }
 
-/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns, that no
-/// partition owns (a path-only file may be what a module specifier names) or that `shared` lists (a file of another
-/// partition whose addition or removal changed which directories hold indexed files: every partition's view of the
-/// file table, and a TypeScript proof that a path cannot exist, depends on that).
+/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns or that no
+/// partition owns (a path-only file may be what a module specifier names).
 fn partition_scope<'a>(
     owner: &dyn Fn(&str) -> Option<&'static str>,
     name: &str,
     changed: &[SymbolChange<'a>],
     files: &[String],
-    shared: &BTreeSet<&str>,
 ) -> (Vec<SymbolChange<'a>>, Vec<String>) {
     (
         changed
@@ -283,7 +311,7 @@ fn partition_scope<'a>(
             .collect(),
         files
             .iter()
-            .filter(|f| owner(f).is_none_or(|o| o == name) || shared.contains(f.as_str()))
+            .filter(|f| owner(f).is_none_or(|o| o == name))
             .cloned()
             .collect(),
     )
@@ -311,8 +339,13 @@ impl Extractor for Dispatch {
         }
     }
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
-        match self.owner_member(&site.key.path) {
-            Some(m) => m.resolve(conn, site),
+        match self
+            .members
+            .iter()
+            .zip(&self.foreign)
+            .find(|(m, _)| m.language(&site.key.path).is_some())
+        {
+            Some((m, foreign)) => m.resolve_in(conn, site, foreign),
             None => Err(StoreError::Invalid(format!(
                 "no partition owns the file of the site in {}",
                 site.key.path
@@ -327,13 +360,7 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(
-                &|p| self.owner(p),
-                m.name(),
-                changed,
-                files,
-                &BTreeSet::new(),
-            );
+            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
             reach.add(m.importers(conn, &c, &f)?);
         }
         Ok(reach)
@@ -379,13 +406,7 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(
-                &|p| self.owner(p),
-                m.name(),
-                changed,
-                files,
-                &BTreeSet::new(),
-            );
+            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
             reach.add(m.path_dependents(conn, &c, &f)?);
         }
         Ok(reach)
@@ -1640,31 +1661,12 @@ impl<E: Extractor> Indexer<E> {
                 files.push(path.clone());
             }
         }
-        // the directories above the files added or removed, and whether each holds an indexed file
-        let ancestors: BTreeSet<String> = files
-            .iter()
-            .flat_map(|f| f.match_indices('/').map(move |(i, _)| f[..i].to_string()))
-            .collect();
-        let held_before = held_directories(tx.conn(), &ancestors)?;
         for (path, change) in &changes {
             match change {
                 Some(facts) => tx.replace_file(facts)?,
                 None => tx.remove_file(path)?,
             }
         }
-        let held_after = held_directories(tx.conn(), &ancestors)?;
-        let moved: BTreeSet<&str> = ancestors
-            .iter()
-            .filter(|d| held_before[*d] != held_after[*d])
-            .map(String::as_str)
-            .collect();
-        // a file whose addition or removal makes a directory hold or stop holding any indexed file is a file event for
-        // every partition, whoever owns it: whether a path may exist is read from those directories
-        let shared: BTreeSet<&str> = files
-            .iter()
-            .filter(|f| f.match_indices('/').any(|(i, _)| moved.contains(&f[..i])))
-            .map(String::as_str)
-            .collect();
         let after = symbol_rows(tx.conn(), &paths)?;
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
@@ -1704,7 +1706,7 @@ impl<E: Extractor> Indexer<E> {
         // Each partition is reached by what changed in its own files and inputs only.
         for m in &members {
             let name = m.name();
-            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files, &shared);
+            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files);
             let mut reach = Reach::default();
             let some = !mine.is_empty() || !mine_files.is_empty();
             if rules.inputs
@@ -1802,22 +1804,6 @@ pub type SymbolRow = (
     Option<String>,
     (Option<String>, Option<String>, Option<i64>),
 );
-
-/// Whether each directory holds an indexed file at any depth.
-fn held_directories(
-    conn: &Connection,
-    dirs: &BTreeSet<String>,
-) -> store::Result<BTreeMap<String, bool>> {
-    // '0' follows '/', so the paths below `dir/` are exactly those from `dir/` up to `dir0`
-    let mut stmt =
-        conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM files WHERE path >= ?1 AND path < ?2)")?;
-    let mut out = BTreeMap::new();
-    for d in dirs {
-        let held: bool = stmt.query_row([format!("{d}/"), format!("{d}0")], |r| r.get(0))?;
-        out.insert(d.clone(), held);
-    }
-    Ok(out)
-}
 
 /// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
 fn symbol_rows(
