@@ -1668,3 +1668,209 @@ fn f1_a_rust_edit_that_keeps_every_directory_reaches_no_typescript_site() {
     );
     equals_full(&mut ix, &base, &root, &data, "delete beside");
 }
+
+// ---- review 181 F1: a path of another partition may exist, whatever the index holds of it ----
+
+type Tree = (
+    Indexer<Dispatch>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+);
+
+fn tree(case: &str, files: &[(&str, &str)]) -> Tree {
+    let base = tmp(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (path, text) in files {
+        put(&root, path, text);
+    }
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    (ix, base, root, data)
+}
+
+/// Writes (Some) or deletes (None) the files, reports them to an update and compares with a full build at once.
+fn step(t: &mut Tree, label: &str, edits: &[(&str, Option<&str>)]) {
+    let (ix, base, root, data) = t;
+    let mut paths = vec![];
+    for (path, text) in edits {
+        match text {
+            Some(text) => put(root, path, text),
+            None => {
+                std::fs::remove_file(root.join(path)).unwrap();
+                // a directory the deletion empties goes with it
+                let _ = std::fs::remove_dir(root.join(path).parent().unwrap());
+            }
+        }
+        paths.push(path.to_string());
+    }
+    ix.update(&paths).unwrap();
+    equals_full(ix, base, root, data, label);
+}
+
+const EXTENDS_BASE: &[(&str, &str)] = &[
+    ("tsconfig.json", r#"{"extends":"./base.rs"}"#),
+    (
+        "base.rs.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    ),
+    ("a.ts", "export function f() {}\n"),
+    ("main.ts", "import { f } from 'x';\nf();\n"),
+];
+
+/// Review 181 F1: a Rust file whose name is the exact path an extends names shadows the readable JSON fallback; no directory
+/// changes.
+#[test]
+fn f1b_a_rust_file_shadowing_an_extends_fallback() {
+    let mut t = tree("p3_f1b_extends", EXTENDS_BASE);
+    assert!(
+        ts_statuses(&t.3).iter().all(|(s, _)| s == "resolved"),
+        "{:?}",
+        ts_statuses(&t.3)
+    );
+    step(
+        &mut t,
+        "base.rs added",
+        &[("base.rs", Some("pub fn marker() {}\n"))],
+    );
+    step(
+        &mut t,
+        "base.rs edited",
+        &[("base.rs", Some("pub fn other() {}\n"))],
+    );
+    step(&mut t, "base.rs removed", &[("base.rs", None)]);
+}
+
+#[test]
+fn f1b_the_same_with_the_file_present_from_the_start() {
+    let mut files = EXTENDS_BASE.to_vec();
+    files.push(("base.rs", "pub fn marker() {}\n"));
+    let mut t = tree("p3_f1b_start", &files);
+    step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    step(
+        &mut t,
+        "base.rs added back",
+        &[("base.rs", Some("pub fn marker() {}\n"))],
+    );
+}
+
+/// Extension probing: a path alias whose first candidate names a Rust file, then a TypeScript file.
+#[test]
+fn f1b_a_path_alias_candidate_that_is_a_rust_file() {
+    let mut t = tree(
+        "p3_f1b_probe",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"x":["./c.rs","./a.ts"]}}}"#,
+            ),
+            ("a.ts", "export function f() {}\n"),
+            ("main.ts", "import { f } from 'x';\nf();\n"),
+        ],
+    );
+    step(&mut t, "c.rs added", &[("c.rs", Some("pub fn c() {}\n"))]);
+    step(&mut t, "c.rs removed", &[("c.rs", None)]);
+    step(
+        &mut t,
+        "c.rs added in a new directory",
+        &[("sub/c.rs", Some("pub fn c() {}\n"))],
+    );
+}
+
+/// File versus directory: a path the extends names is a directory of TypeScript files, then a Rust file.
+#[test]
+fn f1b_a_name_that_is_a_directory_then_a_rust_file() {
+    let mut files = EXTENDS_BASE.to_vec();
+    files[0] = ("tsconfig.json", r#"{"extends":"./cfg.rs"}"#);
+    files[1] = (
+        "cfg.rs.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    );
+    files.push(("cfg.rs/inside.ts", "export const inside = 1;\n"));
+    let mut t = tree("p3_f1b_kind", &files);
+    step(&mut t, "directory removed", &[("cfg.rs/inside.ts", None)]);
+    step(
+        &mut t,
+        "file of that name added",
+        &[("cfg.rs", Some("pub fn cfg() {}\n"))],
+    );
+    step(&mut t, "file removed", &[("cfg.rs", None)]);
+}
+
+/// A directory of Rust files renamed: the alias candidate lies in the old and in the new name.
+#[test]
+fn f1b_a_directory_of_rust_files_renamed() {
+    let mut t = tree(
+        "p3_f1b_dirs",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"module":"NodeNext","moduleResolution":"NodeNext","paths":{"x":["./old/missing.ts","./new/missing.ts","./a.ts"]}}}"#,
+            ),
+            ("package.json", r#"{"type":"module"}"#),
+            ("a.ts", "export function f() {}\n"),
+            ("main.ts", "import { f } from 'x';\nf();\n"),
+            ("old/one.rs", "pub fn one() {}\n"),
+            ("old/two.rs", "pub fn two() {}\n"),
+        ],
+    );
+    step(
+        &mut t,
+        "directory renamed",
+        &[
+            ("old/one.rs", None),
+            ("old/two.rs", None),
+            ("new/one.rs", Some("pub fn one() {}\n")),
+            ("new/two.rs", Some("pub fn two() {}\n")),
+        ],
+    );
+    step(
+        &mut t,
+        "one file back",
+        &[("old/one.rs", Some("pub fn one() {}\n"))],
+    );
+}
+
+/// Windows spelling: a file that differs from the extends target only in case.
+#[cfg(windows)]
+#[test]
+fn f1b_a_rust_file_that_differs_only_in_case() {
+    let mut files = EXTENDS_BASE.to_vec();
+    files[0] = ("tsconfig.json", r#"{"extends":"./Base.rs"}"#);
+    let mut t = tree("p3_f1b_case", &files);
+    step(
+        &mut t,
+        "base.rs added",
+        &[("base.rs", Some("pub fn marker() {}\n"))],
+    );
+    step(&mut t, "base.rs removed", &[("base.rs", None)]);
+    step(
+        &mut t,
+        "BASE.RS added",
+        &[("BASE.RS", Some("pub fn marker() {}\n"))],
+    );
+}
+
+/// The other direction: a TypeScript file does not change what a Rust site reads.
+#[test]
+fn f1b_a_typescript_file_next_to_a_rust_module_path() {
+    let mut t = tree(
+        "p3_f1b_rust",
+        &[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", "mod util;\npub fn f() { util::g(); }\n"),
+            ("src/util.rs", "pub fn g() {}\n"),
+        ],
+    );
+    step(
+        &mut t,
+        "util.ts added",
+        &[("src/util.ts", Some("export const g = 1;\n"))],
+    );
+    step(
+        &mut t,
+        "util/mod.ts added",
+        &[("src/util/mod.ts", Some("export const h = 1;\n"))],
+    );
+    step(&mut t, "util.ts removed", &[("src/util.ts", None)]);
+}
