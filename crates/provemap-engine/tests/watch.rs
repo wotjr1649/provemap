@@ -593,6 +593,10 @@ struct CheckoutDuringRehash {
 }
 
 impl provemap_engine::index::Extractor for CheckoutDuringRehash {
+    fn name(&self) -> &'static str {
+        "toy"
+    }
+
     fn language(&self, path: &str) -> Option<&'static str> {
         provemap_engine::toy::Toy.language(path)
     }

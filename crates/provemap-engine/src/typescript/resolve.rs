@@ -17,14 +17,14 @@ use std::sync::Arc;
 
 /// The most lookups one site's resolution may take (imports, re-exports, barrels, members); beyond it the site is
 /// not proven.
-const MAX_WORK: u32 = 4096;
+pub(crate) const MAX_WORK: u32 = 4096;
 /// The most lookups nested in one another (a chain of re-exports or base classes).
-const MAX_NESTING: u32 = 64;
+pub(crate) const MAX_NESTING: u32 = 64;
 /// More possible targets than this is `unresolved` with `ambiguous_name` (architecture §6).
-const MAX_CANDIDATES: usize = 10;
+pub(crate) const MAX_CANDIDATES: usize = 10;
 /// The same for the members of a name whose receiver no rule follows, which match by name only: a larger set says
 /// little about the target (spec A1 bounds the mean candidate set at 3).
-const MAX_NAME_CANDIDATES: usize = 6;
+pub(crate) const MAX_NAME_CANDIDATES: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sym {

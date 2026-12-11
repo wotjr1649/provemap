@@ -1,12 +1,13 @@
 //! Storage contracts (docs/architecture.md §2, §5, §11) and acceptance A4 (a) and (c) with in-process readers.
 
-use provemap_engine::data_dir::{self, Lease};
+use provemap_engine::data_dir::{self, COMPONENTS, Lease};
 use provemap_engine::model::{
     Anchor, Edge, EdgeKind, FileFacts, Reason, Site, SiteKey, Span, Status,
 };
 use provemap_engine::store::{self, MinVersion, Reader, Writer};
 use std::time::{Duration, Instant};
 
+mod common;
 mod store_support;
 use store_support::{
     FILES, SITE, check_answer, commit_version, dir, facts_version, file, key, resolved, run_a4,
@@ -556,4 +557,347 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
     commit_version(&mut w);
     let a = r.read(facts_version).unwrap();
     assert_eq!((a.db_epoch, a.graph_version, a.value), (fresh, 1, 1));
+}
+
+// ---- S4 PR 1: language columns and engine identity (docs/architecture.md §2, §5, §11) ----
+
+/// Every `name=version` line of the identity. A limit or a version that changes shows here, so the change is deliberate.
+const IDENTITY: &str = "schema=3
+extractor.rust=1
+resolver.rust=1
+extractor.typescript=1
+resolver.typescript=1
+graph.inputs.max_file_bytes=4194304
+graph.inputs.binary_probe_bytes=8192
+graph.inputs.exclude_text_bytes=65536
+graph.parse_timeout_ms=10000
+graph.rust.extract_depth=128
+graph.rust.extract_max_links=32
+graph.rust.resolve_max_work=4096
+graph.rust.resolve_max_nesting=64
+graph.rust.max_candidates=10
+graph.rust.crate_context_steps=64
+graph.rust.module_visibility_steps=64
+graph.rust.macro_scope_steps=64
+graph.typescript.ignore_text_bytes=65536
+graph.typescript.extendable_json_bytes=65536
+graph.typescript.extract_depth=128
+graph.typescript.receiver_chain_segments=16
+graph.typescript.max_declarations=64
+graph.typescript.resolve_max_work=4096
+graph.typescript.resolve_max_nesting=64
+graph.typescript.max_candidates=10
+graph.typescript.receiver_unknown_max_candidates=6
+graph.typescript.extends_max_depth=64
+graph.typescript.project_reference_max_configs=64
+graph.typescript.ambient_max_entries=1000000
+graph.typescript.ambient_max_files=200000
+graph.typescript.ambient_max_bytes=1073741824
+graph.typescript.ambient_max_file_bytes=33554432
+graph.typescript.ambient_timeout_ms=30000
+";
+
+#[test]
+fn identity_lists_every_graph_limit() {
+    assert_eq!(data_dir::components_text_of(COMPONENTS), IDENTITY);
+    let mut names: Vec<&str> = COMPONENTS.iter().map(|c| c.0).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), COMPONENTS.len(), "a component is listed twice");
+}
+
+fn table_columns(c: &rusqlite::Connection, table: &str) -> Vec<(String, bool)> {
+    let mut stmt = c
+        .prepare(&format!(
+            "SELECT name, \"notnull\" FROM pragma_table_info('{table}')"
+        ))
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn schema3_has_language_columns() {
+    let d = dir("language_columns");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let mut r = Reader::open(&d).unwrap();
+    let a = r
+        .read(|c| {
+            let language = |table| {
+                table_columns(c, table)
+                    .into_iter()
+                    .find(|(n, _)| n == "language")
+                    .map(|(_, not_null)| not_null)
+            };
+            // files may have no language (a path-only file); symbols and sites always do
+            assert_eq!(language("files"), Some(false));
+            assert_eq!(language("symbols"), Some(true));
+            assert_eq!(language("sites"), Some(true));
+            assert_eq!(language("edges"), None);
+            assert_eq!(language("edge_targets"), None);
+            let rows: i64 = c.query_row(
+                "SELECT count(*) FROM symbols s JOIN files f ON f.path = s.path WHERE s.language = f.language",
+                [],
+                |r| r.get(0),
+            )?;
+            let all: i64 = c.query_row("SELECT count(*) FROM symbols", [], |r| r.get(0))?;
+            assert!(all > 0 && rows == all, "a symbol takes its file's language");
+            let sites: i64 = c.query_row(
+                "SELECT count(*) FROM sites s JOIN files f ON f.path = s.path WHERE s.language = f.language",
+                [],
+                |r| r.get(0),
+            )?;
+            let all: i64 = c.query_row("SELECT count(*) FROM sites", [], |r| r.get(0))?;
+            assert!(all > 0 && sites == all, "a site takes its file's language");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(a.graph_version, 1);
+}
+
+#[test]
+fn a_file_no_language_owns_has_no_symbols_or_sites() {
+    let d = dir("language_none");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    let mut tx = w.begin().unwrap();
+    let mut facts = version_facts("notes.txt", 1);
+    facts.file.language = None;
+    let e = tx.replace_file(&facts).unwrap_err();
+    assert!(e.to_string().contains("no language owns"), "{e}");
+    drop(tx);
+    // a path-only file is fine
+    facts.symbols.clear();
+    facts.sites.clear();
+    let mut tx = w.begin().unwrap();
+    tx.replace_file(&facts).unwrap();
+    tx.commit().unwrap();
+    let dump = Reader::open(&d).unwrap().read(store::dump).unwrap().value;
+    assert!(
+        dump.lines()
+            .any(|l| l.starts_with("file\t\"notes.txt\"") && l.ends_with("\tnull")),
+        "{dump}"
+    );
+}
+
+#[test]
+fn dump_carries_language() {
+    let d = dir("dump_language");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    let dump = Reader::open(&d).unwrap().read(store::dump).unwrap().value;
+    for kind in ["file", "symbol", "site"] {
+        let lines: Vec<&str> = dump
+            .lines()
+            .filter(|l| l.starts_with(&format!("{kind}\t")))
+            .collect();
+        assert!(!lines.is_empty(), "{kind}: {dump}");
+        for l in lines {
+            assert!(
+                l.ends_with("\t\"rust\""),
+                "{kind} line without its language: {l}"
+            );
+        }
+    }
+}
+
+/// graph.db bytes and the names of the files beside it, ignoring the sidecars SQLite adds while it reads.
+fn db_state(d: &std::path::Path) -> (Vec<u8>, Vec<String>) {
+    let mut names: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with("-wal") && !n.ends_with("-shm"))
+        .collect();
+    names.sort();
+    (std::fs::read(d.join("graph.db")).unwrap(), names)
+}
+
+#[test]
+fn components_mismatch_is_refused_not_reset() {
+    let d = dir("components_mismatch");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    commit_version(&mut w);
+    drop(w);
+    // the database as an older build left it
+    let old = "schema=2\n";
+    {
+        let c = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+        c.execute("UPDATE meta SET value = ?1 WHERE key = 'components'", [old])
+            .unwrap();
+    }
+    let before = db_state(&d);
+    for _ in 0..2 {
+        let e = Writer::open(&d).err().expect("the writer refuses");
+        assert!(matches!(e, store::StoreError::Invalid(_)), "{e}");
+        assert!(e.to_string().contains("untouched"), "{e}");
+        let e = Reader::open(&d).err().expect("the reader refuses");
+        assert!(matches!(e, store::StoreError::Invalid(_)), "{e}");
+    }
+    assert_eq!(
+        db_state(&d),
+        before,
+        "neither open changed or reset the file"
+    );
+    let c = rusqlite::Connection::open_with_flags(
+        d.join("graph.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let (components, version): (String, i64) = c
+        .query_row(
+            "SELECT (SELECT value FROM meta WHERE key = 'components'), (SELECT value FROM meta WHERE key = 'graph_version')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((components.as_str(), version), (old, 2));
+}
+
+fn write_tree(root: &std::path::Path) {
+    use common::put;
+    put(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"guard\"\nedition = \"2021\"\n",
+    );
+    put(
+        root,
+        "src/lib.rs",
+        "pub mod a;\npub fn run() { a::helper(); }\n",
+    );
+    put(
+        root,
+        "src/a.rs",
+        "pub fn helper() {}\npub struct S;\nimpl S { pub fn m(&self) { helper(); } }\n",
+    );
+    put(
+        root,
+        "web/tsconfig.json",
+        "{\"compilerOptions\": {\"strict\": true}}\n",
+    );
+    put(
+        root,
+        "web/a.ts",
+        "export function helper(): number { return 1; }\nexport class K { m() { return helper(); } }\n",
+    );
+    put(
+        root,
+        "web/b.ts",
+        "import { helper, K } from './a';\nexport const x = helper() + new K().m();\n",
+    );
+    put(root, "docs/readme.txt", "plain\n");
+}
+
+/// O-8: the output of the extractors and binders for the same bytes changes only with a version bump. The history file
+/// lists one dump hash for each components text this crate has had; a changed output under an unchanged identity, or a
+/// new identity with no line, fails here.
+#[test]
+fn version_guard() {
+    let base = common::tmp("version_guard");
+    let root = base.join("root");
+    write_tree(&root);
+    let mut dumps = vec![];
+    for (name, dump) in [
+        ("rust", common::rust_full_dump(&root, &base.join("rust"))),
+        ("ts", common::ts_full_dump(&root, &base.join("ts"))),
+    ] {
+        assert!(
+            dump.contains("\n") && dump.contains("symbol\t"),
+            "{name} built nothing"
+        );
+        dumps.push(dump);
+    }
+    let hash = |text: &str| blake3::hash(text.as_bytes()).to_hex().to_string();
+    let components = hash(&data_dir::components_text_of(COMPONENTS));
+    let output = hash(&dumps.join("\n--\n"));
+    let history = include_str!("identity_history.txt");
+    let known: Vec<&str> = history
+        .lines()
+        .filter_map(|l| l.strip_prefix(components.as_str()))
+        .collect();
+    let line = format!("{components} {output}");
+    match known.as_slice() {
+        [] => panic!("a new identity: append this line to tests/identity_history.txt\n{line}"),
+        [rest] if rest.trim() == output => {}
+        _ => panic!(
+            "the output changed under an unchanged identity: bump the extractor or resolver version\nhistory: {known:?}\nnow:     {line}"
+        ),
+    }
+}
+
+/// A copy of a store whose foreign identity sits only in its WAL (the writer that made it still holds its connection, so
+/// nothing was checkpointed): a hand-copied or crash-left file.
+fn foreign_identity_in_wal(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+    let source = dir(&format!("{name}_source"));
+    drop(Writer::open(&source).unwrap().unwrap());
+    let c = rusqlite::Connection::open(source.join("graph.db")).unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute(
+        "UPDATE meta SET value = 'schema=2' WHERE key = 'components'",
+        [],
+    )
+    .unwrap();
+    let copy = dir(name);
+    for n in ["graph.db", "graph.db-wal", "writer.lock"] {
+        std::fs::copy(source.join(n), copy.join(n)).unwrap();
+    }
+    (copy, c)
+}
+
+/// Review 172 F2: refusing a store must not write its main file; a read/write connection that closes checkpoints the WAL.
+#[test]
+fn components_mismatch_with_a_pending_wal_leaves_graph_db_untouched() {
+    let (reader_copy, _held_1) = foreign_identity_in_wal("wal_reader");
+    let before = std::fs::read(reader_copy.join("graph.db")).unwrap();
+    assert!(matches!(
+        Reader::open(&reader_copy),
+        Err(store::StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        std::fs::read(reader_copy.join("graph.db")).unwrap(),
+        before,
+        "the reader"
+    );
+    let (writer_copy, _held_2) = foreign_identity_in_wal("wal_writer");
+    let before = std::fs::read(writer_copy.join("graph.db")).unwrap();
+    assert!(matches!(
+        Writer::open(&writer_copy),
+        Err(store::StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        std::fs::read(writer_copy.join("graph.db")).unwrap(),
+        before,
+        "the writer"
+    );
+}
+
+/// Review 172 F1: an interrupted-reset marker completes a reset of a damaged database, never of a readable one with another
+/// identity.
+#[test]
+fn components_mismatch_beats_a_pending_reset_marker() {
+    let d = dir("mismatch_reset_marker");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    drop(w);
+    {
+        let c = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+        c.execute(
+            "UPDATE meta SET value = 'schema=2' WHERE key = 'components'",
+            [],
+        )
+        .unwrap();
+    }
+    std::fs::write(d.join("graph.db.reset"), b"").unwrap();
+    let before = db_state(&d);
+    let e = Writer::open(&d).err().expect("the writer refuses");
+    assert!(matches!(e, store::StoreError::Invalid(_)), "{e}");
+    assert_eq!(
+        db_state(&d),
+        before,
+        "database, sidecars and the marker are as found"
+    );
+    assert!(d.join("graph.db.reset").exists());
 }

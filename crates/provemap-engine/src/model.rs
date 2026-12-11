@@ -63,6 +63,8 @@ pub struct Anchor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRecord {
     pub path: String,
+    /// The partition that owns the file (`Extractor::owner`), or `None` for a path-only file; the language of its symbols
+    /// and sites too.
     pub language: Option<String>,
     pub encoding: String,
     pub size: u64,

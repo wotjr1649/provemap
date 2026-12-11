@@ -17,12 +17,12 @@ const ALL: u8 = VALUE | TYPE | NS;
 
 /// How deep the walks go; deeper code has no sites and no symbols, and marks its function scope as one where any
 /// name may be declared (a `var` hoists out of it).
-const MAX_DEPTH: u32 = 128;
+pub(crate) const MAX_DEPTH: u32 = 128;
 /// The most names a member chain may have to be followed (`a.b.c`).
-const MAX_CHAIN: usize = 16;
+pub(crate) const MAX_CHAIN: usize = 16;
 /// The most declarations of one name a lookup reports. A lookup that finds more keeps one more start, which tells
 /// resolution the site is not proven.
-pub(super) const MAX_DECLS: usize = 64;
+pub(crate) const MAX_DECLS: usize = 64;
 const MERGE_OPAQUE: u8 = 0;
 const MERGE_NS: u8 = 1;
 const MERGE_ENUM: u8 = 2;

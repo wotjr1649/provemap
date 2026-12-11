@@ -2,11 +2,62 @@
 
 mod common;
 
-use common::{dump, full_dump, indexer, put, tmp};
+use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
 use provemap_engine::confine::Root;
 use provemap_engine::fresh::read_fresh;
 use provemap_engine::store::Reader;
 use std::time::Duration;
+
+/// Architecture §5: a row's language is its owner partition, not the dialect the extractor parsed it as (`cargo` is a
+/// Rust input), and a path no extractor owns has none.
+#[test]
+fn rows_carry_the_owner_partition_not_the_dialect() {
+    let base = tmp("owner_language");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"o\"\nedition = \"2021\"\n",
+    );
+    put(&root, "src/lib.rs", "pub fn f() {}\npub fn g() { f(); }\n");
+    put(&root, "notes.txt", "plain\n");
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let dump = dump(&data);
+    let language = |prefix: &str| -> Vec<String> {
+        dump.lines()
+            .filter(|l| l.starts_with(prefix))
+            .map(|l| l.rsplit('\t').next().unwrap().to_string())
+            .collect()
+    };
+    let files: Vec<String> = dump
+        .lines()
+        .filter(|l| l.starts_with("file\t"))
+        .map(|l| {
+            format!(
+                "{}:{}",
+                l.split('\t').nth(1).unwrap(),
+                l.rsplit('\t').next().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "\"Cargo.toml\":\"rust\"",
+            "\"notes.txt\":null",
+            "\"src/lib.rs\":\"rust\""
+        ]
+    );
+    for prefix in ["symbol\t", "site\t"] {
+        let all = language(prefix);
+        assert!(
+            !all.is_empty() && all.iter().all(|l| l == "\"rust\""),
+            "{prefix}: {all:?}"
+        );
+    }
+}
 
 /// A file with two hard links, changed through one name (finding 4 of the PR #6 review).
 #[cfg(windows)]
@@ -390,6 +441,10 @@ fn files_are_extracted_on_worker_threads() {
     /// The toy extractor, recording the name of each thread it extracts on.
     struct Threads(Arc<Mutex<Vec<Option<String>>>>);
     impl Extractor for Threads {
+        fn name(&self) -> &'static str {
+            "toy"
+        }
+
         fn language(&self, path: &str) -> Option<&'static str> {
             Toy.language(path)
         }

@@ -820,3 +820,29 @@ fn c21_a_replacement_marker_in_the_data_directory_is_completed_by_the_next_write
         c.record_for(&c.engine())
     );
 }
+
+/// An engine id of an earlier build (schema 2, no language partitions): its directory stays as it was.
+const PREVIOUS: &str = "aaaaaaaaaaaaaaaa";
+
+#[test]
+fn identity_change_leaves_previous_engine_directory_untouched() {
+    let c = clean("identity_change");
+    let mut old = c.open_as(PREVIOUS).unwrap().expect("the previous engine");
+    commit_version(&mut old);
+    drop(old);
+    let old_dir = c.prov().join(PREVIOUS);
+    let before = snapshot(&old_dir);
+    assert!(before.iter().any(|(n, _)| n.ends_with("graph.db")));
+    // the build with the new identity opens, writes and reads beside it
+    let mut w = c.open().unwrap().expect("the new engine");
+    commit_version(&mut w);
+    assert!(c.read().is_ok());
+    drop(w);
+    assert_ne!(c.engine(), PREVIOUS);
+    assert!(c.data().join("graph.db").is_file());
+    assert_eq!(
+        snapshot(&old_dir),
+        before,
+        "no file of the old directory changed, appeared or went"
+    );
+}

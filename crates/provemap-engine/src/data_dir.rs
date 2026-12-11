@@ -11,11 +11,147 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The schema of graph.db; part of the engine id.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
-/// Every component whose output the graph stores, with its version. Bump a version whenever its output changes, so
-/// builds that store different graphs use different directories.
-pub const COMPONENTS: &[(&str, u32)] = &[("schema", SCHEMA_VERSION)];
+/// A graph-content limit's default as an identity value; a limit past `u32::MAX` fails the build.
+const fn limit(value: u64) -> u32 {
+    assert!(value <= u32::MAX as u64);
+    value as u32
+}
+
+/// Every component whose output the graph stores, with its version or default value (spec 0002 Contracts, "Engine
+/// identity"): the schema, the extractor and resolver of every tier-2 language the build contains, and the default of
+/// every graph-content limit (docs/changes/0001-poc/settings-limit-inventory.md, class "Graph"). Bump a version
+/// whenever its output changes, so builds that store different graphs use different directories; the limit entries
+/// read the limit constants, so a changed default changes the engine id without a manual step. S7's settings loader
+/// puts configured values here instead of the defaults.
+pub const COMPONENTS: &[(&str, u32)] = &[
+    ("schema", SCHEMA_VERSION),
+    ("extractor.rust", crate::rust::EXTRACTOR_VERSION),
+    ("resolver.rust", crate::rust::RESOLVER_VERSION),
+    ("extractor.typescript", crate::typescript::EXTRACTOR_VERSION),
+    ("resolver.typescript", crate::typescript::RESOLVER_VERSION),
+    (
+        "graph.inputs.max_file_bytes",
+        limit(crate::confine::MAX_FILE),
+    ),
+    (
+        "graph.inputs.binary_probe_bytes",
+        limit(crate::index::BINARY_PROBE_BYTES as u64),
+    ),
+    (
+        "graph.inputs.exclude_text_bytes",
+        limit(crate::discover::EXCLUDE_TEXT_BYTES),
+    ),
+    (
+        "graph.parse_timeout_ms",
+        limit(crate::index::PARSE_LIMIT.as_millis() as u64),
+    ),
+    (
+        "graph.rust.extract_depth",
+        limit(crate::rust::extract::MAX_DEPTH as u64),
+    ),
+    (
+        "graph.rust.extract_max_links",
+        limit(crate::rust::extract::MAX_LINKS as u64),
+    ),
+    (
+        "graph.rust.resolve_max_work",
+        limit(crate::rust::resolve::MAX_WORK as u64),
+    ),
+    (
+        "graph.rust.resolve_max_nesting",
+        limit(crate::rust::resolve::MAX_NESTING as u64),
+    ),
+    (
+        "graph.rust.max_candidates",
+        limit(crate::rust::resolve::MAX_CANDIDATES as u64),
+    ),
+    (
+        "graph.rust.crate_context_steps",
+        limit(crate::rust::resolve::CRATE_CONTEXT_STEPS as u64),
+    ),
+    (
+        "graph.rust.module_visibility_steps",
+        limit(crate::rust::resolve::MODULE_VISIBILITY_STEPS as u64),
+    ),
+    (
+        "graph.rust.macro_scope_steps",
+        limit(crate::rust::resolve::MACRO_SCOPE_STEPS as u64),
+    ),
+    (
+        "graph.typescript.ignore_text_bytes",
+        limit(crate::typescript::IGNORE_TEXT_BYTES as u64),
+    ),
+    (
+        "graph.typescript.extendable_json_bytes",
+        limit(crate::typescript::EXTENDABLE_JSON_BYTES as u64),
+    ),
+    (
+        "graph.typescript.extract_depth",
+        limit(crate::typescript::extract::MAX_DEPTH as u64),
+    ),
+    (
+        "graph.typescript.receiver_chain_segments",
+        limit(crate::typescript::extract::MAX_CHAIN as u64),
+    ),
+    (
+        "graph.typescript.max_declarations",
+        limit(crate::typescript::extract::MAX_DECLS as u64),
+    ),
+    (
+        "graph.typescript.resolve_max_work",
+        limit(crate::typescript::resolve::MAX_WORK as u64),
+    ),
+    (
+        "graph.typescript.resolve_max_nesting",
+        limit(crate::typescript::resolve::MAX_NESTING as u64),
+    ),
+    (
+        "graph.typescript.max_candidates",
+        limit(crate::typescript::resolve::MAX_CANDIDATES as u64),
+    ),
+    (
+        "graph.typescript.receiver_unknown_max_candidates",
+        limit(crate::typescript::resolve::MAX_NAME_CANDIDATES as u64),
+    ),
+    (
+        "graph.typescript.extends_max_depth",
+        limit(crate::typescript::modules::MAX_EXTENDS as u64),
+    ),
+    (
+        "graph.typescript.project_reference_max_configs",
+        limit(crate::typescript::modules::MAX_PROJECT_REFERENCES as u64),
+    ),
+    (
+        "graph.typescript.ambient_max_entries",
+        limit(crate::typescript::packages::MAX_ENTRIES as u64),
+    ),
+    (
+        "graph.typescript.ambient_max_files",
+        limit(crate::typescript::packages::MAX_FILES as u64),
+    ),
+    (
+        "graph.typescript.ambient_max_bytes",
+        limit(crate::typescript::packages::MAX_BYTES),
+    ),
+    (
+        "graph.typescript.ambient_max_file_bytes",
+        limit(crate::typescript::packages::MAX_FILE_BYTES),
+    ),
+    (
+        "graph.typescript.ambient_timeout_ms",
+        limit(crate::typescript::packages::MAX_TIME.as_millis() as u64),
+    ),
+];
+
+/// The identity text of a component list, one `name=version` line each: what the engine id hashes.
+pub fn components_text_of(components: &[(&str, u32)]) -> String {
+    components
+        .iter()
+        .map(|(name, version)| format!("{name}={version}\n"))
+        .collect()
+}
 
 fn short_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex()[..16].to_string()
@@ -23,12 +159,7 @@ fn short_hash(text: &str) -> String {
 
 /// First 16 hex digits of BLAKE3 over the schema and every extractor and resolver version.
 pub fn engine_id(components: &[(&str, u32)]) -> String {
-    short_hash(
-        &components
-            .iter()
-            .map(|(name, version)| format!("{name}={version}\n"))
-            .collect::<String>(),
-    )
+    short_hash(&components_text_of(components))
 }
 
 /// First 16 hex digits of BLAKE3 over the canonical root path, case-folded on Windows.

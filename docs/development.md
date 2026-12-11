@@ -216,16 +216,16 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test` |
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 41 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
-| `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 31 tests |
+| `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test | 2 tests |
 | `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
 | `provemap-engine:test/git_index` | PR | same | same | 0002 B10(b) (git index reader: SHA-1, grammar, limits, real indexes of versions 2–4 and git's extensions, linear work on adversarial names) | 12 tests; the largest builds a 64 MB index (about 6 s) |
-| `provemap-engine:test/in_repository` | PR | same | same | 0002 B10(b) (in-repository data location: index-gated creation, `GIT_*` refusal, gitdir files and worktrees, container and sibling admission, hand-over; Windows; uses the git command line) | 16 tests |
-| `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2) | 11 tests |
+| `provemap-engine:test/in_repository` | PR | same | same | 0002 B10(b) (in-repository data location: index-gated creation, `GIT_*` refusal, gitdir files and worktrees, container and sibling admission, hand-over; Windows; uses the git command line) | 17 tests |
+| `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2); language of indexed rows (0002 S4) | 12 tests |
 | `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |
 | `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
-| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11) | 16 tests |
+| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4) | 24 tests |
 | `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 105 tests |
 | `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |

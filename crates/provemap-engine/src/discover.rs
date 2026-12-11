@@ -10,6 +10,9 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::HashMap;
 use std::io;
 
+/// The most bytes of `.git/info/exclude` whose text is kept in `walk_inputs` (a larger file is not kept).
+pub(crate) const EXCLUDE_TEXT_BYTES: u64 = 64 << 10;
+
 /// Directory and file names never indexed, compared case-insensitively. `.provemap` is the in-repository data
 /// directory; its other spellings (an alternate data stream, trailing dots and spaces, the 8.3 alias) are matched by
 /// [`is_data_name`] wherever this list is used.
@@ -70,7 +73,7 @@ impl<'a> Rules<'a> {
                     let text = String::from_utf8_lossy(&f.bytes);
                     (
                         Self::load(root, "", &text),
-                        Some((f.size <= 64 << 10).then(|| text.into_owned())),
+                        Some((f.size <= EXCLUDE_TEXT_BYTES).then(|| text.into_owned())),
                         false,
                     )
                 }

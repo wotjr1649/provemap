@@ -6,18 +6,27 @@
 //! symbols, and the crate name comes from the indexed `Cargo.toml`.
 
 mod cargo;
-mod extract;
+pub(crate) mod extract;
 mod invalidate;
-mod resolve;
+pub(crate) mod resolve;
 
 use crate::index::{Extraction, Extractor, Reach, SiteRow, SymbolChange};
 use crate::model::Edge;
 use crate::store;
 use rusqlite::Connection;
 
+/// Bump whenever the facts the Rust extractor stores for the same bytes change (architecture §2, engine identity).
+pub const EXTRACTOR_VERSION: u32 = 1;
+/// Bump whenever the edge the Rust binder gives the same graph changes.
+pub const RESOLVER_VERSION: u32 = 1;
+
 pub struct Rust;
 
 impl Extractor for Rust {
+    fn name(&self) -> &'static str {
+        "rust"
+    }
+
     fn language(&self, path: &str) -> Option<&'static str> {
         if path.ends_with(".rs") {
             Some("rust")

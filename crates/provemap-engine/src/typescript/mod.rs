@@ -8,10 +8,10 @@
 //! `jsconfig*.json` and any other that is a JSON object of at most 64 KiB (which a `tsconfig` may extend) also keep
 //! their text in a `config` symbol, which that file system serves.
 
-mod extract;
-mod modules;
-mod packages;
-mod resolve;
+pub(crate) mod extract;
+pub(crate) mod modules;
+pub(crate) mod packages;
+pub(crate) mod resolve;
 
 use crate::confine::Root;
 use crate::discover::Hidden;
@@ -24,6 +24,11 @@ use std::sync::Mutex;
 
 pub use modules::{IndexFs, outside_root_specifier};
 
+/// Bump whenever the facts the TypeScript extractor stores for the same bytes change (architecture §2, engine identity).
+pub const EXTRACTOR_VERSION: u32 = 1;
+/// Bump whenever the edge the TypeScript binder gives the same graph changes.
+pub const RESOLVER_VERSION: u32 = 1;
+
 /// The TypeScript extractor. It keeps the module resolver and the symbol tables it has loaded for the graph state of
 /// the write transaction being resolved, and drops them when that state changes ([resolve::World]).
 #[derive(Default)]
@@ -32,6 +37,10 @@ pub struct TypeScript {
 }
 
 impl Extractor for TypeScript {
+    fn name(&self) -> &'static str {
+        "typescript"
+    }
+
     fn language(&self, path: &str) -> Option<&'static str> {
         let name = path.rsplit('/').next().unwrap_or(path);
         if name.ends_with(".tsx") {
@@ -421,10 +430,15 @@ fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
         .collect()
 }
 
+/// The most decoded UTF-8 bytes of a `.gitignore` kept as a `config` symbol's text.
+pub(crate) const IGNORE_TEXT_BYTES: usize = 64 << 10;
+/// The most decoded UTF-8 bytes of a `.json` file a `tsconfig` may extend whatever its name.
+pub(crate) const EXTENDABLE_JSON_BYTES: usize = 64 << 10;
+
 /// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).
 fn config_symbol(path: &str, text: &str) -> Symbol {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let keep = !name.ends_with(".gitignore") || text.len() <= 64 << 10;
+    let keep = !name.ends_with(".gitignore") || text.len() <= IGNORE_TEXT_BYTES;
     Symbol {
         kind: kind::CONFIG.into(),
         name: name.into(),
@@ -444,7 +458,7 @@ fn config_symbol(path: &str, text: &str) -> Symbol {
 /// A `.json` file a `tsconfig` may extend whatever its name: an object of at most 64 KiB (a larger one, never seen
 /// extended, is not read, so a config extending it is not proven).
 fn extendable(text: &str) -> bool {
-    text.len() <= 64 << 10 && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
+    text.len() <= EXTENDABLE_JSON_BYTES && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
 }
 
 /// `package.json`, `tsconfig*.json` and `jsconfig*.json`: the files module resolution reads.
