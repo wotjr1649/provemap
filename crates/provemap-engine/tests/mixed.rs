@@ -710,8 +710,8 @@ fn assert_counter(report: &Report) {
     );
 }
 
-fn equals_full(ix: &mut Indexer<Dispatch>, base: &Path, root: &Path, data: &Path, case: &str) {
-    ix.sweep().unwrap();
+/// The graph right after an update, with no sweep in between, equals a full build of the same files.
+fn equals_full(_ix: &mut Indexer<Dispatch>, base: &Path, root: &Path, data: &Path, case: &str) {
     assert!(
         dump_of(data) == full_dump_of(root, base, dispatch()),
         "{case}: the updated graph differs from a full build"
@@ -1135,6 +1135,8 @@ fn locked_input_withdraws_everything(case: &str, locked: &str) {
         .index_state();
     assert_ne!(state, "ready", "{case}: completion must not be ready");
     drop(held);
+    // recovery of the failed input is a sweep; the graph it leaves equals a full build
+    ix.sweep().unwrap();
     equals_full(&mut ix, &base, &root, &data, case);
 }
 
@@ -1429,4 +1431,145 @@ fn ancestor_packages_through_dispatch() {
     assert!(dispatch().ancestor_packages());
     assert!(Both(Rust, TypeScript::default()).ancestor_packages());
     assert!(!Dispatch::new(vec![Box::new(Rust), Box::new(Toy)]).ancestor_packages());
+}
+
+// ---- review 178 F1: a file of another partition changes which directories the index holds ----
+
+const NODENEXT: &str = r#"{"compilerOptions":{"module":"NodeNext","moduleResolution":"NodeNext","paths":{"x":["./bucket/missing.ts","./a.ts"]}}}"#;
+
+/// The tree of review 178 F1: a path alias whose first candidate lies in a directory only a Rust file holds.
+fn bucket(
+    case: &str,
+    marker: &str,
+) -> (
+    Indexer<Dispatch>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let base = tmp(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "tsconfig.json", NODENEXT);
+    put(&root, "package.json", r#"{"type":"module"}"#);
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    if !marker.is_empty() {
+        put(&root, marker, "pub fn marker() {}\n");
+    }
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    (ix, base, root, data)
+}
+
+fn ts_statuses(data: &Path) -> Vec<(String, Option<String>)> {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT status, reason FROM edges WHERE site_path = 'main.ts' ORDER BY site_start",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+        .value
+}
+
+#[test]
+fn f1_deleting_the_only_rust_file_of_a_directory_updates_typescript_proofs() {
+    let (mut ix, base, root, data) = bucket("p3_f1_delete", "bucket/marker.rs");
+    assert!(
+        ts_statuses(&data).iter().all(|(s, _)| s == "resolved"),
+        "{:?}",
+        ts_statuses(&data)
+    );
+    std::fs::remove_file(root.join("bucket/marker.rs")).unwrap();
+    ix.update(&["bucket/marker.rs".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "delete");
+    assert!(
+        ts_statuses(&data)
+            .iter()
+            .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("cfg_unknown")),
+        "{:?}",
+        ts_statuses(&data)
+    );
+}
+
+#[test]
+fn f1_adding_the_first_rust_file_of_a_directory_updates_typescript_proofs() {
+    let (mut ix, base, root, data) = bucket("p3_f1_add", "");
+    assert!(
+        ts_statuses(&data)
+            .iter()
+            .all(|(_, r)| r.as_deref() == Some("cfg_unknown")),
+        "{:?}",
+        ts_statuses(&data)
+    );
+    put(&root, "bucket/marker.rs", "pub fn marker() {}\n");
+    ix.update(&["bucket/marker.rs".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "add");
+    assert!(
+        ts_statuses(&data).iter().all(|(s, _)| s == "resolved"),
+        "{:?}",
+        ts_statuses(&data)
+    );
+}
+
+#[test]
+fn f1_renames_across_directories_and_extensions_equal_a_full_build() {
+    let (mut ix, base, root, data) = bucket("p3_f1_rename", "bucket/marker.rs");
+    // out of the directory, into another one
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    std::fs::rename(root.join("bucket/marker.rs"), root.join("other/marker.rs")).unwrap();
+    ix.update(&["bucket/marker.rs".into(), "other/marker.rs".into()])
+        .unwrap();
+    equals_full(&mut ix, &base, &root, &data, "moved to another directory");
+    // an extension change: Rust-owned to unowned, in the same directory, and back
+    std::fs::rename(root.join("other/marker.rs"), root.join("other/marker.txt")).unwrap();
+    ix.update(&["other/marker.rs".into(), "other/marker.txt".into()])
+        .unwrap();
+    equals_full(&mut ix, &base, &root, &data, "rs to txt");
+    std::fs::rename(root.join("other/marker.txt"), root.join("bucket/marker.rs")).unwrap();
+    ix.update(&["other/marker.txt".into(), "bucket/marker.rs".into()])
+        .unwrap();
+    equals_full(&mut ix, &base, &root, &data, "txt back into bucket as rs");
+    // TypeScript to Rust: the directory keeps a file, its owner changes
+    std::fs::rename(root.join("a.ts"), root.join("a.rs")).unwrap();
+    ix.update(&["a.ts".into(), "a.rs".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "a.ts to a.rs");
+    std::fs::rename(root.join("a.rs"), root.join("a.ts")).unwrap();
+    ix.update(&["a.rs".into(), "a.ts".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "a.rs to a.ts");
+}
+
+#[test]
+fn f1_a_deeper_directory_chain_and_a_nested_marker() {
+    let (mut ix, base, root, data) = bucket("p3_f1_deep", "bucket/inner/deep/marker.rs");
+    std::fs::remove_file(root.join("bucket/inner/deep/marker.rs")).unwrap();
+    ix.update(&["bucket/inner/deep/marker.rs".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "deep delete");
+    put(&root, "bucket/inner/marker.rs", "pub fn marker() {}\n");
+    ix.update(&["bucket/inner/marker.rs".into()]).unwrap();
+    equals_full(&mut ix, &base, &root, &data, "nested add");
+}
+
+#[test]
+fn f1_a_rust_edit_that_keeps_every_directory_reaches_no_typescript_site() {
+    let (mut ix, base, root, data) = bucket("p3_f1_keep", "bucket/marker.rs");
+    put(&root, "bucket/second.rs", "pub fn second() {}\n");
+    let added = ix.update(&["bucket/second.rs".into()]).unwrap();
+    assert!(
+        !added.resolved_by_partition.contains_key("typescript"),
+        "{added:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "add beside");
+    std::fs::remove_file(root.join("bucket/marker.rs")).unwrap();
+    let removed = ix.update(&["bucket/marker.rs".into()]).unwrap();
+    assert!(
+        !removed.resolved_by_partition.contains_key("typescript"),
+        "{removed:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "delete beside");
 }
