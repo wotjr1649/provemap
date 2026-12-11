@@ -19,6 +19,10 @@ use std::process::Command;
 use std::sync::{Barrier, mpsc};
 use std::time::{Duration, Instant};
 
+#[allow(dead_code)]
+mod store_support;
+use store_support::{commit_version, facts_version};
+
 struct Case {
     top: PathBuf,
     root: PathBuf,
@@ -735,4 +739,152 @@ fn a37_a_directory_swapped_during_the_hand_over_is_never_adopted() {
         ["owner.record"],
         "the look-alike was not written into"
     );
+}
+
+/// A22: at every point where a creator holds its new directory (exclusively, with its first file open or not), nobody
+/// can rename it away, delete it or put another directory at its path; so the directory the creator labels is the one it
+/// created. (The gap after the exclusive handle is closed is A37.)
+#[test]
+fn a22_a_directory_held_by_its_creator_cannot_be_replaced_and_is_the_one_labelled() {
+    for point in [
+        Point::DirCreated(Kind::Base),
+        Point::FirstFileOpen(Kind::Base),
+        Point::DirCreated(Kind::Engine),
+        Point::FirstFileOpen(Kind::Engine),
+    ] {
+        let c = case("a22");
+        let held = match &point {
+            Point::DirCreated(Kind::Base) | Point::FirstFileOpen(Kind::Base) => {
+                c.base.join("provemap")
+            }
+            _ => c.data(),
+        };
+        let moved = c.top.join("moved");
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let at = |p: Point| {
+            if p == point {
+                let mut a = attempts.borrow_mut();
+                a.push(("rename away", fs::rename(&held, &moved).is_err()));
+                a.push(("delete", fs::remove_dir(&held).is_err()));
+                a.push(("replace", fs::create_dir(&held).is_err()));
+            }
+            Ok(())
+        };
+        let w = c
+            .open_with(&Hooks {
+                at: &at,
+                ..Hooks::none()
+            })
+            .unwrap();
+        assert!(w.is_some(), "{point:?}");
+        let attempts = attempts.into_inner();
+        assert_eq!(attempts.len(), 3, "{point:?}: the hook ran");
+        for (what, refused) in attempts {
+            assert!(
+                refused,
+                "{point:?}: the {what} of a held directory must fail"
+            );
+        }
+        assert!(!moved.exists(), "{point:?}");
+        assert_eq!(fs::read(c.data().join(OWNER_RECORD)).unwrap(), c.record());
+        assert_eq!(
+            fs::read(c.base.join("provemap").join(".gitignore")).unwrap(),
+            b"*\n"
+        );
+        drop(w);
+    }
+}
+
+/// A33: a placed reader that has to reconnect (the writer's reset marker made it drop its connection) creates no
+/// directory, record, lock or database, with no writer alive; SQLite may add its own sidecars in the admitted directory.
+#[test]
+fn a33_the_placed_readers_reconnect_creates_nothing_but_sqlite_sidecars() {
+    let c = case("a33");
+    drop(c.open().unwrap().expect("writer"));
+    let data = c.data();
+    let mut r = Reader::open_placed(&c.root(), &c.placement(), &c.engine()).unwrap();
+    r.read(|_| Ok(())).unwrap();
+    // the writer is gone; a replacement is marked as in progress, so the reader lets go ...
+    fs::write(data.join("graph.db.reset"), b"").unwrap();
+    assert!(r.read(|_| Ok(())).is_err());
+    fs::remove_file(data.join("graph.db.reset")).unwrap();
+    let sidecar = |n: &str| n.ends_with("-shm") || n.ends_with("-wal");
+    let stable = || -> Vec<_> {
+        snapshot(&c.top)
+            .into_iter()
+            .filter(|(n, _)| !sidecar(n))
+            .filter(|(n, _)| !n.ends_with("graph.db"))
+            .collect()
+    };
+    let before = stable();
+    // ... and the next read reconnects; look at the directory during the read
+    let allowed = [
+        "graph.db",
+        "graph.db-shm",
+        "graph.db-wal",
+        "owner.record",
+        "writer.lock",
+    ];
+    let during = std::cell::RefCell::new(Vec::new());
+    r.read(|_| {
+        *during.borrow_mut() = names(&data);
+        Ok(())
+    })
+    .unwrap();
+    for n in during.into_inner() {
+        assert!(allowed.contains(&n.as_str()), "{n}");
+    }
+    assert_eq!(stable(), before, "no entry but a sidecar appeared");
+    assert!(
+        fs::symlink_metadata(data.join("graph.db"))
+            .unwrap()
+            .is_file(),
+        "the database is the one that was there"
+    );
+}
+
+/// A35 (spec B10(d)): an owned store holding graph.db.reset after a replacement blocked by a reader; the next admitted
+/// placed writer completes it. Windows only, like the store regression it reuses.
+#[test]
+fn a35_a_replacement_blocked_by_a_reader_is_completed_by_the_next_admitted_writer() {
+    let c = case("a35");
+    let mut w = c.open().unwrap().expect("writer");
+    let epoch = w.db_epoch().unwrap();
+    for _ in 0..5 {
+        commit_version(&mut w);
+    }
+    drop(w);
+    let data = c.data();
+    let mut r = Reader::open_placed(&c.root(), &c.placement(), &c.engine()).unwrap();
+    assert_eq!(r.read(facts_version).unwrap().value, 5);
+    // damage the schema b-tree on page 1 while the reader holds the file open
+    let mut bytes = fs::read(data.join("graph.db")).unwrap();
+    bytes[100..4096].fill(0x5a);
+    fs::write(data.join("graph.db"), bytes).unwrap();
+    assert_eq!(
+        r.read(facts_version).unwrap().value,
+        5,
+        "the reader's page cache"
+    );
+
+    let started = Instant::now();
+    assert!(
+        c.open().is_err(),
+        "the writer must not open while the reader holds the damaged file"
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(data.join("graph.db.reset").exists());
+
+    let e = r.read(facts_version).unwrap_err();
+    assert!(provemap_engine::store::is_corrupt(&e), "{e}");
+
+    // the marker is one of the allow-listed names: the next admission accepts the directory and finishes the job
+    let mut w = c.open().unwrap().expect("replaced");
+    assert!(!data.join("graph.db.reset").exists());
+    let fresh = w.db_epoch().unwrap();
+    assert_ne!(fresh, epoch);
+    commit_version(&mut w);
+    let a = r.read(facts_version).unwrap();
+    assert_eq!((a.db_epoch, a.graph_version, a.value), (fresh, 1, 1));
+    assert_eq!(fs::read(data.join(OWNER_RECORD)).unwrap(), c.record());
 }
