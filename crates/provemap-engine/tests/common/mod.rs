@@ -52,8 +52,26 @@ pub fn ts_indexer(root: &Path, data: &Path) -> Indexer<TypeScript> {
 
 fn indexer_with<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
     let _ = std::fs::remove_dir_all(data);
+    copy_empty_store(data);
     let writer = Writer::open(data).unwrap().expect("lease");
     Indexer::new(Root::new(root).unwrap(), writer, extractor)
+}
+
+/// Puts an empty store in `data`: a byte copy of what `Writer::open` makes in an empty directory (made once per test process by that
+/// call, then closed), so the schema creation is not paid by every full build. The writer opened on it is the one that opened a new
+/// directory, and the build that follows starts from a store with no version, as before.
+fn copy_empty_store(data: &Path) {
+    static EMPTY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let template = EMPTY.get_or_init(|| {
+        let dir = tmp(&format!("empty-store-{}", std::process::id()));
+        drop(Writer::open(&dir).unwrap().expect("lease"));
+        dir
+    });
+    std::fs::create_dir_all(data).unwrap();
+    for entry in std::fs::read_dir(template).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), data.join(entry.file_name())).unwrap();
+    }
 }
 
 pub fn raw_dump(data: &Path) -> String {
