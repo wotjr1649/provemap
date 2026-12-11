@@ -419,6 +419,14 @@ impl Writer {
     }
 
     fn open_with_lease(dir: &Path, lease: Lease, pin: Option<Admitted>) -> Result<Option<Writer>> {
+        // Under the lease, before anything writes (finishing a reset, a read/write connection's checkpoint on close): a
+        // readable database of another identity is refused as found. Unreadable, damaged or absent files take the recovery
+        // and creation paths below.
+        if db_path(dir).exists()
+            && let Err(e @ StoreError::Invalid(_)) = connect(dir)
+        {
+            return Err(e);
+        }
         if dir.join(RESET_MARK).exists() {
             // a replacement of a damaged database was interrupted: finish it
             replace_db(dir)?;

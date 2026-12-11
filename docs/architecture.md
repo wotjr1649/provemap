@@ -272,10 +272,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
   those whose content differs from the index plus the writer's `queue`; `unchecked` lists contributing files skipped
   by the limits. A file the watcher has not reported is caught by the next periodic sweep.
-- **Identity check:** opening a database, the writer and a reader compare `meta.components` with the build's identity
-  text before any write (no schema creation, no `journal_mode`, `cache_size` or `synchronous` setting, no reset). A
-  mismatch refuses the open with `Invalid` and leaves the file untouched; SQLite may still add its own `-wal` and `-shm`
-  files, and a read-only `quick_check` may precede the comparison. This meets only a database at a path the engine id
+- **Identity check:** opening a database, the writer (under its lease, first of all) and a reader compare
+  `meta.components` with the build's identity text over a read-only connection, before any write: before a pending reset
+  marker is completed, before a read/write connection exists (its close would checkpoint the file's WAL into `graph.db`),
+  and before any schema creation or `journal_mode`, `cache_size` or `synchronous` setting. A mismatch of a readable
+  database refuses the open with `Invalid` and leaves `graph.db`, its sidecars and the reset marker as found; SQLite may
+  still add its own `-wal` and `-shm` files. A database that cannot be read (damaged) or is absent takes the recovery or
+  creation path as before. This meets only a database at a path the engine id
   did not choose (a hand-copied or low-level one), since a changed identity names another directory.
 - **Derived cache:** the database is rebuildable from the files. A different engine id uses a different directory
   (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`. This reset applies

@@ -225,7 +225,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2); language of indexed rows (0002 S4) | 12 tests |
 | `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |
 | `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
-| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4) | 22 tests |
+| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4) | 24 tests |
 | `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 105 tests |
 | `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |

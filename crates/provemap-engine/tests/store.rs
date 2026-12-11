@@ -827,3 +827,77 @@ fn version_guard() {
         ),
     }
 }
+
+/// A copy of a store whose foreign identity sits only in its WAL (the writer that made it still holds its connection, so
+/// nothing was checkpointed): a hand-copied or crash-left file.
+fn foreign_identity_in_wal(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+    let source = dir(&format!("{name}_source"));
+    drop(Writer::open(&source).unwrap().unwrap());
+    let c = rusqlite::Connection::open(source.join("graph.db")).unwrap();
+    c.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    c.execute(
+        "UPDATE meta SET value = 'schema=2' WHERE key = 'components'",
+        [],
+    )
+    .unwrap();
+    let copy = dir(name);
+    for n in ["graph.db", "graph.db-wal", "writer.lock"] {
+        std::fs::copy(source.join(n), copy.join(n)).unwrap();
+    }
+    (copy, c)
+}
+
+/// Review 172 F2: refusing a store must not write its main file; a read/write connection that closes checkpoints the WAL.
+#[test]
+fn components_mismatch_with_a_pending_wal_leaves_graph_db_untouched() {
+    let (reader_copy, _held_1) = foreign_identity_in_wal("wal_reader");
+    let before = std::fs::read(reader_copy.join("graph.db")).unwrap();
+    assert!(matches!(
+        Reader::open(&reader_copy),
+        Err(store::StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        std::fs::read(reader_copy.join("graph.db")).unwrap(),
+        before,
+        "the reader"
+    );
+    let (writer_copy, _held_2) = foreign_identity_in_wal("wal_writer");
+    let before = std::fs::read(writer_copy.join("graph.db")).unwrap();
+    assert!(matches!(
+        Writer::open(&writer_copy),
+        Err(store::StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        std::fs::read(writer_copy.join("graph.db")).unwrap(),
+        before,
+        "the writer"
+    );
+}
+
+/// Review 172 F1: an interrupted-reset marker completes a reset of a damaged database, never of a readable one with another
+/// identity.
+#[test]
+fn components_mismatch_beats_a_pending_reset_marker() {
+    let d = dir("mismatch_reset_marker");
+    let mut w = Writer::open(&d).unwrap().unwrap();
+    commit_version(&mut w);
+    drop(w);
+    {
+        let c = rusqlite::Connection::open(d.join("graph.db")).unwrap();
+        c.execute(
+            "UPDATE meta SET value = 'schema=2' WHERE key = 'components'",
+            [],
+        )
+        .unwrap();
+    }
+    std::fs::write(d.join("graph.db.reset"), b"").unwrap();
+    let before = db_state(&d);
+    let e = Writer::open(&d).err().expect("the writer refuses");
+    assert!(matches!(e, store::StoreError::Invalid(_)), "{e}");
+    assert_eq!(
+        db_state(&d),
+        before,
+        "database, sidecars and the marker are as found"
+    );
+    assert!(d.join("graph.db.reset").exists());
+}
