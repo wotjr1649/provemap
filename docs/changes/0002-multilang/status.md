@@ -6,25 +6,32 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Design (S0) |
 | Approval | none yet |
-| Approved records | none; intent.md, spec.md and plan.md are revision 1 drafts |
-| Current step | S0: drafts written 2026-12-11 on branch `poc/c0002-design` from `main` `51e5c10`; adversarial review pending. |
-| Next action | Independent adversarial review of the drafts; resolve findings; owner approval of the exact text. |
+| Approved records | none; intent.md, spec.md and plan.md are revision 2 drafts |
+| Current step | S0: revision 2 answers review 114 (HOLD, 16 findings) and the owner's four answers of 2026-12-11; re-review pending. |
+| Next action | Independent re-review of revision 2; resolve findings; owner approval of the exact text; archive the frozen branch after its public-history scan. |
 
 ## Open questions for the owner
 
-| ID | Question |
-|---|---|
-| Q1 | 0001 has open obligations and its Stage is not `done`. Proposed: set 0001's Stage to `suspended` (carried to 0002) once these records are approved, so that one change is active. |
-| Q2 | Tier-1 symbols need a grammar per language; each grammar crate is a new direct dependency (AGENTS.md). Which languages, if any, before S9? |
-| Q3 | Preservation of the frozen branch `poc/watch-path-identity` (326 commits beyond `main`, local only): push it unchanged to this repository as an archive branch, or keep it local. |
+None open. Answered 2026-12-11 (Log): 0001 is suspended and 0002 is the only active change; tier 1 waits until after
+S9; the frozen branch is archived in this repository after a public-history scan; in-repository mode checks the git
+index and refuses when unsure. Pending by design: the B8 cap table, after S8's baseline.
 
-## Carried from 0001
+## Carry map from 0001
 
-Unchanged, with their 0001 records: O-1 (MXC), O-2/O-3/O-7 (repository settings), O-5 and O-6, O-8 and O-10 (settings
-and contract alignment), O-9 and the preliminary freshness comparison (10 completed, 1 interrupted, 121 not started;
-superseded in method by B7/B9 only if the owner approves that), O-11, and on the frozen branch O-12, stage 5 and 6
-obligations and finding 100-B1, which stays **open and blocking** for any return of revision 15/A1 code. PR #32 stays
-on hold.
+0001 is suspended, not accepted (D-038). Its status.md at `51e5c10` and, for revision 15/A1, at the frozen branch's
+head `25204a8` keep the full records; this map only routes them.
+
+| Item | State | Next step | Prerequisite |
+|---|---|---|---|
+| O-1 MXC | open, waiting for the owner | S10 (P11) | owner reports the Windows update |
+| O-2, O-3, O-4, O-6, O-7, O-11 | done or closed as recorded | — | — |
+| O-5 failure isolation (revision 12) | merged on main | its scope is kept engine-wide by B2(c) | — |
+| O-8 engine identity, A1 development in CI, contract alignment | open | S4 first pull request; A1 in CI with S2 (touches `.github/`) | owner merge approval for `.github/` |
+| O-9 storage measurements | open | S1 and S8 registrations | — |
+| O-10 settings | open | S7, before S8 | design review; D-030 |
+| Preliminary freshness comparison | 10 completed, 1 interrupted, 121 not started; states kept | superseded in method by B7/B9 at S8 and S10 | retry decisions stay the owner's |
+| Revision 15/A1: O-12, stage 4 final-source failure (final-a1, cause unproven), stages 5 and 6, 100-B1 (open, blocking) | frozen on `poc/watch-path-identity` | none unless the owner decides a return after S1; every listed obligation must then close first | S1(b) evidence and owner decision |
+| PR #32 (Windows alias) | on hold | owner decision | — |
 
 ## Log
 
@@ -38,3 +45,6 @@ on hold.
   Tool versions: graphify "7일 지난 릴리스. 결정은 폐기하고 최신 버전인 0.9.129로 한다."; CodeGraph "가장 최신 버전으로 진행한다. 가장 최신 버전은 tag를 뜻한다. 결정에서 수정해야하는 부분이 있으면 수정하라."
   Later: "그리고 로컬 db는 .gitignore처럼 추적안되게 관리 해야 한다. git 추적이 되면 안될것 같다 . 이것도 codex와 함께 판단 요청한다."; selections 의존성 기준 "도구 본체만 예외, 의존성은 7일 유지"; 내부 전용 "외부 기본 + 명시적 내부 모드"; 추적 확인 "새로 만들 때만 확인, 강제 추가는 한계 명시".
   Then: "0002 초안 작성 진행하고 codex로 적대적 검토, 검수, 리뷰 받아라". These are directions, not approval of any record.
+- 2026-12-11 — Review 114 of revision 1 (`ed0a1b2`): HOLD, 16 open findings (3 blocking). Owner selections on its
+  questions: 추적 증거 "자체 인덱스 경로 검사, 모르면 거부"; 0001 처리 "0001 보존·중단, 0002만 활성"; 1단계 언어
+  "S9 이후로 보류, 0단계 감지만"; 동결 브랜치 "공개 이력 검사 후 원격에 보관 push". Revision 2 answers every finding.

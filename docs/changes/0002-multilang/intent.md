@@ -1,6 +1,6 @@
 # 0002-multilang — Intent
 
-Status: **draft** (revision 1, 2026-12-11; not approved — see status.md)
+Status: **draft** (revision 2, 2026-12-11; not approved — see status.md)
 
 ## Goal
 
@@ -35,8 +35,8 @@ T-SQL-flavoured SQL. Breadth is therefore not a differentiator. provemap's ident
 
 - The owner's work with Claude Code and Codex on repositories that mix Rust, TypeScript, T-SQL and Markdown, and on
   repositories in languages provemap has no proof rules for yet (they still get an honest partial map).
-- No change to the analysed repositories: provemap writes nothing into them unless the owner opts a root into the
-  in-repository data mode (R14).
+- No change to the analysed repositories: provemap writes nothing into them unless a root is explicitly opted into
+  the in-repository data mode (R14).
 
 ## Requirements
 
@@ -48,7 +48,7 @@ R1–R9 of [0001-poc](../0001-poc/intent.md) carry over unchanged, except R7, wh
 | R11 | Mixed repositories: one graph and one `graph_version` per root, partitioned by language inside one store; a change in one language re-resolves only the sites its rules can reach, and a relation between languages exists only through an explicit cross-language rule. |
 | R12 | Rebuild identity: deleting a root's graph data and rebuilding from the same bytes gives the same canonical semantic dump as the incremental graph and a fresh full build, whatever the enumeration order or thread count. |
 | R13 | Speed and memory: on every comparable cell of a registered matrix (language × corpus × operation), provemap beats each compared tool separately by the margins in spec B7, with no loss of correctness; memory is measured first and then capped (spec B8). |
-| R14 | Graph data is never tracked by git: by default it lives outside every analysed root and outside any git worktree; a root may opt into one owned in-repository directory that ignores itself. |
+| R14 | Graph data is never tracked by git: by default it lives outside every analysed root and outside any discoverable git worktree; a root may opt into one owned in-repository directory that ignores itself and is admitted only when the git index shows nothing tracked under it. |
 | R15 | Fast feedback: a pull request's required checks finish within 10 minutes; longer obligations run in named tiers and are never dropped silently. |
 
 ## Decisions this change relies on
@@ -57,8 +57,8 @@ Accepted: D-001 to D-031. Proposed with this intent: D-032 to D-038 ([decisions]
 
 ## Limits
 
-- Tier 1 never produces `resolved`; adding a tier-1 language that needs a new grammar crate is an owner question
-  (a new direct dependency).
+- Tier 1 never produces `resolved`. No tier-1 language is added before S9; each later one that needs a new grammar
+  crate is an owner question (a new direct dependency).
 - No cross-repository graph, no LLM, embeddings or visualisation; no runtime grammar download or repository-supplied
   plugin.
 - Revision 15/A1 is frozen, not deleted: its branch and evidence are kept, and 0001's open items are carried
