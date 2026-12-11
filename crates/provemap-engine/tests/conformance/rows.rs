@@ -1,6 +1,6 @@
 //! Rows 1 to 3 and 6 of the conformance table (design 2.4), written against the adapter trait and the index only.
 
-use super::adapter::{Adapter, Cases, Expected, Outcome, ParseCase, ResolveCase, cases, fixtures};
+use super::adapter::{Adapter, Cases, Expected, Outcome, ResolveCase, cases, fixtures};
 use super::ops::{files as tree_files, full_dump, indexer, install};
 use crate::common::{put, tmp};
 use provemap_engine::confine::MAX_FILE;
@@ -290,21 +290,21 @@ fn range(s: &str) -> Option<[i64; 2]> {
 
 /// The position rows a parse case expects (`ParseCase::spans`), after checking that the data describes the file: each name
 /// range holds its name and each item range its item text (`<whole file>` for a module), so a typo in the data cannot pass.
-fn expected_spans(case: &ParseCase, text: &str) -> Result<Vec<SpanRow>, String> {
+fn expected_spans(
+    path: &str,
+    spans: &[String],
+    count: usize,
+    text: &str,
+) -> Result<Vec<SpanRow>, String> {
     let b = text.as_bytes();
     let slice = |r: [i64; 2]| {
         b.get(r[0] as usize..r[1] as usize)
             .map(|s| String::from_utf8_lossy(s).into_owned())
     };
     let mut out = vec![];
-    for e in &case.spans {
+    for e in spans {
         let f: Vec<&str> = e.splitn(6, '|').collect();
-        let bad = || {
-            format!(
-                "{}: the expected span {e:?} does not describe the file",
-                case.path
-            )
-        };
+        let bad = || format!("{path}: the expected span {e:?} does not describe the file");
         match f.as_slice() {
             ["symbol", kind, name, n, i, item] => {
                 let (n, i) = (range(n).ok_or_else(bad)?, range(i).ok_or_else(bad)?);
@@ -320,7 +320,7 @@ fn expected_spans(case: &ParseCase, text: &str) -> Result<Vec<SpanRow>, String> 
                     return Err(bad());
                 }
                 out.push((
-                    case.path.clone(),
+                    path.to_string(),
                     "symbol",
                     kind.to_string(),
                     name.to_string(),
@@ -333,7 +333,7 @@ fn expected_spans(case: &ParseCase, text: &str) -> Result<Vec<SpanRow>, String> 
                     return Err(bad());
                 }
                 out.push((
-                    case.path.clone(),
+                    path.to_string(),
                     "site",
                     kind.to_string(),
                     name.to_string(),
@@ -343,17 +343,56 @@ fn expected_spans(case: &ParseCase, text: &str) -> Result<Vec<SpanRow>, String> 
             _ => return Err(bad()),
         }
     }
-    if out.len() != case.symbols.len() + case.sites.len() {
+    if out.len() != count {
         return Err(format!(
-            "{}: {} expected spans for {} symbols and {} sites",
-            case.path,
-            out.len(),
-            case.symbols.len(),
-            case.sites.len()
+            "{path}: {} expected spans for {count} symbols and sites",
+            out.len()
         ));
     }
     out.sort();
     Ok(out)
+}
+
+/// Row 2's positions: every stored position of the tree equals the one written in `extract_spans` (which each need a file with
+/// facts and as many entries as it has), and each also passes the checks against the text.
+fn check_extract_spans(
+    want: &Facts,
+    spans: &BTreeMap<String, Vec<String>>,
+    root: &Path,
+    data: &Path,
+) -> Option<String> {
+    let texts: BTreeMap<String, String> = tree_files(root)
+        .into_iter()
+        .filter_map(|p| match decode(&std::fs::read(root.join(&p)).unwrap()) {
+            Decoded::Text { text, .. } => Some((p, text)),
+            _ => None,
+        })
+        .collect();
+    if let Some(p) = spans.keys().find(|p| !want.contains_key(*p)) {
+        return Some(format!("{p}: expected spans for a file with no facts"));
+    }
+    let mut expected = vec![];
+    for (path, e) in want {
+        let Some(text) = texts.get(path) else {
+            return Some(format!("{path}: facts of a file the test did not read"));
+        };
+        let own = spans.get(path).map_or(&[][..], Vec::as_slice);
+        match expected_spans(path, own, e.symbols.len() + e.sites.len(), text) {
+            Ok(rows) => expected.extend(rows),
+            Err(e) => return Some(e),
+        }
+    }
+    expected.sort();
+    let mut rows = span_rows(data);
+    rows.sort();
+    if rows != expected {
+        return Some(format!(
+            "the stored positions differ from the expected ones: stored {:?}, expected {:?}",
+            rows.iter().find(|r| !expected.contains(r)),
+            expected.iter().find(|r| !rows.contains(r))
+        ));
+    }
+    check_spans(&rows, &texts)
 }
 
 /// The position rows of a text that has the same content with CRLF line ends, from the LF spelling's: each offset moves by the
@@ -397,7 +436,12 @@ pub fn parse(adapter: &dyn Adapter) -> Outcome {
         let raw = std::fs::read(fixtures().join(adapter.fixture()).join(&case.path)).unwrap();
         // the expected positions, written in the data for the plain spelling; the other spellings' are derived from them
         let plain_text = String::from_utf8(raw.clone()).expect("fixture parse files are UTF-8");
-        let expected = match expected_spans(case, &plain_text) {
+        let expected = match expected_spans(
+            &case.path,
+            &case.spans,
+            case.symbols.len() + case.sites.len(),
+            &plain_text,
+        ) {
             Ok(e) => e,
             Err(e) => return fail(e),
         };
@@ -530,18 +574,12 @@ pub fn extract(adapter: &dyn Adapter) -> Outcome {
     let mut ix = indexer(&dir_of(adapter), &root, &data);
     ix.sweep().unwrap();
     drop(ix);
-    let want: Facts = cases(adapter.fixture()).extract.into_iter().collect();
+    let cases = cases(adapter.fixture());
+    let want: Facts = cases.extract.into_iter().collect();
     if let Some(d) = diff(&want, &facts(&data)) {
         return fail(d);
     }
-    let texts: BTreeMap<String, String> = tree_files(&root)
-        .into_iter()
-        .filter_map(|p| match decode(&std::fs::read(root.join(&p)).unwrap()) {
-            Decoded::Text { text, .. } => Some((p, text)),
-            _ => None,
-        })
-        .collect();
-    match check_spans(&span_rows(&data), &texts) {
+    match check_extract_spans(&want, &cases.extract_spans, &root, &data) {
         Some(d) => fail(d),
         None => Outcome::Pass,
     }
@@ -694,8 +732,12 @@ pub fn mixed_extract(adapters: &[&dyn Adapter]) -> Outcome {
             return fail(format!("{p} has facts and no owner"));
         }
     }
-    let want: Facts = cases("mixed").extract.into_iter().collect();
-    match diff(&want, &got) {
+    let cases = cases("mixed");
+    let want: Facts = cases.extract.into_iter().collect();
+    if let Some(d) = diff(&want, &got) {
+        return fail(d);
+    }
+    match check_extract_spans(&want, &cases.extract_spans, &root, &data) {
         Some(d) => fail(d),
         None => Outcome::Pass,
     }

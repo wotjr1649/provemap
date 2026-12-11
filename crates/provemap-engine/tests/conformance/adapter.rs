@@ -68,6 +68,9 @@ pub struct ResolveCase {
 pub struct Cases {
     pub parse: Vec<ParseCase>,
     pub extract: BTreeMap<String, Expected>,
+    /// Row 2's expected positions per file, in the notation of `ParseCase::spans`; a file with symbols or sites has an entry.
+    #[serde(default)]
+    pub extract_spans: BTreeMap<String, Vec<String>>,
     pub resolve: Vec<ResolveCase>,
 }
 
