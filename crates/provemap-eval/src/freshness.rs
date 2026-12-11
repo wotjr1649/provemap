@@ -228,6 +228,29 @@ pub fn probe(args: &Args, reps: usize) -> Result<()> {
     run.all(&inputs, reps)
 }
 
+/// The definitions each probe tree holds before any change, with their files: the probe checks that each tool's initial
+/// full index has them, apart from what its watcher later reflects.
+pub fn initial_wants(lang: Lang) -> Vec<Want> {
+    let defs: &[(&str, &str)] = match lang {
+        Lang::TypeScript => &[
+            ("main", "src/index.ts"),
+            ("helper", "src/util.ts"),
+            ("add", "src/lib/math.ts"),
+        ],
+        Lang::Rust => &[
+            ("entry", "src/lib.rs"),
+            ("add", "src/math.rs"),
+            ("helper", "src/util.rs"),
+        ],
+    };
+    defs.iter()
+        .map(|(name, file)| Want {
+            name: (*name).into(),
+            file: (*file).into(),
+        })
+        .collect()
+}
+
 /// The probe trees: a few files with functions and imports.
 pub fn synthetic(lang: Lang) -> Vec<(&'static str, &'static str)> {
     match lang {
@@ -1249,6 +1272,8 @@ struct Run<'a> {
     cleanups: BTreeMap<(String, Tool), usize>,
     /// Each input's change directory, as runs.jsonl records it.
     choices: BTreeMap<String, Value>,
+    /// Set when a probe stops at its first harness failure: nothing further starts.
+    halted: bool,
 }
 
 impl<'a> Run<'a> {
@@ -1315,6 +1340,7 @@ impl<'a> Run<'a> {
             fs_retries: 0,
             total_fs_retries: 0,
             harness_failures: vec![],
+            halted: false,
             early: vec![],
             homes_kept: vec![],
             cleanups: BTreeMap::new(),
@@ -1366,12 +1392,18 @@ impl<'a> Run<'a> {
             let k = i % order.len().max(1);
             order.rotate_left(k);
             for tool in order {
+                if self.halted {
+                    break;
+                }
                 self.tool_run(input, dir, tool, cycles)?;
             }
         }
         let summary = self.summary(inputs);
         println!("\n{summary}");
         fs::write(self.out.join("summary.txt"), summary)?;
+        if self.probe && !self.harness_failures.is_empty() {
+            bail!("probe incomplete: it stopped at its first harness failure (summary.txt)");
+        }
         Ok(())
     }
 
@@ -1408,17 +1440,29 @@ impl<'a> Run<'a> {
 
     fn tool_run(&mut self, input: &Input, dir: &str, tool: Tool, cycles: usize) -> Result<()> {
         let mut attempt = 1;
+        let failures = self.harness_failures.len();
+        // a probe stops at its first harness failure, keeping what it recorded (plan: S1 measurement plan)
+        let halt = |run: &mut Self| {
+            run.halted = run.probe && run.harness_failures.len() > failures;
+            run.halted
+        };
         let Some(mut inst) = self.start(input, dir, tool, attempt)? else {
+            halt(self);
             return Ok(());
         };
         let (mut slot, mut synced) = (None, false);
         for cycle in 1..=cycles {
             for kind in KINDS {
                 let restart = self.change(&mut inst, &mut slot, &mut synced, cycle, kind)?;
+                if halt(self) {
+                    self.stop(inst, "stopped: the probe ends at a harness failure");
+                    return Ok(());
+                }
                 if restart {
                     self.stop(inst, "restarted after a failure");
                     attempt += 1;
                     let Some(next) = self.start(input, dir, tool, attempt)? else {
+                        halt(self);
                         return Ok(());
                     };
                     (inst, slot, synced) = (next, None, false);
@@ -1813,6 +1857,21 @@ impl<'a> Run<'a> {
             record,
         };
         std::thread::sleep(Duration::from_secs(self.args.settle));
+        if self.probe {
+            // the initial full index must hold the tree's definitions; a miss is evidence, not a harness failure
+            let wants = initial_wants(input.lang);
+            let o = wait(&mut inst, &wants, &[], Instant::now());
+            let seen = o
+                .reason
+                .map_or_else(|| "found".to_owned(), |r| format!("missing: {r}"));
+            println!(
+                "  {} on {}: initial definitions {seen}",
+                tool.name(),
+                input.id
+            );
+            inst.record
+                .insert("initial_definitions".into(), json!(seen));
+        }
         // the warm-up: a file added, then deleted, each reflected (only kinds the tool reflects are waited for)
         if inst.excluded.contains(&Kind::Add) {
             let end = "failed to start: the warm-up needs an add, which this tool does not reflect";
@@ -2361,6 +2420,25 @@ impl<'a> Run<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_wants_name_definitions_of_the_probe_trees() {
+        for lang in [Lang::TypeScript, Lang::Rust] {
+            let tree = synthetic(lang);
+            for w in initial_wants(lang) {
+                let text = tree
+                    .iter()
+                    .find(|(rel, _)| *rel == w.file)
+                    .map(|(_, text)| *text)
+                    .unwrap_or_else(|| panic!("{} is not a probe file", w.file));
+                let def = match lang {
+                    Lang::TypeScript => format!("function {}(", w.name),
+                    Lang::Rust => format!("fn {}(", w.name),
+                };
+                assert!(text.contains(&def), "{} does not define {}", w.file, w.name);
+            }
+        }
+    }
 
     #[test]
     fn mcp_messages_are_single_lines() {
