@@ -1,6 +1,6 @@
 # 0002-multilang — S1 measurement plan
 
-Status: registered plan, revision 3 for independent review (2026-12-11). Nothing in it has run.
+Status: registered plan, revision 4 for independent review (2026-12-11). Nothing in it has run.
 
 S1 measures before any 0002 product change (plan.md, S1). It decides nothing by itself: its report goes to the owner,
 who decides the test tiers (S2) and whether anything of the frozen branch returns (spec.md, Preservation). No
@@ -79,7 +79,8 @@ Under docs/development.md "Comparison and evaluation tools" (D-028) as amended f
    tool alone with its default settings and then its smallest wait (report only), under conditions 5–7. This plan's
    harness change makes the probe (a) check, before the warm-up, that each tool's initial full index holds the probe
    trees' definitions (TypeScript `main`, `helper`, `add`; Rust `entry`, `add`, `helper`, with their files), recorded
-   as `initial_definitions` — for CodeGraph a result counts only with the expected file on its location line, for
+   as `initial_definitions` — for CodeGraph a result counts only when its location line names exactly the expected root-relative file (an absolute
+   path must lie under the tool's copy), for
    graphify only from a node of that source file —; and (b) stop at its first harness failure, a returned harness
    error, an unconfirmed process-tree cleanup or an unwritten run record: no further tool starts, the running tool is
    stopped, the summary is written, and the exit is non-zero. After any non-zero exit, condition 7's after-snapshot

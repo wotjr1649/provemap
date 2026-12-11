@@ -460,10 +460,17 @@ pub fn codegraph_hits(text: &str) -> BTreeSet<(String, String)> {
     hits
 }
 
-/// Whether a reported file is the wanted root-relative file: equal, or ending in "/" and it, without letter case.
-pub fn same_file(found: &str, want: &str) -> bool {
-    let (f, w) = (found.to_ascii_lowercase(), want.to_ascii_lowercase());
-    f == w || f.ends_with(&format!("/{w}"))
+/// Whether a reported file is the wanted root-relative file, without letter case: a relative path must equal it; an
+/// absolute one must lie under `root` (the instance's tree) and equal it below the root.
+pub fn same_file(found: &str, want: &str, root: &str) -> bool {
+    let norm = |s: &str| s.replace('\\', "/").to_ascii_lowercase();
+    let (f, w, r) = (norm(found), norm(want), norm(root));
+    let rel = match f.strip_prefix(&format!("{}/", r.trim_end_matches('/'))) {
+        Some(rel) => rel.to_owned(),
+        None if Path::new(found).is_absolute() || f.starts_with('/') => return false,
+        None => f.trim_start_matches("./").to_owned(),
+    };
+    rel == w
 }
 
 /// Answers that say auto-sync stopped (mcp/tools.js:644, 1606).
@@ -942,7 +949,7 @@ struct Answer {
 impl Answerer {
     /// With `files`, CodeGraph's results count only from the wanted file (the probe's initial check); graphify's
     /// always do, and provemap's are matched by name.
-    fn ask(&mut self, wants: &[Want], deadline: Instant, files: bool) -> Answer {
+    fn ask(&mut self, wants: &[Want], deadline: Instant, files: Option<&str>) -> Answer {
         match self {
             Answerer::Provemap(reader) => {
                 let read = reader.read(|conn| {
@@ -1076,7 +1083,7 @@ impl Mcp {
     }
 
     /// One poll: every name's search sent together (several in flight), then every answer.
-    fn search(&mut self, wants: &[Want], deadline: Instant, files: bool) -> Answer {
+    fn search(&mut self, wants: &[Want], deadline: Instant, files: Option<&str>) -> Answer {
         let mut ids = BTreeMap::new();
         for w in wants {
             let id = self.next;
@@ -1107,10 +1114,10 @@ impl Mcp {
                         stopped = Some((*m).to_owned());
                     }
                     let w = ids[id];
-                    let hit = if files {
+                    let hit = if let Some(root) = files {
                         codegraph_hits(&text)
                             .iter()
-                            .any(|(n, f)| *n == w.name && same_file(f, &w.file))
+                            .any(|(n, f)| *n == w.name && same_file(f, &w.file, root))
                     } else {
                         codegraph_names(&text).contains(&w.name)
                     };
@@ -1212,7 +1219,8 @@ fn wait_on(
             o.reason = Some(format!("watching stopped: {line}"));
             return o;
         }
-        let a = inst.answer.ask(&wants, deadline, files);
+        let root = files.then(|| inst.tree.to_string_lossy().into_owned());
+        let a = inst.answer.ask(&wants, deadline, root.as_deref());
         o.polls += 1;
         o.source = a.source;
         if let Some(s) = a.stopped {
@@ -1443,6 +1451,10 @@ impl<'a> Run<'a> {
             let k = i % order.len().max(1);
             order.rotate_left(k);
             for tool in order {
+                // a probe starts nothing after a harness failure, whichever path recorded it
+                if self.probe && !self.harness_failures.is_empty() {
+                    self.halted = true;
+                }
                 if self.halted {
                     break;
                 }
@@ -2510,17 +2522,26 @@ mod tests {
         assert!(hits.contains(&("helper".into(), "src/other.ts".into())));
         assert!(hits.contains(&("add".into(), "src/lib/math.ts".into())));
         // the right name at the wrong file is no initial definition
+        let root = "C:/x/probe";
         assert!(
             !hits
                 .iter()
-                .any(|(n, f)| n == "helper" && same_file(f, "src/util.ts"))
+                .any(|(n, f)| n == "helper" && same_file(f, "src/util.ts", root))
         );
         assert!(
             hits.iter()
-                .any(|(n, f)| n == "add" && same_file(f, "src/lib/math.ts"))
+                .any(|(n, f)| n == "add" && same_file(f, "src/lib/math.ts", root))
         );
-        assert!(same_file("C:/x/probe/SRC/lib/math.ts", "src/lib/math.ts"));
-        assert!(!same_file("src/lib/xmath.ts", "math.ts"));
+        assert!(same_file(
+            "C:\\x\\probe\\SRC\\lib\\math.ts",
+            "src/lib/math.ts",
+            root
+        ));
+        assert!(same_file("./src/util.ts", "src/util.ts", root));
+        // another prefix or another root is another file
+        assert!(!same_file("other/src/util.ts", "src/util.ts", root));
+        assert!(!same_file("C:/y/probe/src/util.ts", "src/util.ts", root));
+        assert!(!same_file("src/lib/xmath.ts", "math.ts", root));
     }
 
     #[test]
