@@ -512,10 +512,12 @@ fn with_stopped_creator<R: Send>(
     f: impl FnOnce(&Hooks<'_>) -> R + Send,
 ) -> (Result<Option<Writer>, StoreError>, R) {
     let (stopped_tx, stopped_rx) = mpsc::channel();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
     let (seen_tx, seen_rx) = mpsc::channel::<()>();
     let tries = AtomicUsize::new(0);
     std::thread::scope(|s| {
+        // owned by this closure: if an assertion below panics, `go_tx` is dropped while unwinding, which releases the
+        // creator (its `recv` returns an error) before the scope joins it; otherwise the test would hang
+        let (go_tx, go_rx) = mpsc::channel::<()>();
         let creator = s.spawn(move || {
             let at = move |p: Point| {
                 if p == point {
@@ -577,8 +579,9 @@ fn a19_a_creator_that_outlives_the_window_makes_a_follower_refuse_init_incomplet
     let c = case("a19");
     let data = c.data();
     let (stopped_tx, stopped_rx) = mpsc::channel();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
     std::thread::scope(|s| {
+        // owned by this closure, so a failed assertion releases the creator while unwinding instead of hanging
+        let (go_tx, go_rx) = mpsc::channel::<()>();
         let creator = s.spawn(|| {
             let at = move |p: Point| {
                 if p == Point::FirstFileOpen(Kind::Engine) {
