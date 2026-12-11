@@ -3921,3 +3921,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Every positive row keeps its fixture with a verdict file; the run shows passing output.
   - Plan r3 and the bindings are registered in the stage-4 ledger; nothing was run.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 106 (PASS): the registered deterministic batch (d105-rows) ran once and gave 11 passed, 0 failed, every verdict as registered.
+  - Under W1's changed-stat condition, split W1-shaped delivery leads the first attempt's stat sweep to map the replaced targets. The later staging duties then fail E2 (Mapped), the attempt fails with WatchUnverified before any observation, and full recovery follows.
+  - This is conservative A1 behaviour. It conflicts with W1's no-recovery claim under such partitions, and it is not identified as final-a1's cause.
+  - The same-stat mates stay Green. The evidence is retained and hashed in the stage-4 ledger.
+  - 100-B1 stays blocking, and the acceptance-basis decision is the owner's. Stage is not done and no approval entry changes.
