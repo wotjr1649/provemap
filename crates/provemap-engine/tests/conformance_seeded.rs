@@ -1,0 +1,24 @@
+//! Language conformance (design 2.4, spec B3, row 4), the seeded lane of one language each: B4 on its fixture, 50 seeds, every operation
+//! checked against a full build. The mixed fixture's seeded test has its own binary (`conformance_mixed_seeded`).
+
+mod common;
+mod conformance;
+
+use conformance::ops;
+use conformance::rust_adapter::RustAdapter;
+use conformance::typescript_adapter::TypeScriptAdapter;
+
+#[test]
+fn rust_incremental_equals_full() {
+    ops::seeds(&[&RustAdapter], "rust", "rust_incremental").unwrap();
+}
+
+#[test]
+fn typescript_incremental_equals_full() {
+    ops::seeds(
+        &[&TypeScriptAdapter],
+        "typescript",
+        "typescript_incremental",
+    )
+    .unwrap();
+}
