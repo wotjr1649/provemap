@@ -28,8 +28,8 @@ here is a B7–B9 result.
   9 59 / 24, 10 32 / 56, 11 77 / 32, 12 29 / 53, 13 39 / 17. Every S1(b) timing carries this noise; differences
   between builds smaller than it are not findings.
 - **Runtimes.** Node 26.13.1, npm 12.2.1, Python 3.14.8, uv 0.13.6, each from its official installer.
-- **Raw evidence.** `%LOCALAPPDATA%\provemap-eval\s1\`: `manifest.jsonl` (every unit's start and end, commands,
-  decisions), unit logs and outputs, snapshots, driver sources and reviews' inputs.
+- **Raw evidence.** `%LOCALAPPDATA%\provemap-eval\s1\` (files and hashes in the Appendix): `manifest.jsonl` (every
+  unit's start and end, commands, decisions, corrections), unit logs and outputs, snapshots, driver sources.
 
 ## Execution
 
@@ -38,7 +38,7 @@ here is a B7–B9 result.
 | 1 | S1(c) CI read-out | completed |
 | 2 | S1(c) local workspace run on `MAIN` | completed: build exit 0; tests exit 101 (5 failures, below), kept, not re-run |
 | 3 | S1(a) install, provenance and static review | completed after one owner decision (CodeGraph provenance, below) |
-| 4–7 | S1(a) probes: CodeGraph default, CodeGraph smallest wait, graphify default, graphify smallest wait | each exit 0, 60 of 60 changes ok, 0 harness failures |
+| 4–7 | S1(a) probes: CodeGraph default, CodeGraph smallest wait, graphify default, graphify smallest wait | each exit 0, 30 of 30 changes ok (2 trees × 5 kinds × 3), 0 harness failures |
 | 8–13 | S1(b): rust-oxidedb `MAIN` (11.2 min), `FROZEN` (9.1); headlessui `FROZEN` (17.2), `MAIN` (16.3); ts-5000 `MAIN` (6.4), `FROZEN` (8.0) | each exit 0, no failed, interrupted or unstarted observation |
 
 Deviations, all recorded in the manifest: the first CodeGraph `npm install` exited before resolving its configuration
@@ -100,29 +100,34 @@ Median t1 − t0 in ms (ok/failed/excluded/harness-failed), report only:
 | rust | delete | 322.7 (3/0/0/0) | 125.6 (3/0/0/0) | 4109.3 (3/0/0/0) | 1566.5 (3/0/0/0) |
 | rust | five-file | 2077.4 (3/0/0/0) | 152.3 (3/0/0/0) | 4197.6 (3/0/0/0) | 1559.1 (3/0/0/0) |
 
-No new listening port appeared during any probe; no tool process remained; the after-snapshots differ from the
-before-snapshot only in the agents' own files under their configuration directories (Claude Code and Codex state).
+What the before/after comparison covered: no new listening port was sampled during any probe; no tool process
+remained; tool homes were deleted (0 kept); scheduled tasks, services, `Run` keys, the Startup folders, the user and
+machine `PATH`, environment-variable names and the repository's `git status` were unchanged; configuration files
+differed only in Claude Code's and Codex's own state. Not covered: the values of environment variables other than `PATH`
+(the snapshot recorded empty value hashes), so condition 7's comparison of the user's environment is incomplete, and
+the absence of such changes is not shown.
 
-**Qualification table.**
+**Qualification table.** The registered qualification is **incomplete**: every probed cell's behaviour was observed,
+but condition 7's environment comparison is missing (above), so no cell is recorded as "qualifies". The disposition is
+the owner's (status Log). "Reflected" means the tool reflected that kind on both settings, 3 of 3 each.
 
 | Tool | Language | Initial index | add | modify | rename-save | delete | five-file |
 |---|---|---|---|---|---|---|---|
-| CodeGraph | TypeScript | qualifies | qualifies | qualifies | qualifies | qualifies | qualifies |
-| CodeGraph | Rust | qualifies | qualifies | qualifies | qualifies | qualifies | qualifies |
-| graphify | TypeScript | qualifies | qualifies | qualifies | qualifies | qualifies | qualifies |
-| graphify | Rust | qualifies | qualifies | qualifies | qualifies | qualifies | qualifies |
+| CodeGraph | TypeScript | definitions found | reflected | reflected | reflected | reflected | reflected |
+| CodeGraph | Rust | definitions found | reflected | reflected | reflected | reflected | reflected |
+| graphify | TypeScript | definitions found | reflected | reflected | reflected | reflected | reflected |
+| graphify | Rust | definitions found | reflected | reflected | reflected | reflected | reflected |
 | CodeGraph | Markdown headings | provisional: no Markdown extractor or `.md` mapping; watcher ignores `.md` | | | | | |
 | CodeGraph | T-SQL objects | provisional: no `.sql` mapping or SQL grammar; watcher ignores `.sql` | | | | | |
 | graphify | Markdown headings | provisional: local heading extraction exists, but `--code-only` excludes documents and a Markdown save only marks the graph as needing an update | | | | | |
 | graphify | T-SQL objects | provisional: SQL extractor and rebuild routing exist; the `tree-sitter-sql` grammar is in the `sql` extra, not installed with `watch` | | | | | |
 
-"Qualifies" means only that the tool reflected each kind on the probe trees under the registered conditions; Markdown
-and T-SQL rows stay provisional until S6 and S9.
+Markdown and T-SQL rows stay provisional until S6 and S9.
 
 ## S1(b) — main versus the frozen branch
 
 Each cell: 20 timed edits, all successful (no failed, interrupted or unstarted observation in any cell, no partial
-pass, engine result `ok` at every pass end). Times are nearest-rank median / p95 in ms. "extract+resolve" is the summed
+pass, engine result `ok` at every pass end). Times are nearest-rank median / p95 in ms; the separate `extract` and `resolve` sums are in the Appendix. "extract+resolve" is the summed
 wall time of the build's `extract` and `resolve` calls within the edit (aggregate call time across threads, not an
 elapsed phase); the rest of each edit is not measured and no remainder is computed. "Sites" is the median number of
 sites re-resolved (watcher: the adapter's resolve call count; direct: `Report.resolved`). Both builds use
@@ -131,14 +136,14 @@ not available in its release build.
 
 **First full index** (three timed runs per unit, each in a fresh data directory, warm cache):
 
-| Input / build | Files | Definitions | Sites | Full index median / p95 (ms) | Peak working set (median) | ok/failed |
-|---|---|---|---|---|---|---|
-| oxidedb MAIN | 168 | 5180 | 18976 | 2395 / 3379 | 53 MiB | 3/0 |
-| oxidedb FROZEN | 168 | 5180 | 18976 | 2322 / 3739 | 53 MiB | 3/0 |
-| headlessui FROZEN | 473 | 26936 | 101629 | 4644 / 7812 | 230 MiB | 3/0 |
-| headlessui MAIN | 473 | 26936 | 101629 | 6769 / 7006 | 230 MiB | 3/0 |
-| ts-5000 MAIN | 5001 | 15002 | 5000 | 3358 / 3362 | 57 MiB | 3/0 |
-| ts-5000 FROZEN | 5001 | 15002 | 5000 | 3546 / 3905 | 59 MiB | 3/0 |
+| Input / build | Files | Bytes | Definitions | Sites | Edges | Full index median / p95 (ms) | Peak working set (median, 3 of 3 measured) | ok/failed |
+|---|---|---|---|---|---|---|---|---|
+| oxidedb MAIN | 168 | 456,066 | 5180 | 18976 | 18976 | 2395 / 3379 | 53 MiB | 3/0 |
+| oxidedb FROZEN | 168 | 456,066 | 5180 | 18976 | 18976 | 2322 / 3739 | 53 MiB | 3/0 |
+| headlessui FROZEN | 473 | 3,764,592 | 26936 | 101629 | 101629 | 4644 / 7812 | 230 MiB | 3/0 |
+| headlessui MAIN | 473 | 3,764,592 | 26936 | 101629 | 101629 | 6769 / 7006 | 230 MiB | 3/0 |
+| ts-5000 MAIN | 5001 | 514,393 | 15002 | 5000 | 5000 | 3358 / 3362 | 57 MiB | 3/0 |
+| ts-5000 FROZEN | 5001 | 514,393 | 15002 | 5000 | 5000 | 3546 / 3905 | 59 MiB | 3/0 |
 
 Definitions count every row of `symbols`, including import and use bindings.
 
@@ -219,18 +224,23 @@ Definitions count every row of `symbols`, including import and use bindings.
 | ts-5000 FROZEN | direct | delete | 64.5 / 86.9 | 26.8 / 28.1 | 5000 | 20/0/0 |
 | ts-5000 FROZEN | direct | five_file | 67.1 / 79.5 | 27.5 / 30.5 | 5010 | 20/0/0 |
 
-Observations, report only (S2 and the owner decide what follows):
-- **Re-resolution, not parsing, dominates.** In every cell `extract` is under 1 ms per edit; the aggregate call time is
-  almost all `resolve`. Adding, deleting or renaming a definition re-resolves every site of the input on both builds
-  (rust-oxidedb 18,976, headlessui ~101,630, ts-5000 ~5,000); a body-only edit re-resolves 1–2 sites. The same counts on
-  `MAIN` and `FROZEN` show the frozen branch changes nothing here.
-- **rust-oxidedb**: add and delete take about 1.0–1.7 s (median) on both builds, about 0.75–1.4 s of it in `resolve`
-  calls; body-only and renames take 4–15 ms direct and 72–164 ms through the watcher.
-- **headlessui**: every edit but body-only takes about 1.6–2.7 s on both builds, about 0.5–0.75 s of it in `resolve`
-  calls; body-only takes 40–124 ms.
-- **ts-5000**: every edit takes under 0.2 s on `MAIN` (watcher 83–144 ms, direct 16–70 ms). Through `FROZEN`'s watcher,
-  rename-save takes 3,140 ms (median; p95 3,962) and add and delete 413 ms, against 125–144 ms on `MAIN`; its direct
-  pass equals `MAIN`'s, so the difference is in `FROZEN`'s watcher path, not in indexing.
+Observations, report only (S2 and the owner decide what follows; host load as stated under Bindings):
+- **Call time is almost all `resolve`.** Per cell, the median `extract` sum is at most 0.7 ms (largest single value
+  1.03 ms, headlessui `MAIN` watcher five-file); the rest of the extract+resolve sum is `resolve` (Appendix).
+- **Re-resolution scope, as observed, by language and kind** (same counts on both builds):
+  - rust-oxidedb: add and delete re-resolve every site (18,977 and 18,976); body-only and both renames re-resolve 1;
+    five-file 5.
+  - headlessui and ts-5000 (TypeScript): add, both renames, delete and five-file re-resolve every site (about 101,630 and
+    5,000); body-only re-resolves 2.
+  Equal counts show only that both builds re-resolved the same number of sites in these edits.
+- **rust-oxidedb**: add and delete take about 1.0–1.7 s (median) on both builds, about 0.75–1.4 s of call time in
+  `resolve`; body-only and renames take 4–15 ms direct and 72–164 ms through the watcher.
+- **headlessui**: every edit but body-only takes about 1.6–2.7 s on both builds, about 0.5–0.75 s of call time in
+  `resolve`; body-only takes 40–124 ms.
+- **ts-5000**: every edit takes under 0.2 s (median) on `MAIN` (watcher 83–144 ms, direct 16–70 ms). Through `FROZEN`'s
+  watcher, rename-save took 3,140 ms (median; p95 3,962) and add and delete 413 ms, against 125–144 ms on `MAIN`; in the
+  direct pass the two builds' medians are within 5 ms of each other for every kind. The difference was observed in the
+  watcher pass; its cause is not established here.
 - **Full index**: close on rust-oxidedb and ts-5000; on headlessui `MAIN`'s median is 6.8 s against `FROZEN`'s 4.6 s,
   with unit 11 (`MAIN`) started at 77 % host load, so this pair is not a clean comparison.
 
@@ -303,3 +313,188 @@ owner's approval.
 Every unit's processes ended (`jobrun --list` shows none under the S1 directory); the probes' tool homes were deleted by
 the harness (0 kept); the install-time throwaway directories were deleted; tool installations, corpora copies, unit
 work directories and outputs are kept as evidence under `%LOCALAPPDATA%\provemap-eval\`.
+
+## Appendix — records
+
+### Separate call-time sums per S1(b) cell
+
+Nearest-rank median / p95 in ms of the summed `extract` calls and of the summed `resolve` calls within each edit
+(aggregate call time across threads, not elapsed phases).
+
+| Input / build | Pass | Kind | extract | resolve |
+|---|---|---|---|---|
+| oxidedb MAIN | watcher | add | 0.098 / 0.116 | 1269 / 2066 |
+| oxidedb MAIN | watcher | body_only | 0.093 / 0.115 | 0 / 0.1 |
+| oxidedb MAIN | watcher | rename_in_place | 0.090 / 0.164 | 0.1 / 0.1 |
+| oxidedb MAIN | watcher | rename_save | 0.096 / 0.159 | 0.1 / 0.1 |
+| oxidedb MAIN | watcher | delete | 0.000 / 0.000 | 1437 / 2172 |
+| oxidedb MAIN | watcher | five_file | 0.359 / 0.379 | 0.1 / 0.4 |
+| oxidedb MAIN | direct | add | 0.084 / 0.108 | 976 / 1297 |
+| oxidedb MAIN | direct | body_only | 0.090 / 0.105 | 0 / 0.1 |
+| oxidedb MAIN | direct | rename_in_place | 0.080 / 0.116 | 0.1 / 0.1 |
+| oxidedb MAIN | direct | rename_save | 0.081 / 0.103 | 0.1 / 0.1 |
+| oxidedb MAIN | direct | delete | 0.000 / 0.000 | 1003 / 1514 |
+| oxidedb MAIN | direct | five_file | 0.354 / 0.394 | 0.1 / 0.1 |
+| oxidedb FROZEN | watcher | add | 0.069 / 0.079 | 744 / 1080 |
+| oxidedb FROZEN | watcher | body_only | 0.070 / 0.089 | 0.1 / 0.1 |
+| oxidedb FROZEN | watcher | rename_in_place | 0.072 / 0.105 | 0 / 0.1 |
+| oxidedb FROZEN | watcher | rename_save | 0.084 / 0.287 | 0 / 0.1 |
+| oxidedb FROZEN | watcher | delete | 0.000 / 0.000 | 767 / 902 |
+| oxidedb FROZEN | watcher | five_file | 0.304 / 0.359 | 0.2 / 0.3 |
+| oxidedb FROZEN | direct | add | 0.076 / 0.093 | 774 / 1194 |
+| oxidedb FROZEN | direct | body_only | 0.078 / 0.106 | 0 / 0 |
+| oxidedb FROZEN | direct | rename_in_place | 0.072 / 0.093 | 0 / 0.1 |
+| oxidedb FROZEN | direct | rename_save | 0.076 / 0.108 | 0 / 0.1 |
+| oxidedb FROZEN | direct | delete | 0.000 / 0.000 | 785 / 1171 |
+| oxidedb FROZEN | direct | five_file | 0.337 / 0.414 | 0.1 / 0.2 |
+| headlessui FROZEN | watcher | add | 0.153 / 0.290 | 531 / 777 |
+| headlessui FROZEN | watcher | body_only | 0.138 / 0.179 | 33.4 / 55.2 |
+| headlessui FROZEN | watcher | rename_in_place | 0.147 / 0.277 | 585 / 831 |
+| headlessui FROZEN | watcher | rename_save | 0.151 / 0.204 | 571 / 700 |
+| headlessui FROZEN | watcher | delete | 0.000 / 0.000 | 578 / 877 |
+| headlessui FROZEN | watcher | five_file | 0.657 / 0.748 | 571 / 790 |
+| headlessui FROZEN | direct | add | 0.161 / 0.349 | 608 / 988 |
+| headlessui FROZEN | direct | body_only | 0.155 / 0.272 | 37.2 / 61.3 |
+| headlessui FROZEN | direct | rename_in_place | 0.148 / 0.212 | 612 / 986 |
+| headlessui FROZEN | direct | rename_save | 0.153 / 0.232 | 598 / 957 |
+| headlessui FROZEN | direct | delete | 0.000 / 0.000 | 768 / 1023 |
+| headlessui FROZEN | direct | five_file | 0.639 / 0.830 | 654 / 1013 |
+| headlessui MAIN | watcher | add | 0.157 / 0.205 | 693 / 870 |
+| headlessui MAIN | watcher | body_only | 0.171 / 0.226 | 41.6 / 80.8 |
+| headlessui MAIN | watcher | rename_in_place | 0.157 / 0.239 | 696 / 859 |
+| headlessui MAIN | watcher | rename_save | 0.151 / 0.262 | 623 / 954 |
+| headlessui MAIN | watcher | delete | 0.000 / 0.000 | 652 / 1079 |
+| headlessui MAIN | watcher | five_file | 0.652 / 0.910 | 736 / 1141 |
+| headlessui MAIN | direct | add | 0.155 / 0.182 | 601 / 950 |
+| headlessui MAIN | direct | body_only | 0.148 / 0.225 | 34.4 / 81.1 |
+| headlessui MAIN | direct | rename_in_place | 0.156 / 0.228 | 569 / 1030 |
+| headlessui MAIN | direct | rename_save | 0.143 / 0.195 | 601 / 931 |
+| headlessui MAIN | direct | delete | 0.000 / 0.000 | 638 / 1005 |
+| headlessui MAIN | direct | five_file | 0.668 / 0.847 | 586 / 827 |
+| ts-5000 MAIN | watcher | add | 0.145 / 0.175 | 31.6 / 42.3 |
+| ts-5000 MAIN | watcher | body_only | 0.144 / 0.181 | 10.9 / 12.9 |
+| ts-5000 MAIN | watcher | rename_in_place | 0.145 / 0.163 | 26.4 / 39.5 |
+| ts-5000 MAIN | watcher | rename_save | 0.144 / 0.223 | 31.9 / 47 |
+| ts-5000 MAIN | watcher | delete | 0.000 / 0.000 | 35.7 / 70.1 |
+| ts-5000 MAIN | watcher | five_file | 0.650 / 0.817 | 33 / 50.5 |
+| ts-5000 MAIN | direct | add | 0.136 / 0.167 | 30.6 / 34.1 |
+| ts-5000 MAIN | direct | body_only | 0.134 / 0.163 | 8.9 / 10.7 |
+| ts-5000 MAIN | direct | rename_in_place | 0.139 / 0.192 | 22.3 / 24.9 |
+| ts-5000 MAIN | direct | rename_save | 0.132 / 0.149 | 27.6 / 33 |
+| ts-5000 MAIN | direct | delete | 0.000 / 0.000 | 28.7 / 30.8 |
+| ts-5000 MAIN | direct | five_file | 0.633 / 0.739 | 27.9 / 37.7 |
+| ts-5000 FROZEN | watcher | add | 0.135 / 0.179 | 31.5 / 46.1 |
+| ts-5000 FROZEN | watcher | body_only | 0.132 / 0.198 | 10.5 / 12.2 |
+| ts-5000 FROZEN | watcher | rename_in_place | 0.135 / 0.189 | 25.6 / 32.9 |
+| ts-5000 FROZEN | watcher | rename_save | 0.142 / 0.179 | 31 / 38 |
+| ts-5000 FROZEN | watcher | delete | 0.000 / 0.000 | 31.1 / 41.5 |
+| ts-5000 FROZEN | watcher | five_file | 0.601 / 0.752 | 30.1 / 56.9 |
+| ts-5000 FROZEN | direct | add | 0.129 / 0.184 | 27.6 / 31.9 |
+| ts-5000 FROZEN | direct | body_only | 0.131 / 0.160 | 8.8 / 12.8 |
+| ts-5000 FROZEN | direct | rename_in_place | 0.130 / 0.175 | 21.3 / 26.9 |
+| ts-5000 FROZEN | direct | rename_save | 0.128 / 0.137 | 26.6 / 28.2 |
+| ts-5000 FROZEN | direct | delete | 0.000 / 0.000 | 26.8 / 28.1 |
+| ts-5000 FROZEN | direct | five_file | 0.581 / 0.782 | 26.7 / 29.8 |
+
+### Commands
+
+Placeholders are in angle brackets. Every process of a comparison tool, and its install, started from the cleared
+environment of condition 5: `PATH` (runtime and system directories), `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`,
+`NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`,
+`DO_NOT_TRACK=1` (names only; values pointed at throwaway directories).
+
+- Unit 1: `gh run list --branch main --workflow ci --status completed --limit 5 --json databaseId,headSha,conclusion,createdAt`,
+  then `gh run view <id> --json jobs,headSha,conclusion` for those runs and run 48709247363 (PR #33's final head).
+- Unit 2, in a clean worktree at `cdc9188`, `CARGO_TARGET_DIR=<new dir>`: `cargo test --workspace --locked --no-run`, then
+  `cargo test --workspace --locked --no-fail-fast` with each line timestamped; under `jobrun --timeout 5400`.
+- CodeGraph install: `node <npm-cli.js> install --prefix <tool dir> @colbymchenry/codegraph@1.6.7 --ignore-scripts --before <cutoff>
+  --no-audit --no-fund --no-update-notifier --cache <throwaway> --userconfig <empty file> --globalconfig <another empty file>`.
+- graphify install: `uv venv <tool dir>/venv --python <official Python 3.14.8> --no-python-downloads --no-config --cache-dir
+  <throwaway>`; `uv pip install --python <venv python> --only-binary :all: --exclude-newer <cutoff> --exclude-newer-package
+  graphifyy=<T0> graphifyy[watch]==0.9.129 --no-config --cache-dir <throwaway>`.
+- `MAIN` build: `cargo build --release --locked -p provemap-eval` in the unpacked archive, new target directory.
+- Units 4–7: `provemap-eval freshness probe --reps 3 --setting <default|min-wait> --tools <codegraph|graphify> --out <new dir>
+  --codegraph-pkg <codegraph-win32-x64 dir> | --graphify-venv <venv dir>`, under `jobrun --timeout 3600`; listening ports
+  sampled every 20 s while each ran.
+- Driver builds: `CARGO_TARGET_DIR=<target> cargo build --release --locked -p provemap-engine --example s1_driver` in each
+  unpacked archive (`MAIN` into its target directory above, `FROZEN` into a new one).
+- Self-check: `s1_driver self-check <new empty dir>`, each build, under `jobrun --timeout 1800`.
+- Units 8–13: `s1_driver unit u<N> <corpus dir | ts-5000> <rust|typescript> <new work dir> <new out dir>`, under
+  `jobrun --timeout 7200`; unit names `u8`…`u13` map to the execution table's order.
+
+### Retained files (relative to `%LOCALAPPDATA%\provemap-eval\s1\`)
+
+| File | SHA-256 at report time |
+|---|---|
+| `manifest.jsonl` | `7a5e50c0489551c4a6f3c29bb1b21709adf819d5a0b884e1697d19f131cf36c2` (append-only; later lines may follow) |
+| `main-src/crates/provemap-engine/examples/s1_driver.rs` | `21c6be3e2cbcab2c3de1d772829787b7dfb701ceee912f381cda8caa469d8022` |
+| `frozen-src/crates/provemap-engine/examples/s1_driver.rs` | `62c76b008a16fcae591efb58f5f6bf0e05e30243366c9a9c222b797be478da19` |
+| `target-main/release/examples/s1_driver.exe` | `19d3e4d7adf0001b9b7c22aeb74039757ce070dad21703c71ae3c2c5d75b435f` |
+| `target-frozen/release/examples/s1_driver.exe` | `7e3146a96ca111806a59208ae054ee095f8a87de660a014e73946b3a40fa8f95` |
+| `target-main/release/provemap-eval.exe` | `236eb522f73dfe5ae5e1e408b5b0cbf6fa38323ad9fd42132eb09ec542f2db20` |
+
+Unit outputs: `ci/runs.json`, `unit2/`, `unit4/`–`unit7/` with `unitN-ports.json`, `snap-before-3/`, `snap-after-4/`–`snap-after-7/`,
+`selfcheck-main.log`, `selfcheck-frozen.log`, `out-u8/`–`out-u13/` (`observations.jsonl`, `unit.json`, `summary.json`), `unitN.log`.
+
+### CodeGraph embedded npm packages
+
+Tree digest: SHA-256 over the `sha256sum` lines of every file in the embedded package directory, sorted by path.
+Publication times from the npm registry.
+
+| Package | Version | Published (UTC) | Tree digest |
+|---|---|---|---|
+| `@clack/core` | 1.3.0 | 2026-04-29T18:10:52Z | `8f9a9681e467ac11ff0195499106ef924047f9fc906a3ecb48c451a4eaa9beb5` |
+| `@clack/prompts` | 1.3.0 | 2026-04-29T18:10:53Z | `39bf994869af2926088ed82c246b325182468007773d0a45ec1eee58e4fa4d4a` |
+| `commander` | 14.0.3 | 2026-01-31T01:47:17Z | `4a454a7aeb0c0375c1b3478b18ea290e876b94fb89de90ebedb35e5c8bd83450` |
+| `fast-string-truncated-width` | 3.0.3 | 2025-09-30T19:48:51Z | `86a532f17048a14e8775c9c309d29f0b05a402d104a218256a45c2a0524c2a57` |
+| `fast-string-width` | 3.0.2 | 2025-09-30T10:31:05Z | `56841bc1b2cf9bdc214d7c1977793aaad4415d56c54628df3d63dd3cf6f836e8` |
+| `fast-wrap-ansi` | 0.2.0 | 2025-09-30T17:51:16Z | `e8e70bef7167c9070387ea6ff339b0fa32d9dfd957ac3b08aec25a0c29f19f18` |
+| `ignore` | 7.0.14 | 2026-10-23T23:24:50Z | `c998b91bbf09ce204887b2c5d6a96b3bd1bad2c8c2bbf524f3e527917e386be6` |
+| `jsonc-parser` | 3.3.1 | 2024-06-24T21:12:45Z | `4cf18bb4ebee2bf8fc38254c00a5c85cc7e0459466ce269493ddf352b629bb83` |
+| `picomatch` | 4.0.7 | 2026-08-24T14:36:23Z | `adf2a5aa4f977705f18b53c02009c4d11262606cb2f5689a599af69b1c05b75c` |
+| `sisteransi` | 1.0.5 | 2020-03-18T12:53:26Z | `44aa728b1975861312b94b99d47e852357c1fd184d6a757992b67ed276db280d` |
+| `tree-sitter-wasms` | 0.1.13 | 2025-10-07T15:03:38Z | `18774350bef5e7d7a59d41f3bec70ccf06434a467b4dc8af249b0d9ec3d2e736` |
+| `web-tree-sitter` | 0.25.10 | 2025-09-22T22:23:13Z | `fef3d98fa826123dec37685b310b7f8a0a7ebf02ca4998739aeab6578645aba1` |
+
+Packages: `@colbymchenry/codegraph@1.6.7` integrity `sha512-A3k8VPDF8T5bpVHuLVzpWvBgl3Hh4avvWlFYo6jY7CAEZ7Qcx1fFVvN/aFkPAEIRpFlkr7fs0v3R6yHRx0bNgw==` and `@colbymchenry/codegraph-win32-x64@1.6.7`
+integrity `sha512-3sJog6gH6Dn/aQgK6Fus7pbH0r8+jGCzIIjpiRDyTWZFs4CJ0MX/zD9LS3fmzA2rTyc4UfropvSHCIV20dPHWw==`, both equal to their attested subject digests; source
+`https://registry.npmjs.org`.
+
+### graphify wheels
+
+Source `https://pypi.org`; the wheel file chosen for this platform, its upload time and PyPI's SHA-256.
+
+| Distribution | Version | Wheel | Uploaded (UTC) | SHA-256 |
+|---|---|---|---|---|
+| `graphifyy` | 0.9.129 | `graphifyy-0.9.129-py3-none-any.whl` | 2026-12-09T01:27:46Z | `b69f013759072f0d74b3465e414e73bfbb7513cc6977e98e3dcd98612736bfc6` |
+| `networkx` | 3.7 | `networkx-3.7-py3-none-any.whl` | 2026-09-21T16:45:14Z | `e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0` |
+| `numpy` | 2.5.5 | `numpy-2.5.5-cp314-cp314-win_amd64.whl` | 2026-11-15T21:31:17Z | `20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710` |
+| `pyyaml` | 6.0.4 | `pyyaml-6.0.4-cp314-cp314-win_amd64.whl` | 2026-11-20T23:36:44Z | `1d2f08c122727c86f8303bb1dd45159ca1de1f2d68798e671ec46974e321008e` |
+| `rapidfuzz` | 3.14.7 | `rapidfuzz-3.14.7-cp314-cp314-win_amd64.whl` | 2026-12-01T20:13:48Z | `7951e2b5cb245cafa177948ac2a2a462458ce86816af59dc1e6682bfc173ce8a` |
+| `tree-sitter` | 0.25.2 | `tree_sitter-0.25.2-cp314-cp314-win_amd64.whl` | 2025-09-25T17:37:57Z | `4973b718fcadfb04e59e746abfbb0288694159c6aeecd2add59320c03368c721` |
+| `tree-sitter-bash` | 0.25.1 | `tree_sitter_bash-0.25.1-cp310-abi3-win_amd64.whl` | 2025-12-02T17:01:06Z | `52a6802d9218f86278aa3e8b459c3abdad67eed0fde1f9f13aca5b6c634217a6` |
+| `tree-sitter-c` | 0.24.2 | `tree_sitter_c-0.24.2-cp310-abi3-win_amd64.whl` | 2026-04-22T08:06:12Z | `abb549225091f7b25df2dd3a0143ece6e208f7055d8bcb4700b41ee79b9ef1e1` |
+| `tree-sitter-c-sharp` | 0.24.0 | `tree_sitter_c_sharp-0.24.0-cp310-abi3-win_amd64.whl` | 2026-11-18T15:28:02Z | `f23bfec0bb3dd7b5bc1387255a0d4c955878fb24df78135597d89e63d8295ffa` |
+| `tree-sitter-cpp` | 0.23.4 | `tree_sitter_cpp-0.23.4-cp39-abi3-win_amd64.whl` | 2024-11-11T06:59:22Z | `68606a45bea92669d155399e1239f771a7767d8683cd8f8e30e7d813107030ca` |
+| `tree-sitter-elixir` | 0.3.5 | `tree_sitter_elixir-0.3.5-cp39-abi3-win_amd64.whl` | 2026-03-02T13:31:07Z | `c0b5df229405d42ba5c94254d92e414b1f200be8422561d243ae5b3558e84f76` |
+| `tree-sitter-fortran` | 0.6.0 | `tree_sitter_fortran-0.6.0-cp39-abi3-win_amd64.whl` | 2026-04-24T14:15:09Z | `cccd5bce1cdebcf34d3a130ecf4944bc409ddc93096317e3249838ffdaf927eb` |
+| `tree-sitter-go` | 0.25.0 | `tree_sitter_go-0.25.0-cp310-abi3-win_amd64.whl` | 2025-08-29T06:20:23Z | `30d4ada57a223dfc2c32d942f44d284d40f3d1215ddcf108f96807fd36d53022` |
+| `tree-sitter-groovy` | 0.1.2 | `tree_sitter_groovy-0.1.2-cp39-abi3-win_amd64.whl` | 2024-11-19T04:33:04Z | `bb8b20e2c92a18509ad3b830aeba9f5754778903e7dfd6999c3efb3c79c43d76` |
+| `tree-sitter-java` | 0.23.5 | `tree_sitter_java-0.23.5-cp39-abi3-win_amd64.whl` | 2024-12-21T18:24:22Z | `1ee45e790f8d31d416bc84a09dac2e2c6bc343e89b8a2e1d550513498eedfde7` |
+| `tree-sitter-javascript` | 0.25.0 | `tree_sitter_javascript-0.25.0-cp310-abi3-win_amd64.whl` | 2025-09-01T07:13:42Z | `e5ed840f5bd4a3f0272e441d19429b26eedc257abe5574c8546da6b556865e3c` |
+| `tree-sitter-json` | 0.24.8 | `tree_sitter_json-0.24.8-cp39-abi3-win_amd64.whl` | 2024-11-11T06:04:57Z | `e4849a03cd7197267b2688a4506a90a13568a8e0e8588080bd0212fcb38974e3` |
+| `tree-sitter-julia` | 0.23.1 | `tree_sitter_julia-0.23.1-cp39-abi3-win_amd64.whl` | 2024-11-11T05:29:25Z | `13031aa4c9ac7d0665aa3ecd9fbc6f9c6afd601c68f6ae67a8eeaca01465aeed` |
+| `tree-sitter-kotlin` | 1.1.0 | `tree_sitter_kotlin-1.1.0-cp39-abi3-win_amd64.whl` | 2025-01-09T19:02:12Z | `d4d3f330f515ba8b91da04a5335eb9ff3ce071c7b7855958912f2560f6e14976` |
+| `tree-sitter-lua` | 0.5.0 | `tree_sitter_lua-0.5.0-cp310-abi3-win_amd64.whl` | 2026-02-26T17:07:32Z | `ace3dd61218124ee08410a55601cb5fbbb00be3ee004b30e705cef9ef25165a9` |
+| `tree-sitter-objc` | 3.0.2 | `tree_sitter_objc-3.0.2-cp39-abi3-win_amd64.whl` | 2024-12-16T00:37:34Z | `f3c93e991a86e96b8996cc735a4b31b38c65820913bf5a96904d07a51a8d9423` |
+| `tree-sitter-php` | 0.24.1 | `tree_sitter_php-0.24.1-cp310-abi3-win_amd64.whl` | 2025-08-16T22:14:37Z | `1a1b65b72a8410d421f914ee13d38fd546a94d01cb834f69b27c78ba7589a5b5` |
+| `tree-sitter-powershell` | 0.26.4 | `tree_sitter_powershell-0.26.4-cp310-abi3-win_amd64.whl` | 2026-05-04T15:13:16Z | `702eadf70ec8b1fd0bbf9b4169ed58f0ee0bcab333e5103e97c0f562be299088` |
+| `tree-sitter-python` | 0.25.0 | `tree_sitter_python-0.25.0-cp310-abi3-win_amd64.whl` | 2025-09-11T06:47:55Z | `9bcde33f18792de54ee579b00e1b4fe186b7926825444766f849bf7181793a76` |
+| `tree-sitter-ruby` | 0.23.1 | `tree_sitter_ruby-0.23.1-cp39-abi3-win_amd64.whl` | 2024-11-11T04:51:27Z | `02e2c19ebefe29226c14aa63e11e291d990f5b5c20a99940ab6e7eda44e744e5` |
+| `tree-sitter-rust` | 0.24.2 | `tree_sitter_rust-0.24.2-cp39-abi3-win_amd64.whl` | 2026-03-27T21:08:54Z | `4529c125d928882ddfb879fdc6bc0704913261ecc078b6fa7902559e0daf200d` |
+| `tree-sitter-scala` | 0.26.14 | `tree_sitter_scala-0.26.14-cp39-abi3-win_amd64.whl` | 2026-11-26T05:41:15Z | `177b9a97b40c2eda34d027d378607bad141cc4507d5277fd732dd721d47dc2de` |
+| `tree-sitter-swift` | 0.7.4 | `tree_sitter_swift-0.7.4-cp38-abi3-win_amd64.whl` | 2026-10-04T03:18:29Z | `6edfdeff86d842e7ee54f2a5d77dad9b6d9cc8b9f1ae0342e1c4349c44348803` |
+| `tree-sitter-typescript` | 0.23.2 | `tree_sitter_typescript-0.23.2-cp39-abi3-win_amd64.whl` | 2024-11-11T02:36:07Z | `3f730b66396bc3e11811e4465c41ee45d9e9edd6de355a58bbbc49fa770da8f9` |
+| `tree-sitter-verilog` | 1.0.3 | `tree_sitter_verilog-1.0.3-cp39-abi3-win_amd64.whl` | 2024-11-10T23:35:29Z | `da82da153a8d515941da26d84d51b6b79d0fe42d0a0de19845562c3b1dd091c1` |
+| `tree-sitter-zig` | 1.1.2 | `tree_sitter_zig-1.1.2-cp39-abi3-win_amd64.whl` | 2024-12-22T01:27:37Z | `7b94f00a0e69231ac4ebf0aa763734b9b5637e0ff13634ebfe6d13fadece71e9` |
+| `watchdog` | 7.1.1 | `watchdog-7.1.1-py3-none-win_amd64.whl` | 2026-11-21T13:21:07Z | `f6e0da274cc1610b37ff7afe0c2a2b454308a0684efea0bfb7bedaa530b08106` |
