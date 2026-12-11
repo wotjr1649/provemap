@@ -11,7 +11,7 @@ Apply the steps in order; the first that fires decides.
 
 1. **Principle gate (G1).** SKIP if the feature sends code or prompts off the machine, makes a default network call,
    collects telemetry, needs a Node/Python/LLM runtime, adds a write path to MCP, or opens a network listener.
-2. **Requirement link.** With no link to R1–R9 ([intent](changes/0001-poc/intent.md)): SKIP if the cost is large,
+2. **Requirement link.** With no link to R1–R9 ([0001 intent](changes/0001-poc/intent.md)) or R10–R15 ([0002 intent](changes/0002-multilang/intent.md)): SKIP if the cost is large,
    otherwise DEFER.
 3. **BUILD** when it serves a core requirement (R1–R4, R7, or Windows path safety under R8) and no tool shows it done
    correctly. "It exists" is not "it is correct": the evidence must show it meeting the requirement.
@@ -53,6 +53,8 @@ Last triaged: CodeGraph v1.6.7, Graphify 0.9.125 (2026-12-03).
 | Differential test: incremental equals full, as canonical dumps, in CI | R4 |
 | Oracle precision harness per language, kind, status and decider | R1, R9 |
 | Save-to-answer p50/p95 harness on Windows | R2 |
+| *(0002)* Delete-and-rebuild identity per language, in CI | R12 |
+| *(0002)* Language-agnostic conformance runner for every proof-rule language | R4, R10 |
 | Edge status with fixed reason codes and decider | R1 |
 | T-SQL object model on the owner's grammar | R7 |
 | TypeScript → T-SQL edges | R7 |
@@ -78,6 +80,9 @@ Last triaged: CodeGraph v1.6.7, Graphify 0.9.125 (2026-12-03).
 | Skip nested repositories and worktrees inside the root | CodeGraph | E1 |
 | `status` tool and command | CodeGraph | E1 |
 | Commit-sequence bookmark semantics (as `min_version`) | RelateDB | E1 |
+| *(0002)* Several languages in one graph per repository, language as a row attribute (R11; cost: medium, sliced in S4; interacts with O-5 failure scope, kept engine-wide; kill: never, it is the requirement) | CodeGraph 1.6.7, graphify 0.9.129 | E1 (source read 2026-12-11) |
+| *(0002)* Symbols by name from tree-sitter `tags.scm` queries for languages without proof rules, only as `candidate` (R10; deferred to after S9, each grammar an owner question; kill: candidates mislead agents in evaluation) | tree-sitter code navigation, GitHub | E1 |
+| *(0002)* Self-ignoring `.gitignore` (`*`) as the first file of a provemap data directory (R14; cost: small; defence in depth only, the index check of B10 is the admission) | CodeGraph 1.6.7 (`.codegraph/.gitignore`; issues #484, #492, #788) | E1 |
 
 ### DEFER (trigger)
 

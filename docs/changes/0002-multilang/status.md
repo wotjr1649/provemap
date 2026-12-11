@@ -1,0 +1,65 @@
+# 0002-multilang — Status
+
+Working handoff. Update it whenever work stops.
+
+| Field | Value |
+|---|---|
+| Stage | Build (S1 next) |
+| Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
+| Approved records | The revision-4 record set, approved 2026-12-11: intent.md revision 2, spec.md revision 4, plan.md revision 3; D-032 to D-038 accepted. |
+| Current step | S0: records approved; PR #33 waits for exact-head review, `ci` and the owner's merge approval. |
+| Next action | After merge: S1's registered measurement plan (tool qualification, main versus frozen branch, test-time accounting), reviewed before any run. |
+
+## Open questions for the owner
+
+None open. Answered 2026-12-11 (Log): 0001 is suspended and 0002 is the only active change; tier 1 waits until after
+S9; the frozen branch is archived in this repository after a public-history scan; in-repository mode checks the git
+index and refuses when unsure. Pending by design: the B8 cap table, after S8's baseline.
+
+## Carry map from 0001
+
+0001 is suspended, not accepted (D-038). Its status.md at `51e5c10` and, for revision 15/A1, at the frozen branch's
+head `25204a8` keep the full records; this map only routes them.
+
+| Item | State | Next step | Prerequisite |
+|---|---|---|---|
+| O-1 MXC | open, waiting for the owner | S10 (P11) | owner reports the Windows update |
+| O-2, O-3, O-4, O-6, O-7, O-11 | done or closed as recorded | — | — |
+| O-5 failure isolation (revision 12) | merged on main | its scope is kept engine-wide by B2(c) | — |
+| Revisions 13 (watch queue) and 14 (watch-store admission) | approved; implemented only on the frozen branch; not on main | frozen; each returns only as its own slice re-reviewed against main when a 0002 step needs it (none does now) | that step's design review |
+| O-8 engine identity, A1 development in CI, contract alignment | open | S4 first pull request; A1 in CI with S2 (touches `.github/`) | owner merge approval for `.github/` |
+| O-9 storage measurements | open | S1 and S8 registrations | — |
+| O-10 settings | open | S7, before S8 | design review; D-030 |
+| Preliminary freshness comparison | 10 completed, 1 interrupted, 121 not started; states kept | superseded in method by B7/B9 at S8 and S10 | retry decisions stay the owner's |
+| Revision 15/A1: O-12, stage 4 final-source failure (final-a1, cause unproven), stages 5 and 6, 100-B1 (open, blocking) | frozen on `poc/watch-path-identity` | none unless the owner decides a return after S1; every listed obligation must then close first | S1(b) evidence and owner decision |
+| PR #32 (Windows alias) | on hold | owner decision | — |
+
+## Log
+
+- 2026-12-11 — Owner, in the session that started this change (verbatim request, then selections):
+  "어떻게 하는게 좋을지 right pane의 codex와 함께 웹검색을 하고 심층 분석해서, 종합후 UI 선택형으로 전부 제안하라. 언어 지원이라는 것은 각 프로젝트별, 개발자 별로 사용 언어가 다를텐데 해당 프로젝트에서 확인되는 언어를 파악해서 코드 지도를 만들고, 문서 가 있다면 문서가 어떤 코드 개발 에 연결 되어있는지 매핑하는것 을 원한다. … 모든 언어를 파싱, 추출, 해석, 증분, 저장 후 반영 시간, 조회, 전체 인덱싱 속도 비교, 해당 저장소 그래프 내용 전부 제거하고 나서 재 파싱해도 동일한 구조로 구성이 되는지도 검증을 해야하고, 모든 범위에서 codegraph와 graphify 보다 월등하게 빨라야 한다. 또한 독창적인 개성도 있고, 성능, 메모리도 증명 되어야 한다. 그리고 현재 테스트와 구현 방식이 너무 느리다. 과설계, 과테스트 하는 부분은 없는지도 누락없이 전수 조사하라. 파싱 결과 db는 저장소 별로 만들것인지 아니면 중앙에서 하나로 관리 할 것인지도 판단 요청한다."
+  Selections (option labels): 그래프 구조 "저장소 1개 그래프 + 언어별 분할"; DB 위치 "저장소별 DB, 중앙 폴더 보관";
+  언어 지원 "자동 감지 + 단계별 지원"; 개발 순서 "혼합 지도·문서→코드·조회 먼저"; watcher "동결 후 main 기준 재출발";
+  테스트 정책 "계층화 + 언어 공통 적합성"; 진행 절차 "작은 수직 단위 + 검토 2회"; 변경 관리 "새 change 0002로 시작";
+  속도 목표 "셀별 중앙값 2배·p95 1.5배"; 메모리 "측정 후 상대+절대 상한"; 다음 단계 "제안서 작성 + 제한된 측정";
+  차별점 "검증 가능한 답, 재구축 동일성 보장, 문서→코드 매핑과 drift, T-SQL·Windows·로컬 전용".
+  Tool versions: graphify "7일 지난 릴리스. 결정은 폐기하고 최신 버전인 0.9.129로 한다."; CodeGraph "가장 최신 버전으로 진행한다. 가장 최신 버전은 tag를 뜻한다. 결정에서 수정해야하는 부분이 있으면 수정하라."
+  Later: "그리고 로컬 db는 .gitignore처럼 추적안되게 관리 해야 한다. git 추적이 되면 안될것 같다 . 이것도 codex와 함께 판단 요청한다."; selections 의존성 기준 "도구 본체만 예외, 의존성은 7일 유지"; 내부 전용 "외부 기본 + 명시적 내부 모드"; 추적 확인 "새로 만들 때만 확인, 강제 추가는 한계 명시".
+  Then: "0002 초안 작성 진행하고 codex로 적대적 검토, 검수, 리뷰 받아라". These are directions, not approval of any record.
+- 2026-12-11 — Review 114 of revision 1 (`ed0a1b2`): HOLD, 16 open findings (3 blocking). Owner selections on its
+  questions: 추적 증거 "자체 인덱스 경로 검사, 모르면 거부"; 0001 처리 "0001 보존·중단, 0002만 활성"; 1단계 언어
+  "S9 이후로 보류, 0단계 감지만"; 동결 브랜치 "공개 이력 검사 후 원격에 보관 push". Revision 2 answers every finding.
+- 2026-12-11 — Frozen branch `poc/watch-path-identity` archived unchanged at `25204a8` (owner: "공개 이력 검사 후 원격에 보관
+  push"). Scan before the push, over every commit beyond `main`: absolute host paths, account e-mail and common
+  credential-token patterns 0 hits (file and line only would have been printed); no binary file; no blob over 1 MB.
+  No pull request was opened.
+- 2026-12-11 — Review 115 of revision 2 (`be5ab53`): HOLD, 6 open findings (1 blocking: full-index p95 and cold cache
+  had been dropped). Revision 3 restores them and answers the rest; it also corrects the base: main has revision 12,
+  not 13 and 14.
+- 2026-12-11 — Review 116 of revision 3 (`c589dc7`): HOLD, 1 open finding (the engine-directory allow-list omitted
+  the reset marker `graph.db.reset`). Revision 4 admits it and tests the blocked-replacement case.
+- 2026-12-11 — PR #33 opened at `67bae88`; Reviewer report (Codex) at that head: 0 open findings, posted to the pull request.
+- 2026-12-11 — **Approval.** Owner, asked whether to approve the exact revision-4 text at PR #33 head `67bae88` (intent,
+  spec, plan, decisions D-032 to D-038, docs/development.md condition 2), selected "revision 4 승인 (추천)". Applied: the three records'
+  status lines read approved, D-032 to D-038 read accepted, Stage moves to Build. Merge of PR #33 is not approved by this
+  and needs the owner's approval at its final head.

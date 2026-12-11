@@ -63,7 +63,8 @@ A code or documentation analysis tool named in the owner's request for a compari
 plan, may be installed and run by any agent the work is delegated to, without further approval (D-028), when all of
 these conditions hold. They are the isolation the owner chose for such tools, in place of a VM or MXC. They limit
 accidental exposure and side effects; against a malicious tool the barrier is the age rule and the static review,
-since the tool still runs as the owner's Windows user. A tool that cannot meet one is not run; ask the owner.
+since the tool still runs as the owner's Windows user. For the tools D-035 names, only the dependency age rule and
+the static review remain of that barrier. A tool that cannot meet one is not run; ask the owner.
 
 1. **Request:** the delegating brief and the record (8) quote what names each tool: the owner's words in the current
    session or in a `status.md` Log entry, with the date, or the approved plan's text with its file, step and revision.
@@ -72,7 +73,9 @@ since the tool still runs as the owner's Windows user. A tool that cannot meet o
 2. **Version:** the newest release published at least 7 days before the run, or the version the owner or the plan
    names if it is that old, from the tool's own registry or release page (npm, PyPI, crates.io, GitHub releases). Its
    whole dependency tree is resolved against the same cutoff (npm `--before <date>`, uv `--exclude-newer <date>`);
-   record the resolved packages with their publication dates.
+   record the resolved packages with their publication dates. For CodeGraph and graphify, D-035 replaces the tool's
+   age rule: the tool is the release tag D-035 names, with no age wait, while its dependency tree keeps the 7-day
+   cutoff, enforced and recorded as D-035 states, or the tool is not run.
 3. **Static review first:** read how it installs and what it does at run time: telemetry, update checks, downloads,
    LLM or other network calls, files read or written outside the directories it is given, background processes,
    commands that change host, editor or agent configuration, and whether it executes, loads or installs anything
