@@ -24,8 +24,9 @@ if ($RunsJson) {
     $text = Get-Content -Raw -LiteralPath $RunsJson
 } else {
     # The whole completed history on main, page by page: an old failure must stay visible however many runs followed it.
-    $jq = '.workflow_runs[] | {databaseId: .id, conclusion: .conclusion, headSha: .head_sha, createdAt: .created_at, url: .html_url}'
-    $lines = gh api 'repos/{owner}/{repo}/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=100' --paginate --jq $jq
+    # No branch or status filter in the query: GitHub caps filtered lists at 1,000 results; the selection is done here.
+    $jq = '.workflow_runs[] | select(.head_branch == "main" and .status == "completed") | {databaseId: .id, conclusion: .conclusion, headSha: .head_sha, createdAt: .created_at, url: .html_url}'
+    $lines = gh api 'repos/{owner}/{repo}/actions/workflows/nightly.yml/runs?per_page=100' --paginate --jq $jq
     if ($LASTEXITCODE -ne 0) { Block 'cannot read the nightly runs with gh' $null }
     $text = "[$(@($lines | Where-Object { $_ }) -join ',')]"
 }

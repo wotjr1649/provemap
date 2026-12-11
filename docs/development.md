@@ -57,8 +57,8 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 
    The gate's rule: an outstanding failure is the most recent completed nightly run on `main` whose conclusion is not
    `success`, when no successful nightly run on `main` created after it ran at a different head commit (a pass on unchanged
-   inputs does not clear it). It reads the whole completed history of `nightly.yml` on `main`, page by page, so an old failure
-   stays visible however many runs followed it; when that history cannot be read the gate is `BLOCKED`. It is also `BLOCKED` when
+   inputs does not clear it). It reads the whole completed history of `nightly.yml` on `main`, page by page without a server-side filter (GitHub
+   caps filtered lists at 1,000 results), so an old failure stays visible however many runs followed it; when that history cannot be read the gate is `BLOCKED`. It is also `BLOCKED` when
    no completed run exists on `main` or the latest is older than 72 hours. Nothing else is read. After a fix merges, dispatch
    nightly on `main` once (`gh workflow run nightly.yml --ref main`).
 
