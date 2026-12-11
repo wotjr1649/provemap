@@ -6,9 +6,9 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Design (S0) |
 | Approval | none yet |
-| Approved records | none; intent.md, spec.md and plan.md are revision 2 drafts |
-| Current step | S0: revision 2 answers review 114 (HOLD, 16 findings) and the owner's four answers of 2026-12-11; re-review pending. |
-| Next action | Independent re-review of revision 2; resolve findings; owner approval of the exact text; archive the frozen branch after its public-history scan. |
+| Approved records | none; intent.md, spec.md and plan.md are revision 3 drafts (intent unchanged since revision 2) |
+| Current step | S0: revision 3 answers review 115 (HOLD, 6 findings); re-review pending. The frozen branch is archived (see Log). |
+| Next action | Independent re-review of revision 3; resolve findings; owner approval of the exact text. |
 
 ## Open questions for the owner
 
@@ -26,6 +26,7 @@ head `25204a8` keep the full records; this map only routes them.
 | O-1 MXC | open, waiting for the owner | S10 (P11) | owner reports the Windows update |
 | O-2, O-3, O-4, O-6, O-7, O-11 | done or closed as recorded | — | — |
 | O-5 failure isolation (revision 12) | merged on main | its scope is kept engine-wide by B2(c) | — |
+| Revisions 13 (watch queue) and 14 (watch-store admission) | approved; implemented only on the frozen branch; not on main | frozen; each returns only as its own slice re-reviewed against main when a 0002 step needs it (none does now) | that step's design review |
 | O-8 engine identity, A1 development in CI, contract alignment | open | S4 first pull request; A1 in CI with S2 (touches `.github/`) | owner merge approval for `.github/` |
 | O-9 storage measurements | open | S1 and S8 registrations | — |
 | O-10 settings | open | S7, before S8 | design review; D-030 |
@@ -48,3 +49,10 @@ head `25204a8` keep the full records; this map only routes them.
 - 2026-12-11 — Review 114 of revision 1 (`ed0a1b2`): HOLD, 16 open findings (3 blocking). Owner selections on its
   questions: 추적 증거 "자체 인덱스 경로 검사, 모르면 거부"; 0001 처리 "0001 보존·중단, 0002만 활성"; 1단계 언어
   "S9 이후로 보류, 0단계 감지만"; 동결 브랜치 "공개 이력 검사 후 원격에 보관 push". Revision 2 answers every finding.
+- 2026-12-11 — Frozen branch `poc/watch-path-identity` archived unchanged at `25204a8` (owner: "공개 이력 검사 후 원격에 보관
+  push"). Scan before the push, over every commit beyond `main`: absolute host paths, account e-mail and common
+  credential-token patterns 0 hits (file and line only would have been printed); no binary file; no blob over 1 MB.
+  No pull request was opened.
+- 2026-12-11 — Review 115 of revision 2 (`be5ab53`): HOLD, 6 open findings (1 blocking: full-index p95 and cold cache
+  had been dropped). Revision 3 restores them and answers the rest; it also corrects the base: main has revision 12,
+  not 13 and 14.
