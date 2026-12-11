@@ -61,7 +61,9 @@ fn may_bind_module(conn: &Connection, target: Option<&str>) -> store::Result<boo
     if matches!(last, "" | "self" | "super" | "crate") {
         return Ok(true);
     }
-    let mut stmt = conn.prepare_cached("SELECT DISTINCT kind FROM symbols WHERE name = ?1")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT kind FROM symbols WHERE language = 'rust' AND name = ?1",
+    )?;
     let kinds = stmt
         .query_map([last], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -87,7 +89,7 @@ fn may_bind_module(conn: &Connection, target: Option<&str>) -> store::Result<boo
 fn renames(conn: &Connection, names: &mut BTreeSet<String>) -> store::Result<()> {
     type Row = (String, String, String, String, u32, String);
     let mut stmt = conn.prepare_cached(
-        "SELECT path, kind, name, qualified_name, ordinal, signature FROM symbols WHERE kind IN ('use', 'type', 'generic', 'impl', 'field') AND signature IS NOT NULL",
+        "SELECT path, kind, name, qualified_name, ordinal, signature FROM symbols WHERE language = 'rust' AND kind IN ('use', 'type', 'generic', 'impl', 'field') AND signature IS NOT NULL",
     )?;
     let rows: Vec<Row> = stmt
         .query_map([], |r| {
@@ -123,7 +125,7 @@ fn renames(conn: &Connection, names: &mut BTreeSet<String>) -> store::Result<()>
             }
             if k == kind::IMPL {
                 let mut items = conn.prepare_cached(
-                    "SELECT name FROM symbols WHERE path = ?1 AND parent_kind = 'impl' AND parent_qualified_name = ?2 AND parent_ordinal = ?3",
+                    "SELECT name FROM symbols WHERE language = 'rust' AND path = ?1 AND parent_kind = 'impl' AND parent_qualified_name = ?2 AND parent_ordinal = ?3",
                 )?;
                 let items = items
                     .query_map(rusqlite::params![path, q, ordinal], |r| {

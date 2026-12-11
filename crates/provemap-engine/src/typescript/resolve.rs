@@ -188,8 +188,9 @@ impl World {
         let paths = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        let mut stmt =
-            conn.prepare_cached("SELECT path, signature FROM symbols WHERE kind = ?1")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT path, signature FROM symbols WHERE language = 'typescript' AND kind = ?1",
+        )?;
         let texts = stmt
             .query_map([kind::CONFIG], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -311,9 +312,9 @@ impl R<'_> {
         if let Some(f) = self.w.files.get(path) {
             return Ok(f.clone());
         }
-        let mut stmt = self
-            .conn
-            .prepare_cached(&format!("SELECT {COLS} FROM symbols WHERE path = ?1"))?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND path = ?1"
+        ))?;
         let syms = stmt
             .query_map([path], row)?
             .collect::<rusqlite::Result<Vec<Sym>>>()?;
@@ -342,25 +343,25 @@ impl R<'_> {
         }
         let sql = match which {
             "member" => format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
                 kind::METHOD,
                 kind::PROPERTY
             ),
             // declarations that merge with a class
             "merge" => format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
                 kind::INTERFACE,
                 kind::NAMESPACE
             ),
             // the named types a declaration may have
             "typedecl" => format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND kind IN ('{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
                 kind::TYPE,
                 kind::INTERFACE
             ),
             // what a call may name
             "callable" => format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind IN ('{}', '{}', '{}', '{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND kind IN ('{}', '{}', '{}', '{}', '{}') ORDER BY path, kind, qualified_name, ordinal",
                 kind::FUNCTION,
                 kind::METHOD,
                 kind::VARIABLE,
@@ -368,7 +369,7 @@ impl R<'_> {
                 kind::PARAMETER
             ),
             _ => format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND visibility = '{}' ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND visibility = '{}' ORDER BY path, kind, qualified_name, ordinal",
                 vis::GLOBAL
             ),
         };
@@ -379,7 +380,7 @@ impl R<'_> {
         if which == "member" {
             // a constructor parameter property is a member too
             let mut stmt = self.conn.prepare_cached(&format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = '{}' AND attributes LIKE '%\"property\"%' ORDER BY path, kind, qualified_name, ordinal",
+                "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND name = ?1 AND kind = '{}' AND attributes LIKE '%\"property\"%' ORDER BY path, kind, qualified_name, ordinal",
                 kind::PARAMETER
             ))?;
             v.extend(
@@ -867,7 +868,7 @@ impl R<'_> {
             return Ok(s.clone());
         }
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {COLS} FROM symbols WHERE kind IN ('{}', '{}') AND attributes LIKE '%\"super:%' \
+            "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND kind IN ('{}', '{}') AND attributes LIKE '%\"super:%' \
              ORDER BY path, kind, qualified_name, ordinal",
             kind::CLASS,
             kind::INTERFACE
@@ -1005,7 +1006,7 @@ impl R<'_> {
         let counts = |p: &str| is_typescript(p) || (js && is_javascript(p));
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT path, name FROM symbols WHERE kind = ?1 AND visibility = ?2")?;
+            .prepare_cached("SELECT path, name FROM symbols WHERE language = 'typescript' AND kind = ?1 AND visibility = ?2")?;
         let mut names = stmt
             .query_map([kind::AMBIENT_MODULE, vis::GLOBAL], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -1029,9 +1030,9 @@ impl R<'_> {
 
     /// The configs' paths and texts (`None` when not held), `.gitignore` files left out.
     fn configs(&mut self) -> store::Result<Vec<(String, Option<String>)>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT path, signature FROM symbols WHERE kind = ?1")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, signature FROM symbols WHERE language = 'typescript' AND kind = ?1",
+        )?;
         let configs = stmt
             .query_map([kind::CONFIG], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
@@ -1093,9 +1094,9 @@ impl R<'_> {
             foreign |= super::packages::config_leaves(&path, &j);
         }
         let js = self.allow_js()?;
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT path, name, signature FROM symbols WHERE kind = ?1")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, name, signature FROM symbols WHERE language = 'typescript' AND kind = ?1",
+        )?;
         let refs = stmt
             .query_map([kind::REFERENCE], |r| {
                 Ok((
@@ -1124,9 +1125,9 @@ impl R<'_> {
     /// a global or may have left a namespace or enum body.
     fn may_augment(&mut self, path: &str, global: bool) -> store::Result<bool> {
         if self.w.augmented.is_none() {
-            let mut stmt = self
-                .conn
-                .prepare_cached("SELECT path, name FROM symbols WHERE kind = ?1")?;
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT path, name FROM symbols WHERE language = 'typescript' AND kind = ?1",
+            )?;
             let modules = stmt
                 .query_map([kind::AMBIENT_MODULE], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

@@ -302,6 +302,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 7. Language rules
 
+- **A resolver reads only its own partition.** Every statement of a language's resolver and invalidation code that reads `symbols`
+  names that language (`language = 'rust'`, `language = 'typescript'`); a symbol of another partition is never a target, a
+  candidate, a module, a rename step or a reason for a site to re-resolve. Path existence in `files` is the one language-neutral
+  read (a TypeScript specifier that names a `.rs` file finds the file and no module, so a mixed graph and a TypeScript-only graph
+  give it the same edge). There are no cross-language rules: no edge connects a site to a symbol of another language. A test scans
+  the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
+  languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
