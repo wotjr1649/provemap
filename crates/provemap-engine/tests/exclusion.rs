@@ -5,16 +5,20 @@ mod common;
 
 use common::{dump, indexer, put, tmp, ts_full_dump};
 use provemap_engine::confine::{Refusal, Root};
-use provemap_engine::discover::{Admission, Hidden, Rules, discover};
+#[cfg(windows)]
+use provemap_engine::discover::Hidden;
+use provemap_engine::discover::{Admission, Rules, discover};
 use provemap_engine::fresh::read_fresh;
 use provemap_engine::index::{Look, look};
 use provemap_engine::store::{self, Reader};
 use provemap_engine::watch::{Timing, classify, watch};
 use std::path::Path;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+#[cfg(windows)]
 fn junction(link: &Path, target: &Path) {
     std::fs::create_dir_all(target).unwrap();
     let ok = Command::new("pwsh")
@@ -70,6 +74,8 @@ fn b1_the_walk_lists_nothing_of_the_data_directory() {
     assert!(hidden.is_empty(), "{hidden:?}");
 }
 
+// the junction fixture is a Windows reparse point: on Linux it leaves no link, so the test would compare equal trees
+#[cfg(windows)]
 #[test]
 fn b2_a_data_named_link_is_skipped_before_the_link_rules() {
     for (name, spelling) in [("excl_b2_a", ".provemap"), ("excl_b2_b", "PROVEM~1")] {
@@ -125,6 +131,8 @@ fn b3_an_ancestors_node_modules_is_scanned_without_its_data_directories() {
     assert_ne!(ts_full_dump(&b.join("proj"), &b.join("d")), want);
 }
 
+// the junction fixture is a Windows reparse point: on Linux it leaves no link, so the dumps are equal (CI run 48785289428)
+#[cfg(windows)]
 #[test]
 fn b4_a_link_that_points_into_the_data_directory_is_not_cleared() {
     let base = tmp("excl_b4");
@@ -233,6 +241,38 @@ fn b7_the_watcher_drops_the_data_directory_at_every_depth() {
     // a neighbour with a similar name is not the data directory
     assert!(classify(&r, &mut rules, &r.path().join("src/provemap.toy"), false).is_some());
     assert!(classify(&r, &mut rules, &r.path().join("src/.provemap.toy"), false).is_some());
+}
+
+/// R155-1: the exclusion must hold under any spelling of the root that the confined module accepts as the root.
+#[cfg(windows)]
+#[test]
+fn b7b_the_watcher_drops_the_data_directory_under_a_differently_cased_root() {
+    let root = tmp("excl_b7b").join("MixedRoot");
+    put(&root, "a.ts", "export const a = 1;\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let upper = std::path::PathBuf::from(r.path().to_string_lossy().to_ascii_uppercase());
+    assert_ne!(upper, r.path());
+    for p in [
+        ".provemap/.gitignore",
+        ".provemap/note.ts",
+        "PROVEM~1/graph.db",
+        ".provemap:s/x",
+        ".provemap./x",
+    ] {
+        for modified in [false, true] {
+            for base in [r.path(), upper.as_path()] {
+                assert_eq!(
+                    classify(&r, &mut rules, &base.join(p), modified),
+                    None,
+                    "{p} {modified} {}",
+                    base.display()
+                );
+            }
+        }
+    }
+    // the control: an ordinary file under the differently cased root is still the root's file
+    assert!(classify(&r, &mut rules, &upper.join("a.ts"), false).is_some());
 }
 
 #[test]

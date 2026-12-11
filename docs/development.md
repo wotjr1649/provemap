@@ -218,7 +218,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 31 tests |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test | 2 tests |
-| `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 9 tests |
+| `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
 | `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2) | 11 tests |
 | `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |

@@ -108,10 +108,11 @@ impl Pending {
 pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool) -> Option<Signal> {
     // the data directory's own writes are never an update, before any other rule and whatever the spelling (the path
     // may be one the confined module refuses, such as `.provemap:s` or `.provemap.`)
-    if let Ok(inside) = path.strip_prefix(root.path())
+    // (the root boundary is the confined module's own: a differently cased spelling of the root is the same root)
+    if let Ok(inside) = root.components_below(path)
         && inside
             .iter()
-            .any(|c| c.to_str().is_some_and(crate::data_name::is_data_component))
+            .any(|c| crate::data_name::is_data_component(c))
     {
         return None;
     }
