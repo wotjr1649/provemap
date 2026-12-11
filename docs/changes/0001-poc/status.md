@@ -3916,3 +3916,8 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
     - a verdict that never treats a product refusal as a failed premise, with its oracle self-check.
   - Plan revision 2 and the run bindings are registered in the stage-4 ledger; nothing was run.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 105 (HOLD: 104-B1 and 104-B2 retained, 105-B1 new, 100-B1 carried).
+  - The W1-shape oracle was repaired test-only in d095e28. Segment claims are checked before Outside. Outside now needs each failed attempt's deciding Err(Mapped) refusal, a committed loss mark and a recovery route.
+  - Every positive row keeps its fixture with a verdict file; the run shows passing output.
+  - Plan r3 and the bindings are registered in the stage-4 ledger; nothing was run.
+  - Stage is not done and no approval entry changes.
