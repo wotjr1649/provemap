@@ -350,6 +350,43 @@ pub fn is_corrupt(error: &StoreError) -> bool {
     }
 }
 
+/// The `walk_inputs` of one partition in the shape a language reads: `skipped` as an array, `packages` by directory with
+/// the partition's own value (an array of names or null for unknown; a directory it recorded nothing for is left out)
+/// and the shared `exclude` text. `None` when no version recorded any.
+pub fn walk_inputs_for(conn: &Connection, partition: &str) -> Result<Option<String>> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'walk_inputs'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(all) = stored.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+        return Ok(None);
+    };
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "skipped".into(),
+        all["skipped"]
+            .get(partition)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([])),
+    );
+    if let Some(dirs) = all["packages"].as_object() {
+        let mine: serde_json::Map<String, serde_json::Value> = dirs
+            .iter()
+            .filter_map(|(dir, by)| by.get(partition).map(|v| (dir.clone(), v.clone())))
+            .collect();
+        if !mine.is_empty() {
+            out.insert("packages".into(), serde_json::Value::Object(mine));
+        }
+    }
+    if let Some(exclude) = all.get("exclude") {
+        out.insert("exclude".into(), exclude.clone());
+    }
+    Ok(Some(serde_json::Value::Object(out).to_string()))
+}
+
 fn read_version(conn: &Connection) -> Result<(String, u64)> {
     let epoch: String =
         conn.query_row("SELECT value FROM meta WHERE key = 'db_epoch'", [], |r| {

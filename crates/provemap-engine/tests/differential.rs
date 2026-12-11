@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{dump, full_dump, indexer, put, tmp};
+use common::{dump, full_dump, indexer, pair_full_dump, pair_indexer, put, tmp};
 use provemap_engine::index::Invalidation;
 use provemap_engine::store::{Reader, completion};
 use std::path::Path;
@@ -34,6 +34,18 @@ impl Rng {
 
 const NAMES: &[&str] = &["f", "g", "h", "x", "y", "F"];
 const NEW_FILES: &[&str] = &["n1.toy", "N1.toy", "sub/n2.toy", "deep/d/n3.toy", "n4.txt"];
+/// The same with a second language's files: the pair's partitions get the same operations.
+const NEW_PAIR_FILES: &[&str] = &[
+    "n1.toy",
+    "N1.toy",
+    "sub/n2.toy",
+    "deep/d/n3.toy",
+    "n4.txt",
+    "m1.toy2",
+    "M1.toy2",
+    "sub/m2.toy2",
+    "deep/d/m3.toy2",
+];
 const IGNORE_LINES: &[&str] = &[
     "ignored.toy",
     "sub/",
@@ -53,6 +65,14 @@ fn corpus(root: &Path) {
     put(root, "e.toy", "def x\ndef x\ndef x\nuse x\n");
     put(root, "ignored.toy", "def y\n");
     put(root, "notes.txt", "hello\n");
+}
+
+/// The second language's files of the pair corpus.
+fn pair_corpus(root: &Path) {
+    put(root, "a.toy2", "def f\nuse g\ndef x\n");
+    put(root, "b.toy2", "def g\nuse f\nuse x\ndef x\n");
+    put(root, "sub/c.toy2", "def h\nuse h\ndef x\n");
+    put(root, "d.toy2", "def x\ndef x\ndef x\ndef x\nuse y\n");
 }
 
 /// Files under the root as the edit script sees them (everything but directories), relative, sorted.
@@ -91,13 +111,14 @@ fn write_lines(root: &Path, rel: &str, lines: &[Vec<u8>]) {
 }
 
 /// One random operation; returns the paths a watcher would report.
-fn operate(rng: &mut Rng, root: &Path) -> (String, Vec<String>) {
+fn operate(rng: &mut Rng, root: &Path, pair: bool) -> (String, Vec<String>) {
     let all = files(root);
     let toys: Vec<String> = all
         .iter()
-        .filter(|f| f.ends_with(".toy"))
+        .filter(|f| f.ends_with(".toy") || pair && f.ends_with(".toy2"))
         .cloned()
         .collect();
+    let new_files = if pair { NEW_PAIR_FILES } else { NEW_FILES };
     let any_toy = |rng: &mut Rng| {
         if toys.is_empty() {
             "a.toy".to_string()
@@ -163,7 +184,7 @@ fn operate(rng: &mut Rng, root: &Path) -> (String, Vec<String>) {
             (format!("reorder lines in {f}"), vec![f])
         }
         6 => {
-            let f = rng.pick(NEW_FILES).to_string();
+            let f = rng.pick(new_files).to_string();
             let text: String = (0..1 + rng.below(4))
                 .map(|_| {
                     format!(
@@ -208,7 +229,7 @@ fn operate(rng: &mut Rng, root: &Path) -> (String, Vec<String>) {
         }
         9 => {
             let f = any_toy(rng);
-            let g = rng.pick(NEW_FILES).to_string();
+            let g = rng.pick(new_files).to_string();
             if !root.join(&f).exists() || root.join(&g).exists() {
                 return ("nothing".into(), vec![]);
             }
@@ -300,13 +321,37 @@ fn run_seed(
     name: &str,
     coverage: &mut Coverage,
 ) -> Result<usize, String> {
+    run_seed_in(seed, invalidation, name, coverage, false)
+}
+
+type Update = Box<dyn FnMut(&[String]) -> Result<(), String>>;
+
+/// `pair`: two toy languages, `.toy` and `.toy2`, in one graph under the product's dispatch.
+fn run_seed_in(
+    seed: u64,
+    invalidation: Invalidation,
+    name: &str,
+    coverage: &mut Coverage,
+    pair: bool,
+) -> Result<usize, String> {
     let base = tmp(&format!("{name}/{seed}"));
     let (root, data, full) = (base.join("root"), base.join("data"), base.join("full"));
     corpus(&root);
-    let mut ix = indexer(&root, &data);
-    ix.invalidation = invalidation;
-    ix.sweep()
-        .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
+    let mut update: Update;
+    if pair {
+        pair_corpus(&root);
+        let mut ix = pair_indexer(&root, &data);
+        ix.invalidation = invalidation;
+        ix.sweep()
+            .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
+        update = Box::new(move |paths| ix.update(paths).map(|_| ()).map_err(|e| e.to_string()));
+    } else {
+        let mut ix = indexer(&root, &data);
+        ix.invalidation = invalidation;
+        ix.sweep()
+            .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
+        update = Box::new(move |paths| ix.update(paths).map(|_| ()).map_err(|e| e.to_string()));
+    }
     Reader::open(&data)
         .and_then(|mut reader| reader.read(|conn| completion(conn)?.require_ready()))
         .map_err(|e| format!("seed {seed}: initial build: {e}"))?;
@@ -314,16 +359,19 @@ fn run_seed(
     let ops = 1 + rng.below(20);
     let mut log = Vec::new();
     for i in 0..ops {
-        let (what, paths) = operate(&mut rng, &root);
+        let (what, paths) = operate(&mut rng, &root, pair);
         *coverage
             .operations
             .entry(what.split(' ').next().unwrap_or("").to_string())
             .or_default() += 1;
         log.push(what);
-        ix.update(&paths)
-            .map_err(|e| format!("seed {seed}, operation {i} ({log:?}): {e}"))?;
+        update(&paths).map_err(|e| format!("seed {seed}, operation {i} ({log:?}): {e}"))?;
         let incremental = dump(&data);
-        let fresh = full_dump(&root, &full);
+        let fresh = if pair {
+            pair_full_dump(&root, &full)
+        } else {
+            full_dump(&root, &full)
+        };
         if incremental != fresh {
             return Err(format!(
                 "seed {seed}, operation {i}: dumps differ after {log:?}"
@@ -341,7 +389,7 @@ fn run_seed(
             }
         }
     }
-    drop(ix);
+    drop(update);
     let _ = std::fs::remove_dir_all(&base);
     Ok(ops)
 }
@@ -387,9 +435,85 @@ fn a2_incremental_equals_full_on_50_seeds() {
     }
 }
 
+/// Two toy languages in one graph under [provemap_engine::index::Dispatch]: the same edit scripts, with the second
+/// language's files in the corpus and among the operations, and a fresh full build as the oracle.
+#[test]
+fn mixed_toy_incremental_equals_full() {
+    let mut coverage = Coverage::default();
+    let mut operations = 0;
+    for seed in 0..SEEDS {
+        operations += run_seed_in(
+            seed,
+            Invalidation::default(),
+            "differential_pair",
+            &mut coverage,
+            true,
+        )
+        .unwrap();
+    }
+    eprintln!(
+        "S4 (toy pair): {SEEDS} seeds, {operations} operations, every dump equal to a full build\noperations: {:?}",
+        coverage.operations
+    );
+    for outcome in [
+        "\"resolved\" null",
+        "\"candidate\" null",
+        "\"unresolved\" \"no_such_target\"",
+        "\"unresolved\" \"ambiguous_name\"",
+    ] {
+        assert!(
+            coverage.outcomes.contains(outcome),
+            "{outcome} never seen: {:?}",
+            coverage.outcomes
+        );
+    }
+}
+
 /// With a rule disabled, the first seed whose dumps differ (or whose commit is refused).
 fn first_failure(invalidation: Invalidation, name: &str) -> Option<String> {
     (0..SEEDS).find_map(|seed| run_seed(seed, invalidation, name, &mut Coverage::default()).err())
+}
+
+fn first_pair_failure(invalidation: Invalidation, name: &str) -> Option<String> {
+    (0..SEEDS).find_map(|seed| {
+        run_seed_in(seed, invalidation, name, &mut Coverage::default(), true).err()
+    })
+}
+
+/// Design 2.4: on the toy pair rules 1 and 2 must fail a seed, rule 6 stays silent as it does for one toy language
+/// (a toy site resolves by name alone), and rules 3 to 5 are no-ops for the toys (no importers, no path dependents,
+/// no resolution input).
+#[test]
+fn mixed_toy_mutation() {
+    let all = Invalidation::default();
+    let rule1 = first_pair_failure(
+        Invalidation {
+            changed_files: false,
+            ..all
+        },
+        "pair_mutation1",
+    );
+    let rule2 = first_pair_failure(
+        Invalidation {
+            names: false,
+            ..all
+        },
+        "pair_mutation2",
+    );
+    let rule6 = first_pair_failure(
+        Invalidation {
+            targets: false,
+            ..all
+        },
+        "pair_mutation6",
+    );
+    eprintln!("pair: rule 1 off: {rule1:?}\nrule 2 off: {rule2:?}\nrule 6 off: {rule6:?}");
+    assert!(rule1.is_some(), "disabling rule 1 must fail a seed");
+    assert!(rule2.is_some(), "disabling rule 2 must fail a seed");
+    assert!(
+        rule6.is_none(),
+        "rule 6 is redundant with rule 2 for the toy pair: {rule6:?}"
+    );
 }
 
 #[test]

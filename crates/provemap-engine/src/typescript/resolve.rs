@@ -201,17 +201,7 @@ impl World {
                 Err(e) => Some(Err(e)),
             })
             .collect::<rusqlite::Result<HashMap<String, String>>>()?;
-        let walked: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'walk_inputs'",
-                [],
-                |r| r.get(0),
-            )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                e => Err(e),
-            })?;
+        let walked = store::walk_inputs_for(conn, "typescript")?;
         Ok(World {
             stamp,
             modules: Modules::new(IndexFs::new(paths, texts)).walked(walked.as_deref()),

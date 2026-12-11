@@ -5,10 +5,12 @@
 
 mod common;
 
-use common::{put, tmp};
+use common::{Toy2, put, tmp};
 use provemap_engine::confine::Root;
 use provemap_engine::discover::Hidden;
-use provemap_engine::index::{Extraction, Extractor, Indexer, Reach, SiteRow, SymbolChange};
+use provemap_engine::index::{
+    Dispatch, Extraction, ExtractionError, Extractor, Indexer, Reach, Report, SiteRow, SymbolChange,
+};
 use provemap_engine::rust::Rust;
 use provemap_engine::store::{self, Reader, Writer};
 use provemap_engine::toy::Toy;
@@ -17,7 +19,8 @@ use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The first member that claims a path owns it; extraction and resolution go to the owner of the (site) path.
+/// The first member that claims a path owns it; extraction and resolution go to the owner of the (site) path. It
+/// delegates every hook the way [Dispatch] does, as an independent second composite.
 struct Both<A, B>(A, B);
 
 impl<A: Extractor, B: Extractor> Both<A, B> {
@@ -84,10 +87,16 @@ impl<A: Extractor, B: Extractor> Extractor for Both<A, B> {
         rel: &str,
         hidden: Hidden,
     ) -> std::io::Result<Option<serde_json::Value>> {
-        match self.0.packages(root, rel, hidden)? {
-            Some(v) => Ok(Some(v)),
-            None => self.1.packages(root, rel, hidden),
+        let mut out = serde_json::Map::new();
+        for m in [&self.0 as &dyn Extractor, &self.1] {
+            if let Some(v) = m.packages(root, rel, hidden)? {
+                out.insert(m.name().to_string(), v);
+            }
         }
+        Ok((!out.is_empty()).then(|| serde_json::Value::Object(out)))
+    }
+    fn members(&self) -> Vec<&dyn Extractor> {
+        vec![&self.0, &self.1]
     }
     fn ancestor_packages(&self) -> bool {
         self.0.ancestor_packages() || self.1.ancestor_packages()
@@ -101,57 +110,6 @@ impl<A: Extractor, B: Extractor> Extractor for Both<A, B> {
         let mut reach = self.0.path_dependents(conn, changed, files)?;
         reach.add(self.1.path_dependents(conn, changed, files)?);
         Ok(reach)
-    }
-}
-
-/// A second test language with the toy's kind names: '.toy2' files, 'def NAME' and 'use NAME', resolved by name among its
-/// own definitions only (the way a correct resolver of a second language reads the graph).
-struct Toy2;
-
-impl Extractor for Toy2 {
-    fn name(&self) -> &'static str {
-        "toy2"
-    }
-    fn language(&self, path: &str) -> Option<&'static str> {
-        path.ends_with(".toy2").then_some("toy2")
-    }
-    fn extract(&self, _language: &str, path: &str, text: &str) -> Extraction {
-        Toy.extract("toy", path, text)
-    }
-    fn resolve(
-        &self,
-        conn: &Connection,
-        site: &SiteRow,
-    ) -> store::Result<provemap_engine::model::Edge> {
-        use provemap_engine::model::{Edge, EdgeKind, Reason, Status, SymbolKey};
-        let mut stmt = conn.prepare(
-            "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE kind = 'toy_def' AND name = ?1 AND language = 'toy2'
-             ORDER BY path, item_start, ordinal",
-        )?;
-        let targets: Vec<SymbolKey> = stmt
-            .query_map([&site.name], |r| {
-                Ok(SymbolKey {
-                    path: r.get(0)?,
-                    kind: r.get(1)?,
-                    qualified_name: r.get(2)?,
-                    ordinal: r.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let (status, reason, targets) = match targets.len() {
-            0 => (Status::Unresolved, Some(Reason::NoSuchTarget), vec![]),
-            1 => (Status::Resolved, None, targets),
-            _ => (Status::Candidate, None, targets),
-        };
-        Ok(Edge {
-            site: site.key.clone(),
-            kind: EdgeKind::References,
-            status,
-            reason,
-            decider: "toy2.name".into(),
-            count: None,
-            targets,
-        })
     }
 }
 
@@ -662,4 +620,813 @@ fn single_language_graph_unchanged() {
             "{language} resolves something: {rows:?}"
         );
     }
+}
+
+// ---- PR 3: dispatch, per-partition reach, per-partition walk_inputs ----
+
+const RUST_LIB: &str = "pub mod a;\npub fn run(x: Foo) { a::helper(); }\n";
+const RUST_A: &str = "pub fn helper() {}\n";
+const TS_A: &str = "export function helper(): number { return 1; }\n";
+const TS_B: &str = "import { helper } from './a';\nexport const x = helper();\n";
+
+fn dispatch() -> Dispatch {
+    Dispatch::new(vec![Box::new(Rust), Box::new(TypeScript::default())])
+}
+
+/// The files of a small mixed repository.
+fn mixed_files(root: &Path) {
+    put(root, "Cargo.toml", CARGO);
+    put(root, "src/lib.rs", RUST_LIB);
+    put(root, "src/a.rs", RUST_A);
+    put(root, "web/tsconfig.json", TSCONFIG);
+    put(root, "web/a.ts", TS_A);
+    put(root, "web/b.ts", TS_B);
+}
+
+fn open<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
+    let writer = Writer::open(data).unwrap().expect("lease");
+    Indexer::new(Root::new(root).unwrap(), writer, extractor)
+}
+
+/// A swept mixed graph under [Dispatch].
+fn mixed(
+    case: &str,
+) -> (
+    Indexer<Dispatch>,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let base = tmp(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    mixed_files(&root);
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    (ix, base, root, data)
+}
+
+fn dump_of(data: &Path) -> String {
+    common::dump(data)
+}
+
+/// The graph a fresh full build of the same files gives.
+fn full_dump_of<E: Extractor>(root: &Path, base: &Path, extractor: E) -> String {
+    let data = base.join("full");
+    let _ = std::fs::remove_dir_all(&data);
+    let mut ix = open(root, &data, extractor);
+    ix.sweep().unwrap();
+    drop(ix);
+    dump_of(&data)
+}
+
+fn sites_of(data: &Path, language: &str) -> usize {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            c.query_row(
+                "SELECT count(*) FROM sites WHERE language = ?1",
+                [language],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap()
+        .value as usize
+}
+
+fn partitions(report: &Report) -> Vec<(&str, usize)> {
+    report
+        .resolved_by_partition
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect()
+}
+
+fn assert_counter(report: &Report) {
+    assert_eq!(
+        report.resolved_by_partition.values().sum::<usize>(),
+        report.resolved,
+        "{report:?}"
+    );
+}
+
+fn equals_full(ix: &mut Indexer<Dispatch>, base: &Path, root: &Path, data: &Path, case: &str) {
+    ix.sweep().unwrap();
+    assert!(
+        dump_of(data) == full_dump_of(root, base, dispatch()),
+        "{case}: the updated graph differs from a full build"
+    );
+}
+
+#[test]
+fn dispatch_owner_is_deterministic() {
+    let reversed = Dispatch::new(vec![Box::new(TypeScript::default()), Box::new(Rust)]);
+    let d = dispatch();
+    for (path, owner, language) in [
+        ("src/a.rs", Some("rust"), Some("rust")),
+        ("Cargo.toml", Some("rust"), Some("cargo")),
+        ("crates/x/Cargo.toml", Some("rust"), Some("cargo")),
+        ("web/a.ts", Some("typescript"), Some("typescript")),
+        ("web/a.tsx", Some("typescript"), Some("tsx")),
+        ("web/package.json", Some("typescript"), Some("json")),
+        (".gitignore", Some("typescript"), Some("gitignore")),
+        ("README.md", None, None),
+    ] {
+        for dispatch in [&d, &reversed] {
+            assert_eq!(dispatch.owner(path), owner, "{path}");
+            assert_eq!(dispatch.language(path), language, "{path}");
+        }
+    }
+}
+
+#[test]
+fn no_path_claimed_twice() {
+    for path in [
+        "a.rs",
+        "a.rs.ts",
+        "a.ts.rs",
+        "Cargo.toml",
+        "web/Cargo.toml",
+        "tsconfig.json",
+        "package.json",
+        "a.d.ts",
+        ".gitignore",
+        "src/.gitignore",
+        "Cargo.lock",
+        "x.json",
+    ] {
+        let claims = [Rust.language(path), TypeScript::default().language(path)]
+            .iter()
+            .filter(|l| l.is_some())
+            .count();
+        assert!(claims <= 1, "{path} is claimed by both languages");
+    }
+}
+
+#[test]
+fn edit_rust_file_resolves_no_typescript_site() {
+    let (mut ix, _base, root, data) = mixed("p3_edit_rust");
+    put(&root, "src/a.rs", "pub fn helper() {}\npub fn more() {}\n");
+    let report = ix.update(&["src/a.rs".into()]).unwrap();
+    assert!(report.resolved > 0);
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    assert_counter(&report);
+    let _ = data;
+}
+
+#[test]
+fn edit_ts_file_resolves_no_rust_site() {
+    let (mut ix, _base, root, _data) = mixed("p3_edit_ts");
+    put(&root, "web/a.ts", format!("{TS_A}export const k = 1;\n"));
+    let report = ix.update(&["web/a.ts".into()]).unwrap();
+    assert!(report.resolved > 0);
+    assert!(
+        !report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    assert_counter(&report);
+}
+
+#[test]
+fn cargo_toml_edit_reaches_only_rust() {
+    let (mut ix, _base, root, data) = mixed("p3_cargo");
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"m2\"\nedition = \"2021\"\n",
+    );
+    let report = ix.update(&["Cargo.toml".into()]).unwrap();
+    assert_eq!(
+        partitions(&report),
+        [("rust", sites_of(&data, "rust"))],
+        "{report:?}"
+    );
+    assert_counter(&report);
+}
+
+#[test]
+fn tsconfig_edit_reaches_only_typescript() {
+    let (mut ix, _base, root, data) = mixed("p3_tsconfig");
+    put(
+        &root,
+        "web/tsconfig.json",
+        "{\"compilerOptions\": {\"strict\": false}}\n",
+    );
+    let report = ix.update(&["web/tsconfig.json".into()]).unwrap();
+    assert_eq!(
+        partitions(&report),
+        [("typescript", sites_of(&data, "typescript"))],
+        "{report:?}"
+    );
+    assert_counter(&report);
+}
+
+#[test]
+fn gitignore_edit_holds_rust_discovery_unchanged() {
+    let (mut ix, base, root, data) = mixed("p3_gitignore_same");
+    put(&root, ".gitignore", "target/\n");
+    let report = ix.update(&[".gitignore".into()]).unwrap();
+    assert!(
+        !report.resolved_by_partition.contains_key("rust"),
+        "an ignore file that changes no Rust discovery reached Rust: {report:?}"
+    );
+    assert_counter(&report);
+    equals_full(&mut ix, &base, &root, &data, "gitignore");
+}
+
+#[test]
+fn gitignore_edit_adding_removing_rust_file_reaches_rust() {
+    let base = tmp("p3_gitignore_rs");
+    let (root, data) = (base.join("root"), base.join("data"));
+    mixed_files(&root);
+    put(&root, "src/hidden.rs", "pub fn hidden() {}\n");
+    put(&root, ".gitignore", "src/hidden.rs\n");
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    assert!(!ix.writer().files().unwrap().contains_key("src/hidden.rs"));
+    put(&root, ".gitignore", "");
+    let report = ix.update(&[".gitignore".into()]).unwrap();
+    assert!(ix.writer().files().unwrap().contains_key("src/hidden.rs"));
+    assert!(
+        report.resolved_by_partition.contains_key("rust"),
+        "adding a Rust file through an ignore edit must reach Rust: {report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "unignored");
+    put(&root, ".gitignore", "src/hidden.rs\n");
+    let report = ix.update(&[".gitignore".into()]).unwrap();
+    assert!(!ix.writer().files().unwrap().contains_key("src/hidden.rs"));
+    assert!(
+        report.resolved_by_partition.contains_key("rust"),
+        "removing a Rust file through an ignore edit must reach Rust: {report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "ignored again");
+}
+
+#[test]
+fn delete_and_case_rename_reach_the_old_owner() {
+    let (mut ix, base, root, data) = mixed("p3_delete");
+    std::fs::remove_file(root.join("web/a.ts")).unwrap();
+    let report = ix.update(&["web/a.ts".into()]).unwrap();
+    assert!(
+        !report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    assert!(
+        report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "deleted");
+    std::fs::remove_file(root.join("src/a.rs")).unwrap();
+    let report = ix.update(&["src/a.rs".into()]).unwrap();
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    assert!(
+        report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "rust deleted");
+    if cfg!(windows) {
+        put(&root, "web/a.ts", TS_A);
+        ix.update(&["web/a.ts".into()]).unwrap();
+        let holding = root.join("web/renaming.ts");
+        std::fs::rename(root.join("web/a.ts"), &holding).unwrap();
+        std::fs::rename(holding, root.join("web/A.ts")).unwrap();
+        let report = ix.update(&["web/a.ts".into(), "web/A.ts".into()]).unwrap();
+        assert!(
+            !report.resolved_by_partition.contains_key("rust"),
+            "{report:?}"
+        );
+        equals_full(&mut ix, &base, &root, &data, "case rename");
+    }
+}
+
+#[test]
+fn add_remove_rs_file_reaches_only_rust() {
+    let (mut ix, base, root, data) = mixed("p3_rs_file");
+    put(&root, "src/c.rs", "pub fn c() {}\n");
+    let report = ix.update(&["src/c.rs".into()]).unwrap();
+    assert!(
+        report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    assert_counter(&report);
+    std::fs::remove_file(root.join("src/c.rs")).unwrap();
+    let report = ix.update(&["src/c.rs".into()]).unwrap();
+    assert!(
+        report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    assert!(
+        !report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "rs file");
+}
+
+#[test]
+fn add_ts_file_reaches_only_typescript() {
+    let (mut ix, base, root, data) = mixed("p3_ts_file");
+    put(&root, "web/c.ts", "export const c = 1;\n");
+    let report = ix.update(&["web/c.ts".into()]).unwrap();
+    assert!(
+        report.resolved_by_partition.contains_key("typescript"),
+        "{report:?}"
+    );
+    assert!(
+        !report.resolved_by_partition.contains_key("rust"),
+        "{report:?}"
+    );
+    assert_counter(&report);
+    equals_full(&mut ix, &base, &root, &data, "ts file");
+}
+
+#[test]
+fn exclude_text_change_reaches_every_partition() {
+    let base = tmp("p3_exclude");
+    let (root, data) = (base.join("root"), base.join("data"));
+    mixed_files(&root);
+    put(&root, ".git/info/exclude", "");
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    put(&root, ".git/info/exclude", "other/\n");
+    let report = ix.update(&[".git/info/exclude".into()]).unwrap();
+    assert_eq!(
+        partitions(&report),
+        [
+            ("rust", sites_of(&data, "rust")),
+            ("typescript", sites_of(&data, "typescript"))
+        ],
+        "{report:?}"
+    );
+    assert_counter(&report);
+}
+
+#[test]
+fn counter_sums_to_resolved() {
+    let (mut ix, _base, root, _data) = mixed("p3_counter");
+    for (path, text) in [
+        ("src/a.rs", "pub fn helper() {}\npub fn n() {}\n"),
+        ("web/a.ts", "export function helper() { return 2; }\n"),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"m3\"\nedition = \"2021\"\n",
+        ),
+    ] {
+        put(&root, path, text);
+        let report = ix.update(&[path.into()]).unwrap();
+        assert_counter(&report);
+        assert!(report.resolved > 0, "{path}");
+    }
+}
+
+/// N12 (the reach guard): a TypeScript 'enum Foo' appears; a Rust site that names Foo is not re-resolved.
+#[test]
+fn n12_a_typescript_enum_reaches_no_rust_site() {
+    let (mut ix, base, root, data) = mixed("p3_n12");
+    put(&root, "web/e.ts", "export enum Foo { A }\n");
+    let report = ix.update(&["web/e.ts".into()]).unwrap();
+    assert!(
+        !report.resolved_by_partition.contains_key("rust"),
+        "a TypeScript declaration reached a Rust site: {report:?}"
+    );
+    equals_full(&mut ix, &base, &root, &data, "n12");
+}
+
+#[test]
+fn partition_set_change_is_refused() {
+    let (ix, _base, root, data) = mixed("p3_partitions");
+    drop(ix);
+    let mut rust_only = open(&root, &data, Rust);
+    assert!(matches!(
+        rust_only.sweep(),
+        Err(provemap_engine::store::StoreError::Invalid(_))
+    ));
+    drop(rust_only);
+    let mut ts_only = open(&root, &data, TypeScript::default());
+    assert!(ts_only.sweep().is_err());
+    drop(ts_only);
+    // the same set, in another order, is the same graph
+    let mut same = open(
+        &root,
+        &data,
+        Dispatch::new(vec![Box::new(TypeScript::default()), Box::new(Rust)]),
+    );
+    same.sweep().unwrap();
+}
+
+/// The toy pair: ".toy" and ".toy2", where "bad.toy2" fails to extract while the flag is set.
+struct FlakyToy2(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Extractor for FlakyToy2 {
+    fn name(&self) -> &'static str {
+        "toy2"
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        Toy2.language(path)
+    }
+    fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        if path == "bad.toy2" && self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ExtractionError::Failed);
+        }
+        Toy2.extract(language, path, text)
+    }
+    fn resolve(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        Toy2.resolve(conn, site)
+    }
+}
+
+fn pending(data: &Path) -> (i64, i64) {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            c.query_row(
+                "SELECT (SELECT count(*) FROM sites),
+                        (SELECT count(*) FROM edges WHERE status = 'unresolved' AND reason = 'input_pending')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap()
+        .value
+}
+
+/// O-5 scope stays engine-wide (S4-6): a failed input of one partition withdraws every partition's edges.
+#[test]
+fn toy_pair_failed_input_withdraws_everything() {
+    let base = tmp("p3_toy_pair");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "use x\n");
+    put(&root, "a.toy2", "def y\n");
+    put(&root, "b.toy2", "use y\n");
+    put(&root, "bad.toy2", "def z\n");
+    let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pair = |fail: &std::sync::Arc<std::sync::atomic::AtomicBool>| {
+        Dispatch::new(vec![Box::new(Toy), Box::new(FlakyToy2(fail.clone()))])
+    };
+    let mut ix = open(&root, &data, pair(&fail));
+    ix.sweep().unwrap();
+    assert_eq!(pending(&data).1, 0);
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    put(&root, "bad.toy2", "def z2\n");
+    put(&root, "healthy.toy", "def w\n");
+    ix.update(&["bad.toy2".into(), "healthy.toy".into()])
+        .unwrap();
+    let (sites, withheld) = pending(&data);
+    assert!(sites > 0);
+    assert_eq!(
+        withheld, sites,
+        "every site of every partition is withdrawn"
+    );
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    ix.sweep().unwrap();
+    assert_eq!(pending(&data).1, 0);
+    assert!(dump_of(&data) == full_dump_of(&root, &base, pair(&fail)));
+}
+
+#[cfg(windows)]
+fn lock(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+/// O-5 scope on the mixed graph: a locked TypeScript file, or a locked Cargo.toml, withdraws every Rust and TypeScript edge
+/// while a healthy file is edited; after unlocking, the graph equals a full build.
+#[cfg(windows)]
+fn locked_input_withdraws_everything(case: &str, locked: &str) {
+    let (mut ix, base, root, data) = mixed(case);
+    let held = lock(&root.join(locked));
+    put(
+        &root,
+        "src/a.rs",
+        "pub fn helper() {}\npub fn healthy() {}\n",
+    );
+    let report = ix.update(&[locked.into(), "src/a.rs".into()]).unwrap();
+    assert_eq!(
+        report.failed_inputs[locked],
+        provemap_engine::store::InputFailure::IoError
+    );
+    let (sites, withheld) = pending(&data);
+    assert!(sites_of(&data, "rust") > 0 && sites_of(&data, "typescript") > 0);
+    assert_eq!(withheld, sites, "{case}: every edge is withdrawn");
+    let state = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .value
+        .index_state();
+    assert_ne!(state, "ready", "{case}: completion must not be ready");
+    drop(held);
+    equals_full(&mut ix, &base, &root, &data, case);
+}
+
+#[cfg(windows)]
+#[test]
+fn mixed_locked_ts_withdraws_everything() {
+    locked_input_withdraws_everything("p3_locked_ts", "web/a.ts");
+}
+
+#[cfg(windows)]
+#[test]
+fn mixed_locked_cargo_withdraws_everything() {
+    locked_input_withdraws_everything("p3_locked_cargo", "Cargo.toml");
+}
+
+/// What 'walk_inputs' holds: skipped paths and packages by partition, the shared exclude text.
+fn walk_inputs(ix: &mut Indexer<Dispatch>) -> serde_json::Value {
+    serde_json::from_str(&ix.writer().meta("walk_inputs").unwrap().unwrap()).unwrap()
+}
+
+#[test]
+fn walk_inputs_are_per_partition() {
+    let base = tmp("p3_walk_inputs");
+    let (root, data) = (base.join("root"), base.join("data"));
+    mixed_files(&root);
+    // a binary TypeScript source and a binary Rust file are skipped; each is a resolution probe of its own language only
+    put(&root, "web/bin.ts", "export {}\0");
+    put(&root, "src/bin.rs", "fn f() {}\0");
+    put(&root, ".git/info/exclude", "");
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    let inputs = walk_inputs(&mut ix);
+    let skipped = |name: &str| -> Vec<String> {
+        inputs["skipped"][name]
+            .as_array()
+            .unwrap_or_else(|| panic!("no list for {name}: {inputs}"))
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(skipped("typescript"), ["web/bin.ts"]);
+    assert!(skipped("rust").is_empty(), "{inputs}");
+    assert_eq!(inputs["exclude"], "");
+    let projected = Reader::open(&data)
+        .unwrap()
+        .read(|c| store::walk_inputs_for(c, "typescript"))
+        .unwrap()
+        .value
+        .unwrap();
+    let projected: serde_json::Value = serde_json::from_str(&projected).unwrap();
+    assert_eq!(projected["skipped"], serde_json::json!(["web/bin.ts"]));
+    assert_eq!(projected["exclude"], "");
+    // the TypeScript projection has the shape a single-extractor graph stores
+    let alone_base = tmp("p3_walk_inputs_alone");
+    let (alone_root, alone_data) = (alone_base.join("root"), alone_base.join("data"));
+    put(&alone_root, "web/bin.ts", "export {}\0");
+    put(&alone_root, ".git/info/exclude", "");
+    let mut alone = open(&alone_root, &alone_data, TypeScript::default());
+    alone.sweep().unwrap();
+    let alone_projected = Reader::open(&alone_data)
+        .unwrap()
+        .read(|c| store::walk_inputs_for(c, "typescript"))
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&alone_projected).unwrap(),
+        projected
+    );
+}
+
+/// Review 166 F1: the TypeScript consumer reads its own projection, so a skipped config still counts as one the walk
+/// could not read, through [Dispatch] as through the single extractor.
+#[test]
+fn ts_projection_keeps_skipped_configs() {
+    for through_dispatch in [false, true] {
+        let case = format!("p3_f1_skipped_{through_dispatch}");
+        let base = tmp(&case);
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, "Cargo.toml", CARGO);
+        put(&root, "src/lib.rs", "pub fn f() {}\n");
+        put(
+            &root,
+            "tsconfig.json",
+            r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+        );
+        put(&root, "a.ts", "export function f() {}\n");
+        put(&root, "src/main.ts", "import { f } from 'x';\nf();\n");
+        put(&root, "src/tsconfig.json", "{}\0");
+        let unresolved = |data: &Path| -> Vec<(String, Option<String>)> {
+            Reader::open(data)
+                .unwrap()
+                .read(|c| {
+                    let mut stmt = c.prepare(
+                        "SELECT status, reason FROM edges WHERE site_path = 'src/main.ts' ORDER BY site_start",
+                    )?;
+                    let rows = stmt
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    Ok(rows)
+                })
+                .unwrap()
+                .value
+        };
+        let rows = if through_dispatch {
+            let mut ix = open(&root, &data, dispatch());
+            ix.sweep().unwrap();
+            drop(ix);
+            unresolved(&data)
+        } else {
+            let mut ix = open(&root, &data, TypeScript::default());
+            ix.sweep().unwrap();
+            drop(ix);
+            unresolved(&data)
+        };
+        assert!(
+            rows.iter().all(|(s, _)| s == "unresolved"),
+            "{case}: a skipped nearer tsconfig.json must keep the path alias unproven: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn ts_projection_known_empty_vs_unknown_scan() {
+    let base = tmp("p3_f1_scan");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "Cargo.toml", CARGO);
+    put(&root, "src/lib.rs", "pub fn f() {}\n");
+    put(&root, "tsconfig.json", "{}");
+    put(&root, "main.ts", "import 'x';\n");
+    put(
+        &root,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    let projected = |data: &Path| -> serde_json::Value {
+        let text = Reader::open(data)
+            .unwrap()
+            .read(|c| store::walk_inputs_for(c, "typescript"))
+            .unwrap()
+            .value
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let with_module = projected(&data);
+    assert_eq!(
+        with_module["packages"]["node_modules"],
+        serde_json::json!(["x"]),
+        "{with_module}"
+    );
+    assert!(
+        with_module["packages"]
+            .as_object()
+            .is_some_and(|p| p.values().all(|v| !v.is_null())),
+        "{with_module}"
+    );
+    // the Rust partition has no scan of its own
+    let rust_view = Reader::open(&data)
+        .unwrap()
+        .read(|c| store::walk_inputs_for(c, "rust"))
+        .unwrap()
+        .value
+        .unwrap();
+    assert!(!rust_view.contains("\"packages\""), "{rust_view}");
+}
+
+#[test]
+fn ts_projection_survives_update_and_sweep_recovery() {
+    let base = tmp("p3_f1_update");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "Cargo.toml", CARGO);
+    put(&root, "src/lib.rs", "pub fn f() {}\n");
+    put(&root, "tsconfig.json", "{}");
+    put(&root, "main.ts", "export const m = 1;\n");
+    put(
+        &root,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    put(&root, "web/bin.ts", "export {}\0");
+    let mut ix = open(&root, &data, dispatch());
+    ix.sweep().unwrap();
+    let before = walk_inputs(&mut ix);
+    // an update of an unrelated file keeps the sweep's per-partition packages and skipped paths
+    put(&root, "main.ts", "export const m = 2;\n");
+    ix.update(&["main.ts".into()]).unwrap();
+    assert_eq!(walk_inputs(&mut ix), before);
+    // a sweep recovers the same text
+    ix.sweep().unwrap();
+    assert_eq!(walk_inputs(&mut ix), before);
+}
+
+/// Review 166 F2: an ancestor 'node_modules' that declares an ambient module 'x' makes a path alias to './a.ts'
+/// unproven: the scan runs when any partition asks for it.
+fn ancestor_scenario<E: Extractor>(case: &str, make: impl Fn() -> E) {
+    let base = tmp(case);
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("root");
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"x":["./a.ts"]}}}"#,
+    );
+    put(&root, "a.ts", "export function f() {}\n");
+    put(&root, "main.ts", "import { f } from 'x';\nf();\n");
+    if case.contains("mixed") {
+        put(&root, "Cargo.toml", CARGO);
+        put(&root, "src/lib.rs", "pub fn r() {}\n");
+    }
+    let status = |data: &Path| -> Vec<(String, Option<String>)> {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT status, reason FROM edges WHERE site_path = 'main.ts' ORDER BY site_start",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap()
+            .value
+    };
+    let mut ix = open(&root, &data, make());
+    ix.sweep().unwrap();
+    assert!(
+        status(&data).iter().any(|(s, _)| s == "resolved"),
+        "{case}: {:?}",
+        status(&data)
+    );
+    // appearance
+    put(
+        &parent,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert!(
+        status(&data)
+            .iter()
+            .all(|(s, r)| s == "unresolved" && r.as_deref() == Some("cfg_unknown")),
+        "{case}: appearance: {:?}",
+        status(&data)
+    );
+    // change: the file becomes a module, whose declaration of 'x' only augments
+    put(
+        &parent,
+        "node_modules/lib/index.d.ts",
+        "export {};\ndeclare module 'x' {}\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert!(
+        status(&data).iter().any(|(s, _)| s == "resolved"),
+        "{case}: change: {:?}",
+        status(&data)
+    );
+    put(
+        &parent,
+        "node_modules/lib/index.d.ts",
+        "declare module 'x';\n",
+    );
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert!(
+        status(&data).iter().all(|(s, _)| s == "unresolved"),
+        "{case}: again"
+    );
+    // removal
+    std::fs::remove_dir_all(parent.join("node_modules")).unwrap();
+    ix.packages_changed();
+    ix.sweep().unwrap();
+    assert!(
+        status(&data).iter().any(|(s, _)| s == "resolved"),
+        "{case}: removal: {:?}",
+        status(&data)
+    );
+}
+
+#[test]
+fn ancestor_packages_through_dispatch() {
+    ancestor_scenario("p3_f2_single", TypeScript::default);
+    ancestor_scenario("p3_f2_dispatch_ts_only", || {
+        Dispatch::new(vec![Box::new(TypeScript::default())])
+    });
+    ancestor_scenario("p3_f2_mixed_dispatch", dispatch);
+    ancestor_scenario("p3_f2_mixed_both", || Both(Rust, TypeScript::default()));
+    assert!(dispatch().ancestor_packages());
+    assert!(Both(Rust, TypeScript::default()).ancestor_packages());
+    assert!(!Dispatch::new(vec![Box::new(Rust), Box::new(Toy)]).ancestor_packages());
 }

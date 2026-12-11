@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The schema of graph.db; part of the engine id.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// A graph-content limit's default as an identity value; a limit past `u32::MAX` fails the build.
 const fn limit(value: u64) -> u32 {
