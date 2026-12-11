@@ -1,0 +1,577 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.rs",
+   "symbols": [
+    "field|valid::Beta::x|x|struct:valid::Beta",
+    "fn|valid::alpha|alpha|:",
+    "struct|valid::Beta|Beta|:"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|fn|alpha|7..12|0..17|pub fn alpha() {}",
+    "symbol|struct|Beta|26..30|19..45|struct Beta {\n    x: u8,\n}",
+    "symbol|field|x|37..38|37..42|x: u8"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.rs",
+   "symbols": [
+    "fn|error::after|after|:",
+    "fn|error::broken|broken|:",
+    "local|error::broken::x|x|fn:error::broken"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|fn|broken|7..13|0..32|pub fn broken( {\n    let x = ;\n}",
+    "symbol|fn|after|37..42|34..47|fn after() {}",
+    "symbol|local|x|25..26|25..26|x"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.rs",
+   "symbols": [
+    "fn|nonascii::after|after|:",
+    "fn|nonascii::café|café|:"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|fn|café|31..36|24..41|pub fn café() {}",
+    "symbol|fn|after|50..55|43..60|pub fn after() {}"
+   ]
+  }
+ ],
+ "extract": {
+  "Cargo.toml": {
+   "symbols": [
+    "dependency|serde|serde|:",
+    "package|shapes|shapes|:"
+   ],
+   "sites": []
+  },
+  "src/aliasuse.rs": {
+   "symbols": [
+    "fn|aliasuse::round|round|:",
+    "use|aliasuse::Round|Round|:"
+   ],
+   "sites": [
+    "calls.value|unit|Round",
+    "imports.any|Circle|crate::circle",
+    "imports.type|circle|crate",
+    "references.type|Round|",
+    "type_ref.type|Round|"
+   ]
+  },
+  "src/circle.rs": {
+   "symbols": [
+    "field|circle::Circle::radius|radius|struct:circle::Circle",
+    "fn|circle::Circle::checked|checked|impl:circle::Circle",
+    "fn|circle::Circle::diameter|diameter|impl:circle::Circle",
+    "fn|circle::Circle::unit|unit|impl:circle::Circle",
+    "impl|circle::Circle|Circle|:",
+    "local|circle::Circle::checked::r|r|fn:circle::Circle::checked",
+    "struct|circle::Circle|Circle|:",
+    "use|circle::ShapeError|ShapeError|:",
+    "use|circle::double|double|:"
+   ],
+   "sites": [
+    "calls.value|Err|",
+    "calls.value|Ok|",
+    "calls.value|double|",
+    "imports.any|ShapeError|crate::errors",
+    "imports.any|double|crate::util",
+    "imports.type|errors|crate",
+    "imports.type|util|crate",
+    "references.field|radius|.r:Circle",
+    "references.field|radius|.r:Circle",
+    "references.field|radius|.r:Self.self:Circle",
+    "references.type|ShapeError|",
+    "references.value|Negative|ShapeError",
+    "references.value|r|.at:273.pat",
+    "references.value|r|.at:273.pat",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Result|",
+    "type_ref.type|ShapeError|"
+   ]
+  },
+  "src/errors.rs": {
+   "symbols": [
+    "enum|errors::ShapeError|ShapeError|:",
+    "fn|errors::ShapeError::describe|describe|impl:errors::ShapeError",
+    "impl|errors::ShapeError|ShapeError|:",
+    "variant|errors::ShapeError::Nan|Nan|enum:errors::ShapeError",
+    "variant|errors::ShapeError::Negative|Negative|enum:errors::ShapeError"
+   ],
+   "sites": [
+    "references.type|ShapeError|",
+    "references.type|ShapeError|",
+    "references.value|Nan|ShapeError",
+    "references.value|Negative|ShapeError",
+    "type_ref.type|ShapeError|"
+   ]
+  },
+  "src/hidden.rs": {
+   "symbols": [
+    "fn|hidden::secret|secret|:"
+   ],
+   "sites": []
+  },
+  "src/inner.rs": {
+   "symbols": [
+    "fn|inner::deep|deep|:"
+   ],
+   "sites": []
+  },
+  "src/legacy.rs": {
+   "symbols": [
+    "fn|legacy::old|old|:",
+    "use|legacy::double|double|:"
+   ],
+   "sites": [
+    "calls.value|double|",
+    "imports.any|double|util",
+    "imports.type|util|"
+   ]
+  },
+  "src/lib.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "field|Square::label|label|struct:Square",
+    "field|Square::side|side|struct:Square",
+    "fn|Area::area|area|trait:Area",
+    "fn|Square::area|area|impl:Square",
+    "fn|Square::grow|grow|impl:Square",
+    "fn|Square::new|new|impl:Square",
+    "fn|make|make|:",
+    "fn|peek|peek|:",
+    "fn|total|total|:",
+    "impl|Square|Square|:",
+    "impl|Square|Square|:#1",
+    "local|Square::new::label|label|fn:Square::new",
+    "local|Square::new::side|side|fn:Square::new",
+    "local|peek::n|n|fn:peek",
+    "local|peek::s|s|fn:peek",
+    "local|total::shapes|shapes|fn:total",
+    "local|total::sum|sum|fn:total",
+    "local|total::s|s|fn:total",
+    "macro|twice|twice|:",
+    "mod|aliasuse|aliasuse|:",
+    "mod|circle|circle|:",
+    "mod|empty|empty|:",
+    "mod|errors|errors|:",
+    "mod|hidden|hidden|:",
+    "mod|inner|inner|:",
+    "mod|legacy|legacy|:",
+    "mod|reexp|reexp|:",
+    "mod|util|util|:",
+    "struct|Square|Square|:",
+    "trait|Area|Area|:",
+    "use|Circle|Circle|:",
+    "use|double|double|:"
+   ],
+   "sites": [
+    "calls.method|area|",
+    "calls.method|vanish|.r:Square",
+    "calls.value|deep|reexp",
+    "calls.value|double|",
+    "calls.value|later|util",
+    "calls.value|new|String",
+    "calls.value|nothing|empty",
+    "calls.value|unit|Circle",
+    "implements.type|Area|",
+    "imports.any|Circle|circle",
+    "imports.any|double|crate::util",
+    "imports.type|circle|",
+    "imports.type|util|crate",
+    "references.field|missing|.r:Square",
+    "references.field|side|.r:Self.self:Square",
+    "references.field|side|.r:Self.self:Square.trait:Area",
+    "references.field|side|.r:Self.self:Square.trait:Area",
+    "references.macro|twice|",
+    "references.macro|undefined_macro|",
+    "references.type|Circle|",
+    "references.type|String|",
+    "references.type|empty|",
+    "references.type|reexp|",
+    "references.type|util|",
+    "references.value|label|.at:477.pat",
+    "references.value|n|.at:854.pat",
+    "references.value|shapes|.at:684.pat",
+    "references.value|side|.at:442.pat",
+    "references.value|sum|.at:724",
+    "references.value|sum|.at:724",
+    "references.value|s|.at:743.pat",
+    "references.value|s|.at:825.pat",
+    "references.value|s|.at:825.pat",
+    "type_ref.type|Circle|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|Square|",
+    "type_ref.type|String|"
+   ]
+  },
+  "src/main.rs": {
+   "symbols": [
+    "crate|crate|crate|:",
+    "fn|main|main|:",
+    "use|double|double|:"
+   ],
+   "sites": [
+    "imports.any|double|shapes::util",
+    "imports.type|shapes|",
+    "imports.type|util|shapes",
+    "references.any|double|.bm:println.mac",
+    "references.macro|println|"
+   ]
+  },
+  "src/reexp.rs": {
+   "symbols": [
+    "use_glob|reexp::*|*|:"
+   ],
+   "sites": [
+    "imports.type|inner|crate"
+   ]
+  },
+  "src/stray.rs": {
+   "symbols": [
+    "fn|stray::stray_one|stray_one|:",
+    "fn|stray::stray_two|stray_two|:"
+   ],
+   "sites": [
+    "calls.value|stray_one|"
+   ]
+  },
+  "src/util.rs": {
+   "symbols": [
+    "fn|util::double|double|:",
+    "fn|util::lost|lost|:",
+    "local|util::double::x|x|fn:util::double"
+   ],
+   "sites": [
+    "calls.value|nothing_here|",
+    "references.value|x|.at:14.pat"
+   ]
+  }
+ },
+ "extract_spans": {
+  "Cargo.toml": [
+   "symbol|package|shapes|18..24|18..24|shapes",
+   "symbol|dependency|serde|77..82|77..82|serde"
+  ],
+  "src/aliasuse.rs": [
+   "symbol|use|Round|29..34|4..34|crate::circle::Circle as Round",
+   "symbol|fn|round|44..49|37..82|pub fn round() -> Round {\n    Round::unit()\n}",
+   "site|imports.type|circle|11..17",
+   "site|imports.any|Circle|19..25",
+   "site|type_ref.type|Round|55..60",
+   "site|references.type|Round|67..72",
+   "site|calls.value|unit|74..78"
+  ],
+  "src/circle.rs": [
+   "symbol|use|ShapeError|19..29|4..29|crate::errors::ShapeError",
+   "symbol|use|double|48..54|35..54|crate::util::double",
+   "symbol|struct|Circle|68..74|57..99|pub struct Circle {\n    pub radius: f64,\n}",
+   "symbol|field|radius|85..91|81..96|pub radius: f64",
+   "symbol|impl|Circle|106..112|101..443|impl Circle {\n    pub fn unit() -> Circle {\n        Circle { radius: 1.0 }\n    }\n\n    pub fn diameter(&self) -> f64 {\n        double(self.radius)\n    }\n\n    pub fn checked(r: f64) -> Result<Circle, ShapeError> {\n        if r < 0.0 {\n            Err(ShapeError::Negative)\n        } else {\n            Ok(Circle { radius: r })\n        }\n    }\n}",
+   "symbol|fn|unit|126..130|119..181|pub fn unit() -> Circle {\n        Circle { radius: 1.0 }\n    }",
+   "symbol|fn|diameter|194..202|187..252|pub fn diameter(&self) -> f64 {\n        double(self.radius)\n    }",
+   "symbol|fn|checked|265..272|258..441|pub fn checked(r: f64) -> Result<Circle, ShapeError> {\n        if r < 0.0 {\n            Err(ShapeError::Negative)\n        } else {\n            Ok(Circle { radius: r })\n        }\n    }",
+   "symbol|local|r|273..274|273..274|r",
+   "site|imports.type|errors|11..17",
+   "site|imports.any|ShapeError|19..29",
+   "site|imports.type|util|42..46",
+   "site|imports.any|double|48..54",
+   "site|type_ref.type|Circle|106..112",
+   "site|type_ref.type|Circle|136..142",
+   "site|type_ref.type|Circle|153..159",
+   "site|references.field|radius|162..168",
+   "site|calls.value|double|227..233",
+   "site|references.field|radius|239..245",
+   "site|type_ref.type|Result|284..290",
+   "site|type_ref.type|Circle|291..297",
+   "site|type_ref.type|ShapeError|299..309",
+   "site|references.value|r|324..325",
+   "site|calls.value|Err|346..349",
+   "site|references.type|ShapeError|350..360",
+   "site|references.value|Negative|362..370",
+   "site|calls.value|Ok|401..403",
+   "site|type_ref.type|Circle|404..410",
+   "site|references.field|radius|413..419",
+   "site|references.value|r|421..422"
+  ],
+  "src/errors.rs": [
+   "symbol|enum|ShapeError|9..19|0..46|pub enum ShapeError {\n    Negative,\n    Nan,\n}",
+   "symbol|variant|Negative|26..34|26..34|Negative",
+   "symbol|variant|Nan|40..43|40..43|Nan",
+   "symbol|impl|ShapeError|53..63|48..235|impl ShapeError {\n    pub fn describe(&self) -> &'static str {\n        match self {\n            ShapeError::Negative => \"negative\",\n            ShapeError::Nan => \"nan\",\n        }\n    }\n}",
+   "symbol|fn|describe|77..85|70..233|pub fn describe(&self) -> &'static str {\n        match self {\n            ShapeError::Negative => \"negative\",\n            ShapeError::Nan => \"nan\",\n        }\n    }",
+   "site|type_ref.type|ShapeError|53..63",
+   "site|references.type|ShapeError|144..154",
+   "site|references.value|Negative|156..164",
+   "site|references.type|ShapeError|192..202",
+   "site|references.value|Nan|204..207"
+  ],
+  "src/hidden.rs": [
+   "symbol|fn|secret|14..20|0..38|pub(crate) fn secret() -> u8 {\n    7\n}"
+  ],
+  "src/inner.rs": [
+   "symbol|fn|deep|7..11|0..29|pub fn deep() -> u8 {\n    3\n}"
+  ],
+  "src/legacy.rs": [
+   "symbol|use|double|10..16|4..16|util::double",
+   "symbol|fn|old|26..29|19..58|pub fn old() -> f64 {\n    double(1.0)\n}",
+   "site|imports.type|util|4..8",
+   "site|imports.any|double|10..16",
+   "site|calls.value|double|45..51"
+  ],
+  "src/lib.rs": [
+   "symbol|crate|crate|0..0|0..1031|<whole file>",
+   "symbol|mod|aliasuse|34..42|26..43|pub mod aliasuse;",
+   "symbol|mod|circle|52..58|44..59|pub mod circle;",
+   "symbol|mod|empty|68..73|60..74|pub mod empty;",
+   "symbol|mod|errors|83..89|75..90|pub mod errors;",
+   "symbol|mod|inner|99..104|91..105|pub mod inner;",
+   "symbol|mod|legacy|114..120|106..121|pub mod legacy;",
+   "symbol|mod|reexp|130..135|122..136|pub mod reexp;",
+   "symbol|mod|util|145..149|137..150|pub mod util;",
+   "symbol|mod|hidden|156..162|152..163|mod hidden;",
+   "symbol|use|Circle|181..187|173..187|circle::Circle",
+   "symbol|use|double|206..212|193..212|crate::util::double",
+   "symbol|trait|Area|225..229|215..260|pub trait Area {\n    fn area(&self) -> f64;\n}",
+   "symbol|fn|area|239..243|236..258|fn area(&self) -> f64;",
+   "symbol|struct|Square|273..279|262..321|pub struct Square {\n    pub side: f64,\n    label: String,\n}",
+   "symbol|field|side|290..294|286..299|pub side: f64",
+   "symbol|field|label|305..310|305..318|label: String",
+   "symbol|impl|Square|337..343|323..411|impl Area for Square {\n    fn area(&self) -> f64 {\n        self.side * self.side\n    }\n}",
+   "symbol|fn|area|353..357|350..409|fn area(&self) -> f64 {\n        self.side * self.side\n    }",
+   "symbol|impl|Square|418..424|413..603|impl Square {\n    pub fn new(side: f64) -> Square {\n        let label = String::new();\n        Square { side, label }\n    }\n\n    pub fn grow(&self) -> f64 {\n        double(self.side)\n    }\n}",
+   "symbol|fn|new|438..441|431..536|pub fn new(side: f64) -> Square {\n        let label = String::new();\n        Square { side, label }\n    }",
+   "symbol|local|side|442..446|442..446|side",
+   "symbol|local|label|477..482|477..482|label",
+   "symbol|fn|grow|549..553|542..601|pub fn grow(&self) -> f64 {\n        double(self.side)\n    }",
+   "symbol|macro|twice|618..623|605..669|macro_rules! twice {\n    ($e:expr) => {\n        $e + $e\n    };\n}",
+   "symbol|fn|total|678..683|671..811|pub fn total(shapes: &[Square]) -> f64 {\n    let mut sum = 0.0;\n    for s in shapes {\n        sum += s.area();\n    }\n    sum + twice!(1.0)\n}",
+   "symbol|local|shapes|684..690|684..690|shapes",
+   "symbol|local|sum|724..727|724..727|sum",
+   "symbol|local|s|743..744|743..744|s",
+   "symbol|fn|peek|820..824|813..922|pub fn peek(s: &Square) -> f64 {\n    let n = s.missing;\n    let _ = undefined_macro!(1);\n    n + s.vanish()\n}",
+   "symbol|local|s|825..826|825..826|s",
+   "symbol|local|n|854..855|854..855|n",
+   "symbol|fn|make|931..935|924..1030|pub fn make() -> Circle {\n    util::later();\n    empty::nothing();\n    reexp::deep();\n    Circle::unit()\n}",
+   "site|imports.type|circle|173..179",
+   "site|imports.any|Circle|181..187",
+   "site|imports.type|util|200..204",
+   "site|imports.any|double|206..212",
+   "site|type_ref.type|String|312..318",
+   "site|implements.type|Area|328..332",
+   "site|type_ref.type|Square|337..343",
+   "site|references.field|side|387..391",
+   "site|references.field|side|399..403",
+   "site|type_ref.type|Square|418..424",
+   "site|type_ref.type|Square|456..462",
+   "site|references.type|String|485..491",
+   "site|calls.value|new|493..496",
+   "site|type_ref.type|Square|508..514",
+   "site|references.value|side|517..521",
+   "site|references.value|label|523..528",
+   "site|calls.value|double|578..584",
+   "site|references.field|side|590..594",
+   "site|type_ref.type|Square|694..700",
+   "site|references.value|shapes|748..754",
+   "site|references.value|sum|765..768",
+   "site|references.value|s|772..773",
+   "site|calls.method|area|774..778",
+   "site|references.value|sum|792..795",
+   "site|references.macro|twice|798..803",
+   "site|type_ref.type|Square|829..835",
+   "site|references.value|s|858..859",
+   "site|references.field|missing|860..867",
+   "site|references.macro|undefined_macro|881..896",
+   "site|references.value|n|906..907",
+   "site|references.value|s|910..911",
+   "site|calls.method|vanish|912..918",
+   "site|type_ref.type|Circle|941..947",
+   "site|references.type|util|954..958",
+   "site|calls.value|later|960..965",
+   "site|references.type|empty|973..978",
+   "site|calls.value|nothing|980..987",
+   "site|references.type|reexp|995..1000",
+   "site|calls.value|deep|1002..1006",
+   "site|references.type|Circle|1014..1020",
+   "site|calls.value|unit|1022..1026"
+  ],
+  "src/main.rs": [
+   "symbol|crate|crate|0..0|0..74|<whole file>",
+   "symbol|use|double|18..24|4..24|shapes::util::double",
+   "symbol|fn|main|30..34|27..73|fn main() {\n    println!(\"{}\", double(2.0));\n}",
+   "site|imports.type|shapes|4..10",
+   "site|imports.type|util|12..16",
+   "site|imports.any|double|18..24",
+   "site|references.macro|println|43..50",
+   "site|references.any|double|58..64"
+  ],
+  "src/reexp.rs": [
+   "symbol|use_glob|*|22..23|8..23|crate::inner::*",
+   "site|imports.type|inner|15..20"
+  ],
+  "src/stray.rs": [
+   "symbol|fn|stray_one|7..16|0..21|pub fn stray_one() {}",
+   "symbol|fn|stray_two|30..39|23..62|pub fn stray_two() {\n    stray_one();\n}",
+   "site|calls.value|stray_one|48..57"
+  ],
+  "src/util.rs": [
+   "symbol|fn|double|7..13|0..44|pub fn double(x: f64) -> f64 {\n    x * 2.0\n}",
+   "symbol|local|x|14..15|14..15|x",
+   "symbol|fn|lost|53..57|46..83|pub fn lost() {\n    nothing_here();\n}",
+   "site|references.value|x|35..36",
+   "site|calls.value|nothing_here|66..78"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "rust.path",
+   "polarity": "positive",
+   "path": "src/lib.rs",
+   "needle": "        ^double(self.side)",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.path",
+   "targets": [
+    "src/util.rs:util::double"
+   ]
+  },
+  {
+   "rule": "rust.path",
+   "polarity": "negative",
+   "path": "src/lib.rs",
+   "needle": "    util::^later();",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "rust.path",
+   "targets": []
+  },
+  {
+   "rule": "rust.local",
+   "polarity": "positive",
+   "path": "src/util.rs",
+   "needle": "    ^x * 2.0",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.local",
+   "targets": [
+    "src/util.rs:util::double::x"
+   ]
+  },
+  {
+   "rule": "rust.local",
+   "polarity": "negative",
+   "path": "src/util.rs",
+   "needle": "    ^nothing_here();",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "rust.path",
+   "targets": []
+  },
+  {
+   "rule": "rust.field",
+   "polarity": "positive",
+   "path": "src/circle.rs",
+   "needle": "        double(self.^radius)",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.field",
+   "targets": [
+    "src/circle.rs:circle::Circle::radius"
+   ]
+  },
+  {
+   "rule": "rust.field",
+   "polarity": "negative",
+   "path": "src/lib.rs",
+   "needle": "    let n = s.^missing;",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "rust.field",
+   "targets": []
+  },
+  {
+   "rule": "rust.method",
+   "polarity": "positive",
+   "path": "src/lib.rs",
+   "needle": "        sum += s.^area();",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "rust.method",
+   "targets": [
+    "src/lib.rs:Area::area",
+    "src/lib.rs:Square::area"
+   ]
+  },
+  {
+   "rule": "rust.method",
+   "polarity": "negative",
+   "path": "src/lib.rs",
+   "needle": "    n + s.^vanish()",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "rust.method",
+   "targets": []
+  },
+  {
+   "rule": "rust.macro",
+   "polarity": "positive",
+   "path": "src/lib.rs",
+   "needle": "    sum + ^twice!(1.0)",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.macro",
+   "targets": [
+    "src/lib.rs:twice"
+   ]
+  },
+  {
+   "rule": "rust.macro",
+   "polarity": "negative",
+   "path": "src/lib.rs",
+   "needle": "    let _ = ^undefined_macro!(1);",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "rust.macro",
+   "targets": []
+  },
+  {
+   "rule": "rust.orphan",
+   "polarity": "positive",
+   "path": "src/stray.rs",
+   "needle": "    ^stray_one();",
+   "status": "candidate",
+   "reason": null,
+   "decider": "rust.orphan",
+   "targets": [
+    "src/stray.rs:stray::stray_one"
+   ]
+  },
+  {
+   "rule": "rust.orphan",
+   "polarity": "negative",
+   "path": "src/lib.rs",
+   "needle": "    Circle::^unit()",
+   "status": "resolved",
+   "reason": null,
+   "decider": "rust.path",
+   "targets": [
+    "src/circle.rs:circle::Circle::unit"
+   ]
+  }
+ ]
+}

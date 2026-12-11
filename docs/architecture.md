@@ -225,6 +225,8 @@ test fails, the rule is widened, never the test.
   no site of another language. The set of partitions is recorded in `meta.partitions`; an indexer with another set
   refuses the graph.
 
+**Development knobs (tests only).** `Indexer.enumeration` (`Sorted`, the default, or `Reversed`) sets the order in which a sweep takes the discovered entries, and `Indexer.workers` (`None`, the default pool, `Some(1)`, the calling thread, or `Some(n)`, a temporary pool of n threads) the number of extraction threads. They are not product settings and no command or protocol reaches them. The graph must not depend on either: the conformance test B5 rebuilds one tree under all four settings and requires identical dumps (spec B5).
+
 ## 4. Change detection
 
 - `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
@@ -735,7 +737,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `macro_rules!`; move, delete or case-only rename a file; add or break a document link, heading or `path:line`; edit
   a resolution input or a file its `extends` reaches; edit a `.gitignore`; switch the working tree to the corpus's second pinned commit (`alt_commit` in `eval/corpora.toml`); and raw byte edits that may break parsing.
 - **Invalidator mutation test:** with any one invalidation rule disabled, at least one seed of the differential test
-  must fail; otherwise the operations do not exercise that rule.
+  must fail when the rule is independent in that language's rules; otherwise the operations do not exercise that rule. A
+  rule another rule makes redundant is asserted silent, and a rule with no effect in that language is listed. The
+  matrix is data in the conformance tests (owner decision Q6). On the hand-written Rust and mixed fixtures rules 1 to 5 must
+  fail some seed; rule 6 (targets) has no witness there and is recorded as covered by the corpus mutation lane (owner
+  decision, item 10), where all six rules must fail some seed on the Rust corpus.
 - **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
   Development A1 commands return nonzero when any applicable quality gate fails, after printing the report and
   writing requested mismatch output. Duplicate corpus IDs are rejected before evaluation. The separately reported

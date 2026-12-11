@@ -603,18 +603,31 @@ pub fn look(root: &Root, rules: &mut Rules<'_>, rel: &str) -> Look {
     }
 }
 
+/// The order a sweep takes discovered entries in; a development knob (S4-7): the graph must not depend on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Enumeration {
+    #[default]
+    Sorted,
+    Reversed,
+}
+
 /// The single writer's indexer for one root.
 pub struct Indexer<E: Extractor> {
     root: Root,
     writer: Writer,
     extractor: E,
     pub invalidation: Invalidation,
+    /// Development knob, not a product setting (S4-7): the order a sweep takes the discovered entries in.
+    pub enumeration: Enumeration,
+    /// Development knob, not a product setting (S4-7): the number of extraction threads (`Some(1)` extracts on the
+    /// calling thread); `None` is the default pool.
+    pub workers: Option<usize>,
     /// The last sweep's `node_modules` directories and what [Extractor::packages] read from them, kept until a change
     /// under one is reported ([Indexer::packages_changed]) or the set of directories changes.
     packages: Option<PackageScans>,
     /// The worker threads that parse and extract (architecture §10); `None` when they could not be started, and files
     /// are then extracted on the calling thread.
-    workers: Option<rayon::ThreadPool>,
+    pool: Option<rayon::ThreadPool>,
     /// A sweep or update extracts what it has read once that holds this many bytes, so it never holds more file bytes
     /// than this plus one file (O-6); 64 MiB.
     pub batch_bytes: usize,
@@ -688,7 +701,7 @@ impl<E: Extractor> Indexer<E> {
             .map_or(1, |n| n.get())
             .saturating_sub(1)
             .clamp(1, 8);
-        let workers = rayon::ThreadPoolBuilder::new()
+        let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .stack_size(16 << 20)
             .thread_name(|i| format!("provemap-extract-{i}"))
@@ -699,8 +712,10 @@ impl<E: Extractor> Indexer<E> {
             writer,
             extractor,
             invalidation: Invalidation::default(),
+            enumeration: Enumeration::default(),
+            workers: None,
             packages: None,
-            workers,
+            pool,
             batch_bytes: 64 << 20,
             read_stats: HashMap::new(),
             discovery_observed: false,
@@ -1039,8 +1054,11 @@ impl<E: Extractor> Indexer<E> {
     ) -> store::Result<(Attempt, String, PackageScans)> {
         let root = self.root.clone();
         let mut rules = Rules::new(&root);
-        let (entries, walk_skipped, hidden) =
+        let (mut entries, walk_skipped, hidden) =
             discover_with_rules(&root, &mut rules).map_err(|_| StoreError::DiscoveryUnavailable)?;
+        if self.enumeration == Enumeration::Reversed {
+            entries.reverse();
+        }
         let mut attempt = Attempt {
             skipped: walk_skipped
                 .into_iter()
@@ -1493,7 +1511,20 @@ impl<E: Extractor> Indexer<E> {
         let reads = std::mem::take(&mut attempt.reads);
         let extractor = &self.extractor;
         let facts = |(f, h)| Self::facts(extractor, f, h);
-        let all: Vec<_> = match &self.workers {
+        let custom = match self.workers {
+            Some(n) if n > 1 => rayon::ThreadPoolBuilder::new()
+                .num_threads(n)
+                .stack_size(16 << 20)
+                .build()
+                .ok(),
+            _ => None,
+        };
+        let pool = if self.workers.is_some() {
+            custom.as_ref()
+        } else {
+            self.pool.as_ref()
+        };
+        let all: Vec<_> = match pool {
             Some(pool) => pool.install(|| reads.files.into_par_iter().map(facts).collect()),
             None => reads.files.into_iter().map(facts).collect(),
         };

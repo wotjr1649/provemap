@@ -1,0 +1,132 @@
+[
+ {
+  "partition": "rust",
+  "name": "touch-total",
+  "path": "src/lib.rs",
+  "a": "    sum + twice!(1.0)",
+  "b": "    // note\n    sum + twice!(1.0)"
+ },
+ {
+  "partition": "rust",
+  "name": "edit-double-call",
+  "path": "src/lib.rs",
+  "a": "double(self.side)",
+  "b": "double(self.side) + 0.0"
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-later",
+  "path": "src/util.rs",
+  "a": "pub fn lost() {",
+  "b": "pub fn later() {}\n\npub fn lost() {"
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-glob-reexport",
+  "path": "src/reexp.rs",
+  "a": "pub use crate::inner::*;",
+  "b": "// nothing re-exported"
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-edition",
+  "path": "Cargo.toml",
+  "a": "edition = \"2021\"",
+  "b": "edition = \"2015\""
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-empty-file",
+  "path": "src/empty.rs",
+  "text": "// intentionally empty\n"
+ },
+ {
+  "partition": "rust",
+  "name": "rename-aliased-target",
+  "path": "src/circle.rs",
+  "a": "pub struct Circle {",
+  "b": "pub struct Disc {"
+ },
+ {
+  "name": "toggle-cfg-target",
+  "path": "src/circle.rs",
+  "a": "pub struct Circle {",
+  "b": "#[cfg(feature = \"wide\")]\npub struct Circle {",
+  "partition": "rust"
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-use-line",
+  "path": "src/circle.rs",
+  "a": "use crate::util::double;\n",
+  "b": "// no use\n"
+ },
+ {
+  "partition": "rust",
+  "name": "toggle-method",
+  "path": "src/circle.rs",
+  "a": "    pub fn diameter(&self) -> f64 {",
+  "b": "    pub fn spare(&self) -> f64 {\n        1.0\n    }\n\n    pub fn diameter(&self) -> f64 {"
+ },
+ {
+  "partition": "typescript",
+  "name": "touch-index",
+  "path": "web/src/index.ts",
+  "a": "const user = new User(\"ada\");",
+  "b": "// note\nconst user = new User(\"ada\");"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-member",
+  "path": "web/src/models/user.ts",
+  "a": "  shout(): string {",
+  "b": "  nothing(): number {\n    return 1;\n  }\n\n  shout(): string {"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-star-reexport",
+  "path": "web/src/barrel.ts",
+  "a": "export * from \"./util\";",
+  "b": "export {};"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-alias",
+  "path": "web/tsconfig.json",
+  "a": "\"@app/*\": [\"src/*\"]",
+  "b": "\"@app/*\": [\"lib/*\"]"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-path-x",
+  "path": "web/tsconfig.json",
+  "a": "\"x\": [\"src/util.ts\"]",
+  "b": "\"x\": [\"src/missing.ts\"]"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-ambient-package",
+  "path": "web/node_modules/lib/index.d.ts",
+  "text": "declare module 'x';\n"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-file",
+  "path": "web/src/extra.ts",
+  "text": "export const extra = 1;\n"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-export",
+  "path": "web/src/util.ts",
+  "a": "export const PI = 3.14;",
+  "b": "const PI = 3.14;"
+ },
+ {
+  "name": "toggle-inner-cfg",
+  "path": "src/util.rs",
+  "a": "pub fn double(x: f64) -> f64 {",
+  "b": "#![cfg(feature = \"x\")]\npub fn double(x: f64) -> f64 {",
+  "partition": "rust"
+ }
+]

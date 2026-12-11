@@ -1,0 +1,506 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.ts",
+   "symbols": [
+    "class|Beta|Beta|:",
+    "function|alpha|alpha|:",
+    "module|valid.ts|valid.ts|:",
+    "property|Beta.x|x|class:Beta"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|function|alpha|16..21|7..47|function alpha(): number {\n  return 1;\n}",
+    "symbol|class|Beta|55..59|49..72|class Beta {\n  x = 1;\n}",
+    "symbol|property|x|64..65|64..69|x = 1",
+    "symbol|module|valid.ts|0..0|0..73|<whole file>"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.ts",
+   "symbols": [
+    "module|error.ts|error.ts|:"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|module|error.ts|0..0|0..63|<whole file>"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.ts",
+   "symbols": [
+    "function|after|after|:",
+    "function|naïve|naïve|:",
+    "module|nonascii.ts|nonascii.ts|:"
+   ],
+   "sites": [],
+   "spans": [
+    "symbol|function|naïve|40..46|31..51|function naïve() {}",
+    "symbol|function|after|69..74|60..79|function after() {}",
+    "symbol|module|nonascii.ts|0..0|0..80|<whole file>"
+   ]
+  },
+  {
+   "name": "jsx",
+   "path": "parse/valid.tsx",
+   "symbols": [
+    "function|Card|Card|:",
+    "module|valid.tsx|valid.tsx|:"
+   ],
+   "sites": [
+    "references.value|div|~.ext.cl",
+    "references.value|div|~.ext.cl"
+   ],
+   "spans": [
+    "symbol|function|Card|16..20|7..50|function Card() {\n  return <div>hi</div>;\n}",
+    "symbol|module|valid.tsx|0..0|0..51|<whole file>",
+    "site|references.value|div|35..38",
+    "site|references.value|div|43..46"
+   ]
+  }
+ ],
+ "extract": {
+  "package.json": {
+   "symbols": [
+    "config|package.json|package.json|:",
+    "module|package.json|package.json|:"
+   ],
+   "sites": []
+  },
+  "src/barrel.ts": {
+   "symbols": [
+    "export_star|*|*|:",
+    "module|barrel.ts|barrel.ts|:"
+   ],
+   "sites": []
+  },
+  "src/consumer.ts": {
+   "symbols": [
+    "import|dbl|dbl|:",
+    "import|pi|pi|:",
+    "module|consumer.ts|consumer.ts|:",
+    "variable|four|four|:",
+    "variable|pie|pie|:"
+   ],
+   "sites": [
+    "calls.value|dbl|~.at:19.n:1",
+    "imports.import|PI|~.at:57",
+    "imports.import|dbl|~.at:19",
+    "imports.import|double|~.at:19",
+    "imports.import|pi|~.at:57",
+    "references.value|pi|~.at:57"
+   ]
+  },
+  "src/data/config.json": {
+   "symbols": [
+    "config|config.json|config.json|:",
+    "module|config.json|config.json|:"
+   ],
+   "sites": []
+  },
+  "src/globals.d.ts": {
+   "symbols": [
+    "function|legacy|legacy|:",
+    "module|globals.d.ts|globals.d.ts|:"
+   ],
+   "sites": []
+  },
+  "src/index.ts": {
+   "symbols": [
+    "export|run|run|:",
+    "export|total|total|:",
+    "function|run|run|:",
+    "import|PI|PI|:",
+    "import|User|User|:",
+    "import|double|double|:",
+    "import|missing|missing|:",
+    "import|twice|twice|:",
+    "import|util|util|:",
+    "module|index.ts|index.ts|:",
+    "parameter|run.n|n|function:run",
+    "variable|run.local|local|function:run",
+    "variable|total|total|:",
+    "variable|unknown|unknown|:",
+    "variable|user|user|:"
+   ],
+   "sites": [
+    "calls.member|double|util.~.at:165.n:1",
+    "calls.member|greet|user.~.at:192.n:0",
+    "calls.member|nothing|user.~.at:192.n:0",
+    "calls.value|User|~.at:46.n:1",
+    "calls.value|double|~.at:9.n:1",
+    "calls.value|legacy|~.g.n:0",
+    "calls.value|twice|~.at:94.n:1",
+    "imports.import|PI|~.at:17",
+    "imports.import|User|~.at:46",
+    "imports.import|double|~.at:9",
+    "imports.import|double|~.at:94",
+    "imports.import|missing|~.at:127",
+    "imports.import|twice|~.at:94",
+    "imports.import|util|~.at:165",
+    "references.export|run|~.at:393",
+    "references.export|total|~.at:398",
+    "references.value|PI|~.at:17",
+    "references.value|local|~.at:313",
+    "references.value|missing|~.at:127",
+    "references.value|n|~.at:284",
+    "references.value|user|~.at:192",
+    "references.value|user|~.at:192",
+    "references.value|util|~.at:165"
+   ]
+  },
+  "src/models/user.ts": {
+   "symbols": [
+    "class|User|User|:",
+    "interface|Named|Named|:",
+    "method|User.constructor|constructor|class:User",
+    "method|User.greet|greet|class:User",
+    "method|User.shout|shout|class:User",
+    "method|User.whisper|whisper|class:User",
+    "module|user.ts|user.ts|:",
+    "parameter|User.constructor.name|name|method:User.constructor",
+    "property|Named.name|name|interface:Named"
+   ],
+   "sites": [
+    "calls.member|greet|this.~.cls:57.n:0",
+    "calls.member|toUpperCase|~.x.n:0",
+    "implements.type|Named|~.at:17",
+    "references.member|absent|this.~.cls:57",
+    "references.member|name|this.~.cls:57"
+   ]
+  },
+  "src/ui/App.tsx": {
+   "symbols": [
+    "function|App|App|:",
+    "import|Button|Button|:",
+    "import|run|run|:",
+    "module|App.tsx|App.tsx|:"
+   ],
+   "sites": [
+    "calls.value|run|~.at:44.n:1",
+    "imports.import|Button|~.at:9",
+    "imports.import|run|~.at:44",
+    "references.property|label|~.x",
+    "references.value|Button|~.at:9.cl",
+    "references.value|Missing|~.g.cl",
+    "references.value|div|~.ext.cl",
+    "references.value|div|~.ext.cl"
+   ]
+  },
+  "src/ui/Button.tsx": {
+   "symbols": [
+    "function|Button|Button|:",
+    "module|Button.tsx|Button.tsx|:",
+    "parameter|Button.props|props|function:Button",
+    "property|Button.props.label|label|parameter:Button.props"
+   ],
+   "sites": [
+    "references.member|label|props.~.at:23",
+    "references.value|button|~.ext.cl",
+    "references.value|button|~.ext.cl",
+    "references.value|props|~.at:23"
+   ]
+  },
+  "src/util.ts": {
+   "symbols": [
+    "function|double|double|:",
+    "module|util.ts|util.ts|:",
+    "parameter|double.x|x|function:double",
+    "type|Pair|Pair|:",
+    "variable|PI|PI|:"
+   ],
+   "sites": [
+    "references.value|x|~.at:23"
+   ]
+  },
+  "tsconfig.json": {
+   "symbols": [
+    "config|tsconfig.json|tsconfig.json|:",
+    "module|tsconfig.json|tsconfig.json|:"
+   ],
+   "sites": []
+  }
+ },
+ "extract_spans": {
+  "package.json": [
+   "symbol|config|package.json|0..0|0..90|<whole file>",
+   "symbol|module|package.json|0..0|0..90|<whole file>"
+  ],
+  "src/barrel.ts": [
+   "symbol|module|barrel.ts|0..0|0..24|<whole file>",
+   "symbol|export_star|*|7..8|0..23|export * from \"./util\";"
+  ],
+  "src/consumer.ts": [
+   "symbol|module|consumer.ts|0..0|0..124|<whole file>",
+   "symbol|import|dbl|19..22|9..22|double as dbl",
+   "symbol|import|pi|57..59|51..59|PI as pi",
+   "symbol|variable|four|86..90|86..99|four = dbl(2)",
+   "symbol|variable|pie|114..117|114..122|pie = pi",
+   "site|imports.import|double|9..15",
+   "site|imports.import|dbl|19..22",
+   "site|imports.import|PI|51..53",
+   "site|imports.import|pi|57..59",
+   "site|calls.value|dbl|93..96",
+   "site|references.value|pi|120..122"
+  ],
+  "src/data/config.json": [
+   "symbol|config|config.json|0..0|0..38|<whole file>",
+   "symbol|module|config.json|0..0|0..38|<whole file>"
+  ],
+  "src/globals.d.ts": [
+   "symbol|module|globals.d.ts|0..0|0..33|<whole file>",
+   "symbol|function|legacy|17..23|8..32|function legacy(): void;"
+  ],
+  "src/index.ts": [
+   "symbol|module|index.ts|0..0|0..446|<whole file>",
+   "symbol|import|double|9..15|9..15|double",
+   "symbol|import|PI|17..19|17..19|PI",
+   "symbol|import|User|46..50|46..50|User",
+   "symbol|import|twice|94..99|84..99|double as twice",
+   "symbol|import|missing|127..134|120..152|import missing from \"./nowhere\";",
+   "symbol|import|util|165..169|153..184|import * as util from \"./util\";",
+   "symbol|variable|user|192..196|192..214|user = new User(\"ada\")",
+   "symbol|variable|total|222..227|222..268|total = double(PI) + twice(2) + util.double(1)",
+   "symbol|function|run|280..283|271..382|function run(n: number): string {\n  const local = n + 1;\n  legacy();\n  return user.greet() + local + missing;\n}",
+   "symbol|parameter|n|284..285|284..293|n: number",
+   "symbol|variable|local|313..318|313..326|local = n + 1",
+   "symbol|export|run|393..396|393..396|run",
+   "symbol|export|total|398..403|398..403|total",
+   "symbol|variable|unknown|420..427|420..444|unknown = user.nothing()",
+   "site|imports.import|double|9..15",
+   "site|imports.import|PI|17..19",
+   "site|imports.import|User|46..50",
+   "site|imports.import|double|84..90",
+   "site|imports.import|twice|94..99",
+   "site|imports.import|missing|127..134",
+   "site|imports.import|util|165..169",
+   "site|calls.value|User|203..207",
+   "site|calls.value|double|230..236",
+   "site|references.value|PI|237..239",
+   "site|calls.value|twice|243..248",
+   "site|references.value|util|254..258",
+   "site|calls.member|double|259..265",
+   "site|references.value|n|321..322",
+   "site|calls.value|legacy|330..336",
+   "site|references.value|user|349..353",
+   "site|calls.member|greet|354..359",
+   "site|references.value|local|364..369",
+   "site|references.value|missing|372..379",
+   "site|references.export|run|393..396",
+   "site|references.export|total|398..403",
+   "site|references.value|user|430..434",
+   "site|calls.member|nothing|435..442"
+  ],
+  "src/models/user.ts": [
+   "symbol|module|user.ts|0..0|0..291|<whole file>",
+   "symbol|interface|Named|17..22|7..42|interface Named {\n  name: string;\n}",
+   "symbol|property|name|27..31|27..39|name: string",
+   "symbol|class|User|57..61|51..290|class User implements Named {\n  constructor(public name: string) {}\n\n  greet(): string {\n    return \"hi \" + this.name;\n  }\n\n  whisper(): string {\n    return this.absent;\n  }\n\n  shout(): string {\n    return this.greet().toUpperCase();\n  }\n}",
+   "symbol|method|constructor|83..94|83..118|constructor(public name: string) {}",
+   "symbol|parameter|name|102..106|95..114|public name: string",
+   "symbol|method|greet|122..127|122..173|greet(): string {\n    return \"hi \" + this.name;\n  }",
+   "symbol|method|whisper|177..184|177..224|whisper(): string {\n    return this.absent;\n  }",
+   "symbol|method|shout|228..233|228..288|shout(): string {\n    return this.greet().toUpperCase();\n  }",
+   "site|implements.type|Named|73..78",
+   "site|references.member|name|164..168",
+   "site|references.member|absent|213..219",
+   "site|calls.member|greet|262..267",
+   "site|calls.member|toUpperCase|270..281"
+  ],
+  "src/ui/App.tsx": [
+   "symbol|module|App.tsx|0..0|0..181|<whole file>",
+   "symbol|import|Button|9..15|9..15|Button",
+   "symbol|import|run|44..47|44..47|run",
+   "symbol|function|App|84..87|75..180|function App() {\n  return (\n    <div>\n      <Button label={run(1)} />\n      <Missing />\n    </div>\n  );\n}",
+   "site|imports.import|Button|9..15",
+   "site|imports.import|run|44..47",
+   "site|references.value|div|108..111",
+   "site|references.value|Button|120..126",
+   "site|references.property|label|127..132",
+   "site|calls.value|run|134..137",
+   "site|references.value|Missing|152..159",
+   "site|references.value|div|169..172"
+  ],
+  "src/ui/Button.tsx": [
+   "symbol|module|Button.tsx|0..0|0..94|<whole file>",
+   "symbol|function|Button|16..22|7..93|function Button(props: { label: string }) {\n  return <button>{props.label}</button>;\n}",
+   "symbol|parameter|props|23..28|23..47|props: { label: string }",
+   "symbol|property|label|32..37|32..45|label: string",
+   "site|references.value|button|61..67",
+   "site|references.value|props|69..74",
+   "site|references.member|label|75..80",
+   "site|references.value|button|83..89"
+  ],
+  "src/util.ts": [
+   "symbol|module|util.ts|0..0|0..125|<whole file>",
+   "symbol|function|double|16..22|7..61|function double(x: number): number {\n  return x * 2;\n}",
+   "symbol|parameter|x|23..24|23..32|x: number",
+   "symbol|variable|PI|76..78|76..85|PI = 3.14",
+   "symbol|type|Pair|100..104|95..124|type Pair = [number, number];",
+   "site|references.value|x|53..54"
+  ],
+  "tsconfig.json": [
+   "symbol|config|tsconfig.json|0..0|0..185|<whole file>",
+   "symbol|module|tsconfig.json|0..0|0..185|<whole file>"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "ts.import",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "import { ^double, PI } from \"./util\";",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "src/util.ts:double"
+   ]
+  },
+  {
+   "rule": "ts.import",
+   "polarity": "negative",
+   "path": "src/index.ts",
+   "needle": "import ^missing from \"./nowhere\";",
+   "status": "unresolved",
+   "reason": "missing_file",
+   "decider": "ts.import",
+   "targets": []
+  },
+  {
+   "rule": "ts.local",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "  const local = ^n + 1;",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.local",
+   "targets": [
+    "src/index.ts:run.n"
+   ]
+  },
+  {
+   "rule": "ts.local",
+   "polarity": "negative",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Missing />",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.global",
+   "targets": []
+  },
+  {
+   "rule": "ts.member",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "const total = double(PI) + twice(2) + util.^double(1);",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.member",
+   "targets": [
+    "src/util.ts:double"
+   ]
+  },
+  {
+   "rule": "ts.member",
+   "polarity": "negative",
+   "path": "src/index.ts",
+   "needle": "export const unknown = user.^nothing();",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.member",
+   "targets": []
+  },
+  {
+   "rule": "ts.this",
+   "polarity": "positive",
+   "path": "src/models/user.ts",
+   "needle": "    return this.^greet().toUpperCase();",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.this",
+   "targets": [
+    "src/models/user.ts:User.greet"
+   ]
+  },
+  {
+   "rule": "ts.this",
+   "polarity": "negative",
+   "path": "src/models/user.ts",
+   "needle": "    return this.^absent;",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.this",
+   "targets": []
+  },
+  {
+   "rule": "ts.name",
+   "polarity": "positive",
+   "path": "src/ui/App.tsx",
+   "needle": "      <Button ^label={run(1)} />",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "ts.name",
+   "targets": [
+    "src/ui/Button.tsx:Button.props.label"
+   ]
+  },
+  {
+   "rule": "ts.name",
+   "polarity": "negative",
+   "path": "src/models/user.ts",
+   "needle": "    return this.greet().^toUpperCase();",
+   "status": "unresolved",
+   "reason": "receiver_unknown",
+   "decider": "ts.name",
+   "targets": []
+  },
+  {
+   "rule": "ts.global",
+   "polarity": "positive",
+   "path": "src/index.ts",
+   "needle": "  ^legacy();",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "ts.global",
+   "targets": [
+    "src/globals.d.ts:legacy"
+   ]
+  },
+  {
+   "rule": "ts.global",
+   "polarity": "negative",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Missing />",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.global",
+   "targets": []
+  },
+  {
+   "rule": "ts.jsx",
+   "polarity": "negative",
+   "path": "src/ui/Button.tsx",
+   "needle": "  return <^button>{props.label}</button>;",
+   "status": "unresolved",
+   "reason": "external",
+   "decider": "ts.jsx",
+   "targets": []
+  },
+  {
+   "rule": "ts.jsx",
+   "polarity": "positive",
+   "path": "src/ui/App.tsx",
+   "needle": "      <^Button label={run(1)} />",
+   "status": "resolved",
+   "reason": null,
+   "decider": "ts.import",
+   "targets": [
+    "src/ui/Button.tsx:Button"
+   ]
+  }
+ ]
+}
