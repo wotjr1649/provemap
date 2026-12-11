@@ -606,7 +606,7 @@ fn resolver_queries_carry_a_language_predicate() {
             .chain(text.match_indices("JOIN sites"))
         {
             // the string literal around the match, to its closing quote
-            let start = text[..at].rfind('"').map_or(0, |i| i);
+            let start = text[..at].rfind('"').unwrap_or(0);
             let mut end = at;
             let bytes = text.as_bytes();
             while end < bytes.len() && !(bytes[end] == b'"' && bytes[end - 1] != b'\\') {
