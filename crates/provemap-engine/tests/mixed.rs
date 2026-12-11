@@ -1904,3 +1904,117 @@ fn f1b_a_typescript_file_next_to_a_rust_module_path() {
     );
     step(&mut t, "util.ts removed", &[("src/util.ts", None)]);
 }
+
+// ---- review 183 F5: a Dispatch and its members are freed when the indexer is dropped ----
+
+/// The real TypeScript extractor with a counter that its drop increments; it holds no reference of its own to the Dispatch.
+struct Counted(TypeScript, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl provemap_engine::index::Extractor for Counted {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        self.0.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> provemap_engine::index::Extraction {
+        self.0.extract(language, path, text)
+    }
+    fn reset_resolution_cache(&self) {
+        self.0.reset_resolution_cache()
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> provemap_engine::store::Result<provemap_engine::model::Edge> {
+        self.0.resolve(conn, site)
+    }
+    fn resolve_in(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+        foreign: &provemap_engine::index::Foreign,
+    ) -> provemap_engine::store::Result<provemap_engine::model::Edge> {
+        self.0.resolve_in(conn, site, foreign)
+    }
+    fn importers(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> provemap_engine::store::Result<provemap_engine::index::Reach> {
+        self.0.importers(conn, changed, files)
+    }
+    fn resolution_input(&self, path: &str) -> bool {
+        self.0.resolution_input(path)
+    }
+    fn walk_input(&self, path: &str) -> bool {
+        self.0.walk_input(path)
+    }
+    fn packages(
+        &self,
+        root: &Root,
+        rel: &str,
+        hidden: provemap_engine::discover::Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        self.0.packages(root, rel, hidden)
+    }
+    fn ancestor_packages(&self) -> bool {
+        self.0.ancestor_packages()
+    }
+    fn path_dependents(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> provemap_engine::store::Result<provemap_engine::index::Reach> {
+        self.0.path_dependents(conn, changed, files)
+    }
+}
+
+/// An indexer that has resolved a TypeScript site holds the resolver's cache (with the module file system and its ownership
+/// predicate); dropping the indexer must free the members, so that opening mixed indexers over and over does not accumulate them.
+#[test]
+fn dropping_a_dispatch_frees_its_members_after_a_typescript_site_resolved() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let members = |count: &Arc<AtomicUsize>| -> Dispatch {
+        Dispatch::new(vec![
+            Box::new(Rust),
+            Box::new(Counted(TypeScript::default(), count.clone())),
+        ])
+    };
+    // control: nothing resolved, nothing cached
+    let count = Arc::new(AtomicUsize::new(0));
+    drop(members(&count));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    // the resolver's cache is populated
+    let count = Arc::new(AtomicUsize::new(0));
+    let base = tmp("p3_f5_drop");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "main.ts", "function g() {}\ng();\n");
+    let mut ix = open(&root, &data, members(&count));
+    let report = ix.sweep().unwrap();
+    assert!(report.resolved > 0, "{report:?}");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    drop(ix);
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "the TypeScript member outlived its indexer"
+    );
+}
