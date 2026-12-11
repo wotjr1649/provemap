@@ -75,7 +75,7 @@ impl Extractor for Toy {
     /// `ambiguous_name` and the count, none is `unresolved` with `no_such_target`.
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         let mut stmt = conn.prepare(
-            "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE kind = 'toy_def' AND name = ?1
+            "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE language = 'toy' AND kind = 'toy_def' AND name = ?1
              ORDER BY path, item_start, ordinal",
         )?;
         let targets: Vec<SymbolKey> = stmt

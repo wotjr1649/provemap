@@ -344,8 +344,8 @@ fn assert_declaration(rows: &[Row], name: &str, rust_defines: bool, ts_defines: 
     }
 }
 
-/// Guard: passes before the filter because TypeScript's type lookup reads the kinds 'type' and 'interface' of its own file's
-/// scope chain, and a Rust 'type' row is only reached by a by-name query the TypeScript resolver does not make; the filter makes it structural.
+/// Guard: passes before the filter because the one TypeScript query that would read Rust 'type' rows by name (the 'typedecl' arm
+/// of 'named', kinds 'type' and 'interface') is never called, and no Rust by-name query reads 'type'.
 #[test]
 fn n3_guard_type_foo_in_both_languages() {
     let (rust, ts) = ("pub type Foo = u8;\n", "type Foo = number;\n");
@@ -354,7 +354,8 @@ fn n3_guard_type_foo_in_both_languages() {
     assert_declaration(&declaration("n3c", "", ts, "Foo"), "Foo", false, true);
 }
 
-/// Guard: passes before the filter because the Rust resolver reads 'enum' rows only through paths that start in a Rust file.
+/// Guard: passes before the filter because no by-name query of either resolver reads kind 'enum' (Rust's by-name queries read
+/// mod, impl, macro, use, use_glob, fn-in-impl and field; TypeScript's read member, merge, callable and global rows).
 #[test]
 fn n4_guard_enum_color_in_both_languages() {
     let (rust, ts) = ("pub enum Color { Red }\n", "enum Color { Red }\n");
@@ -385,8 +386,8 @@ fn members(case: &str, rust: &str, ts: &str, name: &str) {
     }
 }
 
-/// Guard: passes before the filter because Rust's by-name member query reads kind 'fn' under an impl or trait and TypeScript's reads
-/// kind 'method'; disjoint kind names, not a language predicate, keep the candidate sets apart.
+/// Guard: passes before the filter because Rust's by-name member query reads kind 'fn' with an impl or trait parent and TypeScript's
+/// reads kinds 'method' and 'property': disjoint kind names keep the candidate sets apart.
 #[test]
 fn n5_guard_get_method_with_unknown_receivers() {
     members(
@@ -397,7 +398,7 @@ fn n5_guard_get_method_with_unknown_receivers() {
     );
 }
 
-/// Guard: passes before the filter because Rust reads kind 'field' and TypeScript kind 'property'.
+/// Guard: passes before the filter because Rust reads kind 'field' and TypeScript kinds 'method' and 'property'.
 #[test]
 fn n6_guard_name_field_with_unknown_receivers() {
     members(
@@ -408,7 +409,8 @@ fn n6_guard_name_field_with_unknown_receivers() {
     );
 }
 
-/// Guard: passes before the filter because the TypeScript global lookup reads visibility 'global' rows and Rust has none.
+/// Guard: passes before the filter because the TypeScript global lookup reads visibility 'global' rows and Rust rows carry
+/// other visibilities.
 #[test]
 fn n7_guard_a_global_function_and_a_free_function() {
     let rows = check(
@@ -434,7 +436,9 @@ fn n7_guard_a_global_function_and_a_free_function() {
     }
 }
 
-/// Guard: passes before the filter because the specifier is resolved through the file table only (path presence, which stays language-neutral) and no TypeScript 'module' symbol exists for 'lib.rs'.
+/// Guard: passes before the filter because a specifier is looked up through the file table (path presence, language-neutral by
+/// design) and no TypeScript 'module' symbol exists for 'lib.rs'; the graph alone has no 'lib.rs' file at all, so equality shows
+/// that the Rust file changes no answer.
 #[test]
 fn n8_guard_an_import_of_a_rust_file_path() {
     let rows = check(
@@ -457,7 +461,7 @@ fn n8_guard_an_import_of_a_rust_file_path() {
     );
 }
 
-/// Guard: passes before the filter because the Rust module lookup accepts the exact suffix '.rs' only.
+/// Guard: passes before the filter because the Rust module-file lookup accepts exact paths ending '.rs' only.
 #[test]
 fn n9_guard_mod_util_without_util_rs() {
     let rows = check(
@@ -478,7 +482,8 @@ fn n9_guard_mod_util_without_util_rs() {
     assert!(r[0].targets.is_empty(), "{r:?}");
 }
 
-/// Guard: passes before the filter because Rust reads kind 'dependency' rows of 'Cargo.toml' and TypeScript reads 'package.json' config rows.
+/// Guard: passes before the filter because Rust reads kind 'dependency' rows of 'Cargo.toml' and TypeScript reads 'package.json'
+/// rows of its own kinds.
 #[test]
 fn n10_guard_a_dependency_named_in_both_manifests() {
     let rows = check(

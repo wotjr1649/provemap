@@ -577,7 +577,7 @@ impl R<'_> {
         let mut chain = s.chain();
         while !chain.is_empty() {
             let inline = self.exists(
-                "SELECT 1 FROM symbols WHERE path = ?1 AND kind = 'mod' AND qualified_name = ?2 AND signature IS NULL",
+                "SELECT 1 FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'mod' AND qualified_name = ?2 AND signature IS NULL",
                 [s.path(), &qualified(s.path(), &chain)],
             )?;
             if inline {
@@ -593,7 +593,7 @@ impl R<'_> {
 
     fn is_root(&self, file: &str) -> store::Result<bool> {
         self.exists(
-            "SELECT 1 FROM symbols WHERE path = ?1 AND kind = 'crate'",
+            "SELECT 1 FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'crate'",
             [file],
         )
     }
@@ -611,7 +611,7 @@ impl R<'_> {
             stem
         };
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'mod' AND signature IS NOT NULL"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'mod' AND signature IS NOT NULL"
         );
         let decls: Vec<Sym> = self
             .syms(&sql, [stem])?
@@ -690,7 +690,7 @@ impl R<'_> {
                         format!("{dir}/Cargo.toml")
                     };
                     let sql = format!(
-                        "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'workspace'"
+                        "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'workspace'"
                     );
                     if let Some(w) = self.syms(&sql, [&cargo])?.into_iter().next() {
                         return Ok(w.signature);
@@ -743,13 +743,15 @@ impl R<'_> {
     fn module_key(&self, m: &Module) -> store::Result<Option<Sym>> {
         if !m.chain.is_empty() {
             let sql = format!(
-                "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'mod' AND qualified_name = ?2 AND signature IS NULL"
+                "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'mod' AND qualified_name = ?2 AND signature IS NULL"
             );
             let found = self.syms(&sql, [&m.file, &qualified(&m.file, &m.chain)])?;
             return Ok(found.into_iter().next());
         }
         if self.is_root(&m.file)? {
-            let sql = format!("SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'crate'");
+            let sql = format!(
+                "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'crate'"
+            );
             return Ok(self.syms(&sql, [&m.file])?.into_iter().next());
         }
         self.declaring(&m.file)
@@ -788,7 +790,9 @@ impl R<'_> {
             } else {
                 format!("{dir}/Cargo.toml")
             };
-            let sql = format!("SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'package'");
+            let sql = format!(
+                "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'package'"
+            );
             if let Some(p) = self.syms(&sql, [&cargo])?.into_iter().next() {
                 let base = if dir.is_empty() {
                     String::new()
@@ -827,7 +831,7 @@ impl R<'_> {
             return Ok(None);
         }
         let dep = self.exists(
-            "SELECT 1 FROM symbols WHERE path = ?1 AND kind = 'dependency' AND name = ?2",
+            "SELECT 1 FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'dependency' AND name = ?2",
             [pkg.path(), name],
         )?;
         Ok(dep.then_some(Def::External))
@@ -839,7 +843,7 @@ impl R<'_> {
         let mut chain = m.chain.clone();
         chain.push(name.to_string());
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE path = ?1 AND qualified_name = ?2 AND kind IN {ITEM_KINDS}"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND qualified_name = ?2 AND kind IN {ITEM_KINDS}"
         );
         self.syms(&sql, [&m.file, &qualified(&m.file, &chain)])
     }
@@ -848,7 +852,7 @@ impl R<'_> {
     /// (any name), or code past the extractor's depth bound that writes that name.
     fn has_item_macros(&self, m: &Module, name: &str) -> store::Result<bool> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT qualified_name, name, signature FROM symbols WHERE path = ?1 AND kind = 'macro_items'",
+            "SELECT qualified_name, name, signature FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'macro_items'",
         )?;
         let found: Vec<(String, String, Option<String>)> = stmt
             .query_map([&m.file], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -952,7 +956,7 @@ impl R<'_> {
             return Ok(res);
         }
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'use_glob' AND qualified_name = ?2"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'use_glob' AND qualified_name = ?2"
         );
         let mut chain = m.chain.clone();
         chain.push("*".into());
@@ -1014,8 +1018,9 @@ impl R<'_> {
     }
 
     fn sym_at(&self, file: &str, at: u32, name: &str) -> store::Result<Option<Sym>> {
-        let sql =
-            format!("SELECT {COLS} FROM symbols WHERE name = ?1 AND path = ?2 AND name_start = ?3");
+        let sql = format!(
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND path = ?2 AND name_start = ?3"
+        );
         Ok(self
             .syms(&sql, rusqlite::params![name, file, at])?
             .into_iter()
@@ -1181,7 +1186,7 @@ impl R<'_> {
 
     fn variant(&self, e: &Sym, name: &str, ns: Ns) -> store::Result<Res> {
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'variant' AND qualified_name = ?2"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'variant' AND qualified_name = ?2"
         );
         let q = format!("{}::{name}", e.key.qualified_name);
         Ok(Res {
@@ -1266,7 +1271,7 @@ impl R<'_> {
 
     fn trait_items(&self, t: &Sym, name: &str, ns: Ns) -> store::Result<Res> {
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE name = ?1 AND path = ?2 AND parent_kind = 'trait' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND path = ?2 AND parent_kind = 'trait' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
         );
         let items = self.syms(
             &sql,
@@ -1286,7 +1291,9 @@ impl R<'_> {
     /// impl covers only some instantiations of `t` (`impl Foo<i32>`, or `impl Foo` when `Foo` has a defaulted
     /// parameter).
     fn impls_of(&self, t: &Sym) -> store::Result<Vec<(Sym, Option<Res>, bool)>> {
-        let sql = format!("SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'impl'");
+        let sql = format!(
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'impl'"
+        );
         let mut out = vec![];
         for i in self.syms(&sql, [&t.name])? {
             let sig = i.signature.clone().unwrap_or_default();
@@ -1331,7 +1338,7 @@ impl R<'_> {
     /// trait's declaration.
     fn impl_items(&self, t: &Sym, name: &str, ns: Ns, from: &Module) -> store::Result<Res> {
         let sql = format!(
-            "SELECT {COLS} FROM symbols WHERE name = ?1 AND path = ?2 AND parent_kind = 'impl' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND path = ?2 AND parent_kind = 'impl' AND parent_qualified_name = ?3 AND parent_ordinal = ?4"
         );
         let keep = |s: &Sym| ns_ok(s, ns) || (ns == Ns::Type && s.kind() == kind::TYPE);
         let (mut inherent, mut traits) = (Res::default(), Res::default());
@@ -1464,9 +1471,9 @@ impl R<'_> {
     }
 
     fn macro_count(&self, name: &str) -> store::Result<u32> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT COUNT(*) FROM symbols WHERE name = ?1 AND kind = 'macro'")?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT COUNT(*) FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'macro'",
+        )?;
         Ok(stmt.query_row([name], |r| r.get(0))?)
     }
 
@@ -1475,7 +1482,7 @@ impl R<'_> {
     fn may_define_items(&self, macros: &[String]) -> store::Result<bool> {
         for m in macros {
             let shadowed = self.exists(
-                "SELECT 1 FROM symbols WHERE name = ?1 AND kind IN ('macro', 'use', 'use_glob')",
+                "SELECT 1 FROM symbols WHERE language = 'rust' AND name = ?1 AND kind IN ('macro', 'use', 'use_glob')",
                 [m],
             )?;
             if shadowed || !EXPRESSION_MACROS.contains(&m.as_str()) {
@@ -1548,7 +1555,7 @@ impl R<'_> {
         match t.kind() {
             kind::STRUCT | kind::UNION | kind::VARIANT => {
                 let sql = format!(
-                    "SELECT {COLS} FROM symbols WHERE path = ?1 AND kind = 'field' AND qualified_name = ?2"
+                    "SELECT {COLS} FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'field' AND qualified_name = ?2"
                 );
                 let q = format!("{}::{name}", t.key.qualified_name);
                 let mut out = Res::default();
@@ -1603,10 +1610,12 @@ impl R<'_> {
         // the receiver's type is unknown: every member of that name is a candidate
         let sql = if method {
             format!(
-                "SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'fn' AND parent_kind IN ('impl', 'trait')"
+                "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'fn' AND parent_kind IN ('impl', 'trait')"
             )
         } else {
-            format!("SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'field'")
+            format!(
+                "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'field'"
+            )
         };
         let found: Vec<Def> = self
             .syms(&sql, [name])?
@@ -1625,7 +1634,9 @@ impl R<'_> {
     /// (use bindings, `#[macro_export]` macros, the standard prelude). Proven only when no other `macro_rules` of the
     /// crate may be in textual scope there (through `#[macro_use]` or a block).
     fn macro_name(&self, from: &Module, name: &str, at: u32, q: &Qual) -> store::Result<Res> {
-        let sql = format!("SELECT {COLS} FROM symbols WHERE name = ?1 AND kind = 'macro'");
+        let sql = format!(
+            "SELECT {COLS} FROM symbols WHERE language = 'rust' AND name = ?1 AND kind = 'macro'"
+        );
         let root = self.crate_root(from)?;
         let mut all = vec![];
         for s in self.syms(&sql, [name])? {
