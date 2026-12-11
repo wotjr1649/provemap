@@ -839,6 +839,9 @@ fn a37_a_directory_swapped_during_the_hand_over_is_never_adopted() {
         let (held, first, bytes) = match kind {
             Kind::Base => (c.base.join("provemap"), ".gitignore", b"*\n".to_vec()),
             Kind::Engine => (c.data(), OWNER_RECORD, c.record()),
+            Kind::ProvemapDir => {
+                unreachable!("default mode never creates .provemap (see in_repository.rs)")
+            }
         };
         let moved = c.top.join("moved");
         let at = |p: Point| {

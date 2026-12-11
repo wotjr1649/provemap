@@ -13,6 +13,7 @@ use crate::data_dir::{
     Admitted, ENGINE_FILES, Hooks, IGNORE_BYTES, IGNORE_FILE, Kind, OWNER_RECORD, Placement,
     PlacementError, Point, Reason, data_dir, overlaps, owner_record, repo_id,
 };
+use crate::git_index::{MAX_INDEX_BYTES, first_component_tracked};
 use crate::pin::{CreateError, Pin, PinError};
 use crate::store::POLL;
 use std::io::{self, Write};
@@ -67,7 +68,20 @@ pub(crate) fn admit(
     write: bool,
     hooks: &Hooks<'_>,
 ) -> Result<Admitted, PlacementError> {
-    let Placement::External { base } = placement;
+    match placement {
+        Placement::External { base } => admit_external(root, base, engine_id, write, hooks),
+        Placement::InRepository => admit_in_repository(root, engine_id, write, hooks),
+    }
+}
+
+#[cfg(windows)]
+fn admit_external(
+    root: &Root,
+    base: &Path,
+    engine_id: &str,
+    write: bool,
+    hooks: &Hooks<'_>,
+) -> Result<Admitted, PlacementError> {
     // a drive-relative (`D:x`), rooted (`\x`) or plain relative base names a place that depends on process state:
     // refused before anything is probed or opened
     if !base.is_absolute() {
@@ -82,10 +96,19 @@ pub(crate) fn admit(
     let root_text = root.path().to_string_lossy().into_owned();
     let dir = data_dir(base, &root_text, engine_id);
     let record = owner_record(&repo_id(&root_text), engine_id);
-    // one deadline for the whole admission, however many attempts the waits cost
+    retrying(hooks, &dir, || attempt(root, &dir, &record, write, hooks))
+}
+
+/// Runs an attempt again while a creator holds a directory, under one deadline for the whole admission.
+#[cfg(windows)]
+fn retrying(
+    hooks: &Hooks<'_>,
+    dir: &Path,
+    mut attempt: impl FnMut() -> Result<Admitted, Step>,
+) -> Result<Admitted, PlacementError> {
     let deadline = Instant::now() + hooks.window;
     loop {
-        match attempt(root, &dir, &record, write, hooks) {
+        match attempt() {
             Ok(admitted) => return Ok(admitted),
             Err(Step::Fail(e)) => return Err(e),
             Err(Step::Busy) if Instant::now() >= deadline => {
@@ -167,14 +190,25 @@ fn pin(path: &Path, write: bool, hooks: &Hooks<'_>) -> Result<Pin, Step> {
     }
 }
 
+/// The result of steps 1-3: the components of the path, how many of them exist, and the pin of the deepest one.
 #[cfg(windows)]
-fn attempt(
-    root: &Root,
-    dir: &Path,
-    record: &[u8],
-    write: bool,
-    hooks: &Hooks<'_>,
-) -> Result<Admitted, Step> {
+struct Located {
+    comps: Vec<String>,
+    existing: usize,
+    pin: Pin,
+}
+
+impl Located {
+    /// Whether the whole path exists (the pin is the path itself).
+    fn complete(&self) -> bool {
+        self.existing + 1 == self.comps.len()
+    }
+}
+
+/// Steps 1-3 of an attempt, shared by both modes and by the external git directory: form → top-down probe of every
+/// existing component → pin the deepest → the same probe again on the pinned chain.
+#[cfg(windows)]
+fn locate(dir: &Path, write: bool, hooks: &Hooks<'_>) -> Result<Located, Step> {
     // 1. form: an absolute local path, no UNC, device or relative component
     let comps =
         local_components(dir).map_err(|r| undecidable(format!("{}: {r}", dir.display())))?;
@@ -196,6 +230,26 @@ fn attempt(
     if existing_prefixes(&prefixes[..existing], hooks)? != existing {
         return Err(undecidable("the data path changed while it was checked"));
     }
+    Ok(Located {
+        comps,
+        existing,
+        pin: pin_e,
+    })
+}
+
+#[cfg(windows)]
+fn attempt(
+    root: &Root,
+    dir: &Path,
+    record: &[u8],
+    write: bool,
+    hooks: &Hooks<'_>,
+) -> Result<Admitted, Step> {
+    let Located {
+        comps,
+        existing,
+        pin: pin_e,
+    } = locate(dir, write, hooks)?;
     // 4. relation to the root: the final path of E plus the part that does not exist yet
     let mut data_path = pin_e.path().to_path_buf();
     for c in &comps[existing + 1..] {
@@ -344,19 +398,34 @@ fn create_with_first_file(
     }
 }
 
+/// An I/O error as a step: a sharing violation means a creator holds the directory, so the attempt waits.
+#[cfg(windows)]
+fn io_step(e: io::Error) -> Step {
+    if e.raw_os_error() == Some(32) {
+        Step::Busy
+    } else {
+        Step::Fail(PlacementError::Io(e))
+    }
+}
+
 /// Read-only admission of an engine directory under its pin: only provemap's own regular files, and an owner record
 /// that is exactly the one this build writes for this root and engine. Anything else is refused and left untouched.
 #[cfg(windows)]
 fn admit_engine_dir(pin: &Pin, record: &[u8]) -> Result<(), Step> {
+    admit_engine_path(pin.path(), record)
+}
+
+/// [`admit_engine_dir`] for a directory that is only looked at (a sibling in `.provemap`): never opened for writing.
+#[cfg(windows)]
+fn admit_engine_path(dir: &Path, record: &[u8]) -> Result<(), Step> {
     use std::os::windows::fs::MetadataExt;
-    let dir = pin.path();
     let shown = || dir.display().to_string();
-    let entries = std::fs::read_dir(dir)?;
+    let entries = std::fs::read_dir(dir).map_err(io_step)?;
     for entry in entries {
-        let entry = entry?;
+        let entry = entry.map_err(io_step)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let folded = name.to_ascii_lowercase();
-        let meta = entry.metadata()?;
+        let meta = entry.metadata().map_err(io_step)?;
         let regular = meta.is_file() && attribute_refusal(meta.file_attributes(), 0).is_none();
         if !ENGINE_FILES.contains(&folded.as_str()) || !regular {
             return Err(Step::Fail(refuse(
@@ -385,6 +454,299 @@ fn admit_engine_dir(pin: &Pin, record: &[u8]) -> Result<(), Step> {
                 shown()
             ),
         ))),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(io_step(e)),
+    }
+}
+
+// ---- in-repository mode (architecture §2, spec B10(b)) ----
+
+const PROVEMAP: &str = ".provemap";
+const GIT_ENV: [&str; 3] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"];
+
+/// An engine id as a directory name: sixteen lowercase hex digits.
+fn is_engine_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(windows)]
+fn admit_in_repository(
+    root: &Root,
+    engine_id: &str,
+    write: bool,
+    hooks: &Hooks<'_>,
+) -> Result<Admitted, PlacementError> {
+    // git's own view of the repository may differ from the one on disk: refused first, for writers and readers
+    for name in GIT_ENV {
+        if (hooks.env)(name).is_some() {
+            return Err(refuse(
+                Reason::EnvGit,
+                format!(
+                    "{name} is set: in-repository data is not used while git's environment is overridden"
+                ),
+            ));
+        }
+    }
+    if !is_engine_name(engine_id) {
+        return Err(refuse(
+            Reason::Undecidable,
+            format!("{engine_id:?} is not an engine id (sixteen lowercase hex digits)"),
+        ));
+    }
+    let repo = repo_id(&root.path().to_string_lossy());
+    let record = owner_record(&repo, engine_id);
+    let shown = root.path().join(PROVEMAP).join(engine_id);
+    retrying(hooks, &shown, || {
+        attempt_in_repository(root, &repo, engine_id, &record, write, hooks)
+    })
+}
+
+#[cfg(windows)]
+fn attempt_in_repository(
+    root: &Root,
+    repo: &str,
+    engine_id: &str,
+    record: &[u8],
+    write: bool,
+    hooks: &Hooks<'_>,
+) -> Result<Admitted, Step> {
+    // steps 1-3 of default mode on the root itself: the root stays pinned for the whole call
+    let located = locate(root.path(), write, hooks)?;
+    if !located.complete() {
+        return Err(undecidable("the analysed root does not exist"));
+    }
+    let root_pin = located.pin;
+    let provemap = root.path().join(PROVEMAP);
+    let container = match probe(hooks, &provemap) {
+        Ok(Some((attributes, tag))) => {
+            if attribute_refusal(attributes, tag).is_some() || attributes & 0x10 == 0 {
+                return Err(Step::Fail(refuse(
+                    Reason::ForeignEntry,
+                    format!(
+                        "{:?} exists and is not a plain directory; it is left untouched",
+                        provemap.display().to_string()
+                    ),
+                )));
+            }
+            // an existing container is admitted as found: the index is read only when it is created (a later
+            // `git add -f` is the documented limit)
+            pin(&provemap, write, hooks)?
+        }
+        Ok(None) => {
+            if !write {
+                return Err(Step::Fail(refuse(
+                    Reason::NotCreated,
+                    format!(
+                        "no graph exists yet at {:?}",
+                        provemap.display().to_string()
+                    ),
+                )));
+            }
+            // 1. the index of the repository (a `.git` directory or a `.git` file naming a git directory)
+            let bytes = read_index(root, hooks)?;
+            // 2. what it tracks
+            match first_component_tracked(&bytes) {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(Step::Fail(refuse(
+                        Reason::IndexTracked,
+                        "the git index tracks a path under .provemap (or a spelling Windows resolves to it): in-repository data is not created".into(),
+                    )));
+                }
+                Err(e) => return Err(index_unknown(e.to_string())),
+            }
+            (hooks.at)(Point::IndexRead)?;
+            // 3. exclusive creation, with its first file; a collision makes this call a follower of the creator
+            create_with_first_file(
+                &root_pin,
+                PROVEMAP,
+                Kind::ProvemapDir,
+                IGNORE_FILE,
+                IGNORE_BYTES,
+                write,
+                hooks,
+            )?
+        }
+        Err(e) if e.raw_os_error() == Some(32) => return Err(Step::Busy),
+        Err(e) => {
+            return Err(undecidable(format!(
+                "cannot read {:?}: {e}",
+                provemap.display().to_string()
+            )));
+        }
+    };
+    // the container holds only its `.gitignore` and admitted engine directories; a bad sibling refuses the whole
+    // call before our own directory is created
+    admit_container(&container, repo, engine_id)?;
+    let engine_path = container.path().join(engine_id);
+    let engine = match probe(hooks, &engine_path) {
+        Ok(Some(_)) => pin(&engine_path, write, hooks)?,
+        Ok(None) if !write => {
+            return Err(Step::Fail(refuse(
+                Reason::NotCreated,
+                format!(
+                    "no graph exists yet at {:?}",
+                    engine_path.display().to_string()
+                ),
+            )));
+        }
+        Ok(None) => create_with_first_file(
+            &container,
+            engine_id,
+            Kind::Engine,
+            OWNER_RECORD,
+            record,
+            write,
+            hooks,
+        )?,
+        Err(e) if e.raw_os_error() == Some(32) => return Err(Step::Busy),
+        Err(e) => {
+            return Err(undecidable(format!(
+                "cannot read {:?}: {e}",
+                engine_path.display().to_string()
+            )));
+        }
+    };
+    admit_engine_dir(&engine, record)?;
+    (hooks.at)(Point::Admitted)?;
+    Ok(Admitted {
+        dir: engine.path().to_path_buf(),
+        _pin: engine,
+    })
+}
+
+fn index_unknown(message: String) -> Step {
+    Step::Fail(refuse(
+        Reason::IndexUnknown,
+        format!(
+            "the git index cannot be read, so it is not known whether .provemap is tracked: {message}"
+        ),
+    ))
+}
+
+/// The bytes of the repository's index: `.git/index` through the confined reader, or, for a `.git` file naming a
+/// git directory (a linked worktree, a submodule), the file `index` of that directory, read under architecture §3's
+/// narrow exception after the same checks as the data path (form, top-down probe, pin, probe again).
+#[cfg(windows)]
+fn read_index(root: &Root, hooks: &Hooks<'_>) -> Result<Vec<u8>, Step> {
+    let read = |r: &Root, rel: &str, max: u64| {
+        r.read_up_to(rel, max)
+            .map(|f| f.bytes)
+            .map_err(|e| index_unknown(format!("{rel}: {e}")))
+    };
+    match root.is_dir(".git") {
+        Ok(true) => return read(root, ".git/index", MAX_INDEX_BYTES),
+        Ok(false) => {}
+        Err(e) => return Err(index_unknown(format!(".git: {e}"))),
+    }
+    let file = read(root, ".git", 4096)?;
+    let target = gitdir_path(root.path(), &file).map_err(index_unknown)?;
+    let located = match locate(&target, false, hooks) {
+        Ok(l) => l,
+        Err(Step::Fail(e)) => return Err(index_unknown(e.to_string())),
+        Err(Step::Busy) => {
+            return Err(index_unknown(
+                "the git directory is held by another process".into(),
+            ));
+        }
+    };
+    if !located.complete() {
+        return Err(index_unknown("the git directory does not exist".into()));
+    }
+    let gitdir = Root::new(located.pin.path()).map_err(|e| index_unknown(e.to_string()))?;
+    read(&gitdir, "index", MAX_INDEX_BYTES)
+}
+
+/// The git directory a `.git` file names: `gitdir: <path>`, absolute and local, or relative to the root. Of the
+/// relative form only leading `..` components are followed (they leave the root by its own, already final, path); a
+/// `..` after a name could cross a link and is refused.
+fn gitdir_path(root: &Path, file: &[u8]) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let text = std::str::from_utf8(file).map_err(|_| ".git is not UTF-8".to_string())?;
+    let line = text
+        .strip_prefix("gitdir:")
+        .ok_or_else(|| ".git is not a gitdir file".to_string())?
+        .trim();
+    if line.is_empty() || line.contains(['\n', '\r', '\0']) {
+        return Err(".git does not hold one gitdir path".into());
+    }
+    let path = Path::new(line);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let mut out = root.to_path_buf();
+    let mut named = false;
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if !named && out.pop() => {}
+            Component::Normal(n) => {
+                named = true;
+                out.push(n);
+            }
+            _ => {
+                return Err(format!(
+                    "the gitdir path {line:?} is not a plain relative or local absolute path"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Read-only admission of the `.provemap` directory under its pin: only `.gitignore` with the exact bytes and engine
+/// directories (sixteen lowercase hex digits). Every engine directory, ours or another build's, must pass the engine
+/// admission with its own name as engine id; ours is admitted separately, under its own pin. A sibling is only looked
+/// at, never opened for writing, reset, repaired or deleted.
+#[cfg(windows)]
+fn admit_container(container: &Pin, repo: &str, own: &str) -> Result<(), Step> {
+    use std::os::windows::fs::MetadataExt;
+    let dir = container.path();
+    let foreign = |what: &str| {
+        Step::Fail(refuse(
+            Reason::ForeignEntry,
+            format!(
+                "{:?} holds {what}, which is not provemap's own; it is left untouched",
+                dir.display().to_string()
+            ),
+        ))
+    };
+    let mut ignore = false;
+    for entry in std::fs::read_dir(dir).map_err(io_step)? {
+        let entry = entry.map_err(io_step)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let meta = entry.metadata().map_err(io_step)?;
+        let plain = attribute_refusal(meta.file_attributes(), 0).is_none();
+        if name.eq_ignore_ascii_case(IGNORE_FILE) {
+            if !plain
+                || !meta.is_file()
+                || std::fs::read(entry.path()).map_err(io_step)? != IGNORE_BYTES
+            {
+                return Err(Step::Fail(refuse(
+                    Reason::NotOwned,
+                    format!(
+                        "{:?} holds a {IGNORE_FILE} that is not exactly ours; it is left untouched",
+                        dir.display().to_string()
+                    ),
+                )));
+            }
+            ignore = true;
+        } else if is_engine_name(&name) && meta.is_dir() && plain {
+            if name != own {
+                admit_engine_path(&entry.path(), &owner_record(repo, &name))?;
+            }
+        } else {
+            return Err(foreign(&format!("{name:?}")));
+        }
+    }
+    if ignore {
+        Ok(())
+    } else {
+        Err(Step::Fail(refuse(
+            Reason::NotOwned,
+            format!(
+                "{:?} has no {IGNORE_FILE} (an empty or half-created directory); it is left untouched",
+                dir.display().to_string()
+            ),
+        )))
     }
 }

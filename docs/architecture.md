@@ -63,6 +63,35 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
   - **Limits:** the pin does not stop another process from adding or removing files inside the engine directory
     (foreign files added later are never touched), from creating `.git` around the location later, or a hostile process of
     the same user from replacing `graph.db` after admission.
+  - **In-repository mode** (`Placement::InRepository`; spec B10(b)): `<root>\.provemap\<engine-id>`, used only when the
+    launcher enables it for a root (never from repository content; until the CLI flag of S7 the placed constructors take
+    it as an argument). While `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is set, even empty, every writer and every
+    placed reader refuses (`env_git`). The root is checked and pinned like a default-mode data path (form, top-down probe
+    of every existing component, pin, probe again). An existing `.provemap` that is a reparse point, a placeholder or not a
+    directory is refused (`foreign_entry`); otherwise it is admitted as found, **without reading the git index again**
+    (a `git add -f` made later is not noticed: a documented limit). A missing `.provemap` is created only by a writer,
+    and only after the git index has been read and proven well formed: through the confined reader as `.git/index`, or,
+    when `.git` is a file `gitdir: <path>` (a linked worktree, a submodule), as the file `index` of that git directory
+    after the same checks as a data path (local absolute path, or relative to the root with only leading `..`
+    components; top-down refusal of every reparse point and placeholder; pin; probe again; §3's exception). An index that
+    is absent, locked, over 64 MiB, of another format or not provably well formed makes the answer unknown
+    (`index_unknown`); an index that tracks a path whose first component is `.provemap` under Windows rules (any ASCII
+    case, trailing dots and spaces, an alternate data stream `.provemap:x`, the 8.3 alias `PROVEM~<digits>`, `/` or `\`
+    as separator) refuses (`index_tracked`). Only then is `.provemap` created, exclusively, with `.gitignore` (`*`) as
+    its first file (the hand-over of a new directory is as in default mode), and the engine directory inside it.
+    `.provemap` holds only that `.gitignore` (bytes exactly `*\n`) and engine directories, a name being the sixteen
+    lowercase hex digits of an engine id. Every engine directory there, ours or another build's, must pass the admission
+    above with the current repo-id and **its own name** as engine id, before our directory is created; a sibling that is
+    empty, unlabelled, labelled for another root or engine, holds a foreign entry (a nested repository included) or is
+    not a plain hex-named directory refuses the whole open (`not_owned`, `foreign_entry`). A sibling is only looked at:
+    never opened, reset, repaired or deleted. A reader never creates `.provemap` and answers `not_created`.
+    Git index reader (`git_index`): version 2, 3 or 4, SHA-1 names, at most 64 MiB and 4,000,000 entries, a trailing
+    SHA-1 checksum (checked first), every entry's mode, flags, extended flags, name length, padding, path legality
+    (no empty component, `.`, `..`, `.git` or `git~<digits>` under Windows rules) and strictly increasing order
+    (name bytes, then stage) checked, optional extensions (signature starting with `A`–`Z`) skipped, any other
+    extension (split index `link`, sparse index `sdir`) unknown. Its work is linear in the file: a name is rebuilt in one
+    buffer and facts about its components sit on stacks that a cut truncates. The SHA-1 is written in safe Rust, with no
+    dependency, and only checks git's own checksum.
 - **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
@@ -120,7 +149,8 @@ names it, and from several names none), and Markdown path rules are lookups in `
 specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as `outside_root`. The one exception
 is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
 value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
-`commondir` files. The other exception is read-only and serves §7's ambient modules (owner's decision, 2026-12-06):
+`commondir` files, and, in in-repository mode when the data directory is created (§2), the file `index` of that
+git directory (size-capped at 64 MiB, parsed by `git_index`, and only through a `.git` file in the root). The other exception is read-only and serves §7's ambient modules (owner's decision, 2026-12-06):
 for each ancestor directory of the root, provemap looks at the directory entry of `<ancestor>/node_modules`; when it
 is a directory and not a reparse point or placeholder, that directory is opened as a confined root of its own (local
 absolute paths only, the §10 checks applied inside it) and scanned exactly like a `node_modules` inside the root
@@ -646,6 +676,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | Hook | at most 1,000 characters and 100 ms p95 |
 | `tsconfig` `extends` chain | at most 64 configs; a longer one is `parse_error` |
 | Ambient-module scan of each unread entry (a `node_modules` in the root or in an ancestor of the root, another ignored directory or file, a nested repository) | at most 1,000,000 entries, 200,000 files read, 1 GiB in total, 32 MiB per file and 30 s (checked after each file too); past any, its ambient module names are unknown |
+| Git index read (creating `.provemap`, §2) | at most 64 MiB and 4,000,000 entries; version 2–4; larger, malformed or unknown ⇒ `index_unknown` |
 | Names shorter than 3 characters | exact and prefix match on a B-tree index over names (trigram search needs 3) |
 
 ## 11. Verification
