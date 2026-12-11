@@ -4,6 +4,7 @@
 
 use crate::confine::{Root, fold_case, local_components};
 use crate::pin::Pin;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,9 @@ pub fn owner_record(repo_id: &str, engine_id: &str) -> Vec<u8> {
 pub enum Placement {
     /// `<base>\provemap\repos\<repo-id>\<engine-id>`; `base` is %LOCALAPPDATA% in production.
     External { base: PathBuf },
+    /// `<root>\.provemap\<engine-id>`: inside the analysed root, only when the launcher enables it explicitly (spec
+    /// B10(b)); never chosen from repository content.
+    InRepository,
 }
 
 /// Why a placement was refused (stable codes; the message names the path).
@@ -150,6 +154,12 @@ pub enum Reason {
     ForeignEntry,
     /// A reader found no graph for this root and engine yet (readers never create).
     NotCreated,
+    /// `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is set: git's own view of the repository is not the one on disk.
+    EnvGit,
+    /// The git index could not be read and proved well formed, so it is not known whether `.provemap` is tracked.
+    IndexUnknown,
+    /// The git index tracks a path whose first component is `.provemap` (or a spelling Windows resolves to it).
+    IndexTracked,
 }
 
 impl Reason {
@@ -163,6 +173,9 @@ impl Reason {
             Reason::NotOwned => "not_owned",
             Reason::ForeignEntry => "foreign_entry",
             Reason::NotCreated => "not_created",
+            Reason::EnvGit => "env_git",
+            Reason::IndexUnknown => "index_unknown",
+            Reason::IndexTracked => "index_tracked",
         }
     }
 }
@@ -204,6 +217,8 @@ impl Admitted {
 pub enum Kind {
     /// `<base>\provemap` (first file `.gitignore`).
     Base,
+    /// `<root>\.provemap` (first file `.gitignore`).
+    ProvemapDir,
     /// An engine directory (first file `owner.record`).
     Engine,
 }
@@ -219,6 +234,8 @@ pub enum Point {
     HandOver(Kind),
     /// About to open a pin on this path.
     BeforePin(PathBuf),
+    /// In-repository mode: the git index was read and does not track `.provemap`; nothing is created yet.
+    IndexRead,
     /// The engine directory is admitted and pinned; the lease is not yet taken.
     Admitted,
 }
@@ -235,6 +252,12 @@ pub struct Hooks<'a> {
     pub probe: &'a dyn Fn(&Path) -> Option<ProbeResult>,
     /// The bounded wait for a creator that holds its directory (default [`INIT_WINDOW`]).
     pub window: Duration,
+    /// Overrides the process environment (`None` is "not set"); the public constructors read the real one.
+    pub env: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+fn real_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
 }
 
 fn no_at(_: Point) -> io::Result<()> {
@@ -251,6 +274,7 @@ impl Hooks<'static> {
             at: &no_at,
             probe: &no_probe,
             window: INIT_WINDOW,
+            env: &real_env,
         }
     }
 }

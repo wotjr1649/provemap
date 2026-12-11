@@ -6,6 +6,7 @@ pub mod data_dir;
 pub mod data_name;
 pub mod discover;
 pub mod fresh;
+pub mod git_index;
 pub mod index;
 pub mod model;
 mod pin;
