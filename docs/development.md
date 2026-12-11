@@ -14,9 +14,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny check licenses sources
 cargo deny --workspace --exclude provemap-eval check bans
+pwsh -NoProfile -File scripts/check-git-revs.ps1
+pwsh -NoProfile -File scripts/check-test-tiers.ps1
 ```
 
-The last command applies the network-crate bans to the product crates only.
+The `cargo deny ... bans` command applies the network-crate bans to the product crates only. `cargo test --workspace --locked` is
+kept to about 2 minutes on the development machine (the time-budget rule in "Test tiers"). Pushes are checked against the whole
+pull-request tier; what runs where is in "Test tiers" and "CI".
 
 ## Changes
 
@@ -35,9 +39,27 @@ The last command applies the network-crate bans to the product crates only.
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
 3. The pull request is ready when the latest `Reviewer report` names the current head SHA and ends with
-   `0 open findings`. Whether an agent may merge it is decided by AGENTS.md.
+   `0 open findings`, and the nightly gate (step 5) allows the merge. Whether an agent may merge it is decided by AGENTS.md.
 4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
    the diff for secrets and host paths with a search that prints only file and line, never the matched text.
+5. **Nightly gate.** A nightly failure blocks the next merge (spec B11) until it is fixed or the owner decides. A green `ci`
+   does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
+   `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
+   may go ahead only when
+   - it prints `CLEAR`; or
+   - (fix) the gate is `BLOCKED` by an outstanding failure, and a nightly run dispatched on the pull request's branch
+     (`gh workflow run nightly.yml --ref <branch>`) after that failure succeeded at the pull request's current head, and
+     that head contains the current `origin/main` (`git fetch`, then `git merge-base --is-ancestor origin/main HEAD`;
+     read the run with `gh run list --workflow nightly.yml --branch <branch> --json databaseId,conclusion,headSha,createdAt,url`); or
+   - (owner) the owner decided: the owner's own words in the current session name the failed run and the pull request, and
+     are quoted with the date in a pull-request comment, as a merge approval is. A file in the pull request is not that
+     decision.
+
+   The gate's rule: an outstanding failure is the most recent completed nightly run on `main` whose conclusion is not
+   `success`, when no successful nightly run on `main` created after it ran at a different head commit (a pass on unchanged
+   inputs does not clear it). It is also `BLOCKED` when no completed run exists on `main` or the latest is older than 72 hours.
+   Nothing else is read. After a fix merges, dispatch nightly on `main` once (`gh workflow run nightly.yml --ref main`); after
+   the pull request that added the workflow merges, dispatch it once to start the record.
 
 ## Tools
 
@@ -47,7 +69,8 @@ the change's `status.md`):
 | Tool | Source | Use |
 |---|---|---|
 | Rust toolchain from `rust-toolchain.toml`, MSVC build tools, git, gh | official installers | build, test, repository work |
-| `cargo-deny`, `cargo-about` | `cargo install --locked --version <pinned>` | licence and notices checks |
+| `cargo-deny` in CI | official release asset `cargo-deny-0.22.1-x86_64-pc-windows-msvc.tar.gz` (release `0.22.1`, published 2026-11-24), SHA-256 `b8d7e473f54c328cc528ef8aea221c40b5ccac3d63844aa056f86ed0886800a2` taken from the release's API metadata and pinned in `ci.yml` (upstream publishes no attestation) | licence, source and ban checks |
+| `cargo-deny` locally, `cargo-about` | `cargo install --locked --version <pinned>` (`cargo-deny` 0.22.1) | licence and notices checks |
 | rust-analyzer | official GitHub release, pinned tag | Rust oracle |
 | TypeScript 7 `tsc` | npm `typescript` at a pinned version, `--ignore-scripts` | TypeScript oracle |
 | .NET SDK, SQL Server Express LocalDB, the runner in `eval/oracles/` | official installers; NuGet lock file | T-SQL oracle |
@@ -115,13 +138,121 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 
 ## CI
 
-- The required job `ci` runs on `windows-2025` with the commands above and the golden comparisons.
-- Workflows pin actions by commit SHA, use `permissions: contents: read`, check out with `persist-credentials: false`,
-  never use `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
+- The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
+  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test` (the whole workspace
+  test run, the tier-table check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
+  `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
+  cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
+  with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
+  informational and not part of `ci`.
+- Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
+  job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
+  `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
-- `ci` also builds `provemap-eval` in release, fetches rust-crawdad and its `alt_commit` into the runner's temporary
-  directory, and runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `--mutation --seeds 100` (with each
-  invalidation rule disabled in turn, some seed must fail).
+- The `eval` legs build `provemap-eval` in release and fetch what they need into the runner's temporary directory:
+  `differential` runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `mutation` runs `--mutation --seeds 100`
+  (with each invalidation rule disabled in turn, some seed must fail), both on rust-crawdad and its `alt_commit`;
+  `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
+  `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
+  there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
+- **Time budget (spec B11).** A `ci` run's whole required workload, setup included, finishes within 600 s. The clock runs
+  from the earliest `started_at` of the run's required jobs (every job except `linux` and `ci`; the jobs of all attempts
+  are listed, so a re-run of failed jobs keeps the first attempt's start) to the last step of `ci`, which fails the run when
+  that elapsed time plus 15 s (the job's completion) exceeds 600 s; late-starting jobs count, queue time before a job starts is
+  only reported. Its step summary lists each job's queue and run seconds. The person merging reads the completed run's total
+  from the API (`gh api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the
+  `ci` job's `completed_at`) and records it in the pull request; a recorded total over 600 s is a B11 failure even when `ci`
+  was green. A run over budget is recorded, never re-run for time, and the owner decides what changes.
+- **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
+  every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
+  was not found; keys name the job group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and
+  `.cargo/config.toml`. Cargo checks its own fingerprints, and every command still runs on a hit. The first run of a
+  new workflow is cold; the budget is judged on cold runs.
+- **cargo-deny** is installed from the official release asset recorded in "Tools", verified against the pinned SHA-256
+  before it is extracted; there is no fallback to another version or source. A new version follows the 7-day rule and
+  records its digest.
+- **Nightly.** `.github/workflows/nightly.yml` (daily and on `workflow_dispatch`, on `windows-2025`, 60-minute limit) runs
+  `cargo test --release --locked --workspace -- --ignored`. Its failures block the next merge through the gate in "Review
+  and merge".
+
+## Test tiers
+
+Every test and obligation is in exactly one tier. **PR** is the required `ci`, on every pull request and push to `main`;
+**NIGHTLY** is `nightly.yml`, scheduled and by dispatch; **ACC** is the acceptance tier, run by hand at an exact head (below);
+**INFO** is a check that is not required.
+
+Rules (owner decisions of 2026-12-11 and spec B11):
+
+1. No obligation leaves the PR tier without the owner's approval recorded in the change's `status.md` (B11). The PR tier keeps
+   every check, seed count and mutation test; nightly only adds.
+2. The PR tier's total is at most 600 s (see "CI"); `cargo test --workspace --locked` stays at about 2 minutes locally. A
+   **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly: <reason>"]` and gets a NIGHTLY
+   row from the start. An **existing** PR test that crosses 60 s makes the `test` job fail (libtest's "has been running for
+   over 60 seconds") and stays in the PR tier: the slowdown is a design question for the owner, and moving a test to another
+   tier needs the owner's approval recorded in `status.md`.
+3. `scripts/check-test-tiers.ps1` (run by the `test` job) fails when a Cargo test target or an `#[ignore]` test has no row in
+   the table below, when a row names neither, when an ignored test's row is not NIGHTLY, or when a row lacks a tier, a
+   command or a criterion. It proves that the inventory is covered. It never authorises moving a test or gate to another
+   tier: that is rule 1.
+4. A row's key is `<package>:lib`, `<package>:bin/<name>`, `<package>:test/<name>` or `<package>:doc` for a Cargo target, that key
+   plus `::<test name>` for an ignored test, and a plain word for a command or check. A target without tests says
+   `none (no tests)` as its criterion.
+
+| Key | Tier | Trigger | Command | Carries | Note |
+|---|---|---|---|---|---|
+| `fmt` | PR | every pull request and push | `cargo fmt --all --check` | hygiene | job `fmt-policy` |
+| `clippy` | PR | same | `cargo clippy --workspace --all-targets --locked -- -D warnings` | hygiene | job `clippy` |
+| `deny-licences-sources` | PR | same | `cargo deny check licenses sources` | 0001 A11 | job `fmt-policy` |
+| `deny-bans` | PR | same | `cargo deny --workspace --exclude provemap-eval check bans` | 0001 A11; no network crates in the product | job `fmt-policy` |
+| `git-revs` | PR | same | `pwsh -NoProfile -File scripts/check-git-revs.ps1` | 0001 A11 (grammar git revisions) | job `fmt-policy` |
+| `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test` |
+| `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 31 run, 1 ignored (below) |
+| `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
+| `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test | 2 tests |
+| `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
+| `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2) | 11 tests |
+| `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |
+| `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
+| `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11) | 16 tests |
+| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 105 tests |
+| `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
+| `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
+| `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
+| `provemap:bin/provemap` | PR | same | same | none (no tests) | |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS` | 53 tests |
+| `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches | 4 tests |
+| `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
+| `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
+| `a1-rust-dev` | PR | same | job `eval`, leg `a1-rust`: `provemap-eval a1-rust <the 12 Rust development corpora>` | 0001 A1, development part, Rust | exit code is the gate |
+| `a1-typescript-dev` | PR | same | job `eval`, leg `a1-typescript`: `provemap-eval a1-typescript <the 10 TypeScript development corpora>` | 0001 A1, development part, TypeScript | exit code is the gate |
+| `linux` | INFO | same | job `linux`: `cargo build --workspace --all-targets --locked`, `cargo test --workspace --locked` | portability only | not part of `ci` |
+| `provemap-engine:lib::index::tests::parse_callback_cost` | NIGHTLY | schedule and dispatch | `cargo test --release --locked --workspace -- --ignored` | diagnostic: parse callback cost (0001 O-5) | about 5 s |
+| `provemap-engine:test/watch::latency_spike_5000_files` | NIGHTLY | same | same | 0001 A3 development diagnostic (5,000 files, 200 saves) | about 80 s locally |
+| `provemap-engine:test/watch::save_patterns` | NIGHTLY | same | same | save-pattern and event-shape observation (architecture §4) | about 410 s locally |
+| `acc-pr-tier` | ACC | exact head, before an acceptance claim | every PR-tier command above | all PR-tier rows at that head | |
+| `acc-a2-1000` | ACC | same | `provemap-eval differential-rust <corpus> --seeds 1000`, and `--mutation` | 0001 A2 and 0002 B4: 1,000 seeds per language on the full corpora | the corpora are registered before acceptance (S8, S10); none is chosen here |
+| `acc-a1-dev` | ACC | same | the two A1 commands above | 0001 A1, development part, at that head | |
+| `acc-ignored` | ACC | same | `cargo test --release --locked --workspace -- --ignored` | the NIGHTLY rows at that head (a nightly pass at another commit is not acceptance) | |
+| `acc-a1-heldout` | ACC | the owner's approval in the session, once per language (0001 P9, S10) | not built: the `a1-*` commands refuse held-out corpora | 0001 A1 held-out | never in a schedule or a script |
+| `acc-registered` | ACC | S4 to S10, each from its registered plan | per plan | 0002 B4 (1,000 seeds per language), B5 (corpora), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | rows are added by their steps |
+
+Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
+somewhere): 0001 A4(b) (S7), A6 and A7 (S9), A8 (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B1 (S5), B2, B3 and B5
+(S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section.
+
+**Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
+First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print
+nothing. Then, outputs and logs kept under `%LOCALAPPDATA%\provemap-eval\acceptance\<head>\`:
+
+1. the Commands above (fmt, clippy, tests, deny, `check-git-revs.ps1`, `check-test-tiers.ps1`);
+2. `cargo build --release -p provemap-eval --locked`; `provemap-eval fetch <the development corpora>`;
+3. `provemap-eval differential-rust <corpus> --seeds 1000` and `... --mutation --seeds 1000` for each registered corpus;
+4. `provemap-eval a1-rust <ids>` and `provemap-eval a1-typescript <ids>` on the development corpora;
+5. `cargo test --release --locked --workspace -- --ignored`.
+
+Each command's line, exit code, seconds, the head, tool versions and platform go into the acceptance record (the change's
+`status.md` or the pull request). A failing command ends acceptance at that head; its output is kept with its inputs and no
+command is re-run until green. Held-out corpora are never fetched or run by these commands.
 
 ## Corpora and oracles
 
