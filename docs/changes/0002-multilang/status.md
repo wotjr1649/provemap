@@ -4,11 +4,11 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build (S1 next) |
+| Stage | Build (S1 measured; S2 waits for the owner) |
 | Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
 | Approved records | The revision-4 record set, approved 2026-12-11: intent.md revision 2, spec.md revision 4, plan.md revision 3; D-032 to D-038 accepted. |
-| Current step | S1: measurement plan registered ([s1-measurement-plan.md](s1-measurement-plan.md), revision 4) with its probe-harness change; adversarial reviews 121–123 HOLD, 124 PASS (0 open findings). Nothing has run. |
-| Next action | Merge the S1 plan pull request (owner approval: it touches `crates/provemap-eval/`); then write and independently review the S1(b) driver, and run the units in the plan's order. |
+| Current step | S1 measured and reported ([s1-report.md](s1-report.md)): S1(a) both tools qualify for TypeScript and Rust (Markdown and T-SQL provisional); S1(b) all 72 cells 20/20; S1(c) `ci` median 1,020 s against B11's 600 s, with a proposed tier table. |
+| Next action | Owner: decide the test tiers (S2) from the S1 report's proposal, and whether anything of the frozen branch returns. Then S2. |
 
 ## Open questions for the owner
 
@@ -66,3 +66,11 @@ head `25204a8` keep the full records; this map only routes them.
 - 2026-12-11 — PR #33 merged as `6820796` after the owner's merge approval at head `fd55dcb` (quoted in the pull request).
 - 2026-12-11 — S1 measurement plan drafted and reviewed: 121 HOLD (8), 122 HOLD (4), 123 HOLD (2), 124 PASS (0). The
   probe harness now checks each tool's initial definitions and stops at its first harness failure.
+- 2026-12-11 — PR #34 (S1 plan revision 4 and probe harness) merged as `cdc9188` after the owner's merge approval at head
+  `2fd6d25` (quoted in the pull request); Reviewer report (Codex) 0 open findings at that head.
+- 2026-12-11 — S1 run (manifest under the S1 evaluation directory). CodeGraph provenance check (c) failed as written: the
+  registry's SLSA provenance names `a9ca399`, the parent of tag commit `1dd70eb`, differing only in `CHANGELOG.md`.
+  **Owner decision**, asked whether to accept it, selected "a9ca399 빌드를 태그와 동등으로 인정 (추천)" (accept the a9ca399
+  build as equal to the tag). Static review 126: 0 blocking. Probes 4–7: 60/60 each. S1(b) driver reviews 127 HOLD (7),
+  128 HOLD (3), 129 PASS (0); self-check ALL PASS on both builds; units 8–13 exit 0, no failed observation. Local
+  `cargo test --workspace` on `MAIN`: 5 host-dependent failures (4 confine OS error 1314, 1 `mklink /J`), kept.
