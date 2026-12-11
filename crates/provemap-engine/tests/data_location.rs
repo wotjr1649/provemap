@@ -646,9 +646,15 @@ fn a26_a_follower_waits_for_a_creator_that_holds_the_engine_directory() {
         let held = c.data();
         let (creator, follower) =
             with_stopped_creator(&c, point.clone(), &held, |h| c.open_with(h));
-        assert!(creator.unwrap().is_some(), "{point:?}");
-        // the creator keeps the lease, so the follower is admitted and then finds the lease taken
-        assert!(follower.unwrap().is_none(), "{point:?}");
+        // after the hand-over both are admitted and both go for the lease; the design (§2.3 step 7: the caller takes the
+        // lease after admission) does not give it to the creator, so either may win: exactly one holds it, the other
+        // finds it taken, neither fails
+        let (creator, follower) = (creator.unwrap(), follower.unwrap());
+        assert_eq!(
+            usize::from(creator.is_some()) + usize::from(follower.is_some()),
+            1,
+            "{point:?}"
+        );
         assert_eq!(fs::read(held.join(OWNER_RECORD)).unwrap(), c.record());
     }
 }
