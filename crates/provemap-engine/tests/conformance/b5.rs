@@ -12,12 +12,14 @@ use provemap_engine::index::{Dispatch, Enumeration, Indexer};
 use provemap_engine::store::{self, Reader, Writer};
 use std::path::{Path, PathBuf};
 
-/// Removes the test's top on every exit.
+/// Removes the test's top when the test passes; a failing test keeps it, with its trees, data directories and saved dumps.
 struct Top(PathBuf);
 
 impl Drop for Top {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -83,6 +85,15 @@ fn plain(path: &Path) -> String {
         .to_string()
 }
 
+/// Whether two existing paths name the same directory, whatever their spelling: long or 8.3 names, an extended-length
+/// prefix, letter case. Both are resolved by the file system; a path that does not exist is not the same directory.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => plain(&a) == plain(&b),
+        _ => false,
+    }
+}
+
 pub fn run() {
     let top = std::env::temp_dir()
         .join(format!("provemap-s4-{}", std::process::id()))
@@ -123,15 +134,23 @@ pub fn run() {
         // the graph of this setting, then every handle closed before the directory goes
         drop(ix);
         let dump_a = placed_dump(&root, &base_a);
+        // the layout the placed constructor promises, resolved through the base as it exists (the admitted path is canonical, a
+        // temporary directory may be spelled with an 8.3 name); the comparison is by directory, not by spelling
         let expected = data_dir(
-            &base_a,
+            &std::fs::canonicalize(&base_a).unwrap(),
             &Root::new(&root).unwrap().path().to_string_lossy(),
             &engine_id(COMPONENTS),
         );
-        assert_eq!(
-            plain(&dir_a),
-            plain(&expected),
-            "{name}: the admitted directory is not <base>/provemap/repos/<repo-id>/<engine-id>"
+        assert!(
+            same_dir(&dir_a, &expected),
+            "{name}: the admitted directory {} is not <base>/provemap/repos/<repo-id>/<engine-id> ({})",
+            dir_a.display(),
+            expected.display()
+        );
+        // the comparison tells directories apart: the base's own provemap directory is not the engine directory
+        assert!(
+            !same_dir(&dir_a, &base_a.join("provemap")),
+            "{name}: the directory comparison cannot tell two directories apart"
         );
         assert!(
             plain(&dir_a)
@@ -148,19 +167,38 @@ pub fn run() {
         // the baseline: Sorted, one worker, a fresh build of these bytes
         let dump_0 = full(&root, &base_0, Enumeration::Sorted, Some(1));
         let expect = baseline.get_or_insert_with(|| dump_0.clone());
-        assert!(
-            dump_0 == *expect,
-            "{name}: the baseline of the same script differs between settings (the script is not deterministic): {log:?}"
-        );
-        for (which, dump) in [
+        let dumps = [
             ("A (incremental)", &dump_a),
             ("B (rebuilt)", &dump_b),
             ("C (fresh elsewhere)", &dump_c),
-        ] {
+            ("baseline (sorted, one worker)", &dump_0),
+        ];
+        // a mismatch keeps its inputs: the dumps, the setting and the operations are saved next to the kept tree
+        if dumps.iter().any(|(_, d)| **d != *expect) {
+            let kept = top.join(format!("mismatch-{name}"));
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept.join("expected.txt"), expect.as_bytes()).unwrap();
+            for (which, dump) in dumps {
+                let file = which.split(' ').next().unwrap_or("dump");
+                std::fs::write(kept.join(format!("{file}.txt")), dump.as_bytes()).unwrap();
+            }
+            std::fs::write(
+                kept.join("setting.txt"),
+                format!("{name}: {enumeration:?}, workers {workers:?}\noperations: {log:#?}\ntree: {}\n", root.display()),
+            )
+            .unwrap();
+        }
+        assert!(
+            dump_0 == *expect,
+            "{name}: the baseline of the same script differs between settings (the script is not deterministic): {log:?}; kept in {}",
+            top.display()
+        );
+        for (which, dump) in &dumps[..3] {
             assert!(
-                *dump == *expect,
-                "{name}: dump {which} differs from the baseline; operations {log:?}, tree {}",
-                root.display()
+                **dump == *expect,
+                "{name}: dump {which} differs from the baseline; operations {log:?}, tree {}, dumps kept in {}",
+                root.display(),
+                top.join(format!("mismatch-{name}")).display()
             );
         }
     }

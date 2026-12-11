@@ -33,6 +33,19 @@ impl Adapter for TypeScriptAdapter {
     fn inputs(&self) -> &'static [&'static str] {
         &["tsconfig.json", "package.json"]
     }
+    fn foreign_probes(&self) -> &'static [(&'static str, &'static str)] {
+        // the N8 guard of the mixed fixture: `import x from "./lib.rs"` names a Rust-owned path, and so does the use of `x`
+        &[
+            (
+                "web/src/imp.ts|7|8|imports.import|unresolved|Some(\"cfg_unknown\")|ts.import|None|",
+                "web/src/imp.ts|7|8|imports.import|unresolved|Some(\"missing_file\")|ts.import|None|",
+            ),
+            (
+                "web/src/imp.ts|44|45|references.value|unresolved|Some(\"cfg_unknown\")|ts.import|None|",
+                "web/src/imp.ts|44|45|references.value|unresolved|Some(\"missing_file\")|ts.import|None|",
+            ),
+        ]
+    }
     fn mutation_rules(&self) -> Vec<(u8, Rule)> {
         vec![
             (1, Rule::MustFail),

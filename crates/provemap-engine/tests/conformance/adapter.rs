@@ -97,6 +97,12 @@ pub trait Adapter: Sync {
     fn inputs(&self) -> &'static [&'static str];
     /// The rule switches in order 1 to 6 for this language alone, per design 2.4.
     fn mutation_rules(&self) -> Vec<(u8, Rule)>;
+    /// Edges of this language's files that differ between the mixed graph and the language alone by design (owner item 6: a
+    /// lookup that probes a path another partition owns is unproven beside that partition): pairs of (the edge line in the mixed
+    /// graph, the edge line alone). Each pair must be present on both sides and nothing else may differ.
+    fn foreign_probes(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
 }
 
 pub fn fixtures() -> PathBuf {

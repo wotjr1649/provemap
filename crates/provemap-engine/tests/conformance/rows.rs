@@ -195,6 +195,121 @@ fn spellings(raw: &[u8]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
     out
 }
 
+/// Every stored position as one comparable tuple: (path, 'symbol' or 'site', kind, name, four positions; a site's last two are 0).
+type SpanRow = (String, &'static str, String, String, [i64; 4]);
+
+fn span_rows(data: &Path) -> Vec<SpanRow> {
+    let mut out = read(data, |c| {
+        let mut s = c.prepare(
+            "SELECT path, kind, name, name_start, name_end, item_start, item_end FROM symbols
+             ORDER BY path, item_start, name_start, kind, qualified_name, ordinal",
+        )?;
+        s.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                "symbol",
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?],
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+    });
+    out.extend(read(data, |c| {
+        let mut s = c.prepare(
+            "SELECT path, kind, name, start, end FROM sites ORDER BY path, start, end, kind",
+        )?;
+        s.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                "site",
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                [r.get(3)?, r.get(4)?, 0, 0],
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+    }));
+    out
+}
+
+/// Checks every stored position against the decoded text it points into (BOM-less UTF-8, byte offsets), which the test reads
+/// itself: a symbol's name span is its name (a raw identifier keeps its `r#`), its item span encloses it and lies inside the
+/// text; a site's span lies inside the text and covers its name. An empty name span is a crate root's, at the start of its file.
+fn check_spans(rows: &[SpanRow], texts: &BTreeMap<String, String>) -> Option<String> {
+    for (path, what, kind, name, p) in rows {
+        let Some(text) = texts.get(path) else {
+            return Some(format!("{path}: a {what} of a file the test did not read"));
+        };
+        let (b, len) = (text.as_bytes(), text.len() as i64);
+        let here = format!("{path}: {what} {kind} {name}: {p:?}");
+        if *what == "symbol" {
+            let [ns, ne, is, ie] = *p;
+            if !(0 <= is && is <= ns && ns <= ne && ne <= ie && ie <= len) {
+                return Some(format!(
+                    "{here}: the item span does not enclose the name span inside the {len} bytes of the text"
+                ));
+            }
+            if ns == ne {
+                if ns != 0 {
+                    return Some(format!(
+                        "{here}: an empty name span that is not at the start of the file"
+                    ));
+                }
+            } else {
+                let got = &b[ns as usize..ne as usize];
+                if got != name.as_bytes() && got != format!("r#{name}").as_bytes() {
+                    return Some(format!(
+                        "{here}: the name span holds {:?}",
+                        String::from_utf8_lossy(got)
+                    ));
+                }
+            }
+        } else {
+            let [start, end, ..] = *p;
+            if !(0 <= start && start < end && end <= len) {
+                return Some(format!(
+                    "{here}: the span is empty or outside the {len} bytes of the text"
+                ));
+            }
+            let got = &b[start as usize..end as usize];
+            if !name.is_empty() && !got.windows(name.len()).any(|w| w == name.as_bytes()) {
+                return Some(format!(
+                    "{here}: the span holds {:?}, not the name",
+                    String::from_utf8_lossy(got)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The position rows of a text that has the same content with CRLF line ends, from the LF spelling's: each offset moves by the
+/// number of line feeds before it.
+fn with_crlf(rows: &[SpanRow], plain: &BTreeMap<String, String>) -> Vec<SpanRow> {
+    let shift = |path: &str, o: i64| {
+        o + plain[path].as_bytes()[..o as usize]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count() as i64
+    };
+    rows.iter()
+        .map(|(path, what, kind, name, p)| {
+            let q = if *what == "symbol" {
+                [
+                    shift(path, p[0]),
+                    shift(path, p[1]),
+                    shift(path, p[2]),
+                    shift(path, p[3]),
+                ]
+            } else {
+                [shift(path, p[0]), shift(path, p[1]), 0, 0]
+            };
+            (path.clone(), *what, kind.clone(), name.clone(), q)
+        })
+        .collect()
+}
+
 fn fail(why: String) -> Outcome {
     Outcome::Fail(why)
 }
@@ -208,19 +323,24 @@ pub fn parse(adapter: &dyn Adapter) -> Outcome {
     }
     for case in &parse {
         let raw = std::fs::read(fixtures().join(adapter.fixture()).join(&case.path)).unwrap();
+        // the positions of the plain UTF-8 spelling, from which the other spellings' are derived
+        let mut plain: Option<(Vec<SpanRow>, BTreeMap<String, String>)> = None;
         for (variant, label, bytes) in spellings(&raw) {
-            match decode(&bytes) {
+            let decoded = match decode(&bytes) {
                 Decoded::Text { text, encoding }
                     if encoding == label
                         && text.replace("\r\n", "\n")
-                            == String::from_utf8_lossy(&raw).replace("\r\n", "\n") => {}
+                            == String::from_utf8_lossy(&raw).replace("\r\n", "\n") =>
+                {
+                    text
+                }
                 _ => {
                     return fail(format!(
                         "{} ({variant}): the decoder does not give label {label} and the same text",
                         case.name
                     ));
                 }
-            }
+            };
             let base = tmp(&format!(
                 "conformance/parse_{}_{}_{variant}",
                 adapter.name(),
@@ -263,6 +383,30 @@ pub fn parse(adapter: &dyn Adapter) -> Outcome {
             };
             if let Some(d) = diff(&want, &got) {
                 return fail(format!("{} ({variant}): {d}", case.name));
+            }
+            // the positions: against the text itself, and against the plain spelling's
+            let rows = span_rows(&data);
+            let texts: BTreeMap<String, String> = [(case.path.clone(), decoded)].into();
+            if let Some(d) = check_spans(&rows, &texts) {
+                return fail(format!("{} ({variant}): {d}", case.name));
+            }
+            match (&plain, variant) {
+                (None, _) => plain = Some((rows, texts)),
+                (Some((p, t)), "crlf") if with_crlf(p, t) != rows => {
+                    return fail(format!(
+                        "{} (crlf): the positions are not the plain spelling's moved by the line feeds before them",
+                        case.name
+                    ));
+                }
+                (Some((p, _)), v) if v != "crlf" && *p != rows => {
+                    return fail(format!(
+                        "{} ({variant}): the positions differ from the plain UTF-8 spelling's: {:?} against {:?}",
+                        case.name,
+                        rows.iter().zip(p).find(|(a, b)| a != b),
+                        p.len()
+                    ));
+                }
+                _ => {}
             }
         }
     }
@@ -313,7 +457,17 @@ pub fn extract(adapter: &dyn Adapter) -> Outcome {
     ix.sweep().unwrap();
     drop(ix);
     let want: Facts = cases(adapter.fixture()).extract.into_iter().collect();
-    match diff(&want, &facts(&data)) {
+    if let Some(d) = diff(&want, &facts(&data)) {
+        return fail(d);
+    }
+    let texts: BTreeMap<String, String> = tree_files(&root)
+        .into_iter()
+        .filter_map(|p| match decode(&std::fs::read(root.join(&p)).unwrap()) {
+            Decoded::Text { text, .. } => Some((p, text)),
+            _ => None,
+        })
+        .collect();
+    match check_spans(&span_rows(&data), &texts) {
         Some(d) => fail(d),
         None => Outcome::Pass,
     }
@@ -489,22 +643,6 @@ pub fn mixed_resolve(adapters: &[&dyn Adapter]) -> Outcome {
 
 /// Each partition's files carry the same symbols, sites and edges in the mixed graph as when that adapter indexes the same tree
 /// alone: the other language adds nothing to them and takes nothing away.
-/// Edges that differ between the mixed graph and a partition alone because the lookup probes a path another partition owns:
-/// (partition, edge in the mixed graph, edge alone). The mixed answer is unproven (`cfg_unknown`), the answer alone says the file is missing.
-const FOREIGN_PROBES: &[(&str, &str, &str)] = &[
-    (
-        "typescript",
-        "web/src/imp.ts|7|8|imports.import|unresolved|Some(\"cfg_unknown\")|ts.import|None|",
-        "web/src/imp.ts|7|8|imports.import|unresolved|Some(\"missing_file\")|ts.import|None|",
-    ),
-    // the use of the imported name inherits the import's answer
-    (
-        "typescript",
-        "web/src/imp.ts|44|45|references.value|unresolved|Some(\"cfg_unknown\")|ts.import|None|",
-        "web/src/imp.ts|44|45|references.value|unresolved|Some(\"missing_file\")|ts.import|None|",
-    ),
-];
-
 pub fn partitions_alone(adapters: &[&dyn Adapter]) -> Outcome {
     let base = tmp("conformance/partitions_alone");
     let (root, data) = (base.join("root"), base.join("data"));
@@ -550,12 +688,9 @@ pub fn partitions_alone(adapters: &[&dyn Adapter]) -> Outcome {
             edge_lines(&data, Some(&owned)),
             edge_lines(&alone, Some(&owned)),
         );
-        // Owner item 6: a TypeScript lookup that probes a path another partition owns is unproven beside that partition, so these
-        // answers differ by design (architecture §3, "Proof view"); each pair must be present on both sides, and nothing else may differ.
-        for (partition, mixed_line, alone_line) in FOREIGN_PROBES {
-            if *partition != a.name() {
-                continue;
-            }
+        // Edges that differ by design (owner item 6, architecture §3 "Proof view"): the adapter names them; each pair must be present
+        // on both sides, and nothing else may differ.
+        for (mixed_line, alone_line) in a.foreign_probes() {
             if !m.contains(&mixed_line.to_string()) || !s.contains(&alone_line.to_string()) {
                 return fail(format!(
                     "{}: the declared foreign-path probe is missing: {mixed_line} against {alone_line}",
