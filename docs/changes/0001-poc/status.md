@@ -3898,3 +3898,9 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - Both focused self-checks passed once as predicted (d101-self).
   - The probe and control registrations are updated with the new source and the effective test-thread inputs, and are not run; they wait for review.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 102 (PASS). The registered parallel probe (d102-probe) ran once: the bound workspace lib executable, unfiltered, at default parallelism.
+  - W1 passed, with no attempt failure: 896 phases over 7 held waves; peak 75,750,352 bytes; 67,108,864 bytes after release.
+  - Only the three V fixtures failed (309/3/12).
+  - The final-a1 failure did not reproduce, so its refusal origin remains unknown. That failure stands as recorded and is not discharged.
+  - No retry and no control run. This waits for the coordinator.
+  - Stage is not done and no approval entry changes.
