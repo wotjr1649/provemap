@@ -8,7 +8,12 @@
     "fn|valid::alpha|alpha|:",
     "struct|valid::Beta|Beta|:"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|fn|alpha|7..12|0..17|pub fn alpha() {}",
+    "symbol|struct|Beta|26..30|19..45|struct Beta {\n    x: u8,\n}",
+    "symbol|field|x|37..38|37..42|x: u8"
+   ]
   },
   {
    "name": "error",
@@ -18,7 +23,12 @@
     "fn|error::broken|broken|:",
     "local|error::broken::x|x|fn:error::broken"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|fn|broken|7..13|0..32|pub fn broken( {\n    let x = ;\n}",
+    "symbol|fn|after|37..42|34..47|fn after() {}",
+    "symbol|local|x|25..26|25..26|x"
+   ]
   },
   {
    "name": "nonascii",
@@ -27,7 +37,11 @@
     "fn|nonascii::after|after|:",
     "fn|nonascii::café|café|:"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|fn|café|31..36|24..41|pub fn café() {}",
+    "symbol|fn|after|50..55|43..60|pub fn after() {}"
+   ]
   }
  ],
  "extract": {

@@ -1,6 +1,6 @@
 //! Rows 1 to 3 and 6 of the conformance table (design 2.4), written against the adapter trait and the index only.
 
-use super::adapter::{Adapter, Cases, Expected, Outcome, ResolveCase, cases, fixtures};
+use super::adapter::{Adapter, Cases, Expected, Outcome, ParseCase, ResolveCase, cases, fixtures};
 use super::ops::{files as tree_files, full_dump, indexer, install};
 use crate::common::{put, tmp};
 use provemap_engine::confine::MAX_FILE;
@@ -234,8 +234,7 @@ fn span_rows(data: &Path) -> Vec<SpanRow> {
 }
 
 /// Checks every stored position against the decoded text it points into (BOM-less UTF-8, byte offsets), which the test reads
-/// itself: a symbol's name span is its name (a raw identifier keeps its `r#`), its item span encloses it and lies inside the
-/// text; a site's span lies inside the text and covers its name. An empty name span is a crate root's, at the start of its file.
+/// itself: a symbol's name span is its name, its item span encloses it and lies inside the text; a site's span lies inside the text and covers its name. An empty name span is a crate root's, at the start of its file.
 fn check_spans(rows: &[SpanRow], texts: &BTreeMap<String, String>) -> Option<String> {
     for (path, what, kind, name, p) in rows {
         let Some(text) = texts.get(path) else {
@@ -258,7 +257,7 @@ fn check_spans(rows: &[SpanRow], texts: &BTreeMap<String, String>) -> Option<Str
                 }
             } else {
                 let got = &b[ns as usize..ne as usize];
-                if got != name.as_bytes() && got != format!("r#{name}").as_bytes() {
+                if got != name.as_bytes() {
                     return Some(format!(
                         "{here}: the name span holds {:?}",
                         String::from_utf8_lossy(got)
@@ -282,6 +281,79 @@ fn check_spans(rows: &[SpanRow], texts: &BTreeMap<String, String>) -> Option<Str
         }
     }
     None
+}
+
+fn range(s: &str) -> Option<[i64; 2]> {
+    let (a, b) = s.split_once("..")?;
+    Some([a.parse().ok()?, b.parse().ok()?])
+}
+
+/// The position rows a parse case expects (`ParseCase::spans`), after checking that the data describes the file: each name
+/// range holds its name and each item range its item text (`<whole file>` for a module), so a typo in the data cannot pass.
+fn expected_spans(case: &ParseCase, text: &str) -> Result<Vec<SpanRow>, String> {
+    let b = text.as_bytes();
+    let slice = |r: [i64; 2]| {
+        b.get(r[0] as usize..r[1] as usize)
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+    };
+    let mut out = vec![];
+    for e in &case.spans {
+        let f: Vec<&str> = e.splitn(6, '|').collect();
+        let bad = || {
+            format!(
+                "{}: the expected span {e:?} does not describe the file",
+                case.path
+            )
+        };
+        match f.as_slice() {
+            ["symbol", kind, name, n, i, item] => {
+                let (n, i) = (range(n).ok_or_else(bad)?, range(i).ok_or_else(bad)?);
+                let want_item = if *item == "<whole file>" {
+                    text.to_string()
+                } else {
+                    item.to_string()
+                };
+                let want_name = if n[0] == n[1] { "" } else { name };
+                if slice(n).as_deref() != Some(want_name)
+                    || slice(i).as_deref() != Some(want_item.as_str())
+                {
+                    return Err(bad());
+                }
+                out.push((
+                    case.path.clone(),
+                    "symbol",
+                    kind.to_string(),
+                    name.to_string(),
+                    [n[0], n[1], i[0], i[1]],
+                ));
+            }
+            ["site", kind, name, r] => {
+                let r = range(r).ok_or_else(bad)?;
+                if slice(r).as_deref() != Some(*name) {
+                    return Err(bad());
+                }
+                out.push((
+                    case.path.clone(),
+                    "site",
+                    kind.to_string(),
+                    name.to_string(),
+                    [r[0], r[1], 0, 0],
+                ));
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if out.len() != case.symbols.len() + case.sites.len() {
+        return Err(format!(
+            "{}: {} expected spans for {} symbols and {} sites",
+            case.path,
+            out.len(),
+            case.symbols.len(),
+            case.sites.len()
+        ));
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The position rows of a text that has the same content with CRLF line ends, from the LF spelling's: each offset moves by the
@@ -323,8 +395,13 @@ pub fn parse(adapter: &dyn Adapter) -> Outcome {
     }
     for case in &parse {
         let raw = std::fs::read(fixtures().join(adapter.fixture()).join(&case.path)).unwrap();
-        // the positions of the plain UTF-8 spelling, from which the other spellings' are derived
-        let mut plain: Option<(Vec<SpanRow>, BTreeMap<String, String>)> = None;
+        // the expected positions, written in the data for the plain spelling; the other spellings' are derived from them
+        let plain_text = String::from_utf8(raw.clone()).expect("fixture parse files are UTF-8");
+        let expected = match expected_spans(case, &plain_text) {
+            Ok(e) => e,
+            Err(e) => return fail(e),
+        };
+        let plain_texts: BTreeMap<String, String> = [(case.path.clone(), plain_text)].into();
         for (variant, label, bytes) in spellings(&raw) {
             let decoded = match decode(&bytes) {
                 Decoded::Text { text, encoding }
@@ -390,23 +467,20 @@ pub fn parse(adapter: &dyn Adapter) -> Outcome {
             if let Some(d) = check_spans(&rows, &texts) {
                 return fail(format!("{} ({variant}): {d}", case.name));
             }
-            match (&plain, variant) {
-                (None, _) => plain = Some((rows, texts)),
-                (Some((p, t)), "crlf") if with_crlf(p, t) != rows => {
-                    return fail(format!(
-                        "{} (crlf): the positions are not the plain spelling's moved by the line feeds before them",
-                        case.name
-                    ));
-                }
-                (Some((p, _)), v) if v != "crlf" && *p != rows => {
-                    return fail(format!(
-                        "{} ({variant}): the positions differ from the plain UTF-8 spelling's: {:?} against {:?}",
-                        case.name,
-                        rows.iter().zip(p).find(|(a, b)| a != b),
-                        p.len()
-                    ));
-                }
-                _ => {}
+            let mut rows = rows;
+            rows.sort();
+            let want = if variant == "crlf" {
+                with_crlf(&expected, &plain_texts)
+            } else {
+                expected.clone()
+            };
+            if rows != want {
+                return fail(format!(
+                    "{} ({variant}): the stored positions differ from the expected ones: stored {:?}, expected {:?}",
+                    case.name,
+                    rows.iter().find(|r| !want.contains(r)),
+                    want.iter().find(|r| !rows.contains(r))
+                ));
             }
         }
     }

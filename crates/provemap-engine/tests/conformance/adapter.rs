@@ -40,6 +40,9 @@ pub struct ParseCase {
     pub path: String,
     pub symbols: Vec<String>,
     pub sites: Vec<String>,
+    /// The expected position of every symbol and site, in the file's plain UTF-8 text, as byte ranges written in the data:
+    /// `symbol|kind|name|name_start..name_end|item_start..item_end|item text` and `site|kind|name|start..end`.
+    pub spans: Vec<String>,
 }
 
 #[derive(Deserialize)]

@@ -9,7 +9,13 @@
     "module|valid.ts|valid.ts|:",
     "property|Beta.x|x|class:Beta"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|function|alpha|16..21|7..47|function alpha(): number {\n  return 1;\n}",
+    "symbol|class|Beta|55..59|49..72|class Beta {\n  x = 1;\n}",
+    "symbol|property|x|64..65|64..69|x = 1",
+    "symbol|module|valid.ts|0..0|0..73|<whole file>"
+   ]
   },
   {
    "name": "error",
@@ -17,7 +23,10 @@
    "symbols": [
     "module|error.ts|error.ts|:"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|module|error.ts|0..0|0..63|<whole file>"
+   ]
   },
   {
    "name": "nonascii",
@@ -27,7 +36,12 @@
     "function|naïve|naïve|:",
     "module|nonascii.ts|nonascii.ts|:"
    ],
-   "sites": []
+   "sites": [],
+   "spans": [
+    "symbol|function|naïve|40..46|31..51|function naïve() {}",
+    "symbol|function|after|69..74|60..79|function after() {}",
+    "symbol|module|nonascii.ts|0..0|0..80|<whole file>"
+   ]
   },
   {
    "name": "jsx",
@@ -39,6 +53,12 @@
    "sites": [
     "references.value|div|~.ext.cl",
     "references.value|div|~.ext.cl"
+   ],
+   "spans": [
+    "symbol|function|Card|16..20|7..50|function Card() {\n  return <div>hi</div>;\n}",
+    "symbol|module|valid.tsx|0..0|0..51|<whole file>",
+    "site|references.value|div|35..38",
+    "site|references.value|div|43..46"
    ]
   }
  ],
