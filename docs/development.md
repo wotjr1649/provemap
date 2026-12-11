@@ -214,8 +214,9 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `deny-bans` | PR | same | `cargo deny --workspace --exclude provemap-eval check bans` | 0001 A11; no network crates in the product | job `fmt-policy` |
 | `git-revs` | PR | same | `pwsh -NoProfile -File scripts/check-git-revs.ps1` | 0001 A11 (grammar git revisions) | job `fmt-policy` |
 | `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test` |
-| `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 31 run, 1 ignored (below) |
+| `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 32 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
+| `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 31 tests |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test | 2 tests |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
 | `provemap-engine:test/index` | PR | same | same | full and incremental indexing, `fresh_paths` (0001 P2) | 11 tests |

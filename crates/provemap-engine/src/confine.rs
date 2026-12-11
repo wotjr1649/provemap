@@ -147,7 +147,7 @@ pub struct Root {
 
 /// The components of an absolute local path: the drive (or `/`) and the names. UNC and device forms are refused;
 /// `\\?\C:\\` forms are read as `C:\\`.
-fn local_components(path: &Path) -> Result<Vec<String>, Refusal> {
+pub(crate) fn local_components(path: &Path) -> Result<Vec<String>, Refusal> {
     let mut out = Vec::new();
     for component in path.components() {
         match component {
@@ -439,7 +439,7 @@ pub fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
     }
 }
 
-fn strip_verbatim(path: &Path) -> PathBuf {
+pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
     match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
         _ => path.to_path_buf(),
@@ -463,6 +463,15 @@ pub fn attribute_refusal(attributes: u32, reparse_tag: u32) -> Option<Refusal> {
     }
     None
 }
+
+/// The attributes and reparse tag of a path's own directory entry, read without opening or following it; `None` when
+/// it is missing (the probe of the data-location checks, docs/architecture.md §2).
+pub(crate) fn probe_attributes(path: &Path) -> io::Result<Option<(u32, u32)>> {
+    platform::attributes(path)
+}
+
+#[cfg(windows)]
+pub(crate) use platform::{final_path, long_path, tag_info};
 
 #[cfg(windows)]
 mod platform {
@@ -537,7 +546,7 @@ mod platform {
         Ok(Some(data))
     }
 
-    fn final_path(file: &File) -> io::Result<PathBuf> {
+    pub(crate) fn final_path(file: &File) -> io::Result<PathBuf> {
         let handle = file.as_raw_handle();
         let mut buf = vec![0u16; 512];
         loop {
@@ -602,7 +611,7 @@ mod platform {
         Ok(info.nNumberOfLinks)
     }
 
-    fn long_path(path: &Path) -> io::Result<PathBuf> {
+    pub(crate) fn long_path(path: &Path) -> io::Result<PathBuf> {
         let name = wide_verbatim(path);
         let mut buf = vec![0u16; 512];
         loop {
@@ -619,7 +628,7 @@ mod platform {
         }
     }
 
-    fn tag_info(file: &File) -> io::Result<(u32, u32)> {
+    pub(crate) fn tag_info(file: &File) -> io::Result<(u32, u32)> {
         let mut info = FILE_ATTRIBUTE_TAG_INFO {
             FileAttributes: 0,
             ReparseTag: 0,

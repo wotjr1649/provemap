@@ -28,11 +28,41 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
   Hooks without `--root` use the `cwd` field of their stdin JSON the same way. Claude Code passes
   `--root ${CLAUDE_PROJECT_DIR}` to both `serve` and `hook`. A root that is a drive root or the user's profile
   directory is always refused.
-- **Data directory:** `%LOCALAPPDATA%\provemap\repos\<repo-id>\<engine-id>\` holds `graph.db` (with its WAL files)
-  and `writer.lock`. `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
+- **Data directory:** `%LOCALAPPDATA%\provemap\repos\<repo-id>\<engine-id>\` holds `graph.db` (with its WAL files),
+  `writer.lock`, the owner record `owner.record` and, while a damaged database is replaced, `graph.db.reset`.
+  `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
   Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version and every extractor and resolver
   version. Processes of the same build share one graph per root; different builds never rebuild each other's graph.
-  Separate worktrees are separate roots.
+  Separate worktrees are separate roots. Graph data is never tracked by git (spec B10), so the product opens it only
+  through the placed constructors (`Writer::open_placed`, `Reader::open_placed`); the low-level `Writer::open`,
+  `Reader::open` and `Lease::try_acquire` use the path they are given and enforce nothing.
+  - **Refusals (default mode):** a data location that equals, contains or lies inside the analysed root
+    (`inside_root`); that holds or lies below a `.git` entry (`in_git_worktree`) or is itself a repository directory
+    (`HEAD`, `objects` and `refs`; `repository_dir`); or that cannot be decided (`undecidable`: a relative, UNC or
+    device path, a reparse point or cloud placeholder on the path, an unreadable ancestor, a path that changed, a file
+    system that gives no full file id). A probe error is never read as "absent". Nothing is created before every
+    check has passed, and a refusal leaves the file system as it was.
+  - **Pin:** the deepest existing directory of the data path is opened as a handle without delete sharing and
+    verified (a directory, no reparse point, final path equal to the requested one); while it lives, that directory and
+    every ancestor cannot be renamed or deleted. The missing directories are created one by one with a call relative to
+    the parent's pin, so a directory provemap makes is never found again by path before it is held. The writer and
+    the reader keep the pin of the engine directory until they are dropped (after the SQLite connection).
+  - **Initialization:** `<base>\provemap` (first file `.gitignore`, `*`) and the engine directory (first file
+    `owner.record`) are created held exclusively; the first file is written complete, the exclusive handle is closed
+    and the directory is reopened shared and must have the same full file identity (volume serial number and 128-bit
+    file id), else it is not adopted. Anyone who meets a directory held by a creator, at its first pin or at any later
+    step, waits up to one deadline per attempt (`INIT_WINDOW`, 2 s) and then refuses with `init_incomplete`. There is no
+    age or clock rule and no lock file. An existing external base, `repos` or `<repo-id>` is used as found.
+  - **Owner record and admission:** `owner.record` is exactly `provemap-data-owner\nversion=1\nrepo-id=<16 hex>\nengine-id=<16 hex>\n`
+    for this root and engine. An engine directory is admitted only when that file is present and byte-identical and
+    every entry is a regular file named (ASCII-case-insensitively) `owner.record`, `writer.lock`, `graph.db`,
+    `graph.db-wal`, `graph.db-shm`, `graph.db-journal` or `graph.db.reset`; anything else (`not_owned`,
+    `foreign_entry`) is refused and left untouched. A corrupt database in an admitted directory is reset as §5 says.
+  - **Reader:** a placed reader creates no directory, record, lock or database; it answers `not_created` where a writer
+    would have created one. SQLite itself may add `graph.db-shm` and `graph.db-wal` while it reads.
+  - **Limits:** the pin does not stop another process from adding or removing files inside the engine directory
+    (foreign files added later are never touched), from creating `.git` around the location later, or a hostile process of
+    the same user from replacing `graph.db` after admission.
 - **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
@@ -200,7 +230,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   those whose content differs from the index plus the writer's `queue`; `unchecked` lists contributing files skipped
   by the limits. A file the watcher has not reported is caught by the next periodic sweep.
 - **Derived cache:** the database is rebuildable from the files. A different engine id uses a different directory
-  (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`.
+  (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`. This reset applies
+  only to an engine directory §2 admitted: it holds nothing but `owner.record`, `writer.lock`, `graph.db` with
+  its `-wal`, `-shm` and `-journal` files, and the reset marker `graph.db.reset`.
 
 ## 6. Edge model
 

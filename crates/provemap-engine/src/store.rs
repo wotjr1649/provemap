@@ -1,7 +1,10 @@
 //! The graph database: schema, `db_epoch`, write and read protocols, read-your-writes by version and the canonical
 //! dump (docs/architecture.md §2, §5, §11).
 
-use crate::data_dir::{COMPONENTS, Lease};
+use crate::confine::Root;
+use crate::data_dir::{
+    Admitted, COMPONENTS, Hooks, Lease, Placement, PlacementError, Reason, admit_with,
+};
 use crate::model::{Edge, FileFacts, Span};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -33,6 +36,8 @@ pub enum StoreError {
     Cleanup(String),
     #[error("discovery rules or enumeration are unavailable")]
     DiscoveryUnavailable,
+    #[error(transparent)]
+    Placement(#[from] crate::data_dir::PlacementError),
     #[error("graph version {version} committed; checkpoint failed: {error}")]
     Maintenance {
         version: u64,
@@ -344,15 +349,56 @@ pub struct Writer {
     dir: PathBuf,
     _lease: Lease,
     rollback_error: Option<rusqlite::Error>,
+    /// The pin of a placed writer; declared last so it is released after the connection and the lease.
+    _pin: Option<Admitted>,
 }
 
 impl Writer {
     /// Takes the lease and opens (or creates) the database; `None` while another writer holds the lease.
     /// A corrupt database is deleted and rebuilt with a new `db_epoch`.
+    ///
+    /// Low-level: it uses `dir` as given and creates it and its parents unchecked, so it does not enforce the
+    /// product's data placement (docs/architecture.md §2). The product opens through [`Writer::open_placed`].
     pub fn open(dir: &Path) -> Result<Option<Writer>> {
         let Some(lease) = Lease::try_acquire(dir)? else {
             return Ok(None);
         };
+        Self::open_with_lease(dir, lease, None)
+    }
+
+    /// The product's constructor: checks the data location of `root` (refusing a location inside the root, inside a
+    /// git worktree or repository, or one it cannot decide), creates what is missing, admits the engine directory
+    /// and opens it as `open` does. `None` while another writer holds the lease.
+    pub fn open_placed(
+        root: &Root,
+        placement: &Placement,
+        engine_id: &str,
+    ) -> Result<Option<Writer>> {
+        Self::open_admitted(crate::data_dir::admit_for_writer(
+            root, placement, engine_id,
+        )?)
+    }
+
+    #[doc(hidden)]
+    pub fn open_placed_with(
+        root: &Root,
+        placement: &Placement,
+        engine_id: &str,
+        hooks: &Hooks<'_>,
+    ) -> Result<Option<Writer>> {
+        Self::open_admitted(admit_with(root, placement, engine_id, true, hooks)?)
+    }
+
+    /// Opens a directory that [`crate::data_dir::admit_for_writer`] admitted; the writer keeps its pin.
+    pub fn open_admitted(admitted: Admitted) -> Result<Option<Writer>> {
+        let Some(lease) = Lease::acquire_in(admitted.dir())? else {
+            return Ok(None);
+        };
+        let dir = admitted.dir().to_path_buf();
+        Self::open_with_lease(&dir, lease, Some(admitted))
+    }
+
+    fn open_with_lease(dir: &Path, lease: Lease, pin: Option<Admitted>) -> Result<Option<Writer>> {
         if dir.join(RESET_MARK).exists() {
             // a replacement of a damaged database was interrupted: finish it
             replace_db(dir)?;
@@ -379,6 +425,7 @@ impl Writer {
             dir: dir.to_path_buf(),
             _lease: lease,
             rollback_error: None,
+            _pin: pin,
         }))
     }
 
@@ -1092,6 +1139,8 @@ pub struct Reader {
     dir: PathBuf,
     /// Dropped after database damage or an unconfirmed rollback. The next read opens it again.
     conn: Option<Connection>,
+    /// The pin of a placed reader; declared last so it is released after the connection.
+    _pin: Option<Admitted>,
 }
 
 struct ReadCleanup<'a>(&'a mut Option<Connection>);
@@ -1133,10 +1182,45 @@ fn read_on<T>(
 }
 
 impl Reader {
+    /// Low-level: opens the database in `dir` as given, without the placement checks of [`Reader::open_placed`].
     pub fn open(dir: &Path) -> Result<Reader> {
         Ok(Reader {
             dir: dir.to_path_buf(),
             conn: Some(connect(dir)?),
+            _pin: None,
+        })
+    }
+
+    /// The product's constructor: the writer's checks without any creation. It creates no directory, record, lock or
+    /// database, and refuses with `not_created` where there is no graph yet. SQLite may add its own `graph.db-shm` and
+    /// `graph.db-wal` while it reads.
+    pub fn open_placed(root: &Root, placement: &Placement, engine_id: &str) -> Result<Reader> {
+        Self::open_placed_with(root, placement, engine_id, &Hooks::none())
+    }
+
+    #[doc(hidden)]
+    pub fn open_placed_with(
+        root: &Root,
+        placement: &Placement,
+        engine_id: &str,
+        hooks: &Hooks<'_>,
+    ) -> Result<Reader> {
+        let admitted = admit_with(root, placement, engine_id, false, hooks)?;
+        if !db_path(admitted.dir()).exists() {
+            return Err(PlacementError::Refused {
+                reason: Reason::NotCreated,
+                message: format!(
+                    "no graph database yet in {:?}",
+                    admitted.dir().display().to_string()
+                ),
+            }
+            .into());
+        }
+        let dir = admitted.dir().to_path_buf();
+        Ok(Reader {
+            conn: Some(connect(&dir)?),
+            dir,
+            _pin: Some(admitted),
         })
     }
 

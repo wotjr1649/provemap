@@ -7,6 +7,8 @@ pub mod discover;
 pub mod fresh;
 pub mod index;
 pub mod model;
+mod pin;
+mod placement;
 pub mod rust;
 pub mod store;
 pub mod toy;
