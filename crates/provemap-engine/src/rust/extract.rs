@@ -74,7 +74,7 @@ struct Pat {
 
 /// How deep the walk goes (nested nodes, patterns and use trees): deeper code has no sites and defines nothing, so
 /// that no file can exhaust the stack.
-const MAX_DEPTH: u32 = 128;
+pub(crate) const MAX_DEPTH: u32 = 128;
 /// The id of code past the depth bound that may bind any name (it holds a glob import).
 pub(super) const ANY: &str = "*";
 /// The pseudo statement macro, and the `macro_items` signature, that mark code past the depth bound.
@@ -82,7 +82,7 @@ pub(super) const DEEP: &str = "#deep";
 pub(super) const DEEP_SIG: &str = "deep";
 /// How many links of a type or receiver expression are followed (`&&T`, `Box<Box<T>>`, `a.b.c`), and how many
 /// segments a path may have to get sites.
-const MAX_LINKS: u32 = 32;
+pub(crate) const MAX_LINKS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Barrier {

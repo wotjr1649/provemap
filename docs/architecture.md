@@ -31,8 +31,11 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 - **Data directory:** `%LOCALAPPDATA%\provemap\repos\<repo-id>\<engine-id>\` holds `graph.db` (with its WAL files),
   `writer.lock`, the owner record `owner.record` and, while a damaged database is replaced, `graph.db.reset`.
   `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
-  Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version and every extractor and resolver
-  version. Processes of the same build share one graph per root; different builds never rebuild each other's graph.
+  Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version, the extractor and resolver
+  version of every language extractor the build contains (`extractor.<name>`, `resolver.<name>`) and the default value
+  of every graph-content limit (`COMPONENTS` in `data_dir.rs`, one `name=value` line each), whether or not a run
+  uses them; a version is raised by hand whenever the output for the same bytes changes, and a test fails when it
+  is not (§11). Processes of the same build share one graph per root; different builds never rebuild each other's graph.
   Separate worktrees are separate roots. Graph data is never tracked by git (spec B10), so the product opens it only
   through the placed constructors (`Writer::open_placed`, `Reader::open_placed`); the low-level `Writer::open`,
   `Reader::open` and `Lease::try_acquire` use the path they are given and enforce nothing.
@@ -240,15 +243,20 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, schema, extractor and resolver versions, git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text) |
+| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the walk's own resolution inputs (`walk_inputs`: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on, `.git/info/exclude` text) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language, encoding, size, mtime, BLAKE3, parse status, error ranges |
-| `symbols` | symbol key, name span, item span, signature, visibility, attributes |
-| `sites` | reference sites with looked-up name, qualifier and site kind |
+| `files` | path, language (the partition that owns the file; null for a path no extractor owns), encoding, size, mtime, BLAKE3, parse status, error ranges |
+| `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
+| `sites` | reference sites with looked-up name, qualifier, site kind and language |
 | `edges` | site → symbol key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
 
+- **Language columns:** `files.language`, `symbols.language` and `sites.language` hold the id of the partition (one
+  extractor's language: `rust`, `typescript`, ...) that owns the file, not the dialect the extractor parsed it as (a
+  `Cargo.toml` is `rust`, a `.tsx` file `typescript`). The store derives the language of a file's symbols and sites
+  from the file's record in the same write, and refuses a symbol or site of a file that has no language; ownership is
+  fixed by the extractor and never configurable. Edges and their targets stay keyed by site.
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
@@ -264,6 +272,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
   those whose content differs from the index plus the writer's `queue`; `unchecked` lists contributing files skipped
   by the limits. A file the watcher has not reported is caught by the next periodic sweep.
+- **Identity check:** opening a database, the writer and a reader compare `meta.components` with the build's identity
+  text before any write (no schema creation, no `journal_mode`, `cache_size` or `synchronous` setting, no reset). A
+  mismatch refuses the open with `Invalid` and leaves the file untouched; SQLite may still add its own `-wal` and `-shm`
+  files, and a read-only `quick_check` may precede the comparison. This meets only a database at a path the engine id
+  did not choose (a hand-copied or low-level one), since a changed identity names another directory.
 - **Derived cache:** the database is rebuildable from the files. A different engine id uses a different directory
   (§2), so no migration exists; a corrupt database is deleted and rebuilt with a new `db_epoch`. This reset applies
   only to an engine directory §2 admitted: it holds nothing but `owner.record`, `writer.lock`, `graph.db` with
@@ -663,7 +676,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | Limit | Value |
 |---|---|
 | File size | 4 MiB; larger files are listed as skipped |
-| Parsing | size cap above; parse on worker threads with 16 MiB stacks; tree walks are iterative. A 10 s wall-clock safety timeout marks a file `parse_timeout` and is reported; corpora used in tests must contain none |
+| Parsing | size cap above; parse on worker threads with 16 MiB stacks; the Rust and TypeScript extractor walks recurse to a depth bound of 128 (deeper code has no sites and defines nothing). A 10 s wall-clock safety timeout marks a file `parse_timeout` and is reported; corpora used in tests must contain none |
 | Worker threads | min(logical cores − 1, 8), at least 1 |
 | Writer page cache | 32 MiB (SQLite `cache_size`) on the writer's connection, so a full build's pages mostly stay in memory until its commit; readers keep SQLite's default |
 | Read batch | a sweep or update extracts what it has read once that holds 64 MiB of file bytes, so it holds at most that plus one file's bytes; the extracted facts are kept until the commit |
@@ -681,8 +694,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 11. Verification
 
-- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges), `symbols`,
-  `sites`, `edges` (with status, reason, decider and candidate sets) and `anchors`. Two graphs are equal when their
+- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges, language), `symbols`
+  and `sites` (each with its language as the last column), `edges` (with status, reason, decider and candidate sets) and
+  `anchors`. `error_ranges` is always empty; `parse_status` is `ok`, `unsupported_encoding` or an input failure
+  (`parse_timeout`, `parse_error`, `parse_panic`). Two graphs are equal when their
   dumps are byte-identical.
 - **Differential test:** seeded edit scripts of 1–20 operations; after every operation the incremental graph's dump
   must equal a fresh full build's dump. Operations: add, remove, rename or reorder definitions (including same-named
@@ -750,7 +765,7 @@ limits and trust boundaries remain.
   already-published version. Startup corruption rebuild stays as specified in section 5; runtime corruption stops
   the writer and is not silently rebuilt inside the running attempt.
 - Bump the existing compatibility/schema component for the new stored status/reason/meta semantics. No table-layout
-  or storage-engine redesign is proposed. O-8 still adds extractor/resolver version components later.
+  or storage-engine redesign is proposed. O-8's extractor and resolver version components, and the graph-limit defaults, are part of the engine id since the mixed-indexing change 0002 S4 (§2).
 
 ### Admission, proof scope and resolution (sections 3, 6 and 7)
 

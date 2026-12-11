@@ -458,7 +458,9 @@ pub(super) fn declaration_file(path: &str) -> bool {
 const ROOT_FILE: &str = "_";
 
 /// The longest `extends` chain provemap follows (architecture §10); a longer one is `parse_error`.
-const MAX_EXTENDS: usize = 64;
+pub(crate) const MAX_EXTENDS: usize = 64;
+/// The most distinct configs a project-reference closure may hold, the origin included; more is `cfg_unknown`.
+pub(crate) const MAX_PROJECT_REFERENCES: usize = 64;
 
 /// `dir` joined with a relative value, or none when it leaves the root.
 pub(super) fn join_inside(dir: &str, value: &str) -> Option<String> {
@@ -896,7 +898,7 @@ impl Modules {
                 if !seen.insert(r.clone()) {
                     continue;
                 }
-                if seen.len() > 64 {
+                if seen.len() > MAX_PROJECT_REFERENCES {
                     return Err(Reason::CfgUnknown);
                 }
                 let rc = self.load(&r).map_err(|_| Reason::CfgUnknown)?;

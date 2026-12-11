@@ -222,6 +222,10 @@ struct Faults {
 }
 
 impl Extractor for Faults {
+    fn name(&self) -> &'static str {
+        "toy"
+    }
+
     fn language(&self, path: &str) -> Option<&'static str> {
         Toy.language(path)
     }
@@ -358,6 +362,10 @@ fn o5_typescript_world_rebinds_after_rollback_at_the_same_total_changes() {
     }
 
     impl Extractor for TsFault<'_> {
+        fn name(&self) -> &'static str {
+            "typescript"
+        }
+
         fn language(&self, path: &str) -> Option<&'static str> {
             self.typescript.language(path)
         }
@@ -637,6 +645,10 @@ fn o5_head_observed_before_a_busy_commit_owes_hashing_after_restart() {
     }
 
     impl Extractor for TakeWriter<'_> {
+        fn name(&self) -> &'static str {
+            "toy"
+        }
+
         fn language(&self, path: &str) -> Option<&'static str> {
             Toy.language(path)
         }

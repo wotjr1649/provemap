@@ -203,13 +203,14 @@ CREATE TABLE symbols (
     name_start INTEGER NOT NULL, name_end INTEGER NOT NULL, item_start INTEGER NOT NULL, item_end INTEGER NOT NULL,
     signature TEXT, visibility TEXT, attributes TEXT NOT NULL,
     parent_kind TEXT, parent_qualified_name TEXT, parent_ordinal INTEGER,
+    language TEXT NOT NULL,
     PRIMARY KEY (path, kind, qualified_name, ordinal)
 ) WITHOUT ROWID;
 CREATE INDEX symbols_name ON symbols (name);
 CREATE INDEX symbols_qualified_name ON symbols (qualified_name);
 CREATE TABLE sites (
     path TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-    qualifier TEXT,
+    qualifier TEXT, language TEXT NOT NULL,
     PRIMARY KEY (path, start, end, kind)
 ) WITHOUT ROWID;
 CREATE INDEX sites_name ON sites (name);
@@ -310,6 +311,25 @@ fn components_text() -> String {
         .map(|(name, version)| format!("{name}={version}"))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Refuses a database whose recorded components are not this build's (architecture §5): the engine id is the directory
+/// name, so this meets a foreign or hand-copied file, never a corrupt one. It reads only, and the file is left as found:
+/// no reset, no repair.
+fn check_identity(conn: &Connection) -> Result<()> {
+    let recorded: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'components'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let expected = components_text();
+    match recorded {
+        Some(text) if text == expected => Ok(()),
+        other => Err(invalid(format!(
+            "graph.db records the identity {:?}, this build is {expected:?}; the file is left untouched",
+            other.unwrap_or_default()
+        ))),
+    }
 }
 
 fn invalid(message: impl Into<String>) -> StoreError {
@@ -437,6 +457,15 @@ impl Writer {
         if check != "ok" {
             return Err(StoreError::Corrupt(check));
         }
+        let exists: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
+            [],
+            |r| r.get(0),
+        )?;
+        // before any pragma that writes or any schema change: a store of another identity is left as found
+        if exists != 0 {
+            check_identity(&conn)?;
+        }
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
         conn.query_row(
             &format!("PRAGMA journal_size_limit = {WAL_CHECKPOINT_BYTES}"),
@@ -449,11 +478,6 @@ impl Writer {
         conn.pragma_update(None, "cache_size", -32 * 1024)?;
         // the statements of replace_file, remove_file and set_edge (18), prepared once per connection
         conn.set_prepared_statement_cache_capacity(32);
-        let exists: i64 = conn.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
-            [],
-            |r| r.get(0),
-        )?;
         if exists == 0 {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA)?;
@@ -880,6 +904,20 @@ impl WriteTxn<'_> {
                 serde_json::to_string(&ranges).expect("plain data")
             ],
         )?;
+        // symbols and sites carry the language of the file that holds them (architecture §5): never another value
+        let language = match (
+            &f.language,
+            facts.symbols.is_empty() && facts.sites.is_empty(),
+        ) {
+            (Some(language), _) => language.as_str(),
+            (None, true) => "",
+            (None, false) => {
+                return Err(invalid(format!(
+                    "{}: facts of a file that no language owns",
+                    f.path
+                )));
+            }
+        };
         let symbols = &facts.symbols;
         let mut order: Vec<usize> = (0..symbols.len()).collect();
         order.sort_by_key(|&i| (symbols[i].item_span.start, symbols[i].name_span.start));
@@ -903,8 +941,8 @@ impl WriteTxn<'_> {
             };
             c.prepare_cached(
                 "INSERT INTO symbols (path, kind, qualified_name, ordinal, name, name_start, name_end, item_start,
-                 item_end, signature, visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 item_end, signature, visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal, language)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             )?
             .execute(
                 params![
@@ -923,6 +961,7 @@ impl WriteTxn<'_> {
                     parent.map(|p| &p.kind),
                     parent.map(|p| &p.qualified_name),
                     s.parent.map(|p| ordinals[p]),
+                    language,
                 ],
             )?;
             names.insert(&s.name);
@@ -931,10 +970,18 @@ impl WriteTxn<'_> {
         for s in &facts.sites {
             check_span(s.span)?;
             c.prepare_cached(
-                "INSERT INTO sites (path, start, end, kind, name, qualifier) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO sites (path, start, end, kind, name, qualifier, language) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?
             .execute(
-                params![f.path, s.span.start, s.span.end, s.kind, s.name, s.qualifier],
+                params![
+                    f.path,
+                    s.span.start,
+                    s.span.end,
+                    s.kind,
+                    s.name,
+                    s.qualifier,
+                    language
+                ],
             )?;
         }
         for a in &facts.anchors {
@@ -1161,6 +1208,22 @@ fn connect(dir: &Path) -> Result<Connection> {
     )?;
     conn.busy_timeout(BUSY)?;
     conn.pragma_update(None, "query_only", true)?;
+    // a database whose writer has not created its schema yet has nothing to compare, and a damaged one fails at its
+    // first read as before
+    match conn.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'meta'",
+        [],
+        |r| r.get::<_, i64>(0),
+    ) {
+        Ok(0) => {}
+        Ok(_) => check_identity(&conn)?,
+        Err(e) => {
+            let e = StoreError::from(e);
+            if !is_corrupt(&e) {
+                return Err(e);
+            }
+        }
+    }
     Ok(conn)
 }
 
@@ -1306,16 +1369,17 @@ pub fn dump(conn: &Connection) -> Result<String> {
         },
     )?;
     rows(
-        "SELECT path, hash, encoding, parse_status, error_ranges FROM files ORDER BY path",
+        "SELECT path, hash, encoding, parse_status, error_ranges, language FROM files ORDER BY path",
         &mut |r, o| {
             write!(
                 o,
-                "file\t{}\t{}\t{}\t{}\t{}",
+                "file\t{}\t{}\t{}\t{}\t{}\t{}",
                 s(r, 0)?,
                 s(r, 1)?,
                 s(r, 2)?,
                 s(r, 3)?,
-                r.get::<_, String>(4)?
+                r.get::<_, String>(4)?,
+                s(r, 5)?
             )
             .ok();
             Ok(())
@@ -1323,7 +1387,7 @@ pub fn dump(conn: &Connection) -> Result<String> {
     )?;
     rows(
         "SELECT path, kind, qualified_name, ordinal, name, name_start, name_end, item_start, item_end, signature,
-         visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal
+         visibility, attributes, parent_kind, parent_qualified_name, parent_ordinal, language
          FROM symbols ORDER BY path, kind, qualified_name, ordinal",
         &mut |r, o| {
             let parent = match r.get::<_, Option<i64>>(14)? {
@@ -1332,7 +1396,7 @@ pub fn dump(conn: &Connection) -> Result<String> {
             };
             write!(
                 o,
-                "symbol\t{}\t{}\t{}\t{}\t{}\t{}..{}\t{}..{}\t{}\t{}\t{}\t{parent}",
+                "symbol\t{}\t{}\t{}\t{}\t{}\t{}..{}\t{}..{}\t{}\t{}\t{}\t{parent}\t{}",
                 s(r, 0)?,
                 s(r, 1)?,
                 s(r, 2)?,
@@ -1345,23 +1409,25 @@ pub fn dump(conn: &Connection) -> Result<String> {
                 s(r, 9)?,
                 s(r, 10)?,
                 r.get::<_, String>(11)?,
+                s(r, 15)?,
             )
             .ok();
             Ok(())
         },
     )?;
     rows(
-        "SELECT path, start, end, kind, name, qualifier FROM sites ORDER BY path, start, end, kind",
+        "SELECT path, start, end, kind, name, qualifier, language FROM sites ORDER BY path, start, end, kind",
         &mut |r, o| {
             write!(
                 o,
-                "site\t{}\t{}..{}\t{}\t{}\t{}",
+                "site\t{}\t{}..{}\t{}\t{}\t{}\t{}",
                 s(r, 0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 s(r, 3)?,
                 s(r, 4)?,
-                s(r, 5)?
+                s(r, 5)?,
+                s(r, 6)?
             )
             .ok();
             Ok(())

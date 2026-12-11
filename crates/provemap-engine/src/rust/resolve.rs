@@ -313,10 +313,18 @@ struct R<'c> {
 }
 
 /// The most lookups one resolution may take (use chains, globs, aliases): beyond it the site is not proven.
-const MAX_WORK: u32 = 4096;
+pub(crate) const MAX_WORK: u32 = 4096;
 /// The most lookups nested in one another (a chain of re-exports or globs): beyond it the site is not proven, so that
 /// no chain can exhaust the stack.
-const MAX_NESTING: u32 = 64;
+pub(crate) const MAX_NESTING: u32 = 64;
+/// The most targets a `candidate` edge keeps; more is `unresolved` with `ambiguous_name` and the count (architecture §6).
+pub(crate) const MAX_CANDIDATES: usize = 10;
+/// The most files the declaring-file walk of a crate context climbs.
+pub(crate) const CRATE_CONTEXT_STEPS: usize = 64;
+/// The most parents a module-ancestry check climbs.
+pub(crate) const MODULE_VISIBILITY_STEPS: usize = 64;
+/// The most steps the textual scope of a macro is followed.
+pub(crate) const MACRO_SCOPE_STEPS: usize = 64;
 
 pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
     let (edge, r) = site
@@ -541,7 +549,7 @@ impl R<'_> {
                 targets: keys,
                 ..base
             },
-            1..=10 => Edge {
+            1..=MAX_CANDIDATES => Edge {
                 status: Status::Candidate,
                 reason: Some(
                     if cfg && res.doubt.is_none() && n == 1 && !external && !unknown {
@@ -639,7 +647,7 @@ impl R<'_> {
         }
         let mut ctx = FileCtx::default();
         let mut f = file.to_string();
-        for _ in 0..64 {
+        for _ in 0..CRATE_CONTEXT_STEPS {
             if self.is_root(&f)? {
                 ctx.edition_2015 = self.edition(&f)?.map(|e| e == "2015");
                 ctx.root = Some(f);
@@ -721,7 +729,7 @@ impl R<'_> {
 
     fn is_within(&self, m: &Module, ancestor: &Module) -> store::Result<bool> {
         let mut cur = Some(m.clone());
-        for _ in 0..64 {
+        for _ in 0..MODULE_VISIBILITY_STEPS {
             match cur {
                 Some(c) if &c == ancestor => return Ok(true),
                 Some(c) => cur = self.parent(&c)?,
@@ -1632,7 +1640,7 @@ impl R<'_> {
         let mut points: Vec<(String, u32)> = vec![];
         let (mut file, mut chain, mut before) = (from.file.clone(), from.chain.clone(), at);
         let mut pick = None;
-        for _ in 0..64 {
+        for _ in 0..MACRO_SCOPE_STEPS {
             if q.at.is_some() {
                 break;
             }

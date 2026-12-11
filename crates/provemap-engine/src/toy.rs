@@ -16,6 +16,10 @@ fn ident(text: &str) -> &str {
 }
 
 impl Extractor for Toy {
+    fn name(&self) -> &'static str {
+        "toy"
+    }
+
     fn language(&self, path: &str) -> Option<&'static str> {
         path.ends_with(".toy").then_some("toy")
     }

@@ -141,7 +141,14 @@ mod tests {
 
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
-    /// The language of a path, or `None` for a file indexed as a path only.
+    /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
+    fn name(&self) -> &'static str;
+    /// The partition that owns a path, or `None` for a file indexed as a path only.
+    fn owner(&self, path: &str) -> Option<&'static str> {
+        self.language(path).map(|_| self.name())
+    }
+    /// The dialect of a path inside this extractor's language (`tsx`, `cargo`, `json`...), or `None` for a file it does not
+    /// own. It selects the extraction in [Extractor::extract] and is not stored.
     fn language(&self, path: &str) -> Option<&'static str>;
     /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
     /// (architecture §3 step 4).
@@ -349,10 +356,13 @@ pub fn decode(bytes: &[u8]) -> Decoded {
     }
 }
 
+/// How many leading bytes are searched for a NUL byte (`binary`).
+pub(crate) const BINARY_PROBE_BYTES: usize = 8192;
+
 /// A NUL byte in the first 8 KiB, unless the file starts with a UTF-16 byte order mark.
 fn is_binary(bytes: &[u8]) -> bool {
     !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
-        && bytes[..bytes.len().min(8192)].contains(&0)
+        && bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0)
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -1226,6 +1236,7 @@ impl<E: Extractor> Indexer<E> {
 
     fn facts(extractor: &E, f: FileRead, hash: String) -> store::Result<FileFacts> {
         let language = extractor.language(&f.rel);
+        let owner = extractor.owner(&f.rel);
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1237,7 +1248,7 @@ impl<E: Extractor> Indexer<E> {
                 let failure = match extracted {
                     Ok(Ok((symbols, sites))) => {
                         return Ok(Self::file_facts(
-                            f, hash, language, encoding, "ok", symbols, sites,
+                            f, hash, owner, encoding, "ok", symbols, sites,
                         ));
                     }
                     Ok(Err(ExtractionError::Timeout)) => InputFailure::ParseTimeout,
@@ -1259,7 +1270,7 @@ impl<E: Extractor> Indexer<E> {
         Ok(Self::file_facts(
             f,
             hash,
-            language,
+            owner,
             encoding,
             parse_status,
             symbols,
@@ -1270,7 +1281,7 @@ impl<E: Extractor> Indexer<E> {
     fn file_facts(
         f: FileRead,
         hash: String,
-        language: Option<&str>,
+        owner: Option<&str>,
         encoding: &str,
         parse_status: &str,
         symbols: Vec<Symbol>,
@@ -1279,7 +1290,7 @@ impl<E: Extractor> Indexer<E> {
         FileFacts {
             file: FileRecord {
                 path: f.rel,
-                language: language.map(str::to_string),
+                language: owner.map(str::to_string),
                 encoding: encoding.to_string(),
                 size: f.size,
                 mtime_ns: f.mtime_ns,

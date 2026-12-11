@@ -76,6 +76,9 @@ impl Case {
     fn open(&self) -> Result<Option<Writer>, StoreError> {
         Writer::open_placed(&self.root(), &self.placement(), &self.engine())
     }
+    fn open_as(&self, engine: &str) -> Result<Option<Writer>, StoreError> {
+        Writer::open_placed(&self.root(), &self.placement(), engine)
+    }
     fn open_with(&self, hooks: &Hooks<'_>) -> Result<Option<Writer>, StoreError> {
         Writer::open_placed_with(&self.root(), &self.placement(), &self.engine(), hooks)
     }
@@ -1019,4 +1022,30 @@ fn a35_a_replacement_blocked_by_a_reader_is_completed_by_the_next_admitted_write
     let a = r.read(facts_version).unwrap();
     assert_eq!((a.db_epoch, a.graph_version, a.value), (fresh, 1, 1));
     assert_eq!(fs::read(data.join(OWNER_RECORD)).unwrap(), c.record());
+}
+
+/// An engine id of an earlier build (schema 2, no language partitions): its directory stays as it was.
+const PREVIOUS: &str = "aaaaaaaaaaaaaaaa";
+
+#[test]
+fn identity_change_leaves_previous_engine_directory_untouched() {
+    let c = case("identity_change");
+    let mut old = c.open_as(PREVIOUS).unwrap().expect("the previous engine");
+    commit_version(&mut old);
+    drop(old);
+    let old_dir = c.data().parent().unwrap().join(PREVIOUS);
+    let before = snapshot(&old_dir);
+    assert!(before.iter().any(|(n, _)| n.ends_with("graph.db")));
+    // the build with the new identity opens, writes and reads beside it
+    let mut w = c.open().unwrap().expect("the new engine");
+    commit_version(&mut w);
+    assert!(Reader::open_placed(&c.root(), &c.placement(), &c.engine()).is_ok());
+    drop(w);
+    assert_ne!(c.engine(), PREVIOUS);
+    assert!(c.data().join("graph.db").is_file());
+    assert_eq!(
+        snapshot(&old_dir),
+        before,
+        "no file of the old directory changed, appeared or went"
+    );
 }

@@ -10,11 +10,11 @@ use std::io;
 use std::time::{Duration, Instant};
 
 /// Bounds of one scan (architecture §10); past any of them its names are unknown.
-const MAX_ENTRIES: usize = 1_000_000;
-const MAX_FILES: usize = 200_000;
-const MAX_BYTES: u64 = 1 << 30;
-const MAX_FILE_BYTES: u64 = 32 << 20;
-const MAX_TIME: Duration = Duration::from_secs(30);
+pub(crate) const MAX_ENTRIES: usize = 1_000_000;
+pub(crate) const MAX_FILES: usize = 200_000;
+pub(crate) const MAX_BYTES: u64 = 1 << 30;
+pub(crate) const MAX_FILE_BYTES: u64 = 32 << 20;
+pub(crate) const MAX_TIME: Duration = Duration::from_secs(30);
 
 /// How a scan reads a TypeScript file.
 #[derive(Clone, Copy, PartialEq)]
