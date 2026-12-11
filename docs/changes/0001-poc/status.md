@@ -3904,3 +3904,7 @@ rust (whole)        22214    1.0000  0.9998    26359   0.8427   0.9890    1.3862
   - The final-a1 failure did not reproduce, so its refusal origin remains unknown. That failure stands as recorded and is not discharged.
   - No retry and no control run. This waits for the coordinator.
   - Stage is not done and no approval entry changes.
+- 2026-12-11 — Revision 15 stage 4, A1, after review 103: 100-B1 stays blocking.
+  - The bounded deterministic investigation of review 103 §3 is prepared, test-only: three legal W1-shape record partitions, four negative controls and the native-proof stable/mismatch pair, in commit 4fafcde.
+  - It is registered in the stage-4 ledger and not run.
+  - Stage is not done and no approval entry changes.
