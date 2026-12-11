@@ -1,6 +1,6 @@
 # 0002-multilang — S1 measurement plan
 
-Status: registered plan, revision 2 for independent review (2026-12-11). Nothing in it has run.
+Status: registered plan, revision 3 for independent review (2026-12-11). Nothing in it has run.
 
 S1 measures before any 0002 product change (plan.md, S1). It decides nothing by itself: its report goes to the owner,
 who decides the test tiers (S2) and whether anything of the frozen branch returns (spec.md, Preservation). No
@@ -79,7 +79,12 @@ Under docs/development.md "Comparison and evaluation tools" (D-028) as amended f
    tool alone with its default settings and then its smallest wait (report only), under conditions 5–7. This plan's
    harness change makes the probe (a) check, before the warm-up, that each tool's initial full index holds the probe
    trees' definitions (TypeScript `main`, `helper`, `add`; Rust `entry`, `add`, `helper`, with their files), recorded
-   as `initial_definitions`; and (b) stop at its first harness failure, keeping every row, and exit non-zero.
+   as `initial_definitions` — for CodeGraph a result counts only with the expected file on its location line, for
+   graphify only from a node of that source file —; and (b) stop at its first harness failure, a returned harness
+   error, an unconfirmed process-tree cleanup or an unwritten run record: no further tool starts, the running tool is
+   stopped, the summary is written, and the exit is non-zero. After any non-zero exit, condition 7's after-snapshot
+   is compared before anything else; a process of the run that remains is stopped and recorded, and S1 ends for
+   review.
    Restarts after a tool's failed change continue with the next, previously unstarted change, as 0001's freshness
    "Failures" rule defines; a failed change is never repeated.
 9. **Markdown and T-SQL:** static review only — for each tool, whether a local mode extracts Markdown headings and
@@ -117,15 +122,16 @@ extractor's and resolver's calls take within it? This is provemap against itself
   directory (pre-read, untimed full index, the same edits applied by the driver with one `update` call each) → stop.
 - **Readiness** (both passes, both builds): an edit is reflected at the first read — one reader transaction — that
   shows the expected hashes with `parse_status = ok` (or the files absent), a `graph_version` above the edit's
-  recorded baseline in the same `db_epoch`, and a current graph: on `MAIN`, `store::completion` ready with no queued
-  path; on `FROZEN`, its `Reader::read_current` answering. Pending, failed-input, recovery and queue states seen while
+  recorded baseline in the same `db_epoch`, and a current graph: on each build, its `store::completion` passes `require_ready()` with
+  no queued path, read in that same transaction (on `FROZEN` inside `Reader::read_current`, which also refuses pending
+  discovery). Pending, failed-input, recovery and queue states seen while
   waiting are recorded. A changed `db_epoch` is a failure.
 - **Timing.** Watcher pass: t0 when the last write closes or the last rename or delete returns; t1 at the read above,
   polled every 10 ms; each build's own `Timing::default()`, values recorded. Direct pass: the wall time of the
   `update` call, with `Report.changed` and `Report.resolved`. In both passes the indexer runs with a forwarding
   adapter around the build's `Extractor` that changes no behaviour and sums the wall time of its `extract` and
   `resolve` calls per edit (aggregate call time across worker threads, not elapsed phase time); the rest of the edit
-  is reported as unattributed. Watcher and direct totals are two execution paths, reported side by side; their
+  is not measured, and no remainder is computed from these sums. Watcher and direct totals are two execution paths, reported side by side; their
   difference is not called the watcher's share.
 - **Deadlines and stopping.** Initial full index 1,200 s; startup ready, warm-up and each untimed setup 60 s; each
   timed edit 60 s. A timed edit or an untimed setup that misses its deadline is a failure, kept; the next edit's file
@@ -138,8 +144,8 @@ extractor's and resolver's calls take within it? This is provemap against itself
   accepts a correct snapshot and rejects a wrong hash, an older version, a failed parse, a pending queue and a changed
   `db_epoch`, on a small generated tree with each build.
 
-**Output, per input, build, pass and kind:** median and p95 of the edit time, of the summed `extract` and `resolve`
-call times and of the unattributed rest; median sites re-resolved; successful, failed and unstarted counts; full-index
+**Output, per input, build, pass and kind:** median and p95 of the edit time and of the summed `extract` and `resolve`
+call times (aggregate call time, not elapsed phases); median sites re-resolved; successful, failed and unstarted counts; full-index
 times and peak working sets.
 
 ## S1(c) — Test-time accounting on main

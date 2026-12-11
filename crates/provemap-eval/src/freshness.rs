@@ -436,6 +436,36 @@ pub fn codegraph_names(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The (name, file) pairs of a search answer: each result's `**<name>** (<kind>)` line and the `<filePath>[:<line>]`
+/// line after it (formatSearchResults, src/mcp/tools.ts:9482-9496 at v1.6.7), the file with "/" separators.
+pub fn codegraph_hits(text: &str) -> BTreeSet<(String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut hits = BTreeSet::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some((name, kind)) = line.strip_prefix("**").and_then(|l| l.split_once("** (")) else {
+            continue;
+        };
+        if name.is_empty() || !kind.ends_with(')') {
+            continue;
+        }
+        let Some(next) = lines.get(i + 1) else {
+            continue;
+        };
+        let file = match next.rsplit_once(':') {
+            Some((f, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => f,
+            _ => next,
+        };
+        hits.insert((name.to_owned(), file.replace('\\', "/")));
+    }
+    hits
+}
+
+/// Whether a reported file is the wanted root-relative file: equal, or ending in "/" and it, without letter case.
+pub fn same_file(found: &str, want: &str) -> bool {
+    let (f, w) = (found.to_ascii_lowercase(), want.to_ascii_lowercase());
+    f == w || f.ends_with(&format!("/{w}"))
+}
+
 /// Answers that say auto-sync stopped (mcp/tools.js:644, 1606).
 const CODEGRAPH_STOPPED: &[&str] = &[
     "CodeGraph auto-sync is DISABLED",
@@ -910,7 +940,9 @@ struct Answer {
 }
 
 impl Answerer {
-    fn ask(&mut self, wants: &[Want], deadline: Instant) -> Answer {
+    /// With `files`, CodeGraph's results count only from the wanted file (the probe's initial check); graphify's
+    /// always do, and provemap's are matched by name.
+    fn ask(&mut self, wants: &[Want], deadline: Instant, files: bool) -> Answer {
         match self {
             Answerer::Provemap(reader) => {
                 let read = reader.read(|conn| {
@@ -945,7 +977,7 @@ impl Answerer {
                     },
                 }
             }
-            Answerer::Codegraph(mcp) => mcp.search(wants, deadline),
+            Answerer::Codegraph(mcp) => mcp.search(wants, deadline, files),
             Answerer::Graphify { path, root, cache } => {
                 let source = path
                     .file_name()
@@ -1044,7 +1076,7 @@ impl Mcp {
     }
 
     /// One poll: every name's search sent together (several in flight), then every answer.
-    fn search(&mut self, wants: &[Want], deadline: Instant) -> Answer {
+    fn search(&mut self, wants: &[Want], deadline: Instant, files: bool) -> Answer {
         let mut ids = BTreeMap::new();
         for w in wants {
             let id = self.next;
@@ -1074,8 +1106,16 @@ impl Mcp {
                     if let Some(m) = CODEGRAPH_STOPPED.iter().find(|m| text.contains(*m)) {
                         stopped = Some((*m).to_owned());
                     }
-                    if codegraph_names(&text).contains(&ids[id].name) {
-                        found.insert(ids[id].name.clone());
+                    let w = ids[id];
+                    let hit = if files {
+                        codegraph_hits(&text)
+                            .iter()
+                            .any(|(n, f)| *n == w.name && same_file(f, &w.file))
+                    } else {
+                        codegraph_names(&text).contains(&w.name)
+                    };
+                    if hit {
+                        found.insert(w.name.clone());
                     }
                 }
                 Err(e) => errors.push(e),
@@ -1144,6 +1184,17 @@ struct Outcome {
 
 /// Polls until the answers hold every name of `present` and none of `absent`, for at most [`LIMIT`] after `t0`.
 fn wait(inst: &mut Instance, present: &[Want], absent: &[Want], t0: Instant) -> Outcome {
+    wait_on(inst, present, absent, t0, false)
+}
+
+/// [`wait`], with `files` passed to [`Answerer::ask`].
+fn wait_on(
+    inst: &mut Instance,
+    present: &[Want],
+    absent: &[Want],
+    t0: Instant,
+    files: bool,
+) -> Outcome {
     let wants: Vec<Want> = present.iter().chain(absent).cloned().collect();
     let deadline = t0 + LIMIT;
     let mut o = Outcome::default();
@@ -1161,7 +1212,7 @@ fn wait(inst: &mut Instance, present: &[Want], absent: &[Want], t0: Instant) -> 
             o.reason = Some(format!("watching stopped: {line}"));
             return o;
         }
-        let a = inst.answer.ask(&wants, deadline);
+        let a = inst.answer.ask(&wants, deadline, files);
         o.polls += 1;
         o.source = a.source;
         if let Some(s) = a.stopped {
@@ -1395,7 +1446,18 @@ impl<'a> Run<'a> {
                 if self.halted {
                     break;
                 }
-                self.tool_run(input, dir, tool, cycles)?;
+                if let Err(e) = self.tool_run(input, dir, tool, cycles) {
+                    if self.probe {
+                        self.halted = true;
+                        let summary = self.summary(inputs);
+                        if let Err(w) = fs::write(self.out.join("summary.txt"), &summary) {
+                            eprintln!("could not write summary.txt: {w}");
+                        }
+                        println!("\n{summary}");
+                        return Err(e.context("probe stopped at a harness error"));
+                    }
+                    return Err(e);
+                }
             }
         }
         let summary = self.summary(inputs);
@@ -1453,13 +1515,24 @@ impl<'a> Run<'a> {
         let (mut slot, mut synced) = (None, false);
         for cycle in 1..=cycles {
             for kind in KINDS {
-                let restart = self.change(&mut inst, &mut slot, &mut synced, cycle, kind)?;
+                let restart = match self.change(&mut inst, &mut slot, &mut synced, cycle, kind) {
+                    Ok(restart) => restart,
+                    Err(e) if self.probe => {
+                        self.halted = true;
+                        self.stop(inst, "stopped: the probe ends at a harness error");
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                };
                 if halt(self) {
                     self.stop(inst, "stopped: the probe ends at a harness failure");
                     return Ok(());
                 }
                 if restart {
                     self.stop(inst, "restarted after a failure");
+                    if halt(self) {
+                        return Ok(());
+                    }
                     attempt += 1;
                     let Some(next) = self.start(input, dir, tool, attempt)? else {
                         halt(self);
@@ -1860,7 +1933,7 @@ impl<'a> Run<'a> {
         if self.probe {
             // the initial full index must hold the tree's definitions; a miss is evidence, not a harness failure
             let wants = initial_wants(input.lang);
-            let o = wait(&mut inst, &wants, &[], Instant::now());
+            let o = wait_on(&mut inst, &wants, &[], Instant::now(), true);
             let seen = o
                 .reason
                 .map_or_else(|| "found".to_owned(), |r| format!("missing: {r}"));
@@ -2018,10 +2091,15 @@ impl<'a> Run<'a> {
                 .map_err(|e| format!("{e:#}"))
             };
             if let Err(why) = &deleted {
-                self.homes_kept.push(format!(
+                let line = format!(
                     "{}: {why}",
                     base.strip_prefix(&self.out).unwrap_or(base).display()
-                ));
+                );
+                if self.probe {
+                    self.harness_failures
+                        .push(format!("cleanup not confirmed: {line}"));
+                }
+                self.homes_kept.push(line);
             }
             self.total_fs_retries += retries;
             record.insert(
@@ -2037,6 +2115,10 @@ impl<'a> Run<'a> {
         record.insert("end".into(), json!(end));
         if let Err(e) = self.write_run(&Value::Object(record)) {
             eprintln!("could not record a run: {e}");
+            if self.probe {
+                self.harness_failures
+                    .push(format!("run record not written: {e}"));
+            }
         }
     }
 
@@ -2420,6 +2502,26 @@ impl<'a> Run<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codegraph_hits_pair_names_with_their_files() {
+        let text = "**Search Results (2 found)**\n\n**helper** (function)\nsrc\\other.ts:3\n`helper(): number`\n\n**add** (function)\nsrc/lib/math.ts:1\n";
+        let hits = codegraph_hits(text);
+        assert!(hits.contains(&("helper".into(), "src/other.ts".into())));
+        assert!(hits.contains(&("add".into(), "src/lib/math.ts".into())));
+        // the right name at the wrong file is no initial definition
+        assert!(
+            !hits
+                .iter()
+                .any(|(n, f)| n == "helper" && same_file(f, "src/util.ts"))
+        );
+        assert!(
+            hits.iter()
+                .any(|(n, f)| n == "add" && same_file(f, "src/lib/math.ts"))
+        );
+        assert!(same_file("C:/x/probe/SRC/lib/math.ts", "src/lib/math.ts"));
+        assert!(!same_file("src/lib/xmath.ts", "math.ts"));
+    }
 
     #[test]
     fn initial_wants_name_definitions_of_the_probe_trees() {
