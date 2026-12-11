@@ -106,6 +106,16 @@ impl Pending {
 /// inside changed, which has its own event, so it is dropped (a created, removed or renamed directory is kept: its
 /// contents have no events).
 pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool) -> Option<Signal> {
+    // the data directory's own writes are never an update, before any other rule and whatever the spelling (the path
+    // may be one the confined module refuses, such as `.provemap:s` or `.provemap.`)
+    // (the root boundary is the confined module's own: a differently cased spelling of the root is the same root)
+    if let Ok(inside) = root.components_below(path)
+        && inside
+            .iter()
+            .any(|c| crate::data_name::is_data_component(c))
+    {
+        return None;
+    }
     // a name that is not UTF-8, the root itself or a path the confined module refuses: a sweep decides
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
         return ancestor(root.path(), path, modified);

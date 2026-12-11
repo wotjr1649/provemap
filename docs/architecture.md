@@ -76,8 +76,11 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 ## 3. Pipeline
 
 1. **Discover:** walk the root honouring the root's `.gitignore` files and `.git/info/exclude` (crate `ignore` with
-   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `target`, `node_modules`,
-   `bin`, `obj`, `dist`, `build`). Skip nested git repositories and worktrees inside the root, files above the size
+   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `.provemap`, `target`,
+   `node_modules`, `bin`, `obj`, `dist`, `build`). `.provemap` is the in-repository data directory (spec B10): it and every
+   spelling Windows resolves to it (an alternate data stream such as `.provemap:x`, trailing dots and spaces, any ASCII case,
+   the 8.3 alias `PROVEM~<digits>`) are skipped silently at every depth, before any link or placeholder rule, and are
+   never scanned for ambient modules, so nothing inside it is indexed or read, whatever it holds. Skip nested git repositories and worktrees inside the root, files above the size
    cap, binary files (a NUL byte in the first 8 KiB), and cloud placeholders (decided from the enumeration attributes
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
@@ -177,7 +180,9 @@ test fails, the rule is widened, never the test.
 
 ## 4. Change detection
 
-- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only, and events for
+- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
+  data directory `.provemap` (any spelling, any depth, §3) is dropped first, so the engine's own writes into it never start
+  an update (the recursive watch still receives them; dropping them is the whole cost), and events for
   ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
   `.cache`; `.pnpm` counts) and for an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a

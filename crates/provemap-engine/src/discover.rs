@@ -4,14 +4,18 @@
 use crate::confine::{
     MAX_FILE, ReadError, Refusal, Root, check_component, check_rel, fold_case, mtime_ns,
 };
+use crate::data_name::is_data_name;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::collections::HashMap;
 use std::io;
 
-/// Directory and file names never indexed, compared case-insensitively.
+/// Directory and file names never indexed, compared case-insensitively. `.provemap` is the in-repository data
+/// directory; its other spellings (an alternate data stream, trailing dots and spaces, the 8.3 alias) are matched by
+/// [`is_data_name`] wherever this list is used.
 pub const BUILT_IN: &[&str] = &[
     ".git",
+    ".provemap",
     "target",
     "node_modules",
     "bin",
@@ -50,7 +54,7 @@ pub struct Rules<'a> {
 
 fn built_in(name: &str) -> bool {
     let folded = fold_case(name);
-    BUILT_IN.iter().any(|b| fold_case(b) == folded)
+    is_data_name(name.as_bytes()) || BUILT_IN.iter().any(|b| fold_case(b) == folded)
 }
 
 fn parent(rel: &str) -> &str {
@@ -288,6 +292,10 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
                 ));
                 continue;
             };
+            // the data directory is never part of the graph, whatever it is on disk (link, placeholder, file)
+            if is_data_name(name.as_bytes()) {
+                continue;
+            }
             let rel = if dir.is_empty() {
                 name.clone()
             } else {

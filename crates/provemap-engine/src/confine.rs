@@ -193,9 +193,10 @@ impl Root {
         parts.iter().fold(self.path.clone(), |p, c| p.join(c))
     }
 
-    /// The root-relative path of an absolute path, after the syntax rules; refuses paths outside the root.
-    pub fn rel_of(&self, abs: &Path) -> Result<String, Refusal> {
-        let comps = local_components(abs)?;
+    /// The components of an absolute path below the root, before any syntax rule: the root boundary is compared as
+    /// the file system does (case-insensitively), and nothing is read. Refuses paths outside the root.
+    pub(crate) fn components_below(&self, abs: &Path) -> Result<Vec<String>, Refusal> {
+        let mut comps = local_components(abs)?;
         let n = self.folded.len();
         if comps.len() <= n
             || comps[..n]
@@ -205,8 +206,13 @@ impl Root {
         {
             return Err(Refusal::OutsideRoot);
         }
-        let rest = &comps[n..];
-        for c in rest {
+        Ok(comps.split_off(n))
+    }
+
+    /// The root-relative path of an absolute path, after the syntax rules; refuses paths outside the root.
+    pub fn rel_of(&self, abs: &Path) -> Result<String, Refusal> {
+        let rest = self.components_below(abs)?;
+        for c in &rest {
             check_component(c)?;
         }
         Ok(rest.join("/"))

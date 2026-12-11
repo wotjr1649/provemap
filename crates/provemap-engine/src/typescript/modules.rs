@@ -182,9 +182,10 @@ impl IndexFs {
     /// anything), else by `.git/info/exclude` (one not read matches anything), as a file or a directory.
     pub fn may_exist(&self, path: &str) -> bool {
         if path.split('/').any(|c| {
-            crate::discover::BUILT_IN
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(c))
+            crate::data_name::is_data_component(c)
+                || crate::discover::BUILT_IN
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(c))
         }) {
             return true;
         }
