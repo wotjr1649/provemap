@@ -77,7 +77,7 @@ impl From<ReadError> for ScanError {
 /// reference may load it; JavaScript there does not, `maxNodeModuleJsDepth` being 0) and [`package_cache`] entries are
 /// skipped; a file that names a path outside the root (a module specifier or reference) is unknown; elsewhere (an ignored directory or nested
 /// repository) every TypeScript file counts, as tsc's default `include` takes it, and every JavaScript file, whose
-/// names (and unknown, [`JS`] alone) are kept apart with the [`JS`] prefix. `.git` is skipped. `dir` may name a
+/// names (and unknown, [`JS`] alone) are kept apart with the [`JS`] prefix. `.git` and the data directory (`.provemap`, any spelling) are skipped. `dir` may name a
 /// single file; `base`: the root is itself a `node_modules` (an ancestor's, scanned with `dir` empty).
 pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String>, ScanError> {
     let start = Instant::now();
@@ -191,7 +191,10 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String
                 .file_name()
                 .into_string()
                 .map_err(|_| ScanError::Unknown)?;
-            if (top && package_cache(&name)) || name.eq_ignore_ascii_case(".git") {
+            if (top && package_cache(&name))
+                || name.eq_ignore_ascii_case(".git")
+                || crate::data_name::is_data_component(&name)
+            {
                 continue;
             }
             let rel = if d.is_empty() {
@@ -234,7 +237,9 @@ pub(super) fn linked(root: &Root, rel: &str, base: bool, maybe_dir: bool) -> boo
             .windows(2)
             .any(|w| w[0].eq_ignore_ascii_case("node_modules") && package_cache(w[1]));
     !cache
-        && !parts.iter().any(|p| p.eq_ignore_ascii_case(".git"))
+        && !parts
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(".git") || crate::data_name::is_data_component(p))
         && (base || in_packages(rel) || !in_packages(&target))
         && source(name) == source(parts[parts.len() - 1])
 }
