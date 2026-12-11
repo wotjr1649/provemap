@@ -6,9 +6,9 @@ Working handoff. Update it whenever work stops.
 |---|---|
 | Stage | Design (S0) |
 | Approval | none yet |
-| Approved records | none; intent.md, spec.md and plan.md are revision 3 drafts (intent unchanged since revision 2) |
-| Current step | S0: revision 3 answers review 115 (HOLD, 6 findings); re-review pending. The frozen branch is archived (see Log). |
-| Next action | Independent re-review of revision 3; resolve findings; owner approval of the exact text. |
+| Approved records | none; intent.md, spec.md and plan.md are revision 4 drafts (intent unchanged since revision 2) |
+| Current step | S0: revision 4 answers review 116 (HOLD, 1 finding); re-review pending. The frozen branch is archived (see Log). |
+| Next action | Independent re-review of revision 4; then owner approval of the exact text. |
 
 ## Open questions for the owner
 
@@ -56,3 +56,5 @@ head `25204a8` keep the full records; this map only routes them.
 - 2026-12-11 — Review 115 of revision 2 (`be5ab53`): HOLD, 6 open findings (1 blocking: full-index p95 and cold cache
   had been dropped). Revision 3 restores them and answers the rest; it also corrects the base: main has revision 12,
   not 13 and 14.
+- 2026-12-11 — Review 116 of revision 3 (`c589dc7`): HOLD, 1 open finding (the engine-directory allow-list omitted
+  the reset marker `graph.db.reset`). Revision 4 admits it and tests the blocked-replacement case.
