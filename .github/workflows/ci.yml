@@ -1,4 +1,4 @@
-# CI: docs/development.md ("CI") and docs/changes/0001-poc/plan.md ("CI").
+# CI: docs/development.md ("CI", "Test tiers") and docs/changes/0001-poc/plan.md ("CI").
 name: ci
 
 on:
@@ -9,14 +9,32 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+
+# A step that runs several native commands checks each exit code itself: the runner's pwsh wrapper only returns the last
+# one.
 jobs:
-  # The required check. Keep the job id `ci` with no `name:` and no matrix, so the check is named exactly `ci`.
-  ci:
+  fmt-policy:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Restored on every run; saved only by a push to main (never by a pull request), so only code already on main
+      # writes a cache. A hit never replaces running a check.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-fmt-policy-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-fmt-policy-windows-2025-
       # rustup installs the toolchain that rust-toolchain.toml pins.
       - name: Toolchain
         run: rustup toolchain install
@@ -24,34 +42,274 @@ jobs:
         run: rustc --version; cargo --version
       - name: Format
         run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --workspace --locked
-      # Spec A2 on rust-crawdad, fetched by commit with the fetcher (docs/development.md, "Corpora and oracles") into the
-      # runner's temporary directory: 50 seeds of the differential test, then the invalidator mutation test.
-      - name: Build provemap-eval
-        run: cargo build --release -p provemap-eval --locked
-      - name: Fetch rust-crawdad
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./target/release/provemap-eval fetch rust-crawdad --dest "$env:RUNNER_TEMP/corpora"
-      - name: Fetch rust-crawdad alt_commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./target/release/provemap-eval fetch rust-crawdad --alt --dest "$env:RUNNER_TEMP/corpora"
-      - name: Differential test (A2, 50 seeds)
-        run: ./target/release/provemap-eval differential-rust rust-crawdad --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
-      - name: Invalidator mutation test
-        run: ./target/release/provemap-eval differential-rust rust-crawdad --mutation --seeds 100 --dest "$env:RUNNER_TEMP/corpora"
+      # The official release asset of the version the old `cargo install` built (0.22.1, published 2026-11-24), checked
+      # against its SHA-256 from the release's API metadata. No fallback to another version or source.
       - name: Install cargo-deny
-        run: cargo install --locked --version 0.22.1 cargo-deny
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '0.22.1'
+          $sha256 = 'b8d7e473f54c328cc528ef8aea221c40b5ccac3d63844aa056f86ed0886800a2'
+          $asset = "cargo-deny-$version-x86_64-pc-windows-msvc.tar.gz"
+          $dir = Join-Path $env:RUNNER_TEMP 'cargo-deny'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $archive = Join-Path $dir $asset
+          Invoke-WebRequest -Uri "https://github.com/EmbarkStudios/cargo-deny/releases/download/$version/$asset" -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $sha256) { throw "cargo-deny asset has SHA-256 $actual, not the pinned $sha256" }
+          & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $dir
+          if ($LASTEXITCODE -ne 0) { throw "tar failed with exit code $LASTEXITCODE" }
+          $exe = @(Get-ChildItem -LiteralPath $dir -Recurse -Filter cargo-deny.exe)
+          if ($exe.Count -ne 1) { throw "expected one cargo-deny.exe in the asset, found $($exe.Count)" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $exe[0].DirectoryName
+          $reported = & $exe[0].FullName --version
+          if ($LASTEXITCODE -ne 0) { throw "cargo-deny --version failed with exit code $LASTEXITCODE" }
+          if ($reported -notmatch [regex]::Escape($version)) { throw "cargo-deny reports '$reported', not $version" }
+          $reported
       - name: Licences and sources
         run: cargo deny check licenses sources
       - name: Network-crate bans (product crates)
         run: cargo deny --workspace --exclude provemap-eval check bans
       - name: Grammar git revisions
         run: ./scripts/check-git-revs.ps1
+      - name: Save cargo cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  clippy:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restored on every run; saved only by a push to main (never by a pull request), so only code already on main
+      # writes a cache. A hit never replaces running a check.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-clippy-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-clippy-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Save cargo cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  test:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restored on every run; saved only by a push to main (never by a pull request), so only code already on main
+      # writes a cache. A hit never replaces running a check.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-test-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-test-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Build tests
+        run: cargo test --workspace --locked --no-run
+      # Every Cargo test target and ignored test has a row in the Test tiers table.
+      - name: Test tier table
+        run: ./scripts/check-test-tiers.ps1
+      # A test that runs over 60 seconds prints a warning (libtest); in the pull-request tier that fails the job.
+      - name: Test
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'cargo-test.log'
+          cargo test --workspace --locked | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+          if (Select-String -LiteralPath $log -Pattern 'has been running for over 60 seconds' -Quiet) {
+            throw 'a pull-request-tier test ran over 60 seconds (docs/development.md, "Test tiers")'
+          }
+      - name: Save cargo cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # One job per workload that needs the release provemap-eval: spec A2 on rust-crawdad (50 seeds, then the invalidator
+  # mutation test) and spec A1 on the development corpora of each language. Each leg builds its own binary and fetches only
+  # its corpora, by commit with the fetcher (docs/development.md, "Corpora and oracles"), into the runner's temporary
+  # directory.
+  eval:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [differential, mutation, a1-rust, a1-typescript]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restored on every run; saved only by a push to main (never by a pull request), so only code already on main
+      # writes a cache. A hit never replaces running a check.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-eval-release-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-eval-release-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Build provemap-eval
+        run: cargo build --release -p provemap-eval --locked
+      - name: Fetch rust-crawdad
+        if: ${{ matrix.lane == 'differential' || matrix.lane == 'mutation' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./target/release/provemap-eval fetch rust-crawdad --dest "$env:RUNNER_TEMP/corpora"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./target/release/provemap-eval fetch rust-crawdad --alt --dest "$env:RUNNER_TEMP/corpora"
+      - name: Differential test (A2, 50 seeds)
+        if: ${{ matrix.lane == 'differential' }}
+        run: ./target/release/provemap-eval differential-rust rust-crawdad --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Invalidator mutation test
+        if: ${{ matrix.lane == 'mutation' }}
+        run: ./target/release/provemap-eval differential-rust rust-crawdad --mutation --seeds 100 --dest "$env:RUNNER_TEMP/corpora"
+      # The development (not held-out) corpora of eval/corpora.toml. The A1 command exits non-zero when a gate fails.
+      - name: Fetch Rust development corpora
+        if: ${{ matrix.lane == 'a1-rust' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = 'rust-b-trees', 'rust-crawdad', 'rust-elfcat', 'rust-generational-lru', 'rust-itree', 'rust-num-bigint-simple', 'rust-oxidedb', 'rust-reregex', 'rust-rua', 'rust-rust-algorithms', 'rust-rust-ct-codecs', 'rust-signals2'
+          ./target/release/provemap-eval fetch @ids --dest "$env:RUNNER_TEMP/corpora"
+      - name: A1, Rust development corpora
+        if: ${{ matrix.lane == 'a1-rust' }}
+        run: |
+          $ids = 'rust-b-trees', 'rust-crawdad', 'rust-elfcat', 'rust-generational-lru', 'rust-itree', 'rust-num-bigint-simple', 'rust-oxidedb', 'rust-reregex', 'rust-rua', 'rust-rust-algorithms', 'rust-rust-ct-codecs', 'rust-signals2'
+          ./target/release/provemap-eval a1-rust @ids --dest "$env:RUNNER_TEMP/corpora"
+      - name: Fetch TypeScript development corpora
+        if: ${{ matrix.lane == 'a1-typescript' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = 'typescript-jotai', 'typescript-swr', 'typescript-react-window', 'typescript-headlessui', 'typescript-yaml', 'typescript-tsyringe', 'typescript-class-validator', 'typescript-vscode-languageserver-node', 'typescript-mobx', 'typescript-h3'
+          ./target/release/provemap-eval fetch @ids --dest "$env:RUNNER_TEMP/corpora"
+      - name: A1, TypeScript development corpora
+        if: ${{ matrix.lane == 'a1-typescript' }}
+        run: |
+          $ids = 'typescript-jotai', 'typescript-swr', 'typescript-react-window', 'typescript-headlessui', 'typescript-yaml', 'typescript-tsyringe', 'typescript-class-validator', 'typescript-vscode-languageserver-node', 'typescript-mobx', 'typescript-h3'
+          ./target/release/provemap-eval a1-typescript @ids --dest "$env:RUNNER_TEMP/corpora"
+      - name: Save cargo cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' && matrix.lane == 'differential' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The required check. Keep the job id `ci` with no `name:` and no matrix, so the check is named exactly `ci`. It passes
+  # only when every job above succeeded (failure, cancelled and skipped all fail) and the run is inside the time budget.
+  # `actions: read` is for the budget step, which reads this run's job times.
+  ci:
+    needs: [fmt-policy, clippy, test, eval]
+    if: ${{ always() }}
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Every required job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          $expected = 'clippy', 'eval', 'fmt-policy', 'test'
+          $needs = $env:NEEDS | ConvertFrom-Json -AsHashtable
+          if (Compare-Object $expected @($needs.Keys | Sort-Object)) { throw "ci aggregates $(@($needs.Keys) -join ', '), not $($expected -join ', ')" }
+          $bad = @($expected | Where-Object { $needs[$_].result -ne 'success' })
+          if ($bad.Count -gt 0) { throw "not successful: $(($bad | ForEach-Object { "$_ ($($needs[$_].result))" }) -join ', ')" }
+          "all required jobs succeeded: $($expected -join ', ')"
+      # B11 (spec): the whole required workload of the run, setup included, within 600 s. The clock runs from the earliest
+      # start of a required job (every job but `linux` and this one; jobs of all attempts are listed, so a re-run of failed
+      # jobs keeps the first attempt's start) to this step, the last of the job; 15 s cover the job's completion. Queue time
+      # before a job starts is reported, not counted. The completed run's total is read from the API afterwards and recorded
+      # in the pull request (docs/development.md, "CI").
+      - name: Time budget (B11)
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $limit = 600; $margin = 15
+          $jq = '.jobs[] | [.name, (.run_attempt | tostring), (.created_at | fromdateiso8601 | tostring), (if .started_at then (.started_at | fromdateiso8601 | tostring) else "" end), (if .completed_at then (.completed_at | fromdateiso8601 | tostring) else "" end)] | @tsv'
+          $listing = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=all&per_page=100" --paginate --jq $jq
+          if ($LASTEXITCODE -ne 0) { throw "gh api failed with exit code $LASTEXITCODE" }
+          $jobs = @($listing | Where-Object { $_ } | ForEach-Object {
+              $c = $_ -split "`t"
+              [pscustomobject]@{ Name = $c[0]; Attempt = $c[1]; Created = [long]$c[2]; Started = if ($c[3]) { [long]$c[3] } else { $null }; Completed = if ($c[4]) { [long]$c[4] } else { $null } }
+            } | Where-Object { $_.Name -ne 'linux' -and $_.Name -ne 'ci' })
+          $started = @($jobs | Where-Object { $null -ne $_.Started })
+          if ($started.Count -eq 0) { throw 'no required job has started: cannot measure the run' }
+          $first = ($started | Measure-Object -Property Started -Minimum).Minimum
+          # The clock is read after the API answer is parsed, so the time spent getting it counts.
+          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          $elapsed = $now - $first
+          $queue = $first - ($jobs | Measure-Object -Property Created -Minimum).Minimum
+          $rows = $jobs | Sort-Object Started | ForEach-Object {
+              $q = if ($null -ne $_.Started) { $_.Started - $_.Created } else { 'not started' }
+              $r = if ($null -ne $_.Completed -and $null -ne $_.Started) { $_.Completed - $_.Started } else { 'unfinished' }
+              "| $($_.Name) | $($_.Attempt) | $q | $r |"
+            }
+          $summary = @('### Time budget (B11)', '', "Required workload so far: $elapsed s of $limit s (margin $margin s); queue before the first job: $queue s.", '', '| job | attempt | queue s | run s |', '|---|---|---|---|') + $rows
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          $summary
+          if ($elapsed + $margin -gt $limit) { throw "B11: $elapsed s elapsed (+ $margin s margin) exceeds $limit s; record the run, do not re-run it for time" }
 
   # Informational, not required: keeps the code building and passing its tests on Linux.
   linux:

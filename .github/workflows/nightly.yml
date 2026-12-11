@@ -1,0 +1,49 @@
+# Scheduled tests that are not part of the pull-request tier (docs/development.md, "Test tiers"): every `#[ignore]` test,
+# in release. A failed run blocks the next merge until a fix or the owner's decision (docs/development.md, "Review and
+# merge", the nightly gate).
+name: nightly
+
+on:
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restored only: this workflow never saves a cache, so only pushes to main write caches (docs/development.md, "CI").
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-nightly-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-nightly-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Ignored tests (release)
+        run: cargo test --release --locked --workspace -- --ignored

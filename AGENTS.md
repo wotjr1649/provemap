@@ -68,7 +68,8 @@ MCP (stdio). These rules hold for every change; other documents may add detail b
   the `ci` check and is enforced for administrators (check with
   `gh api repos/wotjr1649/provemap/branches/main/protection`: `enforce_admins.enabled` is true and `ci` is among the
   required status checks; any other response, including 404 or 403, means no protection); `ci` passed on the current head commit; the independent
-  review recorded as `docs/development.md` describes names that head commit and left no open finding; and the pull
+  review recorded as `docs/development.md` describes names that head commit and left no open finding; the nightly
+  gate of `docs/development.md` is clear at the merge; and the pull
   request touches none of the paths below and no approval entry in a `status.md`. Agents merge with
   `gh pr merge --merge --match-head-commit <sha>`. Otherwise the owner approves the
   merge, and `ci` must still pass once it exists.
