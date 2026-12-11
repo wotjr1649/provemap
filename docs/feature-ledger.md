@@ -53,6 +53,8 @@ Last triaged: CodeGraph v1.6.7, Graphify 0.9.125 (2026-12-03).
 | Differential test: incremental equals full, as canonical dumps, in CI | R4 |
 | Oracle precision harness per language, kind, status and decider | R1, R9 |
 | Save-to-answer p50/p95 harness on Windows | R2 |
+| *(0002)* Delete-and-rebuild identity per language, in CI | R12 |
+| *(0002)* Language-agnostic conformance runner for every proof-rule language | R4, R10 |
 | Edge status with fixed reason codes and decider | R1 |
 | T-SQL object model on the owner's grammar | R7 |
 | TypeScript → T-SQL edges | R7 |
@@ -78,6 +80,9 @@ Last triaged: CodeGraph v1.6.7, Graphify 0.9.125 (2026-12-03).
 | Skip nested repositories and worktrees inside the root | CodeGraph | E1 |
 | `status` tool and command | CodeGraph | E1 |
 | Commit-sequence bookmark semantics (as `min_version`) | RelateDB | E1 |
+| *(0002)* Several languages in one graph per repository, language as a row attribute | CodeGraph 1.6.7, graphify 0.9.129 | E1 (source read 2026-12-11) |
+| *(0002)* Symbols by name from tree-sitter `tags.scm` queries for languages without proof rules, only as `candidate` | tree-sitter code navigation, GitHub | E1 |
+| *(0002)* Self-ignoring `.gitignore` (`*`) as the first file of an in-repository data directory | CodeGraph 1.6.7 (`.codegraph/.gitignore`; issues #484, #492, #788) | E2 |
 
 ### DEFER (trigger)
 
