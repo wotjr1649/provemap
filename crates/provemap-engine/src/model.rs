@@ -66,6 +66,8 @@ pub struct FileRecord {
     /// The partition that owns the file (`Extractor::owner`), or `None` for a path-only file; the language of its symbols
     /// and sites too.
     pub language: Option<String>,
+    /// Whether a partition owns the file (and so may store facts of it).
+    pub owned: bool,
     pub encoding: String,
     pub size: u64,
     pub mtime_ns: i64,

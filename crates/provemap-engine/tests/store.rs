@@ -562,7 +562,8 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
 // ---- S4 PR 1: language columns and engine identity (docs/architecture.md §2, §5, §11) ----
 
 /// Every `name=version` line of the identity. A limit or a version that changes shows here, so the change is deliberate.
-const IDENTITY: &str = "schema=4
+const IDENTITY: &str = "schema=5
+detector=1
 extractor.rust=1
 resolver.rust=1
 extractor.typescript=1
@@ -570,6 +571,7 @@ resolver.typescript=1
 graph.inputs.max_file_bytes=4194304
 graph.inputs.binary_probe_bytes=8192
 graph.inputs.exclude_text_bytes=65536
+graph.detect.head_bytes=4096
 graph.parse_timeout_ms=10000
 graph.rust.extract_depth=128
 graph.rust.extract_max_links=32
@@ -632,8 +634,8 @@ fn schema3_has_language_columns() {
                     .find(|(n, _)| n == "language")
                     .map(|(_, not_null)| not_null)
             };
-            // files may have no language (a path-only file); symbols and sites always do
-            assert_eq!(language("files"), Some(false));
+            // every file has a language (S5-1: a path-only file carries the detector's); symbols and sites always do
+            assert_eq!(language("files"), Some(true));
             assert_eq!(language("symbols"), Some(true));
             assert_eq!(language("sites"), Some(true));
             assert_eq!(language("edges"), None);
@@ -658,17 +660,54 @@ fn schema3_has_language_columns() {
     assert_eq!(a.graph_version, 1);
 }
 
+/// T11 (design S5-1): the store refuses symbols, sites and anchors of a file no partition owns, so tier 0 is "no facts" by
+/// construction; such a file is stored with the language the detector gave it.
 #[test]
-fn a_file_no_language_owns_has_no_symbols_or_sites() {
+fn store_refuses_facts_of_a_file_that_is_not_owned() {
+    use provemap_engine::model::{Anchor, Span};
     let d = dir("language_none");
     let mut w = Writer::open(&d).unwrap().unwrap();
-    let mut tx = w.begin().unwrap();
     let mut facts = version_facts("notes.txt", 1);
-    facts.file.language = None;
-    let e = tx.replace_file(&facts).unwrap_err();
-    assert!(e.to_string().contains("no language owns"), "{e}");
-    drop(tx);
-    // a path-only file is fine
+    facts.file.language = Some("text".into());
+    facts.file.owned = false;
+    for (what, symbols, sites, anchors) in [
+        ("symbols and sites", true, true, false),
+        ("symbols", true, false, false),
+        ("sites", false, true, false),
+        ("anchors", false, false, true),
+    ] {
+        let mut f = facts.clone();
+        if !symbols {
+            f.symbols.clear();
+        }
+        if !sites {
+            f.sites.clear();
+        }
+        if anchors {
+            f.anchors.push(Anchor {
+                anchor: "a".into(),
+                span: Span { start: 0, end: 1 },
+                explicit: false,
+                text: None,
+            });
+        }
+        let mut tx = w.begin().unwrap();
+        let e = tx.replace_file(&f).unwrap_err();
+        assert!(
+            matches!(e, store::StoreError::Invalid(_)) && e.to_string().contains("not owned"),
+            "{what}: {e}"
+        );
+        drop(tx);
+        let rows: i64 = Reader::open(&d)
+            .map(|mut r| {
+                r.read(|c| Ok(c.query_row("SELECT count(*) FROM files", [], |r| r.get(0))?))
+            })
+            .ok()
+            .and_then(|r| r.ok())
+            .map_or(0, |a| a.value);
+        assert_eq!(rows, 0, "{what}: nothing is written");
+    }
+    // a file without facts is fine, and carries its detected language
     facts.symbols.clear();
     facts.sites.clear();
     let mut tx = w.begin().unwrap();
@@ -677,9 +716,13 @@ fn a_file_no_language_owns_has_no_symbols_or_sites() {
     let dump = Reader::open(&d).unwrap().read(store::dump).unwrap().value;
     assert!(
         dump.lines()
-            .any(|l| l.starts_with("file\t\"notes.txt\"") && l.ends_with("\tnull")),
+            .any(|l| l.starts_with("file\t\"notes.txt\"") && l.ends_with("\t\"text\"")),
         "{dump}"
     );
+    // an owned file with facts is accepted
+    let mut tx = w.begin().unwrap();
+    tx.replace_file(&version_facts("src/a.rs", 1)).unwrap();
+    tx.commit().unwrap();
 }
 
 #[test]
@@ -789,6 +832,9 @@ fn write_tree(root: &std::path::Path) {
         "import { helper, K } from './a';\nexport const x = helper() + new K().m();\n",
     );
     put(root, "docs/readme.txt", "plain\n");
+    // files no partition owns carry the detector's label in the dump (S5-1)
+    put(root, "tools/run.py", "print(1)\n");
+    put(root, "tools/api.h", "class A {};\n");
 }
 
 /// O-8: the output of the extractors and binders for the same bytes changes only with a version bump. The history file

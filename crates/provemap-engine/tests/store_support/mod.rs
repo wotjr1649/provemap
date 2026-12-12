@@ -43,6 +43,7 @@ pub fn file(path: &str, hash: &str) -> FileRecord {
     FileRecord {
         path: path.into(),
         language: Some("rust".into()),
+        owned: true,
         encoding: "utf-8".into(),
         size: 100,
         mtime_ns: 0,

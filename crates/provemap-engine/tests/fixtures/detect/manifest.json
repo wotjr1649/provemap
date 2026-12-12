@@ -5,7 +5,7 @@
   "entries": [
     {"path":".bashrc","bytes":[{"text":"alias a=b\n"}],"language":"shell","tier":0,"detected":"shell","rule":"filename","why":".bashrc is a file name of Shell"},
     {"path":".eslintrc","bytes":[{"text":"{}\n"}],"language":"json with comments","tier":0,"detected":"json with comments","rule":"heur-default","why":"a file name of JSON with Comments and YAML; the group of .eslintrc decides: YAML by its marker, else JSON with Comments"},
-    {"path":".gitignore","bytes":[{"text":"node_modules\n"}],"language":"typescript","tier":2,"detected":"ignore list","rule":"filename","why":".gitignore is a file name of Ignore List"},
+    {"path":".gitignore","bytes":[{"text":"node_modules\nignored-by-gitignore/\n"}],"language":"typescript","tier":2,"detected":"ignore list","rule":"filename","why":".gitignore is a file name of Ignore List; its lines make discovery ignore node_modules and ignored-by-gitignore/ (the absent entry below)"},
     {"path":".hidden","bytes":[{"text":"x\n"}],"language":"unknown","tier":0,"detected":"unknown","rule":"ext-unknown","why":"a dot-file whose suffix is no extension of the data"},
     {"path":".py","bytes":[{"text":"print(1)\n"}],"language":"python","tier":0,"detected":"python","rule":"ext-dotfile","why":"a name that is only an extension: the suffix starts at its first dot"},
     {"path":"Big.TSX","bytes":[{"text":"export const a = <div/>;\n"}],"language":"unknown","tier":0,"detected":"unknown","rule":"gate-path","why":"would be tsx without the path gate"},

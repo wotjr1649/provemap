@@ -1,15 +1,18 @@
 //! 0002 S5, the Linguist data, its converter and the committed table (design S5-9 to S5-13, tests D1 to D9). This is the one
 //! test binary of the step; the detector and the graph tests of the next steps are added to it.
 
+mod common;
 #[path = "detect/convert.rs"]
 mod convert;
 
 use convert::{
     CTest, HTest, Sources, convert, read_generic, read_heuristics, read_languages, translate, union,
 };
+use provemap_engine::confine::Root;
 use provemap_engine::detect::{self, DETECTOR_VERSION, Kind, Switch, Test, build_regex, table};
-use provemap_engine::index::{Decoded, Dispatch, Extractor, decode};
+use provemap_engine::index::{Decoded, Dispatch, Enumeration, Extractor, Indexer, decode};
 use provemap_engine::rust::Rust;
+use provemap_engine::store::{self, Reader, StoreError, Writer};
 use provemap_engine::typescript::TypeScript;
 use std::collections::BTreeMap;
 use std::fs;
@@ -2093,4 +2096,1137 @@ fn shebang_lexical_contract() {
         })
         .collect();
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+// ================================================================ PR 3: the assigned language in the graph (design S5-1 to S5-5, tests T8 to T16, T20a, T22)
+//
+// The manifest tree is indexed under the full Rust + TypeScript Dispatch. Every expectation of a label is written by hand
+// (the manifest's `language` values, and the operation tables below); none is derived from the stored graph.
+
+/// An extractor with a chosen tier, delegating everything else to the one it wraps (a test-local tier-1 member).
+struct Tiered<E>(E, u8);
+
+impl<E: Extractor> Extractor for Tiered<E> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn tier(&self) -> u8 {
+        self.1
+    }
+    fn owner(&self, path: &str) -> Option<&'static str> {
+        self.0.owner(path)
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        self.0.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> provemap_engine::index::Extraction {
+        self.0.extract(language, path, text)
+    }
+    fn reset_resolution_cache(&self) {
+        self.0.reset_resolution_cache()
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        self.0.resolve(conn, site)
+    }
+    fn resolve_in(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+        foreign: &provemap_engine::index::Foreign,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        self.0.resolve_in(conn, site, foreign)
+    }
+    fn importers(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> store::Result<provemap_engine::index::Reach> {
+        self.0.importers(conn, changed, files)
+    }
+    fn resolution_input(&self, path: &str) -> bool {
+        self.0.resolution_input(path)
+    }
+    fn walk_input(&self, path: &str) -> bool {
+        self.0.walk_input(path)
+    }
+    fn packages(
+        &self,
+        root: &provemap_engine::confine::Root,
+        rel: &str,
+        hidden: provemap_engine::discover::Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        self.0.packages(root, rel, hidden)
+    }
+    fn ancestor_packages(&self) -> bool {
+        self.0.ancestor_packages()
+    }
+    fn path_dependents(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> store::Result<provemap_engine::index::Reach> {
+        self.0.path_dependents(conn, changed, files)
+    }
+}
+
+/// Windows cannot hold a name whose component ends in a dot or a space ("x." becomes "x"): such an entry is covered by T1 and T4.
+fn writable(c: &Case) -> bool {
+    !c.path
+        .split('/')
+        .any(|p| p.ends_with('.') || p.ends_with(' '))
+}
+
+/// The manifest tree on disk. A nested repository is a directory with its own .git.
+fn write_manifest_tree(root: &Path, entries: &[Case]) {
+    for c in entries.iter().filter(|c| writable(c)) {
+        common::put(root, &c.path, &c.bytes);
+    }
+    common::put(
+        root,
+        "nested-repository/.git/HEAD",
+        "ref: refs/heads/main\n",
+    );
+}
+
+/// What the stored map of the manifest tree must be: the manifest's assigned language of every admitted, writable entry.
+fn expected_labels(entries: &[Case]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .filter(|c| c.absent.is_none() && writable(c))
+        .map(|c| (c.path.clone(), c.language.clone().expect("a language")))
+        .collect()
+}
+
+fn stored_labels(data: &Path) -> BTreeMap<String, String> {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            let mut stmt = c.prepare("SELECT path, language FROM files ORDER BY path")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (path, language) = row?;
+                out.insert(path, language.unwrap_or_else(|| "NULL".into()));
+            }
+            Ok(out)
+        })
+        .unwrap()
+        .value
+}
+
+fn label_counts(data: &Path) -> BTreeMap<String, i64> {
+    let mut counts = BTreeMap::new();
+    for l in stored_labels(data).values() {
+        *counts.entry(l.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// The per-file label assertion: the stored (path, language) map equals the expected one; the message names each path and both labels.
+fn check_labels(data: &Path, expected: &BTreeMap<String, String>) -> Result<(), String> {
+    let stored = stored_labels(data);
+    let mut bad = Vec::new();
+    for (p, want) in expected {
+        match stored.get(p) {
+            Some(have) if have == want => {}
+            Some(have) => bad.push(format!("{p}: stored {have}, expected {want}")),
+            None => bad.push(format!("{p}: no row, expected {want}")),
+        }
+    }
+    for (p, have) in &stored {
+        if !expected.contains_key(p) {
+            bad.push(format!("{p}: stored {have}, expected no row"));
+        }
+    }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} labels differ:\n{}", bad.len(), bad.join("\n")))
+    }
+}
+
+fn pair_indexer(root: &Path, data: &Path) -> Indexer<Dispatch> {
+    common::indexer_with(root, data, full_dispatch())
+}
+
+fn partitions_text(data: &Path) -> Option<String> {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            Ok(
+                c.query_row("SELECT value FROM meta WHERE key = 'partitions'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok(),
+            )
+        })
+        .unwrap()
+        .value
+}
+
+/// T8: the stored (path, language) map of the manifest tree equals the manifest's, tiers equal the partition set's.
+#[test]
+fn every_file_has_the_expected_language() {
+    let entries = manifest();
+    let base = common::tmp("s5_t8");
+    let (root, data) = (base.join("root"), base.join("data"));
+    write_manifest_tree(&root, &entries);
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    if let Err(e) = check_labels(&data, &expected_labels(&entries)) {
+        panic!("{e}");
+    }
+    let schema: String = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'files'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value;
+    assert!(schema.contains("language TEXT NOT NULL"), "{schema}");
+    // the tier of every entry's language is the partition set's, or 0
+    let partitions: serde_json::Value =
+        serde_json::from_str(&partitions_text(&data).expect("meta.partitions"))
+            .expect("a JSON object");
+    for c in entries.iter().filter(|c| c.absent.is_none() && writable(c)) {
+        let language = c.language.as_deref().unwrap();
+        let tier = partitions
+            .get(language)
+            .and_then(|t| t.as_u64())
+            .unwrap_or(0);
+        assert_eq!(Some(tier), c.tier, "{}: tier of {language}", c.path);
+    }
+}
+
+/// T9: a tier-0 file has a label and no facts: no symbol, site, anchor or edge. (guard for the code behaviour; red for the labels)
+#[test]
+fn tier0_files_have_no_facts() {
+    let base = common::tmp("s5_t9");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let files = [
+        ("x.py", "def f():\n    pass\n\nf()\n", "python"),
+        (
+            "x.go",
+            "package main\n\nfunc f() {}\nfunc main() { f() }\n",
+            "go",
+        ),
+        (
+            "x.cs",
+            "using System;\nclass A { void F() {} void G() { F(); } }\n",
+            "c#",
+        ),
+        ("x.h", "int f(void);\nint main(void) { return f(); }\n", "c"),
+    ];
+    for (p, text, _) in files {
+        common::put(&root, p, text);
+    }
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let labels = stored_labels(&data);
+    for (p, _, want) in files {
+        assert_eq!(labels.get(p).map(String::as_str), Some(want), "{p}");
+    }
+    let rows = |data: &Path| -> i64 {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT (SELECT count(*) FROM symbols) + (SELECT count(*) FROM sites) + (SELECT count(*) FROM anchors)
+                          + (SELECT count(*) FROM edges) + (SELECT count(*) FROM edge_targets)",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+            .value
+    };
+    assert_eq!(rows(&data), 0);
+    // a .rs file in a graph that has no Rust member is detected and carries no facts either
+    let (root2, data2) = (base.join("root2"), base.join("data2"));
+    common::put(&root2, "lib.rs", "fn f() {}\nfn main() { f(); }\n");
+    let mut ix = common::ts_indexer(&root2, &data2);
+    ix.sweep().unwrap();
+    drop(ix);
+    assert_eq!(
+        stored_labels(&data2).get("lib.rs").map(String::as_str),
+        Some("rust")
+    );
+    assert_eq!(rows(&data2), 0);
+}
+
+/// T10: the owner wins over the detector, and the label is the owner's partition id; what the owner does not claim is detected.
+#[test]
+fn owner_wins_over_detector() {
+    let base = common::tmp("s5_t10");
+    let paths = [
+        ("package.json", "{\"name\": \"a\"}\n"),
+        ("x.js", "console.log(1);\n"),
+        (".gitignore", "target\n"),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"a\"\nedition = \"2021\"\n",
+        ),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"b\"\nedition = \"2021\"\n",
+        ),
+    ];
+    let settings: [(&str, [&str; 5]); 3] = [
+        (
+            "full",
+            ["typescript", "typescript", "typescript", "rust", "rust"],
+        ),
+        (
+            "typescript alone",
+            ["typescript", "typescript", "typescript", "toml", "toml"],
+        ),
+        (
+            "rust alone",
+            ["json", "javascript", "ignore list", "rust", "rust"],
+        ),
+    ];
+    for (i, (name, want)) in settings.iter().enumerate() {
+        let (root, data) = (base.join(format!("root{i}")), base.join(format!("data{i}")));
+        for (p, t) in paths {
+            common::put(&root, p, t);
+        }
+        let labels = match i {
+            0 => {
+                let mut ix = pair_indexer(&root, &data);
+                ix.sweep().unwrap();
+                drop(ix);
+                stored_labels(&data)
+            }
+            1 => {
+                let mut ix = common::ts_indexer(&root, &data);
+                ix.sweep().unwrap();
+                drop(ix);
+                stored_labels(&data)
+            }
+            _ => {
+                let mut ix = common::rust_indexer(&root, &data);
+                ix.sweep().unwrap();
+                drop(ix);
+                stored_labels(&data)
+            }
+        };
+        let expected: BTreeMap<String, String> = paths
+            .iter()
+            .zip(want)
+            .map(|((p, _), l)| (p.to_string(), l.to_string()))
+            .collect();
+        assert_eq!(labels, expected, "{name}");
+    }
+}
+
+/// T12: `meta.partitions` records the tier of each member, and a changed set or tier is refused with the graph untouched.
+#[test]
+fn partitions_record_tiers_and_a_partition_or_tier_change_is_refused() {
+    let base = common::tmp("s5_t12");
+    let (root, data) = (base.join("root"), base.join("data"));
+    common::put(&root, "a.toy2", "use x\n");
+    common::put(&root, "b.toy", "def y\n");
+    common::put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"a\"\nedition = \"2021\"\n",
+    );
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    assert_eq!(
+        partitions_text(&data).as_deref(),
+        Some("{\"rust\":2,\"typescript\":2}")
+    );
+    // the toy pair, then the same names with another tier
+    let (root, data) = (base.join("root2"), base.join("data2"));
+    common::put(&root, "a.toy2", "use x\n");
+    common::put(&root, "b.toy", "def y\n");
+    let mut ix = common::pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let stored = "{\"toy\":2,\"toy2\":2}";
+    assert_eq!(partitions_text(&data).as_deref(), Some(stored));
+    let before = common::raw_dump(&data);
+    let version = Reader::open(&data)
+        .unwrap()
+        .read(|_| Ok(()))
+        .unwrap()
+        .graph_version;
+    let tiered = Dispatch::new(vec![
+        Box::new(provemap_engine::toy::Toy),
+        Box::new(Tiered(common::Toy2, 1)),
+    ]);
+    let mut other = Indexer::new(
+        Root::new(&root).unwrap(),
+        Writer::open(&data).unwrap().unwrap(),
+        tiered,
+    );
+    let e = other.sweep().unwrap_err();
+    assert!(
+        matches!(e, StoreError::Invalid(_)) && e.to_string().contains(stored),
+        "{e}"
+    );
+    drop(other);
+    assert_eq!(common::raw_dump(&data), before);
+    assert_eq!(
+        Reader::open(&data)
+            .unwrap()
+            .read(|_| Ok(()))
+            .unwrap()
+            .graph_version,
+        version
+    );
+}
+
+/// A step of T14: file operations, the paths to hand to update, and the hand-written effect on the labels and counts.
+struct Step {
+    name: &'static str,
+    ops: Vec<Op>,
+    touched: Vec<&'static str>,
+    labels: Vec<(&'static str, Option<&'static str>)>,
+    counts: Vec<(&'static str, i64)>,
+}
+
+enum Op {
+    Write(&'static str, Vec<u8>),
+    Remove(&'static str),
+    Rename(&'static str, &'static str),
+}
+
+fn step(
+    name: &'static str,
+    ops: Vec<Op>,
+    touched: &[&'static str],
+    labels: &[(&'static str, Option<&'static str>)],
+    counts: &[(&'static str, i64)],
+) -> Step {
+    Step {
+        name,
+        ops,
+        touched: touched.to_vec(),
+        labels: labels.to_vec(),
+        counts: counts.to_vec(),
+    }
+}
+
+fn apply_ops(root: &Path, ops: &[Op]) {
+    for op in ops {
+        match op {
+            Op::Write(p, bytes) => common::put(root, p, bytes),
+            Op::Remove(p) => std::fs::remove_file(root.join(p)).unwrap(),
+            Op::Rename(a, b) => {
+                std::fs::create_dir_all(root.join(b).parent().unwrap()).unwrap();
+                std::fs::rename(root.join(a), root.join(b)).unwrap();
+            }
+        }
+    }
+}
+
+fn nl(n: usize, tail: &str) -> Vec<u8> {
+    format!("{}{tail}", "\n".repeat(n)).into_bytes()
+}
+
+fn t14_steps() -> Vec<Step> {
+    let class_a = "class A\n";
+    vec![
+        step(
+            "add n.py",
+            vec![Op::Write("n.py", b"print(1)\n".to_vec())],
+            &["n.py"],
+            &[("n.py", Some("python"))],
+            &[("python", 1)],
+        ),
+        step(
+            "remove n.py",
+            vec![Op::Remove("n.py")],
+            &["n.py"],
+            &[("n.py", None)],
+            &[("python", -1)],
+        ),
+        step(
+            "rename a.py to renamed.go",
+            vec![Op::Rename("a.py", "renamed.go")],
+            &["a.py", "renamed.go"],
+            &[("a.py", None), ("renamed.go", Some("go"))],
+            &[("python", -1), ("go", 1)],
+        ),
+        step(
+            "case-only rename a.rs to A.RS",
+            vec![Op::Rename("a.rs", "A.RS")],
+            &["a.rs", "A.RS"],
+            &[("a.rs", None), ("A.RS", Some("unknown"))],
+            &[("rust", -1), ("unknown", 1)],
+        ),
+        step(
+            "case-only rename A.RS back to a.rs",
+            vec![Op::Rename("A.RS", "a.rs")],
+            &["A.RS", "a.rs"],
+            &[("A.RS", None), ("a.rs", Some("rust"))],
+            &[("rust", 1), ("unknown", -1)],
+        ),
+        step(
+            "head edit: the C++ marker moves inside the head",
+            vec![Op::Write("bound/ends-4097.h", nl(4089, class_a))],
+            &["bound/ends-4097.h"],
+            &[("bound/ends-4097.h", Some("c++"))],
+            &[("c", -1), ("c++", 1)],
+        ),
+        step(
+            "head edit back",
+            vec![Op::Write("bound/ends-4097.h", nl(4090, class_a))],
+            &["bound/ends-4097.h"],
+            &[("bound/ends-4097.h", Some("c"))],
+            &[("c", 1), ("c++", -1)],
+        ),
+        step(
+            "shebang edit to sh",
+            vec![Op::Write("run-plain", b"#!/bin/sh\necho\n".to_vec())],
+            &["run-plain"],
+            &[("run-plain", Some("shell"))],
+            &[("python", -1), ("shell", 1)],
+        ),
+        step(
+            "shebang edit back",
+            vec![Op::Write(
+                "run-plain",
+                b"#!/usr/bin/python\nprint(1)\n".to_vec(),
+            )],
+            &["run-plain"],
+            &[("run-plain", Some("python"))],
+            &[("python", 1), ("shell", -1)],
+        ),
+        step(
+            "script becomes binary",
+            vec![Op::Write(
+                "run-env",
+                b"#!/usr/bin/env python3\n\0\0\0".to_vec(),
+            )],
+            &["run-env"],
+            &[("run-env", None)],
+            &[("python", -1)],
+        ),
+        step(
+            "binary becomes the script again",
+            vec![Op::Write("run-env", b"#!/usr/bin/env python3\n".to_vec())],
+            &["run-env"],
+            &[("run-env", Some("python"))],
+            &[("python", 1)],
+        ),
+        step(
+            "a .h re-encoded as UTF-16: the label stays",
+            vec![Op::Write(
+                "bound/ends-4095.h",
+                utf16(&nl(4088, class_a), true),
+            )],
+            &["bound/ends-4095.h"],
+            &[("bound/ends-4095.h", Some("c++"))],
+            &[],
+        ),
+        step(
+            "the .h as UTF-8 again",
+            vec![Op::Write("bound/ends-4095.h", nl(4088, class_a))],
+            &["bound/ends-4095.h"],
+            &[("bound/ends-4095.h", Some("c++"))],
+            &[],
+        ),
+        step(
+            "a.go moves into node_modules",
+            vec![Op::Rename("a.go", "node_modules/a.go")],
+            &["a.go", "node_modules/a.go"],
+            &[("a.go", None)],
+            &[("go", -1)],
+        ),
+        step(
+            "a.go moves back",
+            vec![Op::Rename("node_modules/a.go", "a.go")],
+            &["node_modules/a.go", "a.go"],
+            &[("a.go", Some("go"))],
+            &[("go", 1)],
+        ),
+    ]
+}
+
+fn counts_of(labels: &BTreeMap<String, String>) -> BTreeMap<String, i64> {
+    let mut counts = BTreeMap::new();
+    for l in labels.values() {
+        *counts.entry(l.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// T14: incremental equals full for labels. Each operation carries its hand-written effect; after it (1) the stored map and the
+/// counts equal the expectation, (2) so do those of a fresh full build, (3) the dumps of the two are equal.
+#[test]
+fn incremental_equals_full_for_labels() {
+    let entries = manifest();
+    let base = common::tmp("s5_t14");
+    let (root, data, full) = (base.join("root"), base.join("data"), base.join("full"));
+    write_manifest_tree(&root, &entries);
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let mut expected = expected_labels(&entries);
+    let mut counts = counts_of(&expected);
+    for s in t14_steps() {
+        apply_ops(&root, &s.ops);
+        let touched: Vec<String> = s.touched.iter().map(|p| p.to_string()).collect();
+        ix.update(&touched).unwrap();
+        for (p, l) in &s.labels {
+            match l {
+                Some(l) => expected.insert(p.to_string(), l.to_string()),
+                None => expected.remove(*p),
+            };
+        }
+        for (l, d) in &s.counts {
+            *counts.entry(l.to_string()).or_insert(0) += d;
+        }
+        counts.retain(|_, n| *n != 0);
+        // (1) the incremental graph
+        if let Err(e) = check_labels(&data, &expected) {
+            panic!("{}: incremental graph: {e}", s.name);
+        }
+        assert_eq!(
+            label_counts(&data),
+            counts,
+            "{}: incremental counts",
+            s.name
+        );
+        // (2) a fresh full build
+        let mut fresh = pair_indexer(&root, &full);
+        fresh.sweep().unwrap();
+        drop(fresh);
+        if let Err(e) = check_labels(&full, &expected) {
+            panic!("{}: full build: {e}", s.name);
+        }
+        assert_eq!(label_counts(&full), counts, "{}: full counts", s.name);
+        // (3) the two are equal
+        assert!(
+            common::raw_dump(&data) == common::raw_dump(&full),
+            "{}: the dumps differ",
+            s.name
+        );
+    }
+}
+
+/// T14, mutations: a store that keeps the previous label of a changed row (M1), and one that swaps two labels in both graphs (M2),
+/// are caught by the per-file label assertion, not by the hash or by the dump equality.
+#[test]
+fn a_wrong_label_is_caught_by_the_label_assertion() {
+    let entries = manifest();
+    let base = common::tmp("s5_t14_mutations");
+    let (root, data, full) = (base.join("root"), base.join("data"), base.join("full"));
+    write_manifest_tree(&root, &entries);
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    std::fs::rename(root.join("a.py"), root.join("renamed.go")).unwrap();
+    ix.update(&["a.py".into(), "renamed.go".into()]).unwrap();
+    drop(ix);
+    let mut fresh = pair_indexer(&root, &full);
+    fresh.sweep().unwrap();
+    drop(fresh);
+    let mut expected = expected_labels(&entries);
+    expected.remove("a.py");
+    expected.insert("renamed.go".into(), "go".into());
+    check_labels(&data, &expected).unwrap();
+    check_labels(&full, &expected).unwrap();
+    let sql = |data: &Path, statement: &str| {
+        rusqlite::Connection::open(data.join("graph.db"))
+            .unwrap()
+            .execute(statement, [])
+            .unwrap();
+    };
+    let hash = |data: &Path| -> String {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT hash FROM files WHERE path = 'renamed.go'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+            .value
+    };
+    // M1: the row keeps its previous label while everything else of it is current
+    sql(
+        &data,
+        "UPDATE files SET language = 'python' WHERE path = 'renamed.go'",
+    );
+    let e = check_labels(&data, &expected).expect_err("a kept label must be caught");
+    assert!(e.contains("renamed.go: stored python, expected go"), "{e}");
+    assert_eq!(
+        hash(&data),
+        hash(&full),
+        "the hash is current: the label assertion is what fails"
+    );
+    sql(
+        &data,
+        "UPDATE files SET language = 'go' WHERE path = 'renamed.go'",
+    );
+    // M2: python and go swapped in both graphs: the two dumps are still equal, the labels are wrong
+    let swap = "UPDATE files SET language = CASE language WHEN 'python' THEN 'go' WHEN 'go' THEN 'python' ELSE language END";
+    sql(&data, swap);
+    sql(&full, swap);
+    assert!(
+        common::raw_dump(&data) == common::raw_dump(&full),
+        "the equality alone cannot see the swap"
+    );
+    assert!(check_labels(&data, &expected).is_err());
+    assert!(check_labels(&full, &expected).is_err());
+}
+
+/// T15: the labels do not depend on the enumeration order or the number of workers.
+#[test]
+fn labels_do_not_depend_on_order_or_threads() {
+    let entries = manifest();
+    let base = common::tmp("s5_t15");
+    let root = base.join("root");
+    write_manifest_tree(&root, &entries);
+    let expected = expected_labels(&entries);
+    let mut baseline: Option<String> = None;
+    for (name, enumeration, workers) in [
+        ("sorted-1", Enumeration::Sorted, Some(1)),
+        ("sorted-n", Enumeration::Sorted, None),
+        ("reversed-1", Enumeration::Reversed, Some(1)),
+        ("reversed-n", Enumeration::Reversed, None),
+    ] {
+        let data = base.join(name);
+        let mut ix = pair_indexer(&root, &data);
+        ix.enumeration = enumeration;
+        ix.workers = workers;
+        ix.sweep().unwrap();
+        drop(ix);
+        if let Err(e) = check_labels(&data, &expected) {
+            panic!("{name}: {e}");
+        }
+        let dump = common::raw_dump(&data);
+        assert!(
+            baseline.get_or_insert_with(|| dump.clone()) == &dump,
+            "{name}: the dump differs from the first setting's"
+        );
+    }
+}
+
+/// T16: a label is never an input of resolution. (a) the same operations on x.py, x.go and x.txt give the same re-resolution
+/// counts in every partition, and a pure content edit re-resolves nothing; (b) no resolver or reach code reads files.language.
+/// (guard: it passes on main, with NULL labels; it keeps S5 from ever making a label a proof input)
+#[test]
+fn labels_never_reach_resolution() {
+    let base = common::tmp("s5_t16");
+    let mut seen: Vec<(String, Vec<BTreeMap<String, usize>>)> = Vec::new();
+    for name in ["x.py", "x.go", "x.txt"] {
+        let (root, data) = (
+            base.join(format!("root-{name}")),
+            base.join(format!("data-{name}")),
+        );
+        common::put(
+            &root,
+            "Cargo.toml",
+            "[package]\nname = \"example\"\nedition = \"2021\"\n",
+        );
+        common::put(
+            &root,
+            "src/lib.rs",
+            "mod helpers;\npub fn main() { helpers::f(); }\n",
+        );
+        common::put(&root, "src/helpers.rs", "pub fn f() {}\n");
+        common::put(&root, "ts/a.ts", "export function f() {}\n");
+        common::put(&root, "ts/main.ts", "import { f } from './a';\nf();\n");
+        let mut ix = pair_indexer(&root, &data);
+        ix.sweep().unwrap();
+        let renamed = format!("y{}", &name[1..]);
+        let mut runs = Vec::new();
+        let mut record = |what: &str, report: provemap_engine::index::Report| {
+            if what == "edit" {
+                assert_eq!(
+                    report.resolved, 0,
+                    "{name}: a content edit re-resolved sites: {report:?}"
+                );
+            }
+            runs.push(report.resolved_by_partition);
+        };
+        common::put(&root, name, "one\n");
+        record("add", ix.update(&[name.into()]).unwrap());
+        common::put(&root, name, "two two\n");
+        record("edit", ix.update(&[name.into()]).unwrap());
+        std::fs::rename(root.join(name), root.join(&renamed)).unwrap();
+        record(
+            "rename",
+            ix.update(&[name.into(), renamed.clone()]).unwrap(),
+        );
+        std::fs::remove_file(root.join(&renamed)).unwrap();
+        record("remove", ix.update(&[renamed.clone()]).unwrap());
+        seen.push((name.to_string(), runs));
+    }
+    for w in seen.windows(2) {
+        assert_eq!(
+            w[0].1, w[1].1,
+            "{} and {} re-resolve differently",
+            w[0].0, w[1].0
+        );
+    }
+    // (b) the source scan: nothing that resolves, reaches or decides ownership reads a stored label
+    let src = crate_dir().join("src");
+    let reads = regex::Regex::new(r"(?is)files\.language|\bselect\b[^;]{0,300}\blanguage\b[^;]{0,300}\bfrom\s+files\b|\bfrom\s+files\b[^;]{0,200}\blanguage\b").unwrap();
+    let mut scanned = 0;
+    for dir in ["rust", "typescript"] {
+        for entry in fs::read_dir(src.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                scanned += 1;
+                assert!(
+                    !reads.is_match(&read(&path)),
+                    "{} reads files.language",
+                    path.display()
+                );
+            }
+        }
+    }
+    assert!(
+        !reads.is_match(&read(&src.join("index.rs"))),
+        "index.rs reads files.language"
+    );
+    assert!(scanned > 5);
+}
+
+/// T20a: no tier-1 language ever stores a resolved edge (S5-4); the guard looks at the owner of the site.
+#[test]
+fn tier1_never_resolved() {
+    for tier in [1u8, 2] {
+        let base = common::tmp(&format!("s5_t20a_tier{tier}"));
+        let (root, data) = (base.join("root"), base.join("data"));
+        common::put(&root, "a.toy2", "use x\n");
+        common::put(&root, "e.toy2", "def y\n");
+        common::put(&root, "f.toy2", "def y\n");
+        common::put(&root, "g.toy2", "use y\n");
+        let mut ix = common::indexer_with(&root, &data, Tiered(common::Toy2, tier));
+        ix.sweep().unwrap();
+        let statuses = |data: &Path| -> BTreeMap<String, i64> {
+            Reader::open(data)
+                .unwrap()
+                .read(|c| {
+                    let mut stmt =
+                        c.prepare("SELECT status, count(*) FROM edges GROUP BY status")?;
+                    let rows =
+                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+                    Ok(rows.collect::<Result<_, _>>()?)
+                })
+                .unwrap()
+                .value
+        };
+        // unresolved and candidate answers are accepted and stored
+        assert_eq!(
+            statuses(&data),
+            BTreeMap::from([("candidate".to_string(), 1), ("unresolved".to_string(), 1)]),
+            "tier {tier}"
+        );
+        let before = common::raw_dump(&data);
+        let version = Reader::open(&data)
+            .unwrap()
+            .read(|_| Ok(()))
+            .unwrap()
+            .graph_version;
+        common::put(&root, "d.toy2", "def x\n");
+        let result = ix.update(&["d.toy2".into()]);
+        if tier == 1 {
+            let e = result.expect_err("a tier-1 resolved edge is refused");
+            let text = e.to_string();
+            assert!(
+                matches!(e, StoreError::Invalid(_))
+                    && text.contains("a.toy2")
+                    && text.contains("tier 1"),
+                "{text}"
+            );
+            assert_eq!(
+                common::raw_dump(&data),
+                before,
+                "the refused update left the graph as it was"
+            );
+            assert_eq!(
+                Reader::open(&data)
+                    .unwrap()
+                    .read(|_| Ok(()))
+                    .unwrap()
+                    .graph_version,
+                version
+            );
+            assert!(statuses(&data).get("resolved").is_none());
+        } else {
+            result.unwrap();
+            assert_eq!(
+                statuses(&data).get("resolved"),
+                Some(&1),
+                "the control: tier 2 stores it"
+            );
+        }
+    }
+}
+
+/// T20a, mixed: a Rust member (tier 2) and a tier-1 member in one Dispatch: the Rust site's resolved edge is stored, the
+/// tier-1 site's is refused, so the guard looks up the owner of the site and not an aggregate tier.
+#[test]
+fn mixed_tiers() {
+    let base = common::tmp("s5_t20a_mixed");
+    let (root, data) = (base.join("root"), base.join("data"));
+    common::put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"example\"\nedition = \"2021\"\n",
+    );
+    common::put(
+        &root,
+        "src/lib.rs",
+        "mod helpers;\npub fn main() { helpers::f(); }\n",
+    );
+    common::put(&root, "src/helpers.rs", "pub fn f() {}\n");
+    common::put(&root, "a.toy2", "use x\n");
+    let members = || Dispatch::new(vec![Box::new(Rust), Box::new(Tiered(common::Toy2, 1))]);
+    let mut ix = common::indexer_with(&root, &data, members());
+    ix.sweep().unwrap();
+    let resolved = |data: &Path| -> Vec<String> {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT DISTINCT site_path FROM edges WHERE status = 'resolved' ORDER BY site_path",
+                )?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .unwrap()
+            .value
+    };
+    assert_eq!(
+        resolved(&data),
+        ["src/lib.rs"],
+        "the Rust site resolved and was stored beside a tier-1 member"
+    );
+    let before = common::raw_dump(&data);
+    let version = Reader::open(&data)
+        .unwrap()
+        .read(|_| Ok(()))
+        .unwrap()
+        .graph_version;
+    common::put(&root, "b.toy2", "def x\n");
+    let e = ix
+        .update(&["b.toy2".into()])
+        .expect_err("the tier-1 site's resolved edge is refused");
+    assert!(
+        matches!(e, StoreError::Invalid(_)) && e.to_string().contains("a.toy2"),
+        "{e}"
+    );
+    assert_eq!(common::raw_dump(&data), before);
+    assert_eq!(
+        Reader::open(&data)
+            .unwrap()
+            .read(|_| Ok(()))
+            .unwrap()
+            .graph_version,
+        version
+    );
+    assert_eq!(resolved(&data), ["src/lib.rs"]);
+}
+
+#[cfg(windows)]
+fn lock(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+/// The O-5 withdrawal check of tests/failure.rs, unchanged: every site is withheld as input_pending and no edge has a target.
+#[cfg(windows)]
+fn assert_withdrawn(data: &Path) {
+    Reader::open(data)
+        .unwrap()
+        .read(|conn| {
+            let (sites, withheld, targets): (i64, i64, i64) = conn.query_row(
+                "SELECT (SELECT count(*) FROM sites),
+                        (SELECT count(*) FROM edges WHERE status = 'unresolved' AND reason = 'input_pending'),
+                        (SELECT count(*) FROM edge_targets)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert!(sites > 0);
+            assert_eq!(withheld, sites);
+            assert_eq!(targets, 0);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(windows)]
+fn counts_map(pairs: &[(&str, i64)]) -> BTreeMap<String, i64> {
+    pairs.iter().map(|(l, n)| (l.to_string(), *n)).collect()
+}
+
+/// T22 (design 2.5, O-5): a locked file keeps the row, hash and label it had; a new unreadable file has no row; the withdrawal is
+/// engine-wide, although the locked files are detector files; after the lock the new labels and counts appear and the graph equals
+/// a full rebuild. The counts are read from the stored rows (the persisted snapshot).
+#[cfg(windows)]
+#[test]
+fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
+    let base = common::tmp("s5_t22");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (p, t) in [
+        ("Cargo.toml", "[package]\nname = 'example'\n"),
+        (
+            "src/lib.rs",
+            "mod helpers;\npub fn main() { helpers::f(); }\n",
+        ),
+        ("src/helpers.rs", "pub fn f() {}\n"),
+        ("ts/a.ts", "export function f() {}\n"),
+        ("ts/main.ts", "import { f } from './a';\nf();\n"),
+        ("a.py", "print(1)\n"),
+        ("inc/y.h", "int x;\n"),
+        ("inc/z.h", "class A {};\n"),
+        ("b.txt", "hello\n"),
+    ] {
+        common::put(&root, p, t);
+    }
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let completion = |data: &Path| {
+        Reader::open(data)
+            .unwrap()
+            .read(store::completion)
+            .unwrap()
+            .value
+    };
+    let resolved_from = |data: &Path, path: &str| -> i64 {
+        Reader::open(data)
+            .unwrap()
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM edges WHERE status = 'resolved' AND site_path = ?1",
+                    [path],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+            .value
+    };
+    assert_eq!(completion(&data).index_state(), "ready");
+    assert!(
+        resolved_from(&data, "src/lib.rs") >= 1 && resolved_from(&data, "ts/main.ts") >= 1,
+        "the withdrawal controls exist"
+    );
+    let step1 = counts_map(&[
+        ("rust", 3),
+        ("typescript", 2),
+        ("c", 1),
+        ("c++", 1),
+        ("python", 1),
+        ("text", 1),
+    ]);
+    assert_eq!(label_counts(&data), step1);
+    let old_hash = ix.writer().files().unwrap()["inc/y.h"].hash.clone();
+    // step 2: y.h would become C++ and is locked; n.py is new and locked; healthy.go is new and readable
+    common::put(&root, "inc/y.h", "namespace n {}\n");
+    let held_y = lock(&root.join("inc/y.h"));
+    common::put(&root, "n.py", "print(2)\n");
+    let held_n = lock(&root.join("n.py"));
+    common::put(&root, "healthy.go", "package main\n");
+    ix.update(&["inc/y.h".into(), "n.py".into(), "healthy.go".into()])
+        .unwrap();
+    let c = completion(&data);
+    assert_eq!(c.index_state(), "building");
+    assert!(
+        c.failed_inputs.contains_key("inc/y.h") && c.failed_inputs.contains_key("n.py"),
+        "{:?}",
+        c.failed_inputs
+    );
+    assert_withdrawn(&data);
+    assert_eq!(
+        ix.writer().files().unwrap()["inc/y.h"].hash,
+        old_hash,
+        "the locked file keeps its hash"
+    );
+    let step2 = counts_map(&[
+        ("rust", 3),
+        ("typescript", 2),
+        ("c", 1),
+        ("c++", 1),
+        ("python", 1),
+        ("text", 1),
+        ("go", 1),
+    ]);
+    assert_eq!(
+        label_counts(&data),
+        step2,
+        "y.h keeps its label, n.py has no row, healthy.go is counted"
+    );
+    assert_eq!(
+        stored_labels(&data).get("inc/y.h").map(String::as_str),
+        Some("c")
+    );
+    assert!(!stored_labels(&data).contains_key("n.py"));
+    // step 3: the locks go
+    drop((held_y, held_n));
+    ix.sweep().unwrap();
+    assert_eq!(completion(&data).index_state(), "ready");
+    assert!(
+        resolved_from(&data, "src/lib.rs") >= 1 && resolved_from(&data, "ts/main.ts") >= 1,
+        "both resolved controls are back"
+    );
+    let step3 = counts_map(&[
+        ("rust", 3),
+        ("typescript", 2),
+        ("c++", 2),
+        ("python", 2),
+        ("text", 1),
+        ("go", 1),
+    ]);
+    assert_eq!(label_counts(&data), step3);
+    drop(ix);
+    let full = base.join("full");
+    let mut fresh = pair_indexer(&root, &full);
+    fresh.sweep().unwrap();
+    drop(fresh);
+    assert!(
+        common::dump(&data) == common::dump(&full),
+        "the recovered graph equals a full rebuild"
+    );
+    // a lock before the very first sweep: no row, building; after it, the row
+    let (root2, data2) = (base.join("root2"), base.join("data2"));
+    common::put(&root2, "a.py", "print(1)\n");
+    common::put(&root2, "b.txt", "hello\n");
+    let held = lock(&root2.join("a.py"));
+    let mut ix = pair_indexer(&root2, &data2);
+    ix.sweep().unwrap();
+    assert_eq!(
+        stored_labels(&data2),
+        BTreeMap::from([("b.txt".to_string(), "text".to_string())])
+    );
+    assert_eq!(completion(&data2).index_state(), "building");
+    drop(held);
+    ix.sweep().unwrap();
+    assert_eq!(completion(&data2).index_state(), "ready");
+    assert_eq!(
+        label_counts(&data2),
+        counts_map(&[("python", 1), ("text", 1)])
+    );
 }

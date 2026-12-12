@@ -152,6 +152,10 @@ pub trait Extractor: Sync {
     fn owner(&self, path: &str) -> Option<&'static str> {
         self.language(path).map(|_| self.name())
     }
+    /// The tier of the language this extractor owns (2: extracted and resolved; 1: extracted only, never `resolved`).
+    fn tier(&self) -> u8 {
+        2
+    }
     /// The dialect of a path inside this extractor's language (`tsx`, `cargo`, `json`...), or `None` for a file it does not
     /// own. It selects the extraction in [Extractor::extract] and is not stored.
     fn language(&self, path: &str) -> Option<&'static str>;
@@ -1607,6 +1611,7 @@ impl<E: Extractor> Indexer<E> {
             file: FileRecord {
                 path: f.rel,
                 language: owner.map(str::to_string),
+                owned: owner.is_some(),
                 encoding: encoding.to_string(),
                 size: f.size,
                 mtime_ns: f.mtime_ns,
