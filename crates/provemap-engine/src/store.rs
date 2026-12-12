@@ -200,8 +200,8 @@ pub struct LanguageStatus {
 /// of the disk (architecture §13 O-5): a file whose read now fails keeps its row and so its label.
 pub fn language_status(conn: &Connection) -> Result<LanguageStatus> {
     let index_state = completion(conn)?.index_state();
-    let Some(text) = meta(conn, "partitions")? else {
-        // before the first committed sweep: no partition set, so no tier is invented
+    let Some(text) = partitions_record(conn)? else {
+        // before the first committed sweep (graph version 0): no partition set, so no tier is invented
         return Ok(LanguageStatus {
             index_state,
             partitions: BTreeMap::new(),
@@ -232,6 +232,8 @@ pub fn language_status(conn: &Connection) -> Result<LanguageStatus> {
             files: files as u64,
         });
     }
+    // a snapshot whose rows contradict its partition set is no snapshot to report (a graph restamped by an earlier build)
+    partition_rows_agree(conn, &partitions)?;
     Ok(LanguageStatus {
         index_state,
         partitions,
@@ -239,18 +241,117 @@ pub fn language_status(conn: &Connection) -> Result<LanguageStatus> {
     })
 }
 
-/// `meta.partitions`: a JSON object from member name to tier 0, 1 or 2.
-fn parse_partitions(text: &str) -> Result<BTreeMap<String, u8>> {
-    let bad = |why: &str| StoreError::Corrupt(format!("meta.partitions {text:?}: {why}"));
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?;
-    let object = value.as_object().ok_or_else(|| bad("not an object"))?;
-    object
+/// `meta.partitions` of a graph: `None` before its first publication (graph version 0), the stored text after. A published
+/// graph (version above 0) always has it, since the indexer writes it in the transaction that publishes the first version; its
+/// absence is a lost record, not an initial state, and is `Corrupt`: no status and no writer may treat it as a new graph.
+pub(crate) fn partitions_record(conn: &Connection) -> Result<Option<String>> {
+    if let Some(text) = meta(conn, "partitions")? {
+        return Ok(Some(text));
+    }
+    match read_version(conn)?.1 {
+        0 => Ok(None),
+        version => Err(StoreError::Corrupt(format!(
+            "graph version {version} is published but meta.partitions is missing"
+        ))),
+    }
+}
+
+/// The statement of [partition_rows_agree] for a set of `members` partition names (parameters `?1..`), of which `tier2` are
+/// tier 2 (the parameters after them). It is driven by `files` and reaches each fact table through its primary key's first
+/// column (`path`, or `site_path` for `edges`), so it never scans `symbols`, `sites`, `anchors` or `edges` (the plan is pinned
+/// by a test). Row: the language, and the rule that fired (1: facts of a file no partition owns, which takes precedence; 2: a
+/// resolved edge below tier 2).
+pub(crate) fn partition_rows_sql(members: usize, tier2: usize) -> String {
+    let list = |from: usize, n: usize| {
+        (from..from + n)
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (member, tier2) = (list(0, members), list(members, tier2));
+    let facts = "EXISTS (SELECT 1 FROM symbols WHERE symbols.path = f.path)
+            OR EXISTS (SELECT 1 FROM sites WHERE sites.path = f.path)
+            OR EXISTS (SELECT 1 FROM anchors WHERE anchors.path = f.path)";
+    format!(
+        "SELECT f.language, CASE WHEN f.language NOT IN ({member}) AND ({facts}) THEN 1 ELSE 2 END
+         FROM files f
+         WHERE f.language NOT IN ({tier2})
+           AND ((f.language NOT IN ({member}) AND ({facts}))
+                OR EXISTS (SELECT 1 FROM edges WHERE edges.site_path = f.path AND edges.status = 'resolved'))
+         LIMIT 1"
+    )
+}
+
+/// The rows of a snapshot agree with its partition set (architecture §5, §7): a file of a language that is no member has no
+/// symbols, sites or anchors, and a file of a language below tier 2 has no `resolved` edge. An earlier build could stamp a
+/// new set on a graph whose record was lost and keep the facts and proofs of the partition it no longer had; those rows
+/// contradict the set and are `Corrupt`. Nothing is repaired or deleted.
+pub(crate) fn partition_rows_agree(
+    conn: &Connection,
+    partitions: &BTreeMap<String, u8>,
+) -> Result<()> {
+    let members: Vec<&str> = partitions.keys().map(String::as_str).collect();
+    let tier2: Vec<&str> = partitions
         .iter()
-        .map(|(name, tier)| match tier.as_u64() {
-            Some(t @ 0..=2) => Ok((name.clone(), t as u8)),
-            _ => Err(bad("a tier is not 0, 1 or 2")),
-        })
-        .collect()
+        .filter(|(_, tier)| **tier == 2)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let sql = partition_rows_sql(members.len(), tier2.len());
+    let hit: Option<(String, i64)> = conn
+        .prepare_cached(&sql)?
+        .query_row(
+            rusqlite::params_from_iter(members.iter().chain(tier2.iter())),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match hit {
+        None => Ok(()),
+        Some((language, 1)) => Err(StoreError::Corrupt(format!(
+            "rows contradict meta.partitions: files of language {language:?} hold symbols, sites or anchors but no partition owns that language"
+        ))),
+        Some((language, _)) => Err(StoreError::Corrupt(format!(
+            "rows contradict meta.partitions: files of language {language:?} hold resolved edges but the tier of that language is below 2"
+        ))),
+    }
+}
+
+/// `meta.partitions`: a JSON object from member name to tier 0, 1 or 2.
+///
+/// A name given twice is `Corrupt` whatever its tiers: the text is read key by key, so no later value replaces an earlier one
+/// before the repetition is seen.
+fn parse_partitions(text: &str) -> Result<BTreeMap<String, u8>> {
+    use serde::de::{Deserializer, Error, MapAccess, Visitor};
+    struct Names(BTreeMap<String, u8>);
+    struct Entries;
+    impl<'de> Visitor<'de> for Entries {
+        type Value = Names;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object from partition name to tier")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Names, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, tier)) = map.next_entry::<String, serde_json::Value>()? {
+                let tier = match tier.as_u64() {
+                    Some(t @ 0..=2) => t as u8,
+                    _ => return Err(A::Error::custom("a tier is not 0, 1 or 2")),
+                };
+                if out.insert(name.clone(), tier).is_some() {
+                    return Err(A::Error::custom(format!(
+                        "the partition name {name:?} is repeated"
+                    )));
+                }
+            }
+            Ok(Names(out))
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Names {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            d.deserialize_map(Entries)
+        }
+    }
+    serde_json::from_str::<Names>(text)
+        .map(|names| names.0)
+        .map_err(|e| StoreError::Corrupt(format!("meta.partitions {text:?}: {e}")))
 }
 
 fn strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
@@ -666,6 +767,16 @@ impl Writer {
         meta(&self.conn, key)
     }
 
+    /// [partitions_record] of the writer's graph.
+    pub(crate) fn partitions_record(&self) -> Result<Option<String>> {
+        partitions_record(&self.conn)
+    }
+
+    /// [partition_rows_agree] on the writer's graph.
+    pub(crate) fn check_partition_rows(&self, partitions: &BTreeMap<String, u8>) -> Result<()> {
+        partition_rows_agree(&self.conn, partitions)
+    }
+
     pub(crate) fn progress(&self) -> Result<Progress> {
         Progress::read(&self.conn)
     }
@@ -901,6 +1012,41 @@ mod tests {
         deny_sql(&writer.conn, false);
         assert!(matches!(maintenance, StoreError::Maintenance { version, .. } if version == third));
         assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
+    }
+    /// I7 (a guard added with the check it guards, design revision 3): the statement that compares the rows with the
+    /// partition set, as production builds it, reaches the fact tables through their primary keys. The plan is the
+    /// obligation, not a time: a changed plan that scans a fact table fails here.
+    #[test]
+    fn row_validation_uses_primary_key_seeks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(super::SCHEMA).unwrap();
+        let sql = super::partition_rows_sql(2, 1);
+        let params = ["rust", "typescript", "rust"];
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let text = plan.join("\n");
+        println!("{text}");
+        assert!(
+            plan.iter().any(|d| d.starts_with("SCAN f")),
+            "files is the driver: {text}"
+        );
+        for table in ["symbols", "sites", "anchors", "edges"] {
+            assert!(
+                !plan.iter().any(|d| d.starts_with(&format!("SCAN {table}"))),
+                "{table} is scanned: {text}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|d| d.starts_with(&format!("SEARCH {table} USING PRIMARY KEY"))),
+                "{table} is not searched by its primary key: {text}"
+            );
+        }
     }
 }
 
