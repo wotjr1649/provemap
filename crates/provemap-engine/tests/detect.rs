@@ -859,17 +859,29 @@ fn every_pattern_compiles_and_uncompiled_is_the_expected_list() {
 
 // ---------------------------------------------------------------- D6
 
-/// The id rules on a table: rows are (language_id, id, name), reg the registry the table was made with.
-fn registry_rules(rows: &[(u32, String, String)], reg: &BTreeMap<String, String>) {
+/// The id rules on a table (S5-11): rows are (language_id, id, name), reg the registry the table was made with, previous the
+/// registry before this conversion. A language the previous registry held keeps its id, whatever its name is now; a new one gets
+/// its lowercased name, or a distinct id written by hand when that name's id is already taken.
+fn registry_rules(
+    rows: &[(u32, String, String)],
+    reg: &BTreeMap<String, String>,
+    previous: &BTreeMap<String, String>,
+) {
     let ids: std::collections::BTreeSet<&String> = rows.iter().map(|r| &r.1).collect();
     assert_eq!(ids.len(), rows.len(), "ids are unique");
     for (lid, id, name) in rows {
-        assert_eq!(reg.get(&lid.to_string()), Some(id), "{name}");
-        assert_eq!(
-            id,
-            &name.to_ascii_lowercase(),
-            "{name}: an id is the lowercased name unless the registry holds another"
-        );
+        let key = lid.to_string();
+        assert_eq!(reg.get(&key), Some(id), "{name}");
+        match previous.get(&key) {
+            Some(old) => assert_eq!(id, old, "{name}: a registered id is frozen"),
+            None => {
+                let lower = name.to_ascii_lowercase();
+                assert!(
+                    *id == lower || previous.values().any(|v| *v == lower),
+                    "{name}: a new id is the lowercased name unless that is taken"
+                );
+            }
+        }
     }
 }
 
@@ -899,7 +911,11 @@ fn ids_survive_rename_removal_and_collision() {
             .zip(&c.ids)
             .any(|(l, id)| l.name == "ABAP Renamed" && id == "abap")
     );
-    registry_rules(&rows(&c), &parse_registry(&c.ids_json));
+    registry_rules(
+        &rows(&c),
+        &parse_registry(&c.ids_json),
+        &parse_registry(&src.ids),
+    );
     // a removal keeps its registry entry, so its id is never reused (guard: the converter already does this)
     let mut s = sources();
     let from = s.languages.find("\nABAP:\n").unwrap() + 1;
@@ -937,7 +953,7 @@ fn ids_survive_rename_removal_and_collision() {
             .any(|(l, id)| l.name == "Abap" && id == "abap-2")
     );
     assert_eq!(parse_registry(&c.ids_json), reg);
-    registry_rules(&rows(&c), &reg);
+    registry_rules(&rows(&c), &reg, &parse_registry(&src.ids));
 }
 
 #[test]
@@ -960,7 +976,9 @@ fn ids_are_frozen_unique_and_owner_ids_exist() {
         .iter()
         .map(|l| (l.language_id, l.id.to_string(), l.name.to_string()))
         .collect();
-    registry_rules(&rows, &reg);
+    registry_rules(&rows, &reg, &reg);
+    // the committed table was generated from the committed registry: a language with an id other than its lowercased name is
+    // allowed only by an entry of the registry, which the check above ties to the table
     assert_eq!(table::LANGS.len(), 869);
     for (lid, id) in [
         (327, "rust"),

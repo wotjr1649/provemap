@@ -1,6 +1,11 @@
 //! Development-time converter of 0002 S5-10: an exact-shape reader of the three vendored Linguist files and the renderer of the
 //! committed table (src/detect/table.rs), the ambiguity report and the id registry. Test support only; nothing here is part of
 //! the product. Anything the reader does not know is rejected with the file, the line and its text.
+//!
+//! The shapes it accepts beyond the strictest reading of S5-10, because the pinned data uses them or they are harmless: block list
+//! items and `pattern` list items that are plain scalars (heuristics.yml lines 194-197), list items and map keys indented by two
+//! or by four columns, and a quoted language name when it is a single scalar (a flow list of languages must be plain names).
+//! Everything else is a read error. This is a development-time reader of one pinned file set, not a YAML parser.
 
 use provemap_engine::detect::{Kind, UNKNOWN, build_regex};
 use std::collections::{BTreeMap, BTreeSet};
@@ -517,6 +522,8 @@ pub struct Heuristics {
     pub groups: Vec<HGroup>,
     pub named: BTreeMap<String, Vec<String>>,
     pub ignored: Vec<Ignored>,
+    /// Every raw pattern string of the file (S5-10: all of them must compile, whether or not a rule's precedence uses them).
+    pub raw: Vec<String>,
     pub pattern_strings: usize,
     pub named_strings: usize,
 }
@@ -526,22 +533,28 @@ struct HReader<'a> {
     names: BTreeMap<&'a str, usize>,
     named: BTreeMap<String, Vec<String>>,
     pattern_strings: usize,
+    /// Every raw pattern string read, in file order: named definitions, deciding conditions and ignored siblings alike.
+    raw: Vec<String>,
 }
 
 const CONDITIONS: [&str; 4] = ["and", "pattern", "negative_pattern", "named_pattern"];
 
 impl HReader<'_> {
-    fn strings(&self, n: &Node) -> R<Vec<String>> {
+    fn strings(&mut self, n: &Node) -> R<Vec<String>> {
         let one = |n: &Node| match &n.v {
             Val::Scalar(s, Q::Single | Q::Plain) => Ok(s.clone()),
             _ => Err(self
                 .doc
                 .err(n.no, "expected a single-quoted or plain pattern")),
         };
-        match &n.v {
-            Val::List(items) if !items.is_empty() => items.iter().map(one).collect(),
-            _ => Ok(vec![one(n)?]),
-        }
+        let strings = match &n.v {
+            Val::List(items) if !items.is_empty() => {
+                items.iter().map(one).collect::<R<Vec<_>>>()?
+            }
+            _ => vec![one(n)?],
+        };
+        self.raw.extend(strings.iter().cloned());
+        Ok(strings)
     }
 
     /// Linguist's parse_rule: the first present of and, pattern, negative_pattern, named_pattern decides; the others of the map are
@@ -618,6 +631,11 @@ impl HReader<'_> {
         let names: Vec<&str> = match &n.v {
             Val::Scalar(s, _) => vec![s],
             Val::Flow(items) if !items.is_empty() => {
+                if items.iter().any(|(_, q)| *q != Q::Plain) {
+                    return Err(self
+                        .doc
+                        .err(n.no, "a language in a flow list must be a plain name"));
+                }
                 items.iter().map(|(s, _)| s.as_str()).collect()
             }
             _ => {
@@ -650,6 +668,7 @@ pub fn read_heuristics(file: &str, text: &str, langs: &[LangRow]) -> R<Heuristic
             .collect(),
         named: BTreeMap::new(),
         pattern_strings: 0,
+        raw: Vec::new(),
     };
     r.check_keys(root, &["disambiguations", "named_patterns"])?;
     let get = |k: &str| root.iter().find(|(n, _)| n == k).map(|(_, n)| n);
@@ -723,6 +742,7 @@ pub fn read_heuristics(file: &str, text: &str, langs: &[LangRow]) -> R<Heuristic
         groups,
         named: r.named,
         ignored: ignored_all,
+        raw: r.raw,
         pattern_strings: r.pattern_strings + named_strings,
         named_strings,
     })
@@ -1080,8 +1100,13 @@ pub fn convert(src: &Sources) -> R<Converted> {
         groups,
         patterns: pool.patterns,
         uncompiled,
-        raw_checked: 0,
-        raw_uncompiled: Vec::new(),
+        raw_checked: heur.raw.len(),
+        raw_uncompiled: heur
+            .raw
+            .iter()
+            .map(|r| translate(r))
+            .filter_map(|t| build_regex(&t).err().map(|e| (t, e.to_string())))
+            .collect(),
         stats,
         table_rs: String::new(),
         ambiguity_md: String::new(),

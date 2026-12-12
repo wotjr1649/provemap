@@ -252,7 +252,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 41 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
-| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5 pull request 1: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector and the manifest follow in S5's next pull requests | 11 tests (about 1 s) |
+| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5 pull request 1: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector and the manifest follow in S5's next pull requests | 12 tests (about 1 s) |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | 4 tests (about 35 s together, in parallel) |
 | `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
