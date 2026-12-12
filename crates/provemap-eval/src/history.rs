@@ -174,6 +174,37 @@ pub fn remove_tree(_path: &Path, _h: &Hooks) -> Res<()> {
     Ok(())
 }
 
+/// What differs between two trees by exact path: `modified⟧ is a path in both whose file hashes differ.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<String>,
+    pub unchanged: usize,
+}
+
+pub fn diff(
+    _before: &BTreeMap<String, blake3::Hash>,
+    _after: &BTreeMap<String, blake3::Hash>,
+) -> Changes {
+    Changes::default()
+}
+
+/// A pair of paths that differ only in letter case, if any (the case folding of the confined module).
+pub fn fold_clash(_rels: &[String]) -> Option<(String, String)> {
+    None
+}
+
+/// The stdout line of one changed path: two spaces, the code, the path escaped to ASCII.
+pub fn change_line(_code: char, _rel: &str) -> String {
+    String::new()
+}
+
+/// Revalidates a root this run just created: its canonical form must be `parent⟧ joined with `name⟧ and a plain directory.
+pub fn check_root(_root: &Path, _parent: &Path, _name: &str, _h: &Hooks) -> Res<()> {
+    Ok(())
+}
+
 /// `history-replay <ID>`: every pair of a development corpus, in list order, on private copies of its retrieved trees.
 pub fn history_replay_cmd(
     _id: &str,
