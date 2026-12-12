@@ -4,7 +4,7 @@
   "head_bytes": 4096,
   "entries": [
     {"path":".bashrc","bytes":[{"text":"alias a=b\n"}],"language":"shell","tier":0,"detected":"shell","rule":"filename","why":".bashrc is a file name of Shell"},
-    {"path":".eslintrc","bytes":[{"text":"{}\n"}],"language":"unknown","tier":0,"detected":"unknown","rule":"filename-ambiguous","why":"the file name names JSON with Comments and YAML"},
+    {"path":".eslintrc","bytes":[{"text":"{}\n"}],"language":"json with comments","tier":0,"detected":"json with comments","rule":"heur-default","why":"a file name of JSON with Comments and YAML; the group of .eslintrc decides: YAML by its marker, else JSON with Comments"},
     {"path":".gitignore","bytes":[{"text":"node_modules\n"}],"language":"typescript","tier":2,"detected":"ignore list","rule":"filename","why":".gitignore is a file name of Ignore List"},
     {"path":".hidden","bytes":[{"text":"x\n"}],"language":"unknown","tier":0,"detected":"unknown","rule":"ext-unknown","why":"a dot-file whose suffix is no extension of the data"},
     {"path":".py","bytes":[{"text":"print(1)\n"}],"language":"python","tier":0,"detected":"python","rule":"ext-dotfile","why":"a name that is only an extension: the suffix starts at its first dot"},
@@ -112,6 +112,7 @@
     {"path":"run.pl","bytes":[{"text":"#!/usr/bin/perl\nprint 1;\n"}],"language":"perl","tier":0,"detected":"perl","rule":"shebang-ext-narrow","why":"the shebang names Perl and Pod; the extension .pl names Perl, Prolog and Raku: the intersection is Perl"},
     {"path":"run.txt","bytes":[{"text":"#!/bin/sh\necho\n"}],"language":"shell","tier":0,"detected":"shell","rule":"shebang-beats-ext","why":"Linguist order: the shebang names Shell before the extension is read"},
     {"path":"shebang-miss.py","bytes":[{"text":"#!/bin/true\nprint(1)\n"}],"language":"python","tier":0,"detected":"python","rule":"shebang-ext-fallback","why":"the interpreter is not in the data: the extension decides"},
+    {"path":"sub/.eslintrc","bytes":[{"text":"root: true\n"}],"language":"yaml","tier":0,"detected":"yaml","rule":"heur-pattern","why":"the same name with a YAML key line: the yaml marker holds"},
     {"path":"sub/dir/.gitignore","bytes":[{"text":"node_modules\n"}],"language":"typescript","tier":2,"detected":"ignore list","rule":"filename","why":".gitignore is a file name of Ignore List"},
     {"path":"sub/dir/Cargo.toml","bytes":[{"text":"[package]\nname = \"a\"\n"}],"language":"rust","tier":2,"detected":"toml","rule":"ext-single","why":"the owner (Rust) takes Cargo.toml; the detector alone says toml from the extension"},
     {"path":"sub/dir/a.cjs","bytes":[{"text":"module.exports = 1;\n"}],"language":"typescript","tier":2,"detected":"javascript","rule":"ext-single","why":".cjs names JavaScript alone"},

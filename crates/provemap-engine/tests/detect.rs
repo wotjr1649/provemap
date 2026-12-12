@@ -1671,9 +1671,7 @@ fn manifest_is_well_formed_and_covers_the_rules() {
         );
     }
     assert!(
-        entries
-            .iter()
-            .any(|c| c.path.chars().any(|ch| !ch.is_ascii())),
+        entries.iter().any(|c| !c.path.is_ascii()),
         "no non-ASCII path"
     );
 }
@@ -2075,7 +2073,8 @@ fn shebang_lexical_contract() {
         ("a", "#!/usr/bin/python3.\n", "unknown"),
         ("a", "#!/usr/bin/PYTHON3\n", "unknown"),
         ("a.py", "#!/bin/true\nprint(1)\n", "python"),
-        ("x.rs", "#!/bin/sh\n", "unknown"),
+        // the shebang precedes the extension and the result gate only constrains rust and typescript
+        ("x.rs", "#!/bin/sh\n", "shell"),
     ];
     let bad: Vec<String> = cases
         .iter()
