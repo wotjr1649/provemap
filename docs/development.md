@@ -83,10 +83,38 @@ the change's `status.md`):
 | TypeScript 7 `tsc` | npm `typescript` at a pinned version, `--ignore-scripts` | TypeScript oracle |
 | .NET SDK, SQL Server Express LocalDB, the runner in `eval/oracles/` | official installers; NuGet lock file | T-SQL oracle |
 | `dumpbin` | MSVC developer environment | binary dependency check |
+| GitHub Linguist data (`languages.yml`, `heuristics.yml`, `generic.yml`, `LICENSE`) | `gh api` at the pinned commit of `crates/provemap-engine/data/linguist/PIN.toml` (v9.8.1, commit `c09135bc6c34671e03daa576b228b2f8863ab44d`, MIT), read as data by the converter in `crates/provemap-engine/tests/detect/convert.rs`, never executed | language detection table; development and the bump procedure only ("Linguist data") |
 | `curl.exe` built into Windows (`%SystemRoot%\System32\curl.exe`) | ships with Windows | GET requests to `https://crates.io/api/v1/` only, for publication dates; version recorded in the change's `status.md` |
 
 Tools not in this table are not run (AGENTS.md), except comparison and evaluation tools under the next section.
 Tools installed with `cargo install` or npm follow the same 7-day version rule as dependencies.
+
+## Linguist data
+
+The language detector's facts are GitHub Linguist's data files, vendored unchanged in `crates/provemap-engine/data/linguist/`
+and pinned by `PIN.toml` (tag, commit, and per file the blob, bytes and SHA-256); `src/detect/table.rs`, `ambiguity.md` and the
+id registry `ids.json` are generated from them by the converter in `tests/detect/convert.rs` and committed. Nothing from the
+Linguist repository is executed, and the product reads no YAML. The test `table_equals_conversion` is the CI check that the
+committed files equal the conversion.
+
+A **data bump** is one pull request:
+
+1. Pick a release at least 7 days old (`gh release list --repo github-linguist/linguist`) and resolve its tag to a commit
+   (`gh api repos/github-linguist/linguist/git/ref/tags/<tag>`).
+2. Fetch the four files by commit (`gh api -H "Accept: application/vnd.github.raw" "repos/github-linguist/linguist/contents/<path>?ref=<commit>"`),
+   update `PIN.toml` and the constants copied by hand at the top of `tests/detect.rs`.
+3. Run `PROVEMAP_BLESS_DETECT=1 cargo test --locked -p provemap-engine --test detect table_equals_conversion` (refused when `CI`
+   is set). It regenerates `table.rs`, `ambiguity.md` and appends new language ids to `ids.json`; an id that collides with an
+   existing one fails the conversion until a distinct id is written into `ids.json` by hand.
+4. Bump `DETECTOR_VERSION` and append one line to `tests/fixtures/detect/versions.txt` (the version and the SHA-256 of
+   `languages.yml`, `heuristics.yml`, `generic.yml` and `ids.json`); the test `data_bump_requires_a_version` fails otherwise.
+5. Review the diff of the generated files and of the manifest's hand-written expectations, update the version line in `NOTICE`
+   and the Tools row above.
+
+A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled; see
+the monthly triage in `docs/feature-ledger.md` for when one is taken and for the stop-and-escalate trigger. `THIRD_PARTY_NOTICES.md`,
+generated from `Cargo.lock` when the first release is built, does not list data: the release step must add the Linguist entry
+of `NOTICE`.
 
 ## Comparison and evaluation tools
 
@@ -224,6 +252,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 41 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
+| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5 pull request 1: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector and the manifest follow in S5's next pull requests | 12 tests (about 1 s) |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | 4 tests (about 35 s together, in parallel) |
 | `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |

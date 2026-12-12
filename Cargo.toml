@@ -35,6 +35,7 @@ clap = { version = "=4.6.10", features = ["derive"] }
 anyhow = "=1.0.105"
 thiserror = "=2.0.21"
 rayon = "=1.12.0"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
 # provemap-eval only (owner decisions 2026-12-04, status.md Log): corpus archives and the eval/ TOML files.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 tar = { version = "=0.4.46", default-features = false }
