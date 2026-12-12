@@ -149,7 +149,7 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
   (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test` (the whole workspace
   test run, the tier-table check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
-  `differential-ts`, `mutation-ts-a`, `mutation-ts-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
+  `differential-ts`, `mutation-ts-must-fail`, `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
   cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
   with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
   informational and not part of `ci`.
@@ -161,10 +161,12 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   `differential` runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `mutation` runs `--mutation --seeds 100`
   (with each invalidation rule disabled in turn, some seed must fail), both on rust-crawdad and its `alt_commit`;
   `differential-ts` runs `differential-typescript typescript-tsyringe --seeds 50` (spec B4: 87 files, 63 of them sources; the
-  corpus is a development corpus and has no `alt_commit`) and `mutation-ts-a` (rules 1, 3, 4 and 2) and `mutation-ts-b`
-  (rules 5 and 6) run `--mutation --rule R --seeds 100` on it, one rule after the other, against the TypeScript column of
-  the matrix of architecture §11: a rule that must fail some seed does, a redundant or no-op rule stays silent over all
-  100 seeds;
+  corpus is a development corpus and has no `alt_commit`); the five `mutation-ts-*` legs run the TypeScript column of the matrix
+  of architecture §11 on it (a rule that must fail some seed does, a redundant rule stays silent over all 100 seeds),
+  split by seed range (owner item 13 of the S4 decisions): `mutation-ts-must-fail` runs `--mutation --rule R --seeds 100` for
+  rules 1, 3, 4 and 5, one after the other, and each asserted-silent rule runs its 100 seeds as two legs of 50
+  (`mutation-ts-2-a` and `mutation-ts-2-b`, `mutation-ts-6-a` and `mutation-ts-6-b`: `--rule R --first 0 --seeds 50` and
+  `--first 50 --seeds 50`); no seed, switch or assertion is dropped;
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
   `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
   there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
@@ -246,7 +248,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
 | `a2-typescript` | PR | same | job `eval`, leg `differential-ts`: `provemap-eval differential-typescript typescript-tsyringe --seeds 50` | 0002 B4 (TypeScript, 50 seeds on a development corpus of 87 files) | release build and fetched corpus |
-| `a2-typescript-mutation` | PR | same | job `eval`, legs `mutation-ts-a` and `mutation-ts-b`: `provemap-eval differential-typescript typescript-tsyringe --mutation --rule R --seeds 100` for R in 1, 3, 4, 2 and 5, 6 | 0002 B4, the TypeScript column of the matrix in architecture §11 (owner decision Q6) | |
+| `a2-typescript-mutation` | PR | same | job `eval`, legs `mutation-ts-must-fail` (`--mutation --rule R --seeds 100` for R in 1, 3, 4, 5), `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a` and `mutation-ts-6-b` (`provemap-eval differential-typescript typescript-tsyringe --mutation --rule R --first F --seeds 50`, F = 0 and 50) | 0002 B4, the TypeScript column of the matrix in architecture §11 (owner decision Q6) | |
 | `a1-rust-dev` | PR | same | job `eval`, leg `a1-rust`: `provemap-eval a1-rust <the 12 Rust development corpora>` | 0001 A1, development part, Rust | exit code is the gate |
 | `a1-typescript-dev` | PR | same | job `eval`, leg `a1-typescript`: `provemap-eval a1-typescript <the 10 TypeScript development corpora>` | 0001 A1, development part, TypeScript | exit code is the gate |
 | `linux` | INFO | same | job `linux`: `cargo build --workspace --all-targets --locked`, `cargo test --workspace --locked` | portability only | not part of `ci` |

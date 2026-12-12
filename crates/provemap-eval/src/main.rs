@@ -162,7 +162,7 @@ enum Command {
     /// The TypeScript differential test (spec B4): seeded edit scripts on a scratch copy of a fetched TypeScript development
     /// corpus; after every operation the incremental graph must equal a full build. With --mutation, each invalidation rule
     /// disabled in turn is checked against the TypeScript column of the matrix in architecture §11 (owner decision Q6): an
-    /// independent rule must fail a seed, a redundant or no-op rule must not.
+    /// independent rule must fail a seed, a redundant rule must not.
     DifferentialTypescript {
         id: String,
         #[arg(long, default_value_t = 50)]
@@ -680,7 +680,7 @@ fn main() -> Result<()> {
                         }
                     }
                     if let Some(f) = found.failure {
-                        let _ = std::fs::remove_dir_all(&f.scratch);
+                        differential_ts::discard_witness(expect, &f);
                     }
                 }
                 println!("{:.1} s on {jobs} threads", started.elapsed().as_secs_f64());

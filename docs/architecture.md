@@ -742,9 +742,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   matrix is data in the conformance tests (owner decision Q6). On the hand-written Rust and mixed fixtures rules 1 to 5 must
   fail some seed; rule 6 (targets) has no witness there and is recorded as covered by the corpus mutation lane (owner
   decision, item 10), where all six rules must fail some seed on the Rust corpus. On the TypeScript corpus
-  (`provemap-eval differential-typescript --mutation`) the matrix is the TypeScript column: rules 1, 3 and 4 must fail
-  some seed, rules 2 and 6 are asserted silent (another rule covers them), and rule 5 is asserted silent (no TypeScript
-  code implements it).
+  (`provemap-eval differential-typescript --mutation`) the matrix is the TypeScript column: rules 1, 3, 4 and 5 must fail
+  some seed (rule 5: an added or removed path that no extractor owns can shadow a configuration file, such as the
+  `extends` target `base.txt.json` by a new `base.txt`, and only rule 5 reaches the sites that file decided; owner decision,
+  item 12 of the S4 decisions), and rules 2 and 6 are asserted silent (another rule covers them). The conformance fixture lane
+  carries the same witness (the `shadow-extends-target` mutation of the TypeScript fixture).
 - **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
   Development A1 commands return nonzero when any applicable quality gate fails, after printing the report and
   writing requested mismatch output. Duplicate corpus IDs are rejected before evaluation. The separately reported

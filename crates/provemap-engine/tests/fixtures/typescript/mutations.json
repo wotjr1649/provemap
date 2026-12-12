@@ -40,6 +40,11 @@
   "text": "export const extra = 1;\n"
  },
  {
+  "name": "shadow-extends-target",
+  "path": "base.txt",
+  "text": "{}\n"
+ },
+ {
   "name": "toggle-export",
   "path": "src/util.ts",
   "a": "export const PI = 3.14;",

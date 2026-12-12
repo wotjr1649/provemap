@@ -63,6 +63,13 @@
   }
  ],
  "extract": {
+  "base.txt.json": {
+   "symbols": [
+    "config|base.txt.json|base.txt.json|:",
+    "module|base.txt.json|base.txt.json|:"
+   ],
+   "sites": []
+  },
   "package.json": {
    "symbols": [
     "config|package.json|package.json|:",
@@ -225,6 +232,10 @@
   }
  },
  "extract_spans": {
+  "base.txt.json": [
+   "symbol|config|base.txt.json|0..0|0..57|<whole file>",
+   "symbol|module|base.txt.json|0..0|0..57|<whole file>"
+  ],
   "package.json": [
    "symbol|config|package.json|0..0|0..90|<whole file>",
    "symbol|module|package.json|0..0|0..90|<whole file>"
@@ -343,8 +354,8 @@
    "site|references.value|x|53..54"
   ],
   "tsconfig.json": [
-   "symbol|config|tsconfig.json|0..0|0..185|<whole file>",
-   "symbol|module|tsconfig.json|0..0|0..185|<whole file>"
+   "symbol|config|tsconfig.json|0..0|0..212|<whole file>",
+   "symbol|module|tsconfig.json|0..0|0..212|<whole file>"
   ]
  },
  "resolve": [

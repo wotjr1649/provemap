@@ -17,15 +17,14 @@ use provemap_engine::typescript::TypeScript;
 
 use crate::differential::{Failure, Files, Rng, dump, first_difference, load, put, writer};
 
-/// What a rule switch must do on a TypeScript corpus (design 2.4 and owner decision Q6).
+/// What a rule switch must do on a TypeScript corpus (design 2.4 and owner decisions Q6 and item 12: rule 5 is independent, an unowned
+/// path that shadows a configuration file needs it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Expect {
     /// An independent rule: its switch off must fail some seed.
     MustFail,
     /// Another rule covers it: asserted silent, so a change that makes it necessary shows up.
     Redundant,
-    /// No TypeScript code implements the rule: asserted silent.
-    NoOp,
 }
 
 /// The TypeScript column of the matrix: (rule of architecture §3, expectation).
@@ -34,9 +33,16 @@ pub const MATRIX: [(u8, Expect); 6] = [
     (2, Expect::Redundant),
     (3, Expect::MustFail),
     (4, Expect::MustFail),
-    (5, Expect::NoOp),
+    (5, Expect::MustFail),
     (6, Expect::Redundant),
 ];
+
+/// After a rule switch's run: removes the scratch tree of a failure that is the asserted outcome of a must-fail switch (a witness).
+pub fn discard_witness(expect: Expect, failure: &Failure) {
+    if expect == Expect::MustFail {
+        let _ = std::fs::remove_dir_all(&failure.scratch);
+    }
+}
 
 /// Runs one seed in `scratch`; on success the scratch directory is deleted and the operation kinds are counted.
 pub fn run_seed(
@@ -340,7 +346,6 @@ fn operate(s: &mut State, root: &Path) -> Result<(String, Vec<String>)> {
     // imports of bare names, declarations of them and tsconfig mappings of them are drawn more often: they are what the
     // resolution inputs change
     let op = match rng.below(33) {
-        26 | 27 => 24,
         28 | 29 => 22,
         30 => 20,
         31 | 32 => 25,
@@ -726,6 +731,52 @@ fn operate(s: &mut State, root: &Path) -> Result<(String, Vec<String>)> {
                 vec!["tsconfig.json".to_string(), f.clone()],
             ))
         }
+        // the setting only a path-only file can break (owner item 12, architecture §11 rule 5): the root config is rewritten to one that
+        // extends `./shadow-base.txt`, which is read as `shadow-base.txt.json` while no `shadow-base.txt` exists, and that file maps
+        // `mapped-lib` to a source file, which a file imports
+        26 => {
+            let target = rng.pick(&sources).clone();
+            let n = rng.pick(&names).clone();
+            put(
+                root,
+                "shadow-base.txt.json",
+                format!(
+                    "{{\n  \"compilerOptions\": {{\n    \"baseUrl\": \".\",\n    \"paths\": {{ \"mapped-lib\": [\"./{target}\"] }}\n  }}\n}}\n"
+                )
+                .as_bytes(),
+            )?;
+            put(
+                root,
+                "tsconfig.json",
+                b"{\n  \"extends\": \"./shadow-base.txt\"\n}\n",
+            )?;
+            put(
+                root,
+                &f,
+                format!("import {{ {n} }} from \"mapped-lib\";\n{text}").as_bytes(),
+            )?;
+            Ok((
+                format!(
+                    "set up shadow-base.txt.json to map mapped-lib to {target}, imported in {f}"
+                ),
+                vec![
+                    "shadow-base.txt.json".to_string(),
+                    "tsconfig.json".to_string(),
+                    f.clone(),
+                ],
+            ))
+        }
+        // add or take out `shadow-base.txt`: a file no extractor owns, which shadows the `extends` target of operation 26's config
+        // (no source file's text, no resolution input and no package declaration changes, only a path appears or disappears)
+        27 => {
+            let name = "shadow-base.txt".to_string();
+            if tree.contains_key(&name) {
+                std::fs::remove_file(root.join(&name))?;
+                return Ok((format!("remove unowned {name}"), vec![name]));
+            }
+            put(root, &name, b"{}\n")?;
+            Ok((format!("add unowned {name}"), vec![name]))
+        }
         // raw byte edits that may break parsing
         23 => {
             if text.is_empty() {
@@ -770,5 +821,30 @@ fn operate(s: &mut State, root: &Path) -> Result<(String, Vec<String>)> {
             };
             write(&f, out.join("\n"), format!("{what} line {i} of {f}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review 197 F2: the scratch tree of an unexpected failure (a redundant switch that fails a seed) is the failing input and
+    /// stays; only a must-fail switch's witness is removed.
+    #[test]
+    fn only_a_must_fail_witness_is_discarded() {
+        let base = std::env::temp_dir().join(format!("provemap-ts-discard-{}", std::process::id()));
+        for (expect, kept) in [(Expect::MustFail, false), (Expect::Redundant, true)] {
+            let scratch = base.join(format!("{expect:?}"));
+            std::fs::create_dir_all(scratch.join("root")).unwrap();
+            let failure = Failure {
+                seed: 0,
+                operations: vec![],
+                difference: String::new(),
+                scratch: scratch.clone(),
+            };
+            discard_witness(expect, &failure);
+            assert_eq!(scratch.exists(), kept, "{expect:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
