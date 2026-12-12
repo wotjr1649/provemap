@@ -4000,3 +4000,807 @@ fn status_edges() {
     let m = corrupt(&c, "a stored language outside the ids");
     assert!(m.contains("no such language"), "{m}");
 }
+
+// ================================================================ S5 follow-up 218: partition record and row integrity
+//
+// Design revision 3 (.scratch/s5-notes/integrity-design.md), tests I1 to I6 (I7, the query-plan guard, is a unit test in
+// store.rs). Every fixture is a fresh disposable store; the faults are made with raw SQL on it and nothing else is touched.
+// A case that fails is collected, so one red run shows every case.
+
+use provemap_engine::toy::Toy;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The retained-proof fixture of the analysis probes: a Cargo manifest, a Rust module and its caller, a TypeScript file.
+const RETAINED: [(&str, &str); 4] = [
+    ("Cargo.toml", "[package]\nname = 'example'\n"),
+    (
+        "src/lib.rs",
+        "mod helpers;\npub fn main() { helpers::f(); }\n",
+    ),
+    ("src/helpers.rs", "pub fn f() {}\n"),
+    ("a.ts", "export function b() {}\n"),
+];
+
+fn put_files(root: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(root).unwrap();
+    for (path, text) in files {
+        common::put(root, path, text);
+    }
+}
+
+/// A writer and Indexer on an existing store.
+fn writer_on<E: Extractor>(root: &Path, data: &Path, extractor: E) -> Indexer<E> {
+    Indexer::new(
+        Root::new(root).unwrap(),
+        Writer::open(data).unwrap().expect("a writer"),
+        extractor,
+    )
+}
+
+/// An intact Rust graph of the retained fixture (two resolved Rust edges), in new directories under base.
+fn retained_graph(base: &Path) -> (PathBuf, PathBuf) {
+    let (root, data) = (base.join("root"), base.join("data"));
+    put_files(&root, &RETAINED);
+    let mut ix = common::rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    (root, data)
+}
+
+fn raw_db(data: &Path) -> rusqlite::Connection {
+    let c = rusqlite::Connection::open(data.join("graph.db")).unwrap();
+    c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    c
+}
+
+/// Deletes meta.partitions of a disposable store, as the probes did.
+fn lose_record(data: &Path) {
+    let n = raw_db(data)
+        .execute("DELETE FROM meta WHERE key = 'partitions'", [])
+        .unwrap();
+    assert_eq!(n, 1, "the record was there");
+}
+
+fn restamp(data: &Path, text: &str) {
+    let n = raw_db(data)
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'partitions'",
+            [text],
+        )
+        .unwrap();
+    assert_eq!(n, 1, "the record was there");
+}
+
+/// What a refusal must leave as found: epoch, version, every meta row, the canonical dump and the row counts.
+#[derive(Debug, PartialEq, Eq)]
+struct Snap {
+    epoch: String,
+    version: u64,
+    meta: Vec<(String, String)>,
+    dump: String,
+    counts: Vec<(String, i64)>,
+}
+
+fn snap(data: &Path) -> Snap {
+    let a = Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            let mut meta = Vec::new();
+            {
+                let mut s = c.prepare("SELECT key, quote(value) FROM meta ORDER BY key")?;
+                let rows =
+                    s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                for row in rows {
+                    meta.push(row?);
+                }
+            }
+            let mut counts = Vec::new();
+            for (name, sql) in [
+                ("files", "SELECT count(*) FROM files"),
+                ("symbols", "SELECT count(*) FROM symbols"),
+                ("sites", "SELECT count(*) FROM sites"),
+                ("anchors", "SELECT count(*) FROM anchors"),
+                ("edges", "SELECT count(*) FROM edges"),
+                ("edge_targets", "SELECT count(*) FROM edge_targets"),
+                (
+                    "resolved",
+                    "SELECT count(*) FROM edges WHERE status = 'resolved'",
+                ),
+                (
+                    "rust_symbols",
+                    "SELECT count(*) FROM symbols WHERE language = 'rust'",
+                ),
+            ] {
+                counts.push((
+                    name.to_string(),
+                    c.query_row(sql, [], |r| r.get::<_, i64>(0))?,
+                ));
+            }
+            Ok((meta, counts))
+        })
+        .unwrap();
+    Snap {
+        epoch: a.db_epoch,
+        version: a.graph_version,
+        meta: a.value.0,
+        counts: a.value.1,
+        dump: common::raw_dump(data),
+    }
+}
+
+fn count_of(s: &Snap, name: &str) -> i64 {
+    s.counts.iter().find(|c| c.0 == name).unwrap().1
+}
+
+/// Records, instead of panicking, that a refusal changed something it must leave as found.
+fn unchanged(data: &Path, before: &Snap, what: &str, bad: &mut Vec<String>) {
+    let now = snap(data);
+    if &now != before {
+        bad.push(format!(
+            "{what}: the graph changed: epoch {} -> {}, version {} -> {}, meta equal {}, dump equal {}, counts {:?} -> {:?}",
+            before.epoch,
+            now.epoch,
+            before.version,
+            now.version,
+            now.meta == before.meta,
+            now.dump == before.dump,
+            before.counts,
+            now.counts
+        ));
+    }
+}
+
+fn status_result(data: &Path) -> store::Result<store::LanguageStatus> {
+    Reader::open(data)
+        .unwrap()
+        .read(store::language_status)
+        .map(|a| a.value)
+}
+
+/// The refusal must be a Corrupt naming the rule, not any error.
+fn expect_corrupt<T: std::fmt::Debug>(
+    result: store::Result<T>,
+    what: &str,
+    needle: &str,
+    bad: &mut Vec<String>,
+) {
+    match result {
+        Err(StoreError::Corrupt(m)) if m.contains(needle) => {}
+        other => bad.push(format!(
+            "{what}: expected Corrupt containing {needle:?}, got {other:?}"
+        )),
+    }
+}
+
+fn expect_invalid<T: std::fmt::Debug>(
+    result: store::Result<T>,
+    what: &str,
+    needle: &str,
+    bad: &mut Vec<String>,
+) {
+    match result {
+        Err(StoreError::Invalid(m)) if m.contains(needle) => {}
+        other => bad.push(format!(
+            "{what}: expected Invalid containing {needle:?}, got {other:?}"
+        )),
+    }
+}
+
+fn rust_only() -> BTreeMap<String, u8> {
+    BTreeMap::from([("rust".to_string(), 2)])
+}
+
+/// I1: a published graph whose partition record is gone is Corrupt in the status, never empty or ready.
+#[test]
+fn lost_record_on_a_published_graph_is_corrupt_in_status() {
+    let base = common::tmp("s5_i1");
+    let mut bad = Vec::new();
+    // three published states: ready with files, building (queued work), empty and ready
+    let ready = retained_graph(&base.join("ready")).1;
+    let building = {
+        let (root, data) = retained_graph(&base.join("building"));
+        let mut ix = writer_on(&root, &data, Rust);
+        ix.writer().set_queue(&["src/lib.rs".to_string()]).unwrap();
+        drop(ix);
+        data
+    };
+    let empty = {
+        let (root, data) = (
+            base.join("empty").join("root"),
+            base.join("empty").join("data"),
+        );
+        fs::create_dir_all(&root).unwrap();
+        let mut ix = common::rust_indexer(&root, &data);
+        ix.sweep().unwrap();
+        drop(ix);
+        data
+    };
+    // controls: the same three states with the record intact
+    for (name, data, state, files) in [
+        ("ready", &ready, "ready", true),
+        ("building", &building, "building", true),
+        ("empty", &empty, "ready", false),
+    ] {
+        let a = status_of(data);
+        let s = &a.value;
+        if a.graph_version == 0
+            || s.index_state != state
+            || s.partitions != rust_only()
+            || s.languages.is_empty() == files
+        {
+            bad.push(format!("control {name}: {a:?}"));
+        }
+    }
+    for (name, data) in [
+        ("ready", &ready),
+        ("building", &building),
+        ("empty", &empty),
+    ] {
+        lose_record(data);
+        expect_corrupt(status_result(data), name, "meta.partitions", &mut bad);
+    }
+    // controls: before the first publication the status is empty, with or without rows, and a record that was never there
+    // is no record that was lost
+    let v0 = base.join("v0");
+    drop(Writer::open(&v0).unwrap().expect("a writer"));
+    let empty_building = |what: &str, bad: &mut Vec<String>| match status_result(&v0) {
+        Ok(s)
+            if s.partitions.is_empty() && s.languages.is_empty() && s.index_state == "building" => {
+        }
+        other => bad.push(format!("control {what}: {other:?}")),
+    };
+    empty_building("version 0", &mut bad);
+    raw_db(&v0)
+        .execute(
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
+             VALUES ('x.py', 'python', 'utf-8', 1, 0, 'h', 'ok', '[]')",
+            [],
+        )
+        .unwrap();
+    empty_building("version 0 with a raw row", &mut bad);
+    raw_db(&v0)
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('partitions', '{}')",
+            [],
+        )
+        .unwrap();
+    lose_record(&v0);
+    empty_building("version 0 whose record was deleted", &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A retained-proof graph whose record is lost, with its snapshot.
+fn lost_graph(base: &Path, name: &str) -> (PathBuf, PathBuf, Snap) {
+    let (root, data) = retained_graph(&base.join(name));
+    lose_record(&data);
+    let before = snap(&data);
+    (root, data, before)
+}
+
+/// I2: with the record lost, every writer is refused with Corrupt and the graph, its version and epoch are left as found.
+#[test]
+fn lost_record_refuses_every_writer_and_changes_nothing() {
+    let base = common::tmp("s5_i2");
+    let mut bad = Vec::new();
+    let (_, _, pre) = lost_graph(&base, "pre");
+    assert_eq!(
+        count_of(&pre, "resolved"),
+        2,
+        "the fixture has two resolved edges"
+    );
+    assert!(count_of(&pre, "rust_symbols") > 0);
+    type Attempt = Box<dyn Fn(&Path, &Path) -> store::Result<Option<u64>>>;
+    let cases: Vec<(&str, Attempt)> = vec![
+        // the graph is unchanged: only the attempt-start check can refuse these (apply returns before its transaction)
+        (
+            "same writer, sweep of an unchanged graph",
+            Box::new(|r, d| writer_on(r, d, Rust).sweep().map(|x| x.version)),
+        ),
+        (
+            "same writer, rehash of an unchanged graph",
+            Box::new(|r, d| writer_on(r, d, Rust).rehash().map(|x| x.version)),
+        ),
+        (
+            "same writer, update of an unchanged file",
+            Box::new(|r, d| {
+                writer_on(r, d, Rust)
+                    .update(&["src/lib.rs".to_string()])
+                    .map(|x| x.version)
+            }),
+        ),
+        // another set: the attempt would publish
+        (
+            "TypeScript writer",
+            Box::new(|r, d| {
+                writer_on(r, d, TypeScript::default())
+                    .sweep()
+                    .map(|x| x.version)
+            }),
+        ),
+        (
+            "Rust and TypeScript dispatch",
+            Box::new(|r, d| writer_on(r, d, full_dispatch()).sweep().map(|x| x.version)),
+        ),
+    ];
+    for (i, (what, attempt)) in cases.iter().enumerate() {
+        let (root, data, before) = lost_graph(&base, &format!("case{i}"));
+        expect_corrupt(attempt(&root, &data), what, "meta.partitions", &mut bad);
+        if partitions_text(&data).is_some() {
+            bad.push(format!("{what}: a partition record was stamped"));
+        }
+        unchanged(&data, &before, what, &mut bad);
+    }
+    // controls: an intact graph is written as before, and refused as before when the set differs
+    let (root, data) = retained_graph(&base.join("intact"));
+    match writer_on(&root, &data, Rust).sweep() {
+        Ok(r) if r.version.is_none() => {}
+        other => bad.push(format!(
+            "control: an intact unchanged sweep: {:?}",
+            other.map(|r| r.version)
+        )),
+    }
+    common::put(&root, "src/helpers.rs", "pub fn f() {}\npub fn g() {}\n");
+    match writer_on(&root, &data, Rust).sweep() {
+        Ok(r) if r.version == Some(2) => {}
+        other => bad.push(format!(
+            "control: an intact edit publishes version 2: {:?}",
+            other.map(|r| r.version)
+        )),
+    }
+    let before = snap(&data);
+    expect_invalid(
+        writer_on(&root, &data, TypeScript::default())
+            .sweep()
+            .map(|r| r.version),
+        "control: an intact graph and the TypeScript writer",
+        "the graph was built by the partitions",
+        &mut bad,
+    );
+    unchanged(
+        &data,
+        &before,
+        "control: an intact graph and the TypeScript writer",
+        &mut bad,
+    );
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// An extractor that deletes meta.partitions once, during extraction (outside any transaction), after the attempt-start check.
+struct LoseRecord<E>(E, PathBuf, Arc<AtomicUsize>);
+
+impl<E: Extractor> Extractor for LoseRecord<E> {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn tier(&self) -> u8 {
+        self.0.tier()
+    }
+    fn owner(&self, path: &str) -> Option<&'static str> {
+        self.0.owner(path)
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        self.0.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> provemap_engine::index::Extraction {
+        if self.2.load(Ordering::SeqCst) == 0 {
+            // a failed delete is not counted; the test asserts the count
+            if let Ok(n) = raw_db(&self.1).execute("DELETE FROM meta WHERE key = 'partitions'", [])
+            {
+                self.2.fetch_add(n, Ordering::SeqCst);
+            }
+        }
+        self.0.extract(language, path, text)
+    }
+    fn reset_resolution_cache(&self) {
+        self.0.reset_resolution_cache()
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        self.0.resolve(conn, site)
+    }
+    fn resolve_in(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+        foreign: &provemap_engine::index::Foreign,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        self.0.resolve_in(conn, site, foreign)
+    }
+    fn importers(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> store::Result<provemap_engine::index::Reach> {
+        self.0.importers(conn, changed, files)
+    }
+    fn resolution_input(&self, path: &str) -> bool {
+        self.0.resolution_input(path)
+    }
+    fn walk_input(&self, path: &str) -> bool {
+        self.0.walk_input(path)
+    }
+    fn packages(
+        &self,
+        root: &provemap_engine::confine::Root,
+        rel: &str,
+        hidden: provemap_engine::discover::Hidden,
+    ) -> std::io::Result<Option<serde_json::Value>> {
+        self.0.packages(root, rel, hidden)
+    }
+    fn ancestor_packages(&self) -> bool {
+        self.0.ancestor_packages()
+    }
+    fn path_dependents(
+        &self,
+        conn: &rusqlite::Connection,
+        changed: &[provemap_engine::index::SymbolChange],
+        files: &[String],
+    ) -> store::Result<provemap_engine::index::Reach> {
+        self.0.path_dependents(conn, changed, files)
+    }
+}
+
+/// I2b: a record lost after the attempt-start check passed (during extraction) is refused when the attempt would publish.
+#[test]
+fn loss_during_an_attempt_is_refused_at_commit() {
+    let base = common::tmp("s5_i2b");
+    let mut bad = Vec::new();
+    let (root, data) = retained_graph(&base);
+    let intact = snap(&data);
+    common::put(&root, "src/helpers.rs", "pub fn f() {}\npub fn g() {}\n");
+    let fired = Arc::new(AtomicUsize::new(0));
+    let mut ix = writer_on(&root, &data, LoseRecord(Rust, data.clone(), fired.clone()));
+    let result = ix.sweep().map(|r| r.version);
+    drop(ix);
+    assert_eq!(
+        fired.load(Ordering::SeqCst),
+        1,
+        "the hook deleted the record once"
+    );
+    expect_corrupt(
+        result,
+        "a record lost during extraction",
+        "meta.partitions",
+        &mut bad,
+    );
+    if partitions_text(&data).is_some() {
+        bad.push("a partition record was stamped".to_string());
+    }
+    // the graph is as the intact one, but for the lost record
+    let now = snap(&data);
+    let mut meta = intact.meta.clone();
+    meta.retain(|m| m.0 != "partitions");
+    if now.epoch != intact.epoch
+        || now.version != intact.version
+        || now.meta != meta
+        || now.dump != intact.dump
+        || now.counts != intact.counts
+    {
+        bad.push(format!(
+            "the graph changed: version {} -> {}, counts {:?} -> {:?}",
+            intact.version, now.version, intact.counts, now.counts
+        ));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// I3: after the refusal, the explicit rebuild and a full sweep equal a fresh build of the same files, under a new epoch.
+#[test]
+fn recovery_after_the_refusal_equals_a_fresh_build() {
+    let base = common::tmp("s5_i3");
+    let (root, data, before) = lost_graph(&base, "lost");
+    let mut bad = Vec::new();
+    expect_corrupt(
+        writer_on(&root, &data, TypeScript::default())
+            .sweep()
+            .map(|r| r.version),
+        "the refusal",
+        "meta.partitions",
+        &mut bad,
+    );
+    unchanged(&data, &before, "the refusal", &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let mut writer = Writer::open(&data).unwrap().expect("a writer");
+    writer.rebuild().unwrap();
+    let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, TypeScript::default());
+    ix.sweep().unwrap();
+    drop(ix);
+    let want = common::ts_full_dump(&root, &base.join("fresh"));
+    assert_eq!(
+        common::dump(&data),
+        want,
+        "the recovered graph equals a fresh build"
+    );
+    let after = snap(&data);
+    assert_ne!(after.epoch, before.epoch, "a new epoch");
+    assert_eq!(count_of(&after, "resolved"), 0, "no retained Rust proof");
+    let s = status_of(&data).value;
+    assert_eq!(
+        s.partitions,
+        BTreeMap::from([("typescript".to_string(), 2)])
+    );
+    assert!(
+        s.languages
+            .iter()
+            .any(|l| l.language == "rust" && l.tier == 0),
+        "{s:?}"
+    );
+}
+
+/// The reader is asked first (no writer is opened after the restamp until it has answered), then the writer of that set; both
+/// must refuse with the rule's wording and leave the graph as found.
+fn refused(
+    what: &str,
+    data: &Path,
+    needle: &str,
+    bad: &mut Vec<String>,
+    writer: &dyn Fn() -> store::Result<Option<u64>>,
+) {
+    let before = snap(data);
+    expect_corrupt(status_result(data), &format!("{what}: status"), needle, bad);
+    expect_corrupt(writer(), &format!("{what}: writer"), needle, bad);
+    unchanged(data, &before, what, bad);
+}
+
+/// I4: a graph whose rows contradict its partition set is refused by the reader first, then by the writer of that set.
+#[test]
+fn restamped_graph_is_refused_by_reader_and_writer() {
+    let base = common::tmp("s5_i4");
+    let mut bad = Vec::new();
+    let v1 = "no partition owns that language";
+    let v2 = "tier of that language is below 2";
+    // (a) the probe's signature: two resolved Rust edges under a set without Rust
+    let (root, data) = retained_graph(&base.join("a"));
+    restamp(&data, r#"{"typescript":2}"#);
+    refused("(a) two resolved edges", &data, v1, &mut bad, &|| {
+        writer_on(&root, &data, TypeScript::default())
+            .sweep()
+            .map(|r| r.version)
+    });
+    // (b) V1 alone: a Rust symbol, no site and no resolved edge, under a set without Rust
+    let (root, data) = (base.join("b").join("root"), base.join("b").join("data"));
+    put_files(
+        &root,
+        &[
+            ("lib.rs", "pub fn a() {}\n"),
+            ("main.ts", "export function b() {}\n"),
+        ],
+    );
+    let mut ix = common::rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let pre = snap(&data);
+    if count_of(&pre, "rust_symbols") != 1
+        || count_of(&pre, "resolved") != 0
+        || count_of(&pre, "sites") != 0
+    {
+        bad.push(format!("fixture (b): {:?}", pre.counts));
+    }
+    restamp(&data, r#"{"typescript":2}"#);
+    refused("(b) a symbol only", &data, v1, &mut bad, &|| {
+        writer_on(&root, &data, TypeScript::default())
+            .sweep()
+            .map(|r| r.version)
+    });
+    // a Rust writer is a different set: valid but different, Invalid, not the witness of V1
+    let before = snap(&data);
+    expect_invalid(
+        writer_on(&root, &data, Rust).sweep().map(|r| r.version),
+        "(b) the Rust writer",
+        "the graph was built by the partitions",
+        &mut bad,
+    );
+    unchanged(&data, &before, "(b) the Rust writer", &mut bad);
+    // (c) V2: resolved Rust edges under a set that gives Rust tier 1
+    let (root, data) = retained_graph(&base.join("c"));
+    restamp(&data, r#"{"rust":1}"#);
+    refused(
+        "(c) tier 1 with resolved edges",
+        &data,
+        v2,
+        &mut bad,
+        &|| {
+            writer_on(&root, &data, Tiered(Rust, 1))
+                .sweep()
+                .map(|r| r.version)
+        },
+    );
+    // controls: graphs that are what they say read and publish
+    let (root, data) = (base.join("ts").join("root"), base.join("ts").join("data"));
+    put_files(&root, &RETAINED);
+    let mut ix = common::ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    match status_result(&data) {
+        Ok(s)
+            if s.partitions == BTreeMap::from([("typescript".to_string(), 2)])
+                && s.languages
+                    .iter()
+                    .any(|l| l.language == "rust" && l.tier == 0 && l.files > 0) => {}
+        other => bad.push(format!(
+            "control TypeScript alone with .rs files: {other:?}"
+        )),
+    }
+    common::put(
+        &root,
+        "a.ts",
+        "export function b() {}\nexport function c() {}\n",
+    );
+    match writer_on(&root, &data, TypeScript::default()).sweep() {
+        Ok(r) if r.version.is_some() => {}
+        other => bad.push(format!(
+            "control TypeScript alone publishes: {:?}",
+            other.map(|r| r.version)
+        )),
+    }
+    let (root, data) = (
+        base.join("mixed").join("root"),
+        base.join("mixed").join("data"),
+    );
+    put_files(&root, &RETAINED);
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    match status_result(&data) {
+        Ok(s) if s.partitions == both_partitions() => {}
+        other => bad.push(format!("control Rust and TypeScript: {other:?}")),
+    }
+    common::put(
+        &root,
+        "a.ts",
+        "export function b() {}\nexport function c() {}\n",
+    );
+    match writer_on(&root, &data, full_dispatch()).sweep() {
+        Ok(r) if r.version.is_some() => {}
+        other => bad.push(format!(
+            "control Rust and TypeScript publishes: {:?}",
+            other.map(|r| r.version)
+        )),
+    }
+    let (root, data) = (
+        base.join("tier1").join("root"),
+        base.join("tier1").join("data"),
+    );
+    put_files(
+        &root,
+        &[
+            ("a.toy2", "use x\n"),
+            ("e.toy2", "def y\n"),
+            ("f.toy2", "def y\n"),
+            ("g.toy2", "use y\n"),
+        ],
+    );
+    let mut ix = common::indexer_with(&root, &data, Tiered(common::Toy2, 1));
+    ix.sweep().unwrap();
+    drop(ix);
+    match status_result(&data) {
+        Ok(s)
+            if s.partitions == BTreeMap::from([("toy2".to_string(), 1)])
+                && s.languages
+                    .iter()
+                    .any(|l| l.language == "toy2" && l.tier == 1 && l.files == 4) => {}
+        other => bad.push(format!(
+            "control tier-1 member with unresolved and candidate edges: {other:?}"
+        )),
+    }
+    match writer_on(&root, &data, Tiered(common::Toy2, 1)).sweep() {
+        Ok(_) => {}
+        other => bad.push(format!(
+            "control tier-1 member sweeps: {:?}",
+            other.map(|r| r.version)
+        )),
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// I5: a partition name repeated in the record is Corrupt, whatever its tiers, and no contradictory status is answered.
+#[test]
+fn duplicate_partition_names_are_corrupt() {
+    let base = common::tmp("s5_i5");
+    let mut bad = Vec::new();
+    let (root, data) = retained_graph(&base);
+    for text in [
+        r#"{"rust":2,"rust":0}"#,
+        r#"{"rust":2,"rust":2}"#,
+        r#"{"rust":9,"rust":2}"#,
+        r#"{"rust":2,"r\u0075st":0}"#,
+    ] {
+        restamp(&data, text);
+        expect_corrupt(status_result(&data), text, "meta.partitions", &mut bad);
+    }
+    // controls: another set with no repeated name, in either key order, reads the same
+    let mut seen = Vec::new();
+    for text in [
+        r#"{"rust":2,"typescript":2}"#,
+        r#"{"typescript":2,"rust":2}"#,
+    ] {
+        restamp(&data, text);
+        match status_result(&data) {
+            Ok(s) if s.partitions == both_partitions() => seen.push(s),
+            other => bad.push(format!("control {text}: {other:?}")),
+        }
+    }
+    if seen.len() == 2 && seen[0] != seen[1] {
+        bad.push("control: the key order changed the status".to_string());
+    }
+    // the writer: a repeated name is not the canonical text, so it is refused as a different set, and nothing is changed
+    restamp(&data, r#"{"rust":2,"rust":0}"#);
+    let before = snap(&data);
+    expect_invalid(
+        writer_on(&root, &data, Rust).sweep().map(|r| r.version),
+        "the writer over a repeated name",
+        "the graph was built by the partitions",
+        &mut bad,
+    );
+    unchanged(&data, &before, "the writer over a repeated name", &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Two members of one name: a programming error of a composite, not of Dispatch (which asserts).
+struct Twins(Toy, Toy);
+
+impl Extractor for Twins {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        self.0.language(path)
+    }
+    fn extract(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> provemap_engine::index::Extraction {
+        self.0.extract(language, path, text)
+    }
+    fn resolve(
+        &self,
+        conn: &rusqlite::Connection,
+        site: &provemap_engine::index::SiteRow,
+    ) -> store::Result<provemap_engine::model::Edge> {
+        self.0.resolve(conn, site)
+    }
+    fn members(&self) -> Vec<&dyn Extractor> {
+        vec![&self.0, &self.1]
+    }
+}
+
+/// I6: members of one name are refused before anything is stamped.
+#[test]
+fn members_of_one_name_are_refused_before_stamping() {
+    let base = common::tmp("s5_i6");
+    let (root, data) = (base.join("root"), base.join("data"));
+    common::put(&root, "a.toy", "def x\n");
+    let mut ix = common::indexer_with(&root, &data, Twins(Toy, Toy));
+    let result = ix.sweep().map(|r| r.version);
+    drop(ix);
+    let mut bad = Vec::new();
+    expect_invalid(
+        result,
+        "a composite with two members of one name",
+        "two members",
+        &mut bad,
+    );
+    if partitions_text(&data).is_some() {
+        bad.push("a partition record was stamped".to_string());
+    }
+    let s = snap(&data);
+    if s.version != 0 || count_of(&s, "files") != 0 {
+        bad.push(format!(
+            "the graph changed: version {}, counts {:?}",
+            s.version, s.counts
+        ));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
