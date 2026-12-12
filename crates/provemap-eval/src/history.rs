@@ -217,3 +217,6 @@ pub fn history_replay_cmd(
 ) -> Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
