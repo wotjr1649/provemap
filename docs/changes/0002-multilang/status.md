@@ -4,11 +4,11 @@ Working handoff. Update it whenever work stops.
 
 | Field | Value |
 |---|---|
-| Stage | Build (S1 to S4 merged, S4 complete with PR #45; S5, tier-0 detection, has an accepted design (revision 5) and its pull request 1 of 4 (the pinned Linguist data, converter and committed table; no behaviour change) is implemented on branch `poc/0002-s5-detection`, not pushed) |
+| Stage | Build (S1(a) qualification incomplete until the B7 comparison run; S2 to S4 complete; S5, tier-0 detection: pull requests 1 and 2 merged (#46, #47), pull request 3 implemented locally on branch `poc/0002-s5-languages`, awaiting publication, independent review and CI; pull request 4 pending) |
 | Approval | Owner, 2026-12-11, in this session, selecting "revision 4 승인 (추천)" to the question naming PR #33 at head `67bae88` and the revision-4 text of intent, spec, plan, decisions D-032 to D-038 and docs/development.md condition 2. Only the status headers of those records and of the decisions changed after that head. |
 | Approved records | The revision-4 record set, approved 2026-12-11: intent.md revision 2, spec.md revision 4, plan.md revision 3; D-032 to D-038 accepted. |
-| Current step | S5 (tier-0 detection, detection manifest, per-language status), pull request 1: Linguist v9.8.1 data vendored with its licence, the exact-shape converter, the committed table, the id registry, `regex` as a direct dependency, NOTICE, D-039, the feature-ledger entry, the Test tiers row. Pull requests 2 (detector and manifest), 3 (language in the graph, tiers, identity) and 4 (language status, B1 closure) follow. See the Log, 2026-12-12. |
-| Next action | Independent exact-head review of S5 pull request 1; the owner approves the merge (it touches both `Cargo.toml` files, `Cargo.lock`, `NOTICE`, `docs/decisions.md`, `docs/development.md` and an approval entry of this file). |
+| Current step | S5 (tier-0 detection, detection manifest, per-language status), pull request 3 of 4: the assigned language in the graph (`files.language` never null), tiers in `meta.partitions`, the tier guard in `Indexer::apply`, engine identity 5; implemented locally, not pushed, no pull request, no independent review, no CI. Pull request 4 (language status, B1 closure) follows. S1(a) stays "observed, qualification incomplete" until the B7 comparison run. See the Log, 2026-12-12. |
+| Next action | Publish S5 pull request 3, then an independent exact-head review and CI at that head; the owner approves the merge (it touches `docs/architecture.md`, `docs/development.md` and an approval entry of this file). Then pull request 4. |
 
 ## Open questions for the owner
 
