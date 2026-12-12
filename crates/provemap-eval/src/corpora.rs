@@ -246,8 +246,10 @@ fn check_scoped(corpora: &[Corpus]) -> Result<()> {
         let id = &c.id;
         if c.language == "markdown" {
             provenance(&format!("{id}:"), &c.licence, &c.reviewer, &c.reviewed)?;
-            let (_, repo) = crate::fetch::owner_repo(&c.repository)?;
-            if *id != format!("markdown-{}", repo.to_ascii_lowercase().replace('_', "-")) {
+            // the name as G2 and `listed` read it (one `.git` removed, lower-cased), so the id never depends on URL spelling
+            let repository = norm_repository(&c.repository);
+            let name = repository.rsplit('/').next().unwrap_or_default();
+            if *id != format!("markdown-{}", name.replace('_', "-")) {
                 bail!("{id}: a markdown id must be markdown-<repository name>");
             }
         }
