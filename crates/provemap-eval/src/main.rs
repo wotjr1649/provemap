@@ -280,7 +280,20 @@ fn fetch_cmd(
         pin,
         paths,
     } = *a;
-    if pin.is_some() {
+    if let Some(commit) = pin {
+        // one id, so that no prefix of several is fetched before a later id is refused
+        let [id] = ids else {
+            bail!("--pin takes exactly one corpus id");
+        };
+        let (list, sha) = corpora::load_snapshot(&paths.corpora, &*h.read)?;
+        let plan = history::plan_pin(&list, id, commit, &paths.dest()?, h)?;
+        let done = history::retrieve_pin(&plan, download, h)?;
+        writeln!(
+            out,
+            "list-sha256 {sha}\n{id}@{commit} digest {} files {} verified",
+            done.digest, done.files
+        )?;
+        out.flush()?;
         return Ok(());
     }
     let list = corpora::load(&paths.corpora)?;

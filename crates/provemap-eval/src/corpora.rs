@@ -76,10 +76,6 @@ pub struct Pair {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Pin<'a> {
     pub commit: &'a str,
-    #[allow(
-        dead_code,
-        reason = "read by tests and by the pair replay of a later step"
-    )]
     pub digest: &'a str,
 }
 
@@ -128,6 +124,22 @@ pub fn load(path: &Path) -> Result<Vec<Corpus>> {
     parse(&text)
 }
 
+/// The list read once through `read`: the checked entries and the SHA-256 (hex) of the exact bytes they came from.
+pub(crate) fn load_snapshot(
+    path: &Path,
+    read: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<(Vec<Corpus>, String)> {
+    use sha2::{Digest, Sha256};
+    let bytes = read(path).with_context(|| format!("reading {}", path.display()))?;
+    let sha = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text =
+        String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", path.display()))?;
+    Ok((parse(&text)?, sha))
+}
+
 fn parse(text: &str) -> Result<Vec<Corpus>> {
     let list: List = toml::from_str(text)?;
     check(&list.corpus)?;
@@ -164,7 +176,7 @@ const EXECUTES: [&str; 5] = [
     "triggers",
 ];
 
-fn hex(s: &str, n: usize) -> bool {
+pub(crate) fn hex(s: &str, n: usize) -> bool {
     s.len() == n
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
