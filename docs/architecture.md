@@ -227,8 +227,13 @@ test fails, the rule is widened, never the test.
   unchanged (a site and its targets are of one partition). What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
   by partition (`resolved_by_partition`; the counts sum to `resolved`), which is how a test shows that an edit reached
-  no site of another language. The set of partitions, each with its tier, is recorded in `meta.partitions`; an indexer with another set or another tier
-  refuses the graph.
+  no site of another language. The set of partitions, each with its tier, is recorded in `meta.partitions`, in the transaction that publishes the first version; an indexer with another set or another tier
+  refuses the graph (`Invalid`), and so does one that finds the graph published (version above 0) without the record (`Corrupt`: a lost
+  record is not an initial state, so nothing is stamped on it, for the same writer as for another; `apply` reads the record inside the
+  publishing transaction, so a loss during an attempt is refused there and rolled back). On its first attempt an indexer also checks the stored rows against the stored set (§5) and refuses a graph they contradict. A refusal
+  preserves the graph facts, `graph_version`, `db_epoch` and every `meta` row (apart from a record the fault itself removed); the unversioned
+  scheduled work in `queue` is not covered by that: an earlier attempt's registration remains, and so does this attempt's when the refusal
+  comes inside its publishing transaction, because the registration precedes extraction (`index.rs`, `attempt`).
 
 **Development knobs (tests only).** `Indexer.enumeration` (`Sorted`, the default, or `Reversed`) sets the order in which a sweep takes the discovered entries, and `Indexer.workers` (`None`, the default pool, `Some(1)`, the calling thread, or `Some(n)`, a temporary pool of n threads) the number of extraction threads. They are not product settings and no command or protocol reaches them. The graph must not depend on either: the conformance test B5 rebuilds one tree under all four settings and requires identical dumps (spec B5).
 
@@ -288,9 +293,20 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `SELECT language, count(*) FROM files GROUP BY language` in the same transaction. `kind` is Linguist's `type` of the id
   (`programming`, `data`, `markup`, `prose`) from the committed table, `None` for `unknown` and for a member name that is no
   Linguist id. The tier of a row is `meta.partitions[language]` when the language is a member, else 0 when it is an id of
-  `detect::LANGUAGES` or `unknown`; any other stored language is `Corrupt`. A missing `meta.partitions` (a database before its
-  first committed sweep) gives no partitions and no rows (no tier is invented), and text that is not a JSON object of names to
-  0, 1 or 2 is `Corrupt`. Counts describe the persisted snapshot, whatever the disk holds now (§13 O-5: a previously indexed
+  `detect::LANGUAGES` or `unknown`; any other stored language is `Corrupt`. A missing `meta.partitions` gives no partitions and no rows (no tier is invented)
+  **only before the first committed sweep (graph version 0)**; on a published graph (version above 0) a missing record is `Corrupt`,
+  never an empty or ready status. Text that is not a JSON object of names to 0, 1 or 2, or that repeats a name (whatever the tiers: the
+  text is read key by key), is `Corrupt`. The rows must agree with the set, in the same snapshot: a file whose language is no member has
+  no symbols, sites or anchors, and a file whose language is below tier 2 (a non-member is tier 0) has no `resolved` edge; a contradiction
+  (the rows an earlier build left when it stamped a new set on a graph whose record was lost) is `Corrupt` naming the language and the
+  rule. The check is one statement driven by `files`, reaching `symbols`, `sites`, `anchors` and `edges` by their primary keys' first column, so no fact
+  table is scanned and no index or schema change is needed (a test pins the plan); tier-2 files are not probed. A graph whose members repeat a
+  name is refused by the indexer before anything is collected. A graph that is refused is not repaired: recovery is the explicit
+  `Writer::rebuild` (new `db_epoch`) followed by a full sweep, by a caller that decides; there is no automatic reset. These refusals are
+  semantic and are not the physical corruption of the startup path above: `Writer::open` still runs `quick_check` and the identity check and
+  resets only a database SQLite cannot read, and it never evaluates the partition record or the rows. The refusals come from an indexer's
+  attempt and from `language_status`; they share the `Corrupt` variant (so `is_corrupt` holds and a `Reader` drops its connection and
+  reconnects on its next read) but nothing in the engine resets, rebuilds or deletes a database because of them. Counts describe the persisted snapshot, whatever the disk holds now (§13 O-5: a previously indexed
   file whose read fails keeps its row and label; a new unreadable file has no row); a `building` graph is reported as such with
   the rows committed so far. Files skipped by discovery have no row. The function writes nothing and changes no stored byte or
   engine identity component.
@@ -356,7 +372,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   graph is its member's, and 0 when no member has it. A tier-1 member (extracted, never proven) never stores a `resolved`
   edge: before an edge is written the indexer looks up the tier of the owner of the edge's site, and a `resolved` edge from a
   language below tier 2 fails the update (`StoreError::Invalid` naming the path and the tier; the transaction rolls back, nothing is
-  downgraded). The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers.
+  downgraded). The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers (§3, §5: a published graph without the record, or with rows that contradict it, is refused, not adopted).
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
@@ -830,7 +846,9 @@ limits and trust boundaries remain.
   committed version and advance indexer state before handling maintenance. Read the checkpoint result row's busy
   flag as well as SQL errors: defer busy maintenance without reapplying facts; surface fatal maintenance with the
   already-published version. Startup corruption rebuild stays as specified in section 5; runtime corruption stops
-  the writer and is not silently rebuilt inside the running attempt.
+  the writer and is not silently rebuilt inside the running attempt (this includes a published graph that lost `meta.partitions`, §5: refused
+  with the graph facts, version, epoch and metadata unchanged, the unversioned `queue` aside, which keeps what earlier attempts registered; the
+  recovery is the explicit `Writer::rebuild`).
 - Bump the existing compatibility/schema component for the new stored status/reason/meta semantics. No table-layout
   or storage-engine redesign is proposed. O-8's extractor and resolver version components, and the graph-limit defaults, are part of the engine id since the mixed-indexing change 0002 S4 (§2).
 
