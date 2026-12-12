@@ -45,14 +45,16 @@ impl Kind {
 }
 
 /// The ids of the live languages of the table, sorted bytewise (the ids [detect] can answer, besides [UNKNOWN]).
-pub static LANGUAGES: LazyLock<Vec<&'static str>> = LazyLock::new(Vec::new);
+pub static LANGUAGES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut ids: Vec<&'static str> = table::LANGS.iter().map(|l| l.id).collect();
+    ids.sort_unstable();
+    ids
+});
 
 /// The kind of a live language id.
 pub fn kind_of(id: &str) -> Option<Kind> {
-    table::LANGS
-        .binary_search_by(|l| l.id.cmp(id))
-        .ok()
-        .map(|i| table::LANGS[i].kind)
+    // the table is ordered as Linguist names them, not by id bytes
+    table::LANGS.iter().find(|l| l.id == id).map(|l| l.kind)
 }
 
 /// A heuristics test; `Pattern` and `NotPattern` index `table::PATTERNS`; `Never` is a rule with a pattern that does not compile.

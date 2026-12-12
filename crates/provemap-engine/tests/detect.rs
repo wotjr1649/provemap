@@ -3392,7 +3392,9 @@ fn check_status(
 fn languages_are_the_sorted_live_ids() {
     let ids: Vec<&str> = detect::LANGUAGES.iter().copied().collect();
     assert_eq!(ids.len(), 869, "the live languages of Linguist v9.8.1");
-    assert_eq!(ids, lang_ids());
+    let mut table_ids = lang_ids();
+    table_ids.sort_unstable();
+    assert_eq!(ids, table_ids);
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
     assert!(!ids.contains(&detect::UNKNOWN));
     for id in ["rust", "typescript", "markdown", "tsql", "python", "text"] {
@@ -3564,7 +3566,23 @@ fn a_refused_update_moves_no_count() {
     common::put(&root, "b.toy2", "def x\n");
     ix.update(&["b.toy2".into()])
         .expect_err("the tier-1 site's resolved edge is refused");
-    assert_eq!(status_of(&data), before, "nothing moved");
+    // the refused path is still owed (the queue), so the graph is building; no row, count, tier or version moved
+    let after = status_of(&data);
+    assert_eq!(
+        after.value.languages, before.value.languages,
+        "nothing moved"
+    );
+    assert_eq!(after.value.partitions, before.value.partitions);
+    assert_eq!(after.graph_version, before.graph_version);
+    assert_eq!(before.value.index_state, "ready");
+    assert_eq!(after.value.index_state, "building");
+    let queued = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .value
+        .queued;
+    assert!(queued.contains(&"b.toy2".to_string()), "{queued:?}");
 }
 
 /// T19: the tier of a language follows the partition set of the graph, never a table.
