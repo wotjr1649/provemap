@@ -272,8 +272,9 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
 | `provemap:bin/provemap` | PR | same | same | none (no tests) | |
-| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS` | 53 tests |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`) | 65 tests |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches | 4 tests |
+| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands; offline, on synthetic lists (0002 S6A.1) | 8 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
 | `a2-typescript` | PR | same | job `eval`, leg `differential-ts`: `provemap-eval differential-typescript typescript-tsyringe --seeds 50` | 0002 B4 (TypeScript, 50 seeds on a development corpus of 87 files) | release build and fetched corpus |
@@ -316,6 +317,17 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   and file hashes after stripping), optional second commit and digest, licence, held-out flag, what it would execute
   (build scripts, proc macros, install scripts, CLR, triggers), files stripped, reviewer and review date. Only corpora
   listed in `eval/corpora.toml` on `main`, with an entry merged under the owner's approval, are used.
+- The validator (`crates/provemap-eval/src/corpora.rs`) also admits language `markdown` and, under an entry of any
+  language, real before/after commit pairs for the document-history evaluation (A8): `[[corpus.history.endpoint]]` (a
+  further pinned commit with its own tree digest, licence, `executes`, `stripped`, reviewer and review date) and
+  `[[corpus.history.pair]]` (`before` and `after`, full lowercase SHAs, each a pin of the same entry). Pairs have no
+  id and are never an input of their own: the entry's id and held-out flag govern every pair under it, so history on a
+  held-out entry is refused. A Markdown id is `markdown-` followed by the repository name (a trailing `.git` removed,
+  lower-cased, `_` as `-`). An entry with language `markdown` or with history may not share a normalised repository
+  or any pinned commit with another entry, and a case-only id clash with a Markdown id is refused; two legacy entries are
+  compared as before. Only statically provable facts are checked (that a pair is a real, document-touching change is the
+  reviewer's record); the validator never fetches or executes anything. Test: `corpora/history_tests.rs` and
+  `tests/corpus_roles.rs`.
 - A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry
   (`cargo run -p provemap-eval --locked -- fetch-candidate <repository> <commit>` prints its tree digest and what was
   stripped).

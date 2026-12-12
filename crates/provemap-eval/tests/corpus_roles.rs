@@ -1,0 +1,442 @@
+//! Explicit refusals of every id-taking command for Markdown and legacy corpora (design 224 revision 4, section 5.2).
+//!
+//! Only the built provemap-eval binary is launched, on local synthetic lists. Each corpus has a pre-existing disposable
+//! tree, so a fetch that a missing guard let through would take the offline "existing tree" branch and stop at the
+//! digest check; the absolute paths of rust-analyzer and tsc do not exist. No other program is started.
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// id, language, held out, commit character; legacy-style entries with arbitrary ids.
+const LEGACY: &[(&str, &str, bool, char)] = &[
+    ("rust-dev", "rust", false, '1'),
+    ("rust-held", "rust", true, '2'),
+    ("ts-dev", "typescript", false, '3'),
+    ("ts-held", "typescript", true, '4'),
+    ("sql-dev", "tsql", false, '5'),
+];
+const MARKDOWN: &[(&str, &str, bool, char)] = &[
+    ("markdown-docs", "markdown", false, '6'),
+    ("markdown-held", "markdown", true, '7'),
+];
+
+fn entry((id, language, held_out, n): &(&str, &str, bool, char)) -> String {
+    let name = id.strip_prefix("markdown-").unwrap_or(id);
+    format!(
+        "[[corpus]]\nid = '{id}'\nlanguage = '{language}'\nrepository = 'https://github.com/o/{name}'\ncommit = '{}'\n\
+         tree_digest = '{}'\nlicence = 'MIT'\nheld_out = {held_out}\nbatch = 2\nexecutes = []\nstripped = []\nreviewer = 'fixture'\n\
+         reviewed = 2026-12-14\n",
+        n.to_string().repeat(40),
+        "b".repeat(64)
+    )
+}
+
+struct Fixture {
+    root: PathBuf,
+    /// Every row that did not get the expected refusal; reported together by `finish`.
+    failures: std::cell::RefCell<Vec<String>>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "corpus-roles-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // as tests/a1_exit.rs: the fixture directory must be new, never a leftover of an earlier process
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&root).unwrap();
+        let legacy: String = LEGACY.iter().map(entry).collect();
+        let markdown: String = legacy.clone() + &MARKDOWN.iter().map(entry).collect::<String>();
+        // a held-out corpus carrying history: loadable by the types, refused by the validator; the table attaches to
+        // the entry before it, so that entry is written last
+        let held_last: String = LEGACY
+            .iter()
+            .filter(|e| e.0 != "rust-held")
+            .map(entry)
+            .collect::<String>()
+            + &entry(&LEGACY[1])
+            + &format!(
+                "[[corpus.history.endpoint]]\ncommit = '{}'\ntree_digest = '{}'\nlicence = 'MIT'\nexecutes = []\nstripped = []\n\
+                 reviewer = 'fixture'\nreviewed = 2026-12-14\n",
+                "9".repeat(40),
+                "c".repeat(64)
+            );
+        fs::write(root.join("legacy.toml"), &legacy).unwrap();
+        fs::write(root.join("markdown.toml"), markdown).unwrap();
+        fs::write(root.join("history-held.toml"), held_last).unwrap();
+        for (id, _, _, n) in LEGACY.iter().chain(MARKDOWN) {
+            let tree = root.join("trees").join(id).join(n.to_string().repeat(40));
+            fs::create_dir_all(&tree).unwrap();
+            fs::write(tree.join("x.txt"), "disposable\n").unwrap();
+        }
+        Self {
+            root,
+            failures: Default::default(),
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.root.join(name).to_string_lossy().into_owned()
+    }
+
+    /// An absolute path of a tool that does not exist and is never created.
+    fn absent(&self, name: &str) -> String {
+        let p = self.root.join("absent").join(name);
+        assert!(!p.exists());
+        p.to_string_lossy().into_owned()
+    }
+
+    fn run(&self, args: &[String]) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_provemap-eval"));
+        child.current_dir(&self.root).env_clear();
+        for key in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(v) = std::env::var_os(key) {
+                child.env(key, v);
+            }
+        }
+        child.args(args).output().unwrap()
+    }
+
+    /// The arguments a command declares and no others (design section 5.2, "Command-valid argument sets").
+    fn args(&self, command: &str, list: &str, ids: &[&str]) -> Vec<String> {
+        let s = |x: &str| x.to_owned();
+        let kinds = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../eval/kinds.toml");
+        let common = [
+            s("--corpora"),
+            self.path(list),
+            s("--dest"),
+            self.path("trees"),
+        ];
+        let with_kinds = [
+            s("--goldens"),
+            self.path("goldens"),
+            s("--kinds"),
+            kinds.to_string_lossy().into_owned(),
+        ];
+        let mut a: Vec<String> = command.split(' ').map(s).collect();
+        a.extend(ids.iter().map(|i| s(i)));
+        match command {
+            "fetch" | "edit-cost-rust" | "differential-rust" | "differential-typescript" => {}
+            "a1-rust" | "a1-typescript" => a.extend(with_kinds),
+            "golden-rust" => {
+                a.extend([
+                    s("--rust-analyzer"),
+                    self.absent("rust-analyzer.exe"),
+                    s("--toolchain"),
+                    s("none"),
+                    s("--generated"),
+                    s("2026-12-13"),
+                ]);
+                a.extend(with_kinds);
+            }
+            "golden-typescript" => {
+                a.extend([
+                    s("--tsc"),
+                    self.absent("tsc.exe"),
+                    s("--generated"),
+                    s("2026-12-13"),
+                ]);
+                a.extend(with_kinds);
+            }
+            "freshness session" => a.extend([s("--out"), self.path("never-created")]),
+            other => panic!("no argument set for {other}"),
+        }
+        a.extend(common);
+        a
+    }
+
+    /// The command fails with status 1 (a usage error would be 2) and prints the refusal; a miss is recorded, not thrown.
+    fn refuses(&self, command: &str, list: &str, ids: &[&str], expect: &str) {
+        let out = self.run(&self.args(command, list, ids));
+        let err = String::from_utf8_lossy(&out.stderr);
+        let row = format!("{command} {ids:?} on {list}");
+        if out.status.code() != Some(1) {
+            self.failures.borrow_mut().push(format!(
+                "{row}: status {:?}, not 1: {err}",
+                out.status.code()
+            ));
+        } else if !err.contains(expect) {
+            self.failures
+                .borrow_mut()
+                .push(format!("{row}: expected {expect:?} in {err}"));
+        }
+    }
+
+    fn finish(self) {
+        let failures = self.failures.take();
+        fs::remove_dir_all(&self.root).unwrap();
+        assert!(
+            failures.is_empty(),
+            "{} rows failed:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+}
+
+/// (command, the language-refusal text of an id that is the wrong language, the held-out text; \`{}\` is the id)
+type Row = (&'static str, &'static str, &'static str);
+
+const RUST_ONLY: &[Row] = &[
+    (
+        "golden-rust",
+        "{} is not a Rust corpus",
+        "{} is held out: its golden is generated only at P9 (spec A1)",
+    ),
+    (
+        "a1-rust",
+        "{} is not a rust corpus",
+        "{} is held out: it is evaluated only at P9 with the owner's approval (spec A1)",
+    ),
+    (
+        "edit-cost-rust",
+        "{} is held out or not a Rust corpus",
+        "{} is held out or not a Rust corpus",
+    ),
+    (
+        "differential-rust",
+        "{} is not a Rust corpus",
+        "{} is held out: it is run only at P9 with the owner's approval (spec A2)",
+    ),
+];
+const TYPESCRIPT_ONLY: &[Row] = &[
+    (
+        "a1-typescript",
+        "{} is not a typescript corpus",
+        "{} is held out: it is evaluated only at P9 with the owner's approval (spec A1)",
+    ),
+    (
+        "differential-typescript",
+        "{} is not a TypeScript corpus",
+        "{} is held out: it is run only at P9 with the owner's approval (spec A2)",
+    ),
+];
+/// `golden-typescript` is separate: its guards ran after the tsc version probe at the base (design section 5.1).
+const GOLDEN_TS: Row = (
+    "golden-typescript",
+    "{} is not a TypeScript corpus",
+    "{} is held out: its golden is generated only at P9 (spec A1)",
+);
+
+fn text(template: &str, id: &str) -> String {
+    template.replace("{}", id)
+}
+
+#[test]
+fn fetch_refuses_held_out_markdown_before_any_fetch() {
+    let fx = Fixture::new();
+    fx.refuses(
+        "fetch",
+        "markdown.toml",
+        &["markdown-held"],
+        "markdown-held is held out: it is fetched only with the owner's approval (--held-out-approved)",
+    );
+    fx.finish();
+}
+
+#[test]
+fn fetch_refuses_held_out_legacy_corpora_as_before() {
+    let fx = Fixture::new();
+    fx.refuses(
+        "fetch",
+        "legacy.toml",
+        &["rust-held"],
+        "rust-held is held out: it is fetched only with the owner's approval (--held-out-approved)",
+    );
+    fx.finish();
+}
+
+#[test]
+fn fetch_refuses_a_list_with_history_on_a_held_out_corpus() {
+    let fx = Fixture::new();
+    fx.refuses(
+        "fetch",
+        "history-held.toml",
+        &["rust-dev"],
+        "rust-held: history is refused on a held-out corpus",
+    );
+    fx.finish();
+}
+
+#[test]
+fn old_guards_still_refuse_legacy_corpora() {
+    let fx = Fixture::new();
+    for (command, wrong_language, held) in RUST_ONLY.iter().chain(TYPESCRIPT_ONLY) {
+        let (wrong, held_id) = if RUST_ONLY.iter().any(|r| r.0 == *command) {
+            ("ts-dev", "rust-held")
+        } else {
+            ("rust-dev", "ts-held")
+        };
+        fx.refuses(
+            command,
+            "legacy.toml",
+            &[wrong],
+            &text(wrong_language, wrong),
+        );
+        fx.refuses(command, "legacy.toml", &[held_id], &text(held, held_id));
+        fx.refuses(command, "legacy.toml", &["nope"], "nope is not listed");
+    }
+    fx.refuses(
+        "freshness session",
+        "legacy.toml",
+        &["rust-held"],
+        "rust-held is held out: the freshness comparison uses development corpora only",
+    );
+    fx.refuses(
+        "freshness session",
+        "legacy.toml",
+        &["sql-dev"],
+        "the freshness comparison covers Rust and TypeScript, not tsql",
+    );
+    fx.refuses(
+        "freshness session",
+        "legacy.toml",
+        &["nope"],
+        "nope is not listed",
+    );
+    fx.refuses(
+        "a1-rust",
+        "legacy.toml",
+        &["rust-dev", "rust-dev"],
+        "duplicate corpus IDs are not allowed",
+    );
+    fx.finish();
+}
+
+#[test]
+fn markdown_corpora_meet_the_same_guards() {
+    let fx = Fixture::new();
+    for (command, wrong_language, held) in RUST_ONLY.iter().chain(TYPESCRIPT_ONLY) {
+        fx.refuses(
+            command,
+            "markdown.toml",
+            &["markdown-docs"],
+            &text(wrong_language, "markdown-docs"),
+        );
+        fx.refuses(
+            command,
+            "markdown.toml",
+            &["markdown-held"],
+            &text(held, "markdown-held"),
+        );
+    }
+    fx.refuses(
+        "freshness session",
+        "markdown.toml",
+        &["markdown-held"],
+        "markdown-held is held out: the freshness comparison uses development corpora only",
+    );
+    fx.refuses(
+        "freshness session",
+        "markdown.toml",
+        &["markdown-docs"],
+        "the freshness comparison covers Rust and TypeScript, not markdown",
+    );
+    fx.finish();
+}
+
+#[test]
+fn golden_typescript_checks_every_requested_id_before_it_starts_tsc() {
+    // legacy-only list: it loads at the base, where the version probe came first, so this is the control that can fail
+    let fx = Fixture::new();
+    let (command, wrong_language, held) = GOLDEN_TS;
+    fx.refuses(
+        command,
+        "legacy.toml",
+        &["rust-dev"],
+        &text(wrong_language, "rust-dev"),
+    );
+    fx.refuses(command, "legacy.toml", &["ts-held"], &text(held, "ts-held"));
+    fx.refuses(command, "legacy.toml", &["nope"], "nope is not listed");
+    for ids in [
+        ["rust-dev", "ts-dev", "ts-dev"],
+        ["ts-dev", "rust-dev", "ts-dev"],
+        ["ts-dev", "ts-dev", "rust-dev"],
+    ] {
+        fx.refuses(
+            command,
+            "legacy.toml",
+            &ids,
+            "rust-dev is not a TypeScript corpus",
+        );
+    }
+    // valid ids still reach the single version probe, which fails on the absent path
+    fx.refuses(command, "legacy.toml", &["ts-dev"], "running tsc --version");
+    fx.refuses(
+        command,
+        "legacy.toml",
+        &["ts-dev", "ts-dev"],
+        "running tsc --version",
+    );
+    fx.finish();
+}
+
+#[test]
+fn golden_typescript_refuses_markdown_corpora() {
+    // a list with Markdown entries fails to load at the base, before any guard: red for that reason only
+    let fx = Fixture::new();
+    let (command, wrong_language, held) = GOLDEN_TS;
+    fx.refuses(
+        command,
+        "markdown.toml",
+        &["markdown-docs"],
+        &text(wrong_language, "markdown-docs"),
+    );
+    fx.refuses(
+        command,
+        "markdown.toml",
+        &["markdown-held"],
+        &text(held, "markdown-held"),
+    );
+    fx.finish();
+}
+
+#[test]
+fn every_command_is_classified() {
+    let fx = Fixture::new();
+    let names = |args: &[&str]| -> BTreeSet<String> {
+        let out = fx.run(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let section = text
+            .split("Commands:\n")
+            .nth(1)
+            .expect("a Commands section")
+            .to_owned();
+        section
+            .lines()
+            .take_while(|l| !l.trim().is_empty())
+            .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+            .map(|l| l.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    };
+    let covered_top: BTreeSet<String> = RUST_ONLY
+        .iter()
+        .chain(TYPESCRIPT_ONLY)
+        .map(|r| r.0.to_owned())
+        .chain(["fetch".to_owned(), GOLDEN_TS.0.to_owned()])
+        .collect();
+    let exempt_top = ["fetch-candidate", "freshness", "help"].map(String::from);
+    let want: BTreeSet<String> = covered_top.iter().cloned().chain(exempt_top).collect();
+    assert_eq!(
+        names(&["--help"]),
+        want,
+        "an unclassified top-level command"
+    );
+    let want_nested: BTreeSet<String> = ["session", "probe", "help"]
+        .map(String::from)
+        .into_iter()
+        .collect();
+    assert_eq!(
+        names(&["freshness", "--help"]),
+        want_nested,
+        "an unclassified freshness command"
+    );
+    fx.finish();
+}

@@ -377,18 +377,25 @@ fn main() -> Result<()> {
             let list = corpora::load(&paths.corpora)?;
             let table = kinds::load(&kinds)?;
             let dest = paths.dest()?;
+            // every requested id is checked before tsc is started
+            let corpora = ids
+                .iter()
+                .map(|id| {
+                    let c = list
+                        .iter()
+                        .find(|c| &c.id == id)
+                        .with_context(|| format!("{id} is not listed"))?;
+                    if c.held_out {
+                        bail!("{id} is held out: its golden is generated only at P9 (spec A1)");
+                    }
+                    if c.language != "typescript" {
+                        bail!("{id} is not a TypeScript corpus");
+                    }
+                    Ok((id, c))
+                })
+                .collect::<Result<Vec<_>>>()?;
             let version = tsgolden::version(&tsc)?;
-            for id in &ids {
-                let c = list
-                    .iter()
-                    .find(|c| &c.id == id)
-                    .with_context(|| format!("{id} is not listed"))?;
-                if c.held_out {
-                    bail!("{id} is held out: its golden is generated only at P9 (spec A1)");
-                }
-                if c.language != "typescript" {
-                    bail!("{id} is not a TypeScript corpus");
-                }
+            for (id, c) in corpora {
                 let tree_dir = dest.join(id).join(&c.commit);
                 // re-hashes a fetched tree, or fetches it
                 let tree = fetch::fetch(&c.repository, &c.commit, &tree_dir)?;
