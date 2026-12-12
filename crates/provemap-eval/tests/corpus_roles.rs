@@ -37,6 +37,8 @@ fn entry((id, language, held_out, n): &(&str, &str, bool, char)) -> String {
 
 struct Fixture {
     root: PathBuf,
+    /// Every row that did not get the expected refusal; reported together by `finish`.
+    failures: std::cell::RefCell<Vec<String>>,
 }
 
 impl Fixture {
@@ -71,7 +73,10 @@ impl Fixture {
             fs::create_dir_all(&tree).unwrap();
             fs::write(tree.join("x.txt"), "disposable\n").unwrap();
         }
-        Self { root }
+        Self {
+            root,
+            failures: Default::default(),
+        }
     }
 
     fn path(&self, name: &str) -> String {
@@ -144,24 +149,32 @@ impl Fixture {
         a
     }
 
-    /// The command fails with status 1 (a usage error would be 2) and prints the refusal.
-    #[track_caller]
+    /// The command fails with status 1 (a usage error would be 2) and prints the refusal; a miss is recorded, not thrown.
     fn refuses(&self, command: &str, list: &str, ids: &[&str], expect: &str) {
         let out = self.run(&self.args(command, list, ids));
         let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "{command} {ids:?} on {list}: {err}"
-        );
-        assert!(
-            err.contains(expect),
-            "{command} {ids:?} on {list}: expected {expect:?} in {err}"
-        );
+        let row = format!("{command} {ids:?} on {list}");
+        if out.status.code() != Some(1) {
+            self.failures.borrow_mut().push(format!(
+                "{row}: status {:?}, not 1: {err}",
+                out.status.code()
+            ));
+        } else if !err.contains(expect) {
+            self.failures
+                .borrow_mut()
+                .push(format!("{row}: expected {expect:?} in {err}"));
+        }
     }
 
     fn finish(self) {
+        let failures = self.failures.take();
         fs::remove_dir_all(&self.root).unwrap();
+        assert!(
+            failures.is_empty(),
+            "{} rows failed:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 }
 
@@ -214,15 +227,32 @@ fn text(template: &str, id: &str) -> String {
 }
 
 #[test]
-fn fetch_refuses_held_out_markdown_and_invalid_history_before_any_fetch() {
+fn fetch_refuses_held_out_markdown_before_any_fetch() {
     let fx = Fixture::new();
-    fx.refuses("fetch", "markdown.toml", &["markdown-held"], "markdown-held is held out: it is fetched only with the owner's approval (--held-out-approved)");
+    fx.refuses(
+        "fetch",
+        "markdown.toml",
+        &["markdown-held"],
+        "markdown-held is held out: it is fetched only with the owner's approval (--held-out-approved)",
+    );
+    fx.finish();
+}
+
+#[test]
+fn fetch_refuses_held_out_legacy_corpora_as_before() {
+    let fx = Fixture::new();
     fx.refuses(
         "fetch",
         "legacy.toml",
         &["rust-held"],
         "rust-held is held out: it is fetched only with the owner's approval (--held-out-approved)",
     );
+    fx.finish();
+}
+
+#[test]
+fn fetch_refuses_a_list_with_history_on_a_held_out_corpus() {
+    let fx = Fixture::new();
     fx.refuses(
         "fetch",
         "history-held.toml",
