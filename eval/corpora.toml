@@ -14,6 +14,11 @@
 # executes     what the corpus would execute if built or installed: build_scripts, proc_macros, install_scripts, clr,
 #              triggers (none of them are ever built or installed).
 # stripped     files the fetcher removed (development.md's strip list).
+# history      optional, under an entry: [[corpus.history.endpoint]] pins a further commit of the same project (commit,
+#              tree_digest, licence, executes, stripped, reviewer, reviewed: all required) and [[corpus.history.pair]]
+#              names a real before/after pair of pinned commits (full lowercase SHAs). Pairs have no id: the entry's id
+#              and held_out apply to them, and held-out entries carry no history. Language "markdown" ids are
+#              "markdown-" followed by the repository name as above (docs/development.md, "Corpora and oracles").
 # reviewer     who checked the entry: Cargo.toml files (no dependency tables with entries, no build key, no
 #              proc-macro), no build.rs, no proc_macro use, the licence file.
 #
