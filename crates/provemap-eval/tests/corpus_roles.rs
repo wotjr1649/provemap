@@ -48,7 +48,9 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&root).unwrap();
+        // as tests/a1_exit.rs: the fixture directory must be new, never a leftover of an earlier process
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&root).unwrap();
         let legacy: String = LEGACY.iter().map(entry).collect();
         let markdown: String = legacy.clone() + &MARKDOWN.iter().map(entry).collect::<String>();
         // a held-out corpus carrying history: loadable by the types, refused by the validator; the table attaches to
