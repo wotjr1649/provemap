@@ -641,6 +641,8 @@ pub struct Indexer<E: Extractor> {
     read_stats: HashMap<String, ReadStat>,
     discovery_observed: bool,
     checkpoint_owed: Option<u64>,
+    /// The stored rows have been checked against the stored partition set (once per Indexer, on its first attempt).
+    rows_checked: bool,
 }
 
 /// What a read found of a file it did not index again: its content unchanged (`hash`: the index's) or binary (`None`).
@@ -724,6 +726,7 @@ impl<E: Extractor> Indexer<E> {
             read_stats: HashMap::new(),
             discovery_observed: false,
             checkpoint_owed: None,
+            rows_checked: false,
         }
     }
 
@@ -744,13 +747,23 @@ impl<E: Extractor> Indexer<E> {
 
     /// The members and their tiers as the JSON text of `meta` `partitions`: an object from name to tier, sorted by name
     /// (S5-3). A changed set or a changed tier is another graph.
-    fn partition_names(&self) -> String {
-        let tiers: std::collections::BTreeMap<&str, u8> = self
-            .members()
-            .iter()
-            .map(|m| (m.name(), m.tier()))
-            .collect();
-        serde_json::json!(tiers).to_string()
+    fn partition_names(&self) -> store::Result<String> {
+        Ok(serde_json::json!(self.partition_map()?).to_string())
+    }
+
+    /// The members and their tiers. A name given by two members is refused before anything is collected: merging them would
+    /// stamp a set that is neither member's.
+    fn partition_map(&self) -> store::Result<std::collections::BTreeMap<String, u8>> {
+        let mut tiers = std::collections::BTreeMap::new();
+        for m in self.members() {
+            if tiers.insert(m.name().to_string(), m.tier()).is_some() {
+                return Err(StoreError::Invalid(format!(
+                    "two members of the graph own the partition {:?}",
+                    m.name()
+                )));
+            }
+        }
+        Ok(tiers)
     }
 
     /// The tier of the member that owns `path` (S5-4): the guard looks at the owner of the site, not at a set-wide tier.
@@ -763,14 +776,24 @@ impl<E: Extractor> Indexer<E> {
     }
 
     /// Orphan rows of a partition this build no longer has would be unsound: a graph is read only by the set of
-    /// partitions that built it.
-    fn check_partitions(&self) -> store::Result<()> {
-        let now = self.partition_names();
-        match self.writer.meta("partitions")? {
+    /// partitions that built it. A published graph whose record is lost is `Corrupt` ([store::partitions_record]), for the
+    /// same writer as for another: nothing is stamped on it. On the first attempt of an Indexer the stored rows must also
+    /// agree with the stored set ([store::partition_rows_agree]): a graph restamped by an earlier build is refused, unchanged.
+    fn check_partitions(&mut self) -> store::Result<()> {
+        let map = self.partition_map()?;
+        let now = serde_json::json!(map).to_string();
+        match self.writer.partitions_record()? {
             Some(stored) if stored != now => Err(StoreError::Invalid(format!(
                 "the graph was built by the partitions {stored}, this indexer has {now}"
             ))),
-            _ => Ok(()),
+            Some(_) => {
+                if !self.rows_checked {
+                    self.writer.check_partition_rows(&map)?;
+                    self.rows_checked = true;
+                }
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 
@@ -1682,8 +1705,7 @@ impl<E: Extractor> Indexer<E> {
         } else {
             BTreeSet::new()
         };
-        let recorded_partitions = self.writer.meta("partitions")?;
-        let partitions = self.partition_names();
+        let partitions = self.partition_names()?;
         // a new HEAD to record commits even without a file change
         let new_head = match &head {
             Some(h) => self.writer.head()? != *h,
@@ -1721,7 +1743,9 @@ impl<E: Extractor> Indexer<E> {
         if new_inputs {
             tx.set_meta("walk_inputs", &inputs)?;
         }
-        if recorded_partitions.is_none() {
+        // read inside the publishing transaction: a record lost since the attempt began is Corrupt here (rolled back), and
+        // only a graph never published (version 0) is stamped
+        if store::partitions_record(tx.conn())?.is_none() {
             tx.set_meta("partitions", &partitions)?;
         }
         let before = symbol_rows(tx.conn(), &paths)?;
