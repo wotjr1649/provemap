@@ -42,7 +42,7 @@ pub fn symbol(name: &str, at: u32) -> Symbol {
 pub fn file(path: &str, hash: &str) -> FileRecord {
     FileRecord {
         path: path.into(),
-        language: Some("rust".into()),
+        language: "rust".into(),
         owned: true,
         encoding: "utf-8".into(),
         size: 100,

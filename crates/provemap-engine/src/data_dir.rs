@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The schema of graph.db; part of the engine id.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// A graph-content limit's default as an identity value; a limit past `u32::MAX` fails the build.
 const fn limit(value: u64) -> u32 {
@@ -27,6 +27,7 @@ const fn limit(value: u64) -> u32 {
 /// puts configured values here instead of the defaults.
 pub const COMPONENTS: &[(&str, u32)] = &[
     ("schema", SCHEMA_VERSION),
+    ("detector", crate::detect::DETECTOR_VERSION),
     ("extractor.rust", crate::rust::EXTRACTOR_VERSION),
     ("resolver.rust", crate::rust::RESOLVER_VERSION),
     ("extractor.typescript", crate::typescript::EXTRACTOR_VERSION),
@@ -42,6 +43,10 @@ pub const COMPONENTS: &[(&str, u32)] = &[
     (
         "graph.inputs.exclude_text_bytes",
         limit(crate::discover::EXCLUDE_TEXT_BYTES),
+    ),
+    (
+        "graph.detect.head_bytes",
+        limit(crate::detect::HEAD_BYTES as u64),
     ),
     (
         "graph.parse_timeout_ms",

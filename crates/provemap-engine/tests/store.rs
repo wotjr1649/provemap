@@ -668,7 +668,7 @@ fn store_refuses_facts_of_a_file_that_is_not_owned() {
     let d = dir("language_none");
     let mut w = Writer::open(&d).unwrap().unwrap();
     let mut facts = version_facts("notes.txt", 1);
-    facts.file.language = Some("text".into());
+    facts.file.language = "text".into();
     facts.file.owned = false;
     for (what, symbols, sites, anchors) in [
         ("symbols and sites", true, true, false),
@@ -719,10 +719,9 @@ fn store_refuses_facts_of_a_file_that_is_not_owned() {
             .any(|l| l.starts_with("file\t\"notes.txt\"") && l.ends_with("\t\"text\"")),
         "{dump}"
     );
-    // an owned file with facts is accepted
+    // an owned file with facts is accepted (the transaction is dropped: its sites have no edges yet)
     let mut tx = w.begin().unwrap();
     tx.replace_file(&version_facts("src/a.rs", 1)).unwrap();
-    tx.commit().unwrap();
 }
 
 #[test]

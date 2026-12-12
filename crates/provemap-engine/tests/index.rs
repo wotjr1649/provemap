@@ -9,7 +9,7 @@ use provemap_engine::store::Reader;
 use std::time::Duration;
 
 /// Architecture §5: a row's language is its owner partition, not the dialect the extractor parsed it as (`cargo` is a
-/// Rust input), and a path no extractor owns has none.
+/// Rust input), and a path no extractor owns carries the detector's label (S5-1).
 #[test]
 fn rows_carry_the_owner_partition_not_the_dialect() {
     let base = tmp("owner_language");
@@ -46,7 +46,7 @@ fn rows_carry_the_owner_partition_not_the_dialect() {
         files,
         [
             "\"Cargo.toml\":\"rust\"",
-            "\"notes.txt\":null",
+            "\"notes.txt\":\"text\"",
             "\"src/lib.rs\":\"rust\""
         ]
     );

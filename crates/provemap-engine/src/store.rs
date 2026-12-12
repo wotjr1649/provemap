@@ -195,7 +195,7 @@ const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
 CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE files (
-    path TEXT PRIMARY KEY, language TEXT, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+    path TEXT PRIMARY KEY, language TEXT NOT NULL, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
     hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE symbols (
@@ -950,19 +950,15 @@ impl WriteTxn<'_> {
             ],
         )?;
         // symbols and sites carry the language of the file that holds them (architecture §5): never another value
-        let language = match (
-            &f.language,
-            facts.symbols.is_empty() && facts.sites.is_empty(),
-        ) {
-            (Some(language), _) => language.as_str(),
-            (None, true) => "",
-            (None, false) => {
-                return Err(invalid(format!(
-                    "{}: facts of a file that no language owns",
-                    f.path
-                )));
-            }
-        };
+        if !f.owned
+            && !(facts.symbols.is_empty() && facts.sites.is_empty() && facts.anchors.is_empty())
+        {
+            return Err(invalid(format!(
+                "{}: facts of a file that is not owned by a language",
+                f.path
+            )));
+        }
+        let language = f.language.as_str();
         let symbols = &facts.symbols;
         let mut order: Vec<usize> = (0..symbols.len()).collect();
         order.sort_by_key(|&i| (symbols[i].item_span.start, symbols[i].name_span.start));

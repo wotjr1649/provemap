@@ -63,10 +63,10 @@ pub struct Anchor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRecord {
     pub path: String,
-    /// The partition that owns the file (`Extractor::owner`), or `None` for a path-only file; the language of its symbols
-    /// and sites too.
-    pub language: Option<String>,
-    /// Whether a partition owns the file (and so may store facts of it).
+    /// The assigned language (S5-1): the owner's partition id when a partition owns the file, else the detector's label,
+    /// else `unknown`; the language of the symbols and sites of an owned file. Never empty.
+    pub language: String,
+    /// Whether a partition owns the file; only an owned file may have symbols, sites and anchors. Not stored.
     pub owned: bool,
     pub encoding: String,
     pub size: u64,
