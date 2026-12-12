@@ -2046,7 +2046,7 @@ fn text_forms() {
 /// T7b: the lexical contract of the shebang line (design S5-2 rule 2), by hand.
 #[test]
 fn shebang_lexical_contract() {
-    let cases: [(&str, &str, &str); 27] = [
+    let cases: [(&str, &str, &str); 31] = [
         ("a", "#!/usr/bin/env python3.11\nx = 1\n", "python"),
         ("a", "#! /usr/bin/env  bash\n", "shell"),
         ("a", "#!/usr/bin/env\tbash\n", "shell"),
@@ -2070,6 +2070,11 @@ fn shebang_lexical_contract() {
         ("스크립트", "#!/usr/bin/env python3\n", "python"),
         ("a", "#!/usr/bin/osascript -l JavaScript\n", "unknown"),
         ("a", "#!/usr/bin/osascript\n", "applescript"),
+        // review 210 F1: the one trailing version is removed before the osascript language-option exception
+        ("run", "#!/usr/bin/osascript.1 -l JavaScript\n", "unknown"),
+        ("run", "#!/usr/bin/env -S osascript.1 -lJavaScript\r\n", "unknown"),
+        ("run.py", "#!/usr/bin/osascript.1 -l JavaScript\n", "python"),
+        ("a", "#!/usr/bin/osascript.1\n", "applescript"),
         ("a", "#!/usr/bin/python3.\n", "unknown"),
         ("a", "#!/usr/bin/PYTHON3\n", "unknown"),
         ("a.py", "#!/bin/true\nprint(1)\n", "python"),
