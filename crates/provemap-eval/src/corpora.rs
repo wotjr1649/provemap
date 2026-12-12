@@ -312,7 +312,7 @@ fn check_scoped(corpora: &[Corpus]) -> Result<()> {
                 continue;
             }
             let (x, y) = (&a.id, &b.id);
-            if a.id.to_ascii_lowercase() == b.id.to_ascii_lowercase()
+            if a.id.eq_ignore_ascii_case(&b.id)
                 && (a.language == "markdown" || b.language == "markdown")
             {
                 bail!("{x} and {y} differ only in letter case");
