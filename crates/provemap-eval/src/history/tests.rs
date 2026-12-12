@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -478,6 +478,8 @@ impl Dl {
         if let Some(f) = &*self.during.borrow() {
             f(dir);
         }
+        // the downloader creates its destination before it extracts, so an archive without files leaves an empty one
+        fs::create_dir_all(dir).expect("setup: the fake creates its destination");
         put(dir, &self.files);
         Ok(Tree {
             digest: digest_of(&self.files),
@@ -963,9 +965,10 @@ fn pin_fill_never_overwrites_and_the_final_proof_reads_the_disk_again() {
     let w = World::with("pin-fill-a", default_ents(), false);
     let t = w.tree(DOCS, 'a');
     let tt = t.clone();
+    // directories are created just before their first file, so the foreign file is a later root-level path
     let collide = move |k: usize, dir: &Path| {
         if k == 1 {
-            fs::write(dir.join("docs/a.md"), b"foreign")?;
+            fs::write(dir.join("keep.md"), b"foreign")?;
         }
         let _ = &tt;
         Ok(())
@@ -977,7 +980,27 @@ fn pin_fill_never_overwrites_and_the_final_proof_reads_the_disk_again() {
     let dl = Dl::new(tree_files('a'));
     let (r, _) = pin_cmd(&w, &[DOCS], &full('a'), false, &dl, &h);
     r.expect_err("a colliding file must fail the fill");
-    assert_eq!(fs::read(t.join("docs/a.md")).unwrap(), b"foreign");
+    assert_eq!(fs::read(t.join("keep.md")).unwrap(), b"foreign");
+    // a foreign directory where the fill needs to create one is an error as well: nothing is reused or overwritten
+    let w = World::with("pin-fill-c", default_ents(), false);
+    let dir_collide = |k: usize, dir: &Path| {
+        if k == 1 {
+            fs::create_dir(dir.join("docs"))?;
+            fs::write(dir.join("docs/a.md"), b"foreign")?;
+        }
+        Ok(())
+    };
+    let h = Hooks {
+        fill_step: Box::new(dir_collide),
+        ..Hooks::real()
+    };
+    let dl = Dl::new(tree_files('a'));
+    let (r, _) = pin_cmd(&w, &[DOCS], &full('a'), false, &dl, &h);
+    r.expect_err("a foreign directory must fail the fill");
+    assert_eq!(
+        fs::read(w.tree(DOCS, 'a').join("docs/a.md")).unwrap(),
+        b"foreign"
+    );
     let w = World::with("pin-fill-b", default_ents(), false);
     let append = |k: usize, dir: &Path| {
         if k == 1 {
@@ -1315,11 +1338,12 @@ fn grammar(out: &str) -> &str {
             .expect("a result line");
         let parts: Vec<&str> = r.split(' ').collect();
         assert!(
-            parts.len() == 4
+            parts.len() == 5
                 && number(parts[0])
                 && parts[1] == "failed"
                 && number(parts[2])
-                && parts[3].starts_with("codes "),
+                && parts[3] == "codes"
+                && parts[4].split(',').all(|c| !c.is_empty()),
             "{last}"
         );
     }
@@ -1522,13 +1546,13 @@ fn replay_keeps_every_byte_pattern() {
     let mut a: Owned = vec![
         ("crlf.txt".into(), b"a\r\nb\r\n".to_vec()),
         ("bom.txt".into(), vec![0xEF, 0xBB, 0xBF, b'x']),
-        ("nul.bin".into(), vec![0, 1, 0, 2]),
+        ("binary.dat".into(), vec![0, 1, 0, 2]),
         ("empty.txt".into(), vec![]),
     ];
     let mut b: Owned = vec![
         ("crlf.txt".into(), b"a\r\nc\r\n".to_vec()),
         ("bom.txt".into(), vec![0xEF, 0xBB, 0xBF, b'y']),
-        ("nul.bin".into(), vec![0, 1, 0, 3]),
+        ("binary.dat".into(), vec![0, 1, 0, 3]),
         ("empty.txt".into(), b"now\n".to_vec()),
     ];
     for n in [0usize, 1, 65_535, 65_536, 65_537, 131_073] {
@@ -2836,4 +2860,211 @@ fn a_killed_run_leaves_its_root_and_a_later_run_never_touches_it() {
         [root.file_name().unwrap().to_string_lossy().into_owned()]
     );
     assert_eq!(listing(&root), kept, "the killed run's root is untouched");
+}
+
+// ---- ancestors of the cache trees and writer failures (owner's source audit of implementation 1) -----------------------
+
+/// Replay checks dest and dest/<id> as plain directories before it opens anything, each independently of the other.
+#[test]
+fn replay_refuses_a_link_like_ancestor_of_the_cache_before_reading_anything() {
+    for (name, ancestor) in [("dest", 0usize), ("dest-id", 1)] {
+        let w = World::new(&format!("replay-ancestor-{name}"));
+        let target = if ancestor == 0 {
+            w.dest.clone()
+        } else {
+            w.dest.join(DOCS)
+        };
+        let opens = Rc::new(std::cell::Cell::new(0usize));
+        let counted = opens.clone();
+        let hit = target.clone();
+        let h = Hooks {
+            attributes: Box::new(move |p, m| if p == hit { 0x400 } else { attributes(m) }),
+            open: Box::new(move |p| {
+                counted.set(counted.get() + 1);
+                Ok(Box::new(File::open(p)?))
+            }),
+            ..Hooks::real()
+        };
+        let before = listing(&w.fx.root);
+        let r = replay_with(&w, DOCS, &w.temp, &h);
+        let e = err_text(&r.result);
+        assert!(
+            e.contains("not a plain directory (reparse_point)"),
+            "{name}: {e}"
+        );
+        assert!(r.out.is_empty(), "{name}: stdout {:?}", r.out);
+        assert_eq!(opens.get(), 0, "{name}: no tree file was opened");
+        assert_eq!(listing(&w.fx.root), before, "{name}: nothing was created");
+        // the control: the same hook aimed at a path that is no ancestor does not refuse
+        let w = World::new(&format!("replay-ancestor-control-{name}"));
+        let elsewhere = w.fx.p("elsewhere");
+        let h = Hooks {
+            attributes: Box::new(move |p, m| if p == elsewhere { 0x400 } else { attributes(m) }),
+            ..Hooks::real()
+        };
+        ok(&replay_with(&w, DOCS, &w.temp, &h));
+    }
+    // an absent pin tree is still its own refusal, with the ancestors plain
+    let w = World::new("replay-ancestor-absent");
+    fs::remove_dir_all(w.tree(DOCS, 'c')).unwrap();
+    let r = replay(&w, DOCS);
+    assert!(
+        err_text(&r.result).contains(&format!("{DOCS}@{} is not retrieved", full('c'))),
+        "{:?}",
+        r.result
+    );
+}
+
+/// A writer that fails once the text it is given contains `needle` (a write), or on the first flush after that.
+struct Failing {
+    needle: &'static str,
+    on_flush: bool,
+    seen: bool,
+    got: Vec<u8>,
+}
+
+impl Failing {
+    fn on_write(needle: &'static str) -> Failing {
+        Failing {
+            needle,
+            on_flush: false,
+            seen: false,
+            got: vec![],
+        }
+    }
+
+    fn on_flush(needle: &'static str) -> Failing {
+        Failing {
+            needle,
+            on_flush: true,
+            seen: false,
+            got: vec![],
+        }
+    }
+}
+
+impl io::Write for Failing {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let hit = String::from_utf8_lossy(b).contains(self.needle);
+        if hit && !self.on_flush {
+            return Err(io::Error::other("the writer refuses"));
+        }
+        self.seen |= hit;
+        self.got.extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.on_flush && self.seen {
+            return Err(io::Error::other("the flush refuses"));
+        }
+        Ok(())
+    }
+}
+
+fn replay_into(w: &World, out: &mut dyn io::Write) -> (anyhow::Result<()>, String) {
+    let mut err = Vec::new();
+    let r = history_replay_cmd(
+        DOCS,
+        &w.list,
+        &w.dest,
+        &w.temp,
+        out,
+        &mut err,
+        &Hooks::real(),
+    );
+    (r, String::from_utf8_lossy(&err).into_owned())
+}
+
+#[test]
+fn a_write_error_only_on_the_result_line_or_its_flush_is_a_failed_run() {
+    for (what, mut out) in [
+        ("the result line", Failing::on_write("result ok")),
+        (
+            "the flush after the result line",
+            Failing::on_flush("result ok"),
+        ),
+    ] {
+        let w = World::new("write-result");
+        let (r, _) = replay_into(&w, &mut out);
+        let e = err_text(&r);
+        assert!(e.contains("write"), "{what}: {e}");
+        assert!(
+            !String::from_utf8_lossy(&out.got).contains("result FAILED"),
+            "{what}: the failure is the exit status, not a second result line"
+        );
+        // the pairs verified and were cleaned before the result line: nothing was retracted or kept
+        assert!(roots(&w).is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn an_earlier_write_error_keeps_the_root_and_fails_the_run_with_the_write_code() {
+    let w = World::new("write-early");
+    let mut out = Failing::on_write("pair 1 ");
+    let (r, err) = replay_into(&w, &mut out);
+    let e = err_text(&r);
+    assert!(e.contains("codes write"), "{e}");
+    let got = String::from_utf8_lossy(&out.got).into_owned();
+    assert_eq!(grammar(&got), "result FAILED pairs 3 failed 0 codes write");
+    assert!(!got.contains("result ok"));
+    assert!(
+        got.contains("pair 2 ") && got.contains("pair 3 "),
+        "later pairs still ran: {got}"
+    );
+    assert_eq!(roots(&w).len(), 1, "the root is kept: {err}");
+    assert!(err.contains(&roots(&w)[0]));
+}
+
+#[test]
+fn a_writer_error_after_a_successful_retrieval_is_a_failed_command() {
+    for (what, make) in [
+        ("write", Failing::on_write as fn(&'static str) -> Failing),
+        ("flush", Failing::on_flush),
+    ] {
+        let w = World::with(&format!("pin-writer-{what}"), default_ents(), false);
+        let dl = Dl::new(tree_files('a'));
+        let ids = vec![DOCS.to_string()];
+        let paths = Paths {
+            corpora: w.list.clone(),
+            dest: Some(w.dest.clone()),
+        };
+        let args = FetchArgs {
+            ids: &ids,
+            alt: false,
+            held_out_approved: false,
+            pin: Some(&full('a')),
+            paths: &paths,
+        };
+        let mut out = make("verified");
+        let r = fetch_cmd(&args, &|r, c, d| dl.call(r, c, d), &Hooks::real(), &mut out);
+        assert!(
+            r.is_err(),
+            "{what}: a writer that fails is a failed command"
+        );
+        // the tree itself is retrieved and verified: the command reports what it could not say
+        assert_eq!(dl.count(), 1, "{what}");
+        assert_eq!(
+            listing(&w.tree(DOCS, 'a'))
+                .values()
+                .filter(|n| matches!(n, Node::File(_)))
+                .count(),
+            tree_files('a').len(),
+            "{what}"
+        );
+    }
+}
+
+/// A reserved Windows stem is refused whatever its extension (the control of the embedded-NUL-content row, which uses a
+/// valid name).
+#[test]
+fn scan_refuses_a_reserved_name_stem_with_an_extension() {
+    let fx = Fx::new("reserved");
+    for name in ["nul.bin", "con.txt", "aux", "com1.md"] {
+        let dir = fx.p(&format!("t-{name}"));
+        put(&dir, &[(name, b"x")]);
+        let e = scan(&dir, &Hooks::real()).expect_err(name);
+        assert_eq!(e.code, "scan", "{name}");
+        assert!(e.msg.contains("reserved_name"), "{name}: {}", e.msg);
+    }
 }
