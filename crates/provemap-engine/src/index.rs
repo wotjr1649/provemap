@@ -1858,15 +1858,14 @@ impl<E: Extractor> Indexer<E> {
         }
         for edge in &edges {
             // S5-4: a tier-0 or tier-1 language never stores `resolved`; the update fails and rolls back, nothing is downgraded
-            if edge.status == Status::Resolved {
-                if let Some(tier) =
+            if edge.status == Status::Resolved
+                && let Some(tier) =
                     Self::owner_tier(&self.extractor, &edge.site.path).filter(|t| *t < 2)
-                {
-                    return Err(StoreError::Invalid(format!(
-                        "{}: a resolved edge from a tier {tier} language",
-                        edge.site.path
-                    )));
-                }
+            {
+                return Err(StoreError::Invalid(format!(
+                    "{}: a resolved edge from a tier {tier} language",
+                    edge.site.path
+                )));
             }
             tx.set_edge(edge)?;
         }

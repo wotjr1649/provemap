@@ -2875,7 +2875,7 @@ fn labels_never_reach_resolution() {
             ix.update(&[name.into(), renamed.clone()]).unwrap(),
         );
         std::fs::remove_file(root.join(&renamed)).unwrap();
-        record("remove", ix.update(&[renamed.clone()]).unwrap());
+        record("remove", ix.update(std::slice::from_ref(&renamed)).unwrap());
         seen.push((name.to_string(), runs));
     }
     for w in seen.windows(2) {
@@ -2970,7 +2970,7 @@ fn tier1_never_resolved() {
                     .graph_version,
                 version
             );
-            assert!(statuses(&data).get("resolved").is_none());
+            assert!(!statuses(&data).contains_key("resolved"));
         } else {
             result.unwrap();
             assert_eq!(
