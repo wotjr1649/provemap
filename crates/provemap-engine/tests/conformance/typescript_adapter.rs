@@ -1,5 +1,6 @@
 //! The TypeScript adapter (TS and TSX cases): its fixture is a small package (tests/fixtures/typescript). Its matrix row is the one of
-//! design 2.4; entries marked by a run are noted where the run changed them.
+//! design 2.4 as revised by owner item 12 (S4 PR 4b): rule 5 must fail a seed, its witness being the `shadow-extends-target` mutation
+//! (an unowned file `base.txt` shadows the `extends` target `base.txt.json` of the root configuration).
 
 use super::adapter::{Adapter, OverLimit, Rule};
 use provemap_engine::index::Extractor;
@@ -52,7 +53,7 @@ impl Adapter for TypeScriptAdapter {
             (2, Rule::Redundant),
             (3, Rule::MustFail),
             (4, Rule::MustFail),
-            (5, Rule::NoOp),
+            (5, Rule::MustFail),
             (6, Rule::Redundant),
         ]
     }

@@ -171,15 +171,15 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # One job per workload that needs the release provemap-eval: spec A2 on rust-crawdad (50 seeds, then the invalidator
-  # mutation test) and spec A1 on the development corpora of each language. Each leg builds its own binary and fetches only
-  # its corpora, by commit with the fetcher (docs/development.md, "Corpora and oracles"), into the runner's temporary
-  # directory.
+  # mutation test), spec B4 on typescript-tsyringe (50 seeds, then the invalidator mutation test in five legs split by seed range)
+  # and spec A1 on the development corpora of each language. Each leg builds its own binary and fetches only its corpora, by
+  # commit with the fetcher (docs/development.md, "Corpora and oracles"), into the runner's temporary directory.
   eval:
     runs-on: windows-2025
     strategy:
       fail-fast: false
       matrix:
-        lane: [differential, mutation, a1-rust, a1-typescript]
+        lane: [differential, mutation, differential-ts, mutation-ts-must-fail, mutation-ts-2-a, mutation-ts-2-b, mutation-ts-6-a, mutation-ts-6-b, a1-rust, a1-typescript]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,6 +219,36 @@ jobs:
       - name: Invalidator mutation test
         if: ${{ matrix.lane == 'mutation' }}
         run: ./target/release/provemap-eval differential-rust rust-crawdad --mutation --seeds 100 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Fetch typescript-tsyringe
+        if: ${{ startsWith(matrix.lane, 'differential-ts') || startsWith(matrix.lane, 'mutation-ts') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./target/release/provemap-eval fetch typescript-tsyringe --dest "$env:RUNNER_TEMP/corpora"
+      - name: Differential test (B4, TypeScript, 50 seeds)
+        if: ${{ matrix.lane == 'differential-ts' }}
+        run: ./target/release/provemap-eval differential-typescript typescript-tsyringe --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      # The rules of the TypeScript column of architecture §11 (owner item 13: every seed, switch and assertion kept, split by seed
+      # range so that each leg, setup included, stays well under the 600 s of spec B11). The rules that must fail a seed (1, 3, 4, 5)
+      # stop at the first seed that does and share one leg; each asserted-silent rule (2 and 6) runs its 100 seeds as two legs of 50.
+      - name: Invalidator mutation test (TypeScript, rules 1, 3, 4, 5)
+        if: ${{ matrix.lane == 'mutation-ts-must-fail' }}
+        run: |
+          foreach ($rule in 1, 3, 4, 5) {
+            ./target/release/provemap-eval differential-typescript typescript-tsyringe --mutation --rule $rule --seeds 100 --dest "$env:RUNNER_TEMP/corpora"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Invalidator mutation test (TypeScript, rule 2, seeds 0 to 49)
+        if: ${{ matrix.lane == 'mutation-ts-2-a' }}
+        run: ./target/release/provemap-eval differential-typescript typescript-tsyringe --mutation --rule 2 --first 0 --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Invalidator mutation test (TypeScript, rule 2, seeds 50 to 99)
+        if: ${{ matrix.lane == 'mutation-ts-2-b' }}
+        run: ./target/release/provemap-eval differential-typescript typescript-tsyringe --mutation --rule 2 --first 50 --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Invalidator mutation test (TypeScript, rule 6, seeds 0 to 49)
+        if: ${{ matrix.lane == 'mutation-ts-6-a' }}
+        run: ./target/release/provemap-eval differential-typescript typescript-tsyringe --mutation --rule 6 --first 0 --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
+      - name: Invalidator mutation test (TypeScript, rule 6, seeds 50 to 99)
+        if: ${{ matrix.lane == 'mutation-ts-6-b' }}
+        run: ./target/release/provemap-eval differential-typescript typescript-tsyringe --mutation --rule 6 --first 50 --seeds 50 --dest "$env:RUNNER_TEMP/corpora"
       # The development (not held-out) corpora of eval/corpora.toml. The A1 command exits non-zero when a gate fails.
       - name: Fetch Rust development corpora
         if: ${{ matrix.lane == 'a1-rust' }}

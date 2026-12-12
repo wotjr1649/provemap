@@ -115,6 +115,23 @@ pub fn search(
     tag: &str,
     jobs: usize,
 ) -> Result<Outcome> {
+    search_with(seeds, tag, jobs, &|seed, scratch, kinds| {
+        run_seed(seed, base, alt, invalidation, scratch, kinds)
+    })
+}
+
+/// One seed of a language's differential test: the number, the scratch directory and the operation-kind counter.
+pub type SeedRun<'a> = dyn Fn(u64, &Path, &mut BTreeMap<String, usize>) -> Result<std::result::Result<usize, Failure>>
+    + Sync
+    + 'a;
+
+/// [search] over any language's seed runner.
+pub fn search_with(
+    seeds: std::ops::Range<u64>,
+    tag: &str,
+    jobs: usize,
+    run: &SeedRun<'_>,
+) -> Result<Outcome> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     let next = AtomicU64::new(seeds.start);
@@ -131,7 +148,7 @@ pub fn search(
                     let scratch = std::env::temp_dir()
                         .join(format!("provemap-a2-{}-{tag}-{seed}", std::process::id()));
                     let mut kinds = BTreeMap::new();
-                    let outcome = run_seed(seed, base, alt, invalidation, &scratch, &mut kinds);
+                    let outcome = run(seed, &scratch, &mut kinds);
                     let mut f = found.lock().expect("no thread panics holding the lock");
                     match outcome {
                         Ok(Ok(n)) => {
@@ -284,7 +301,7 @@ pub fn writer(data: &Path) -> Result<Writer> {
     Writer::open(data)?.context("another writer holds the scratch data directory")
 }
 
-fn dump(data: &Path) -> Result<String> {
+pub fn dump(data: &Path) -> Result<String> {
     Ok(Reader::open(data)?
         .read(|conn| {
             store::completion(conn)?.require_ready()?;
@@ -300,7 +317,7 @@ fn full_dump(root: &Path, data: &Path) -> Result<String> {
     dump(data)
 }
 
-fn first_difference(a: &str, b: &str) -> String {
+pub fn first_difference(a: &str, b: &str) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
     let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let mut out = String::new();
@@ -321,10 +338,10 @@ pub fn put(root: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
 }
 
 /// splitmix64, as in the toy differential test.
-struct Rng(u64);
+pub struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -332,7 +349,7 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         if n == 0 {
             0
         } else {
@@ -340,7 +357,7 @@ impl Rng {
         }
     }
 
-    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+    pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         &items[self.below(items.len())]
     }
 }
