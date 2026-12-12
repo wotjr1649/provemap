@@ -174,6 +174,35 @@ pub fn completion(conn: &Connection) -> Result<Completion> {
     })
 }
 
+/// One row of [LanguageStatus]: a language with at least one file in the snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageCount {
+    pub language: String,
+    /// Linguist's `type` of the id (`programming`, `data`, `markup`, `prose`); `None` for `unknown`.
+    pub kind: Option<&'static str>,
+    pub tier: u8,
+    pub files: u64,
+}
+
+/// The languages of one persisted snapshot (spec B1, design S5-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageStatus {
+    pub index_state: &'static str,
+    /// `meta.partitions`: each member's name and tier.
+    pub partitions: BTreeMap<String, u8>,
+    /// Ordered by language id bytes.
+    pub languages: Vec<LanguageCount>,
+}
+
+/// STUB (red): the real function comes with the next commit.
+pub fn language_status(conn: &Connection) -> Result<LanguageStatus> {
+    Ok(LanguageStatus {
+        index_state: completion(conn)?.index_state(),
+        partitions: BTreeMap::new(),
+        languages: Vec::new(),
+    })
+}
+
 fn strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(sql)?;
     Ok(stmt
