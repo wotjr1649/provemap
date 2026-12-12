@@ -4,6 +4,7 @@
 pub mod confine;
 pub mod data_dir;
 pub mod data_name;
+pub mod detect;
 pub mod discover;
 pub mod fresh;
 pub mod git_index;

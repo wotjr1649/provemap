@@ -1142,6 +1142,7 @@ dependencies = [
  "notify",
  "oxc_resolver",
  "rayon",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
