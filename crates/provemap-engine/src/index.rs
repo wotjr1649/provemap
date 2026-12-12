@@ -152,6 +152,10 @@ pub trait Extractor: Sync {
     fn owner(&self, path: &str) -> Option<&'static str> {
         self.language(path).map(|_| self.name())
     }
+    /// The tier of the language this extractor owns (2: extracted and resolved; 1: extracted only, never `resolved`).
+    fn tier(&self) -> u8 {
+        2
+    }
     /// The dialect of a path inside this extractor's language (`tsx`, `cargo`, `json`...), or `None` for a file it does not
     /// own. It selects the extraction in [Extractor::extract] and is not stored.
     fn language(&self, path: &str) -> Option<&'static str>;
@@ -738,10 +742,24 @@ impl<E: Extractor> Indexer<E> {
         members_of(&self.extractor)
     }
 
-    /// The member names as the JSON text of `meta` `partitions`.
+    /// The members and their tiers as the JSON text of `meta` `partitions`: an object from name to tier, sorted by name
+    /// (S5-3). A changed set or a changed tier is another graph.
     fn partition_names(&self) -> String {
-        let names: Vec<&str> = self.members().iter().map(|m| m.name()).collect();
-        serde_json::json!(names).to_string()
+        let tiers: std::collections::BTreeMap<&str, u8> = self
+            .members()
+            .iter()
+            .map(|m| (m.name(), m.tier()))
+            .collect();
+        serde_json::json!(tiers).to_string()
+    }
+
+    /// The tier of the member that owns `path` (S5-4): the guard looks at the owner of the site, not at a set-wide tier.
+    fn owner_tier(extractor: &E, path: &str) -> Option<u8> {
+        let owner = extractor.owner(path)?;
+        members_of(extractor)
+            .iter()
+            .find(|m| m.name() == owner)
+            .map(|m| m.tier())
     }
 
     /// Orphan rows of a partition this build no longer has would be unsound: a graph is read only by the set of
@@ -1553,6 +1571,7 @@ impl<E: Extractor> Indexer<E> {
     fn facts(extractor: &E, f: FileRead, hash: String) -> store::Result<FileFacts> {
         let language = extractor.language(&f.rel);
         let owner = extractor.owner(&f.rel);
+        let label: String;
         let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1563,8 +1582,16 @@ impl<E: Extractor> Indexer<E> {
                 }));
                 let failure = match extracted {
                     Ok(Ok((symbols, sites))) => {
+                        let label = Self::label(&f.rel, owner, &text);
                         return Ok(Self::file_facts(
-                            f, hash, owner, encoding, "ok", symbols, sites,
+                            f,
+                            hash,
+                            label,
+                            owner.is_some(),
+                            encoding,
+                            "ok",
+                            symbols,
+                            sites,
                         ));
                     }
                     Ok(Err(ExtractionError::Timeout)) => InputFailure::ParseTimeout,
@@ -1579,14 +1606,20 @@ impl<E: Extractor> Indexer<E> {
                         InputFailure::ParsePanic
                     }
                 };
+                label = Self::label(&f.rel, owner, &text);
                 (encoding, failure.parse_status(), vec![], vec![])
             }
-            Decoded::Unsupported => ("unknown", "unsupported_encoding", vec![], vec![]),
+            // the path alone decides: there is no text to read (S5-1)
+            Decoded::Unsupported => {
+                label = Self::label(&f.rel, owner, "");
+                ("unknown", "unsupported_encoding", vec![], vec![])
+            }
         };
         Ok(Self::file_facts(
             f,
             hash,
-            owner,
+            label,
+            owner.is_some(),
             encoding,
             parse_status,
             symbols,
@@ -1594,10 +1627,19 @@ impl<E: Extractor> Indexer<E> {
         ))
     }
 
+    /// The assigned language of a file (S5-1): its owner's partition id, else the detector's label.
+    fn label(path: &str, owner: Option<&str>, text: &str) -> String {
+        owner
+            .unwrap_or_else(|| crate::detect::detect(path, text))
+            .to_string()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn file_facts(
         f: FileRead,
         hash: String,
-        owner: Option<&str>,
+        language: String,
+        owned: bool,
         encoding: &str,
         parse_status: &str,
         symbols: Vec<Symbol>,
@@ -1606,7 +1648,8 @@ impl<E: Extractor> Indexer<E> {
         FileFacts {
             file: FileRecord {
                 path: f.rel,
-                language: owner.map(str::to_string),
+                language,
+                owned,
                 encoding: encoding.to_string(),
                 size: f.size,
                 mtime_ns: f.mtime_ns,
@@ -1814,6 +1857,16 @@ impl<E: Extractor> Indexer<E> {
             edges.push(edge);
         }
         for edge in &edges {
+            // S5-4: a tier-0 or tier-1 language never stores `resolved`; the update fails and rolls back, nothing is downgraded
+            if edge.status == Status::Resolved
+                && let Some(tier) =
+                    Self::owner_tier(&self.extractor, &edge.site.path).filter(|t| *t < 2)
+            {
+                return Err(StoreError::Invalid(format!(
+                    "{}: a resolved edge from a tier {tier} language",
+                    edge.site.path
+                )));
+            }
             tx.set_edge(edge)?;
         }
         report.version = Some(tx.publish()?);

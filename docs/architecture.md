@@ -31,9 +31,10 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 - **Data directory:** `%LOCALAPPDATA%\provemap\repos\<repo-id>\<engine-id>\` holds `graph.db` (with its WAL files),
   `writer.lock`, the owner record `owner.record` and, while a damaged database is replaced, `graph.db.reset`.
   `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
-  Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version, the extractor and resolver
-  version of every language extractor the build contains (`extractor.<name>`, `resolver.<name>`) and the default value
-  of every graph-content limit (`COMPONENTS` in `data_dir.rs`, one `name=value` line each), whether or not a run
+  Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version, the language detector's version
+  (`detector`), the extractor and resolver version of every language extractor the build contains
+  (`extractor.<name>`, `resolver.<name>`) and the default value of every graph-content limit (the detector's
+  `graph.detect.head_bytes` among them) (`COMPONENTS` in `data_dir.rs`, one `name=value` line each), whether or not a run
   uses them; a version is raised by hand whenever the output for the same bytes changes, and a test fails when it
   is not (§11). Processes of the same build share one graph per root; different builds never rebuild each other's graph.
   Separate worktrees are separate roots. Graph data is never tracked by git (spec B10), so the product opens it only
@@ -116,15 +117,19 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    cap, binary files (a NUL byte in the first 8 KiB), and cloud placeholders (decided from the enumeration attributes
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
-   - Languages by extension: `.rs` Rust; `.ts`, `.mts`, `.cts` TypeScript; `.tsx` TSX; `.sql` T-SQL; `.md`,
-     `.markdown` Markdown. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
+   - Languages: a file's language is the partition that owns it (`.rs` and `Cargo.toml` `rust`; `.ts`, `.mts`, `.cts`, `.tsx`, the
+     JavaScript and JSON files of the TypeScript rules and `.gitignore` `typescript`); every other file gets the language the detector
+     (`src/detect.rs`) decides from its path and the first 4 KiB of its decoded text: an exact file name, then a shebang, then the
+     longest extension with the heuristics of GitHub Linguist's data (pinned in `data/linguist/PIN.toml`), `unknown` when they leave
+     more than one language (`X.RS` and `A.TS` are `unknown`, never `rust` or `typescript`). `.sql` is `sql` unless the head says
+     T-SQL or PL/SQL (Linguist's group for `.sql` ends in SQL); who owns `.sql` is decided when a T-SQL member exists. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
      `extends` reach inside the root (any `.json` that is a JSON object of at most 64 KiB; a config that extends a file not
      held so makes its files' specifiers `parse_error`), `package.json`, and `.gitignore` (its text when at most
      64 KiB), which tells whether a config or module the index lacks may exist; for the same purpose each version
      records in `meta` the paths the walk skipped that resolution may probe (resolution inputs, TypeScript/JavaScript
      sources, and the linked, placeholder and nested-repository directories it did not enter), the ambient module names
      declared in what the walk did not read (each `node_modules` directory in the root or above it, other ignored
-     TypeScript files and directories, nested repositories, links; §7), and the text of `.git/info/exclude` (when at most 64 KiB; a sweep re-reads it). Other files are indexed as paths only (targets for links and imports, no symbols).
+     TypeScript files and directories, nested repositories, links; §7), and the text of `.git/info/exclude` (when at most 64 KiB; a sweep re-reads it). Other files are indexed as paths only (targets for links and imports, no symbols) and carry the language the detector gives them.
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -222,7 +227,7 @@ test fails, the rule is widened, never the test.
   unchanged (a site and its targets are of one partition). What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
   by partition (`resolved_by_partition`; the counts sum to `resolved`), which is how a test shows that an edit reached
-  no site of another language. The set of partitions is recorded in `meta.partitions`; an indexer with another set
+  no site of another language. The set of partitions, each with its tier, is recorded in `meta.partitions`; an indexer with another set or another tier
   refuses the graph.
 
 **Development knobs (tests only).** `Indexer.enumeration` (`Sorted`, the default, or `Reversed`) sets the order in which a sweep takes the discovered entries, and `Indexer.workers` (`None`, the default pool, `Some(1)`, the calling thread, or `Some(n)`, a temporary pool of n threads) the number of extraction threads. They are not product settings and no command or protocol reaches them. The graph must not depend on either: the conformance test B5 rebuilds one tree under all four settings and requires identical dumps (spec B5).
@@ -259,20 +264,23 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the partitions that built the graph (`partitions`: the member names of the indexer's dispatch, or the one extractor's), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
+| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language (the partition that owns the file; null for a path no extractor owns), encoding, size, mtime, BLAKE3, parse status, error ranges |
+| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
 | `sites` | reference sites with looked-up name, qualifier, site kind and language |
 | `edges` | site → symbol key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
 
-- **Language columns:** `files.language`, `symbols.language` and `sites.language` hold the id of the partition (one
+- **Language columns:** `files.language` is the file's assigned language and is never null: the id of the partition (one
   extractor's language: `rust`, `typescript`, ...) that owns the file, not the dialect the extractor parsed it as (a
-  `Cargo.toml` is `rust`, a `.tsx` file `typescript`). The store derives the language of a file's symbols and sites
-  from the file's record in the same write, and refuses a symbol or site of a file that has no language; ownership is
-  fixed by the extractor and never configurable. Edges and their targets stay keyed by site.
+  `Cargo.toml` is `rust`, a `.tsx` file `typescript`), else the detector's label (§3), else `unknown`; a file the
+  encoding gate cannot decode is labelled by its path alone. `symbols.language` and `sites.language` hold the partition
+  of an owned file only. The store derives the language of a file's symbols and sites from the file's record in the same
+  write, and refuses a symbol, site or anchor of a file no partition owns; ownership is fixed by the extractor and never
+  configurable. A label is never an input of ownership, reach, resolution or the proof view. Edges and their targets stay
+  keyed by site.
 - **`walk_inputs` layout:** `{"skipped": {partition: [paths]}, "packages": {directory: {partition: names|null}}, "exclude": text}`. A partition's `skipped` holds the paths its own `walk_input` says it may probe, plus the linked, placeholder and nested-repository entries (every partition probes those). A partition reads its own part through one projection, `store::walk_inputs_for(conn, partition)`, which returns the single-extractor shape (`skipped` as an array, `packages` by directory with that partition's value, `exclude`), so a language's resolution does not depend on whether it runs alone or beside another. A change in one partition's part, or of `exclude`, is a new-inputs event for that partition (§3: `exclude` for every partition).
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
@@ -330,7 +338,12 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Mixed indexing dispatches by owner.** `Dispatch` sends extraction and resolution of a path to the member that owns it, a
   resolution input to its owner, `walk_input` to any member, and resets every member's cache. It scans the ancestors of the
   root for `node_modules` when any member asks to (`ancestor_packages`), and each member reads its own part of what the
-  scan found (§5). A language with no extractor in the set has no partition: its files are path-only.
+  scan found (§5). A language with no extractor in the set has no partition: its files are path-only and carry the detector's label.
+- **Tiers belong to members.** An extractor reports a tier (`Extractor::tier`, 2 unless it says otherwise); a language's tier in a
+  graph is its member's, and 0 when no member has it. A tier-1 member (extracted, never proven) never stores a `resolved`
+  edge: before an edge is written the indexer looks up the tier of the owner of the edge's site, and a `resolved` edge from a
+  language below tier 2 fails the update (`StoreError::Invalid` naming the path and the tier; the transaction rolls back, nothing is
+  downgraded). The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
@@ -726,7 +739,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 11. Verification
 
-- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges, language), `symbols`
+- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges, language, never null), `symbols`
   and `sites` (each with its language as the last column), `edges` (with status, reason, decider and candidate sets) and
   `anchors`. `error_ranges` is always empty; `parse_status` is `ok`, `unsupported_encoding` or an input failure
   (`parse_timeout`, `parse_error`, `parse_panic`). Two graphs are equal when their
