@@ -3850,7 +3850,17 @@ fn windows_spellings_and_roots() {
         common::put(&root, p, bytes);
         labels.insert(p.to_string(), language.to_string());
     }
-    let verbatim = PathBuf::from(format!(r"\\?\{}", root.display()));
+    // a valid extended-length path of the existing root: canonicalize gives it whatever separators the ordinary path was
+    // spelled with (a forward-slash target directory included); pasting a prefix before the ordinary path would not
+    let verbatim = std::fs::canonicalize(&root).unwrap();
+    assert!(
+        !root.to_string_lossy().starts_with(r"\\?\"),
+        "the first root is an ordinary path: {root:?}"
+    );
+    assert!(
+        verbatim.to_string_lossy().starts_with(r"\\?\"),
+        "the second root has the extended-length prefix: {verbatim:?}"
+    );
     let mut statuses = Vec::new();
     for (name, r) in [("plain", root.clone()), ("verbatim", verbatim)] {
         let data = base.join(name);
