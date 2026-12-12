@@ -857,6 +857,10 @@ pub struct Converted {
     pub groups: Vec<CGroup>,
     pub patterns: Vec<String>,
     pub uncompiled: Vec<Unc>,
+    /// Every raw pattern string of heuristics.yml (ignored siblings and named definitions included) that was compiled, and the
+    /// ones that did not: (translated pattern, error).
+    pub raw_checked: usize,
+    pub raw_uncompiled: Vec<(String, String)>,
     pub stats: Stats,
     pub table_rs: String,
     pub ambiguity_md: String,
@@ -1076,6 +1080,8 @@ pub fn convert(src: &Sources) -> R<Converted> {
         groups,
         patterns: pool.patterns,
         uncompiled,
+        raw_checked: 0,
+        raw_uncompiled: Vec::new(),
         stats,
         table_rs: String::new(),
         ambiguity_md: String::new(),

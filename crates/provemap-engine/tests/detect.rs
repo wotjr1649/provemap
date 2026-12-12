@@ -386,6 +386,12 @@ fn reader_rejects_malformed_input_naming_file_line_and_text() {
             "    - and:",
             "unknown key",
         ),
+        (
+            rule("- extensions: ['.a']\n  rules:\n  - language: ['Alpha']\n"),
+            5,
+            "  - language: ['Alpha']",
+            "plain",
+        ),
     ];
     for (err, line, text, why) in cases {
         let ctx = format!("{err}");
@@ -802,6 +808,11 @@ fn every_pattern_compiles_and_uncompiled_is_the_expected_list() {
     for (i, p) in table::PATTERNS.iter().enumerate() {
         build_regex(p).unwrap_or_else(|e| panic!("PATTERNS[{i}] {p:?}: {e}"));
     }
+    // every raw pattern string of the source, ignored siblings and named definitions included, compiles (S5-10)
+    let real = convert(&sources()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(real.raw_checked, real.stats.pattern_strings);
+    assert_eq!(real.raw_checked, 456);
+    assert_eq!(real.raw_uncompiled, []);
     let expected: &[(&str, usize, &str)] = &[];
     let have: Vec<(&str, usize, &str)> = table::UNCOMPILED
         .iter()
@@ -824,13 +835,110 @@ fn every_pattern_compiles_and_uncompiled_is_the_expected_list() {
         .unwrap();
     assert_eq!(g.rules[c.uncompiled[0].rule].test, CTest::Never);
     assert!(c.table_rs.contains("Test::Never"));
+    // a broken pattern that Linguist's precedence ignores (the negative_pattern beside the deciding pattern of '.b' rule 0) does
+    // not reach the table and does not change its rule, but it is reported
+    let mut src = sources();
+    let sibling = "    negative_pattern: '^\\s*(?:implement|include|load|ref)\\b'\n";
+    assert_eq!(src.heuristics.matches(sibling).count(), 1);
+    src.heuristics = src
+        .heuristics
+        .replace(sibling, "    negative_pattern: '(abc'\n");
+    let c = convert(&src).unwrap_or_else(|e| panic!("{e}"));
+    assert!(c.uncompiled.is_empty());
+    assert_eq!(c.raw_checked, 456);
+    assert_eq!(c.raw_uncompiled.len(), 1);
+    assert_eq!(c.raw_uncompiled[0].0, "(?m)(abc");
+    assert!(!c.raw_uncompiled[0].1.is_empty());
+    let b = c.groups.iter().find(|g| g.exts == [".b"]).unwrap();
+    assert!(matches!(b.rules[0].test, CTest::Pattern(_)));
     println!(
-        "D5 took {:?} (debug build: the whole test, one extra conversion included)",
+        "D5 took {:?} (debug build: the whole test, extra conversions included)",
         t.elapsed()
     );
 }
 
 // ---------------------------------------------------------------- D6
+
+/// The id rules on a table: rows are (language_id, id, name), reg the registry the table was made with.
+fn registry_rules(rows: &[(u32, String, String)], reg: &BTreeMap<String, String>) {
+    let ids: std::collections::BTreeSet<&String> = rows.iter().map(|r| &r.1).collect();
+    assert_eq!(ids.len(), rows.len(), "ids are unique");
+    for (lid, id, name) in rows {
+        assert_eq!(reg.get(&lid.to_string()), Some(id), "{name}");
+        assert_eq!(
+            id,
+            &name.to_ascii_lowercase(),
+            "{name}: an id is the lowercased name unless the registry holds another"
+        );
+    }
+}
+
+fn parse_registry(text: &str) -> BTreeMap<String, String> {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("ids.json: {e}"))
+}
+
+#[test]
+fn ids_survive_rename_removal_and_collision() {
+    let src = sources();
+    let rows = |c: &convert::Converted| -> Vec<(u32, String, String)> {
+        c.langs
+            .iter()
+            .zip(&c.ids)
+            .map(|(l, id)| (l.language_id, id.clone(), l.name.clone()))
+            .collect()
+    };
+    // a rename keeps the old id (S5-11)
+    let mut s = sources();
+    assert_eq!(s.languages.matches("\nABAP:\n").count(), 1);
+    s.languages = s.languages.replace("\nABAP:\n", "\nABAP Renamed:\n");
+    let c = convert(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.ids_json, src.ids, "a rename changes no registry entry");
+    assert!(
+        c.langs
+            .iter()
+            .zip(&c.ids)
+            .any(|(l, id)| l.name == "ABAP Renamed" && id == "abap")
+    );
+    registry_rules(&rows(&c), &parse_registry(&c.ids_json));
+    // a removal keeps its registry entry, so its id is never reused (guard: the converter already does this)
+    let mut s = sources();
+    let from = s.languages.find("\nABAP:\n").unwrap() + 1;
+    let len = s.languages[from..]
+        .match_indices('\n')
+        .find(|(i, _)| {
+            s.languages[from + i + 1..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace())
+        })
+        .map(|(i, _)| i + 1)
+        .unwrap();
+    s.languages.replace_range(from..from + len, "");
+    let c = convert(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(c.langs.len(), 868);
+    assert_eq!(c.ids_json, src.ids, "a removal drops no registry entry");
+    // a new language whose lowercased name collides is refused until a distinct id is written by hand
+    let mut s = sources();
+    s.languages
+        .push_str("Abap:\n  type: programming\n  language_id: 999999999\n");
+    let e = convert(&s)
+        .err()
+        .expect("the collision is refused")
+        .to_string();
+    assert!(e.contains("collides"), "{e}");
+    let mut reg = parse_registry(&src.ids);
+    reg.insert("999999999".into(), "abap-2".into());
+    s.ids = serde_json::to_string(&reg).unwrap();
+    let c = convert(&s).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        c.langs
+            .iter()
+            .zip(&c.ids)
+            .any(|(l, id)| l.name == "Abap" && id == "abap-2")
+    );
+    assert_eq!(parse_registry(&c.ids_json), reg);
+    registry_rules(&rows(&c), &reg);
+}
 
 #[test]
 fn ids_are_frozen_unique_and_owner_ids_exist() {
@@ -848,20 +956,11 @@ fn ids_are_frozen_unique_and_owner_ids_exist() {
     let ids: std::collections::BTreeSet<&String> = reg.values().collect();
     assert_eq!(ids.len(), reg.len(), "ids are unique");
     assert!(!ids.iter().any(|i| *i == detect::UNKNOWN));
-    for l in table::LANGS {
-        assert_eq!(
-            reg.get(&l.language_id.to_string()).map(String::as_str),
-            Some(l.id),
-            "{}",
-            l.name
-        );
-        assert_eq!(
-            l.id,
-            l.name.to_ascii_lowercase(),
-            "{}: an id is the lowercased name unless the registry holds another",
-            l.name
-        );
-    }
+    let rows: Vec<(u32, String, String)> = table::LANGS
+        .iter()
+        .map(|l| (l.language_id, l.id.to_string(), l.name.to_string()))
+        .collect();
+    registry_rules(&rows, &reg);
     assert_eq!(table::LANGS.len(), 869);
     for (lid, id) in [
         (327, "rust"),
