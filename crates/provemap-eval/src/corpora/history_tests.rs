@@ -771,6 +771,64 @@ fn markdown_and_history_entries_cannot_collide_with_others() {
     assert_eq!(ok(&[rust("a", 'a'), twin, markdown("docs", '1')]).len(), 3);
 }
 
+/// G1 reads the repository name as G2 and `listed` compare it (one `.git` removed, ASCII lower-case), so a Markdown id
+/// does not depend on the spelling of the URL (orchestrator follow-up on 236efe2).
+#[test]
+fn a_markdown_id_does_not_depend_on_the_url_spelling() {
+    let mut r = Rows::default();
+    for (url, id, accepted) in [
+        (
+            "https://github.com/O/Example_Docs.GIT",
+            "markdown-example-docs",
+            true,
+        ),
+        (
+            "https://github.com/O/Example_Docs.GIT",
+            "markdown-example-docs.git",
+            false,
+        ),
+        (
+            "https://github.com/o/Example_Docs.git",
+            "markdown-example-docs",
+            true,
+        ),
+        (
+            "https://github.com/o/Example_Docs",
+            "markdown-example-docs",
+            true,
+        ),
+        (
+            "https://github.com/o/Example_Docs",
+            "markdown-example-docs.git",
+            false,
+        ),
+        // only one suffix is removed, as by norm_repository
+        (
+            "https://github.com/o/docs.git.git",
+            "markdown-docs.git",
+            true,
+        ),
+        ("https://github.com/o/docs.git.git", "markdown-docs", false),
+    ] {
+        let mut e = markdown("docs", '1');
+        e.repo = url.into();
+        e.id = id.into();
+        let text = list(&[e]);
+        if accepted {
+            if let Err(err) = parse(&text) {
+                r.0.push(format!("{url} as {id}: refused: {err}"));
+            }
+        } else {
+            r.refused(
+                &format!("{url} as {id}"),
+                &text,
+                "a markdown id must be markdown-<repository name>",
+            );
+        }
+    }
+    r.done();
+}
+
 fn permutations(n: usize) -> Vec<Vec<usize>> {
     if n == 0 {
         return vec![vec![]];
