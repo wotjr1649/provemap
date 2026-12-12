@@ -2072,7 +2072,11 @@ fn shebang_lexical_contract() {
         ("a", "#!/usr/bin/osascript\n", "applescript"),
         // review 210 F1: the one trailing version is removed before the osascript language-option exception
         ("run", "#!/usr/bin/osascript.1 -l JavaScript\n", "unknown"),
-        ("run", "#!/usr/bin/env -S osascript.1 -lJavaScript\r\n", "unknown"),
+        (
+            "run",
+            "#!/usr/bin/env -S osascript.1 -lJavaScript\r\n",
+            "unknown",
+        ),
         ("run.py", "#!/usr/bin/osascript.1 -l JavaScript\n", "python"),
         ("a", "#!/usr/bin/osascript.1\n", "applescript"),
         ("a", "#!/usr/bin/python3.\n", "unknown"),

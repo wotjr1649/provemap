@@ -235,18 +235,19 @@ fn interpreter(head: &str) -> Option<&str> {
         }
         name = script(token);
     }
-    if name == "osascript" && tokens.get(at + 1).is_some_and(|t| t.starts_with("-l")) {
-        return None;
-    }
-    // one trailing .<digits> is a version
-    Some(match name.rsplit_once('.') {
+    // one trailing .<digits> is a version, removed before the osascript exception
+    let name = match name.rsplit_once('.') {
         Some((stem, digits))
             if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) =>
         {
             stem
         }
         _ => name,
-    })
+    };
+    if name == "osascript" && tokens.get(at + 1).is_some_and(|t| t.starts_with("-l")) {
+        return None;
+    }
+    Some(name)
 }
 
 /// NAME=value with NAME of [A-Za-z_][A-Za-z0-9_]*.
