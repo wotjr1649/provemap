@@ -7,7 +7,10 @@ mod convert;
 use convert::{
     CTest, HTest, Sources, convert, read_generic, read_heuristics, read_languages, translate, union,
 };
-use provemap_engine::detect::{self, DETECTOR_VERSION, Kind, Test, build_regex, table};
+use provemap_engine::detect::{self, DETECTOR_VERSION, Kind, Switch, Test, build_regex, table};
+use provemap_engine::index::{Decoded, Dispatch, Extractor, decode};
+use provemap_engine::rust::Rust;
+use provemap_engine::typescript::TypeScript;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1250,4 +1253,836 @@ fn table_rows_equal_the_independent_scan() {
     m.files
         .insert("Added-file-name".into(), vec!["Rust".into()]);
     caught("an added file-name row", m);
+}
+
+// ================================================================ PR 2: the detector (design S5-2, tests T1 to T7b)
+//
+// The expectations are in tests/fixtures/detect/manifest.json and ambiguous.json, written by hand from Linguist's data and
+// the design; nothing in them is generated from the table or the detector. The bytes of every entry are built in memory
+// (a Windows tree cannot hold a name such as `x.`), the detector being a pure function of path and text.
+
+/// The closed list of rule tags (T2): what an entry or case exercises.
+const TAGS: [&str; 38] = [
+    "absent",
+    "ext-ambiguous",
+    "ext-dotfile",
+    "ext-generic",
+    "ext-lower-fold",
+    "ext-multi-dot",
+    "ext-none",
+    "ext-single",
+    "ext-unknown",
+    "filename",
+    "filename-ambiguous",
+    "filename-case",
+    "gate-path",
+    "gate-result",
+    "head-bound",
+    "heur-and",
+    "heur-default",
+    "heur-list",
+    "heur-named",
+    "heur-negative",
+    "heur-nomatch",
+    "heur-pattern",
+    "heur-sibling-ignored",
+    "heur-two-language",
+    "shebang-ambiguous",
+    "shebang-beats-ext",
+    "shebang-env",
+    "shebang-env-S",
+    "shebang-env-assign",
+    "shebang-env-i",
+    "shebang-ext-fallback",
+    "shebang-ext-narrow",
+    "shebang-line-2",
+    "shebang-none",
+    "shebang-osascript-l",
+    "shebang-plain",
+    "shebang-unsupported-option",
+    "shebang-version-strip",
+];
+
+struct Case {
+    id: String,
+    path: String,
+    bytes: Vec<u8>,
+    expect: String,
+    rule: String,
+    forms: BTreeMap<String, String>,
+    absent: Option<String>,
+    language: Option<String>,
+    tier: Option<u64>,
+}
+
+fn fixture(name: &str) -> serde_json::Value {
+    let text = read(&crate_dir().join("tests/fixtures/detect").join(name));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn lf_to_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() + bytes.len() / 16);
+    for &b in bytes {
+        if b == b'\n' && out.last() != Some(&b'\r') {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
+fn utf16(bytes: &[u8], le: bool) -> Vec<u8> {
+    let text = std::str::from_utf8(bytes).expect("a UTF-16 form needs UTF-8 text");
+    let mut out = if le {
+        vec![0xFF, 0xFE]
+    } else {
+        vec![0xFE, 0xFF]
+    };
+    for u in text.encode_utf16() {
+        out.extend(if le { u.to_le_bytes() } else { u.to_be_bytes() });
+    }
+    out
+}
+
+/// The byte spec of format 2: text, hex, repeat, crlf (every LF so far becomes CRLF), utf16 (the UTF-8 so far, with a BOM).
+fn build(parts: &serde_json::Value, at: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for part in parts
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: bytes is not a list"))
+    {
+        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+            out.extend(t.as_bytes());
+        } else if let Some(h) = part.get("hex").and_then(|v| v.as_str()) {
+            assert!(h.len() % 2 == 0, "{at}: odd hex");
+            for i in (0..h.len()).step_by(2) {
+                out.push(
+                    u8::from_str_radix(&h[i..i + 2], 16)
+                        .unwrap_or_else(|_| panic!("{at}: bad hex {h}")),
+                );
+            }
+        } else if let Some(r) = part.get("repeat") {
+            let t = r["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{at}: repeat without text"));
+            let n = r["count"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{at}: repeat without count"))
+                as usize;
+            out.extend(t.repeat(n).as_bytes());
+        } else if part.get("crlf").and_then(|v| v.as_bool()) == Some(true) {
+            out = lf_to_crlf(&out);
+        } else if let Some(e) = part.get("utf16").and_then(|v| v.as_str()) {
+            out = utf16(&out, e == "le");
+        } else {
+            panic!("{at}: unknown byte part {part}");
+        }
+    }
+    out
+}
+
+fn case_of(v: &serde_json::Value, at: &str, expect_key: &str) -> Case {
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let need = |k: &str| s(k).unwrap_or_else(|| panic!("{at}: no {k}"));
+    Case {
+        id: format!("{at} {}", need("path")),
+        path: need("path"),
+        bytes: build(&v["bytes"], at),
+        expect: need(expect_key),
+        rule: need("rule"),
+        forms: v
+            .get("forms")
+            .and_then(|f| f.as_object())
+            .map(|o| {
+                o.iter()
+                    .map(|(k, x)| (k.clone(), x.as_str().expect("a form value").to_string()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        absent: s("absent"),
+        language: s("language"),
+        tier: v.get("tier").and_then(|x| x.as_u64()),
+    }
+}
+
+fn check_header(v: &serde_json::Value, name: &str) {
+    assert_eq!(v["format"], 2, "{name}: format");
+    assert_eq!(v["linguist"], TAG, "{name}: linguist tag");
+    assert_eq!(v["head_bytes"], detect::HEAD_BYTES, "{name}: head_bytes");
+}
+
+fn manifest() -> Vec<Case> {
+    let v = fixture("manifest.json");
+    check_header(&v, "manifest.json");
+    v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .enumerate()
+        .map(|(i, e)| case_of(e, &format!("manifest[{i}]"), "detected"))
+        .collect()
+}
+
+fn ambiguous() -> Vec<Case> {
+    let v = fixture("ambiguous.json");
+    check_header(&v, "ambiguous.json");
+    let mut out = Vec::new();
+    for g in v["groups"].as_array().expect("groups") {
+        for (i, c) in g["cases"].as_array().expect("cases").iter().enumerate() {
+            out.push(case_of(
+                c,
+                &format!("ambiguous {}[{i}]", g["group"].as_str().expect("group")),
+                "expect",
+            ));
+        }
+    }
+    out
+}
+
+fn text_of(bytes: &[u8]) -> String {
+    match decode(bytes) {
+        Decoded::Text { text, .. } => text,
+        Decoded::Unsupported => panic!("the bytes are not a supported text"),
+    }
+}
+
+fn full_dispatch() -> Dispatch {
+    Dispatch::new(vec![Box::new(Rust), Box::new(TypeScript::default())])
+}
+
+fn lang_ids() -> Vec<&'static str> {
+    table::LANGS.iter().map(|l| l.id).collect()
+}
+
+/// T1: the detector's answer for every hand-written entry and ambiguous case, and the assigned language and tier under the
+/// full Rust + TypeScript dispatch.
+#[test]
+fn manifest_detected_languages() {
+    let d = full_dispatch();
+    let mut bad = Vec::new();
+    let mut n = 0;
+    for c in manifest()
+        .iter()
+        .chain(ambiguous().iter())
+        .filter(|c| c.absent.is_none())
+    {
+        n += 1;
+        let got = detect::detect(&c.path, &text_of(&c.bytes));
+        if got != c.expect {
+            bad.push(format!(
+                "{}: detect says {got}, expected {}",
+                c.id, c.expect
+            ));
+        }
+        if let (Some(language), Some(tier)) = (&c.language, c.tier) {
+            let (want, want_tier) = d.owner(&c.path).map_or((c.expect.as_str(), 0), |o| (o, 2));
+            if (language.as_str(), tier) != (want, want_tier) {
+                bad.push(format!(
+                    "{}: manifest says {language}/{tier}, the dispatch gives {want}/{want_tier}",
+                    c.id
+                ));
+            }
+        }
+    }
+    assert!(n > 150, "only {n} cases");
+    assert!(
+        bad.is_empty(),
+        "{} of {n} cases differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+/// T2: the manifest is well formed and covers the rules. (guard: it never calls the detector, so the stub passes it)
+#[test]
+fn manifest_is_well_formed_and_covers_the_rules() {
+    let ids = lang_ids();
+    let entries = manifest();
+    let v = fixture("manifest.json");
+    for (i, c) in entries.iter().enumerate() {
+        assert!(
+            ids.contains(&c.expect.as_str()) || c.expect == detect::UNKNOWN,
+            "{}: unknown language id {}",
+            c.id,
+            c.expect
+        );
+        let language = c.language.as_deref().expect("every entry has a language");
+        assert!(
+            ids.contains(&language) || language == detect::UNKNOWN,
+            "{}: language {language}",
+            c.id
+        );
+        assert!(matches!(c.tier, Some(0 | 2)), "{}: tier", c.id);
+        assert!(
+            TAGS.contains(&c.rule.as_str()),
+            "{}: rule tag {} is not in the closed list",
+            c.id,
+            c.rule
+        );
+        assert!(
+            !v["entries"][i]["why"].as_str().unwrap_or("").is_empty(),
+            "{}: no why",
+            c.id
+        );
+        assert_eq!(
+            c.absent.is_some(),
+            c.rule == "absent",
+            "{}: absent needs the rule tag absent and a reason",
+            c.id
+        );
+        if let Some(reason) = &c.absent {
+            assert!(!reason.is_empty(), "{}: empty absent reason", c.id);
+        }
+    }
+    for w in entries.windows(2) {
+        assert!(
+            w[0].path < w[1].path,
+            "not sorted: {} then {}",
+            w[0].path,
+            w[1].path
+        );
+    }
+    let mut folded: Vec<String> = entries
+        .iter()
+        .map(|c| c.path.to_ascii_lowercase())
+        .collect();
+    folded.sort();
+    folded.dedup();
+    assert_eq!(
+        folded.len(),
+        entries.len(),
+        "two paths equal under ASCII case folding"
+    );
+    // every strategy and mechanism has an entry
+    let has = |tag: &str| entries.iter().any(|c| c.rule == tag);
+    for tag in [
+        "filename",
+        "filename-case",
+        "shebang-plain",
+        "shebang-env",
+        "shebang-env-S",
+        "shebang-env-i",
+        "shebang-env-assign",
+        "shebang-unsupported-option",
+        "shebang-version-strip",
+        "shebang-osascript-l",
+        "shebang-none",
+        "shebang-line-2",
+        "shebang-ext-fallback",
+        "shebang-ext-narrow",
+        "shebang-beats-ext",
+        "shebang-ambiguous",
+        "ext-lower-fold",
+        "ext-multi-dot",
+        "ext-dotfile",
+        "ext-generic",
+        "ext-single",
+        "ext-unknown",
+        "ext-none",
+        "heur-pattern",
+        "heur-and",
+        "heur-default",
+        "heur-nomatch",
+        "heur-sibling-ignored",
+        "gate-path",
+        "gate-result",
+        "head-bound",
+        "absent",
+    ] {
+        assert!(has(tag), "no manifest entry with the rule tag {tag}");
+    }
+    let amb = ambiguous();
+    for c in &amb {
+        assert!(
+            ids.contains(&c.expect.as_str()) || c.expect == detect::UNKNOWN,
+            "{}: id {}",
+            c.id,
+            c.expect
+        );
+        assert!(
+            TAGS.contains(&c.rule.as_str()),
+            "{}: rule tag {}",
+            c.id,
+            c.rule
+        );
+    }
+    for tag in [
+        "heur-named",
+        "heur-list",
+        "heur-negative",
+        "heur-two-language",
+        "heur-nomatch",
+        "heur-and",
+        "heur-default",
+    ] {
+        assert!(
+            amb.iter().any(|c| c.rule == tag),
+            "no ambiguous case with the rule tag {tag}"
+        );
+    }
+    for g in fixture("ambiguous.json")["groups"]
+        .as_array()
+        .expect("groups")
+    {
+        let ext = g["group"].as_str().expect("group");
+        assert!(
+            table::GROUPS.iter().any(|t| t.exts.contains(&ext)),
+            "{ext} is no group extension of the data"
+        );
+    }
+    // the four kinds, and three languages by their characteristic content
+    for kind in [Kind::Programming, Kind::Data, Kind::Markup, Kind::Prose] {
+        assert!(
+            entries.iter().any(|c| table::LANGS
+                .iter()
+                .any(|l| l.id == c.expect && l.kind == kind)),
+            "no entry of kind {kind:?}"
+        );
+    }
+    for (path, want) in [("a.py", "python"), ("a.go", "go"), ("Program.cs", "c#")] {
+        assert!(
+            entries.iter().any(|c| c.path == path && c.expect == want),
+            "no entry {path} -> {want}"
+        );
+    }
+    // every owner extension, at the root and nested
+    for name in [
+        "a.rs",
+        "a.ts",
+        "a.mts",
+        "a.cts",
+        "a.tsx",
+        "a.js",
+        "a.jsx",
+        "a.mjs",
+        "a.cjs",
+        "a.json",
+        "package.json",
+        "Cargo.toml",
+        ".gitignore",
+    ] {
+        assert!(
+            entries.iter().any(|c| c.path == name),
+            "no root entry {name}"
+        );
+        assert!(
+            entries.iter().any(|c| c.path == format!("sub/dir/{name}")),
+            "no nested entry {name}"
+        );
+    }
+    assert!(
+        entries
+            .iter()
+            .any(|c| c.path.chars().any(|ch| !ch.is_ascii())),
+        "no non-ASCII path"
+    );
+}
+
+/// What a detection of one row of the vendored data may answer (T2b), derived without the committed table from the crude scan.
+enum Expect {
+    Exact(String),
+    Unknown,
+    OneOf(Vec<String>),
+}
+
+fn expected(snap: &crude::Snap, langs: &[String], path: &str, by_name: bool) -> Expect {
+    let lname = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let group = snap
+        .groups
+        .iter()
+        .find(|(exts, _)| exts.iter().any(|e| lname.ends_with(e.as_str())))
+        .map(|(_, r)| r);
+    let generic = snap.generic.iter().any(|g| lname.ends_with(g.as_str()));
+    match (by_name, langs.len(), group) {
+        (true, 1, _) => Expect::Exact(langs[0].clone()),
+        (false, 1, None) if !generic => Expect::Exact(langs[0].clone()),
+        (false, _, None) => Expect::Unknown,
+        (true, _, None) => Expect::OneOf(langs.to_vec()),
+        (_, _, group) => {
+            let mut set: Vec<String> = if generic && !by_name {
+                Vec::new()
+            } else {
+                langs.to_vec()
+            };
+            for (names, _) in group.into_iter().flatten() {
+                set.extend(names.iter().cloned());
+            }
+            Expect::OneOf(set)
+        }
+    }
+}
+
+/// T2b: a bounded smoke test over every extension, file name and interpreter of the vendored data, with an empty head and a
+/// permissive outcome. It fails a detector that ignores a table section; it is not evidence of fidelity (D9 is).
+#[test]
+fn table_smoke_over_every_row() {
+    let (snap, _) = crude::scan(
+        &read(&data("languages.yml")),
+        &read(&data("heuristics.yml")),
+        &read(&data("generic.yml")),
+    );
+    let id_of = |name: &str| {
+        table::LANGS
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("no language {name}"))
+            .id
+    };
+    // the result gate: rust and typescript only for the spelling their owner claims
+    let gated = |id: &'static str, path: &str| match id {
+        "rust" if !path.ends_with(".rs") => detect::UNKNOWN,
+        "typescript" if ![".ts", ".mts", ".cts"].iter().any(|e| path.ends_with(e)) => {
+            detect::UNKNOWN
+        }
+        _ => id,
+    };
+    let mut rows: Vec<(String, String, &Vec<String>, bool, &str)> = Vec::new();
+    for (ext, langs) in &snap.ext {
+        rows.push((format!("x{ext}"), String::new(), langs, false, "extension"));
+    }
+    for (name, langs) in &snap.files {
+        rows.push((name.clone(), String::new(), langs, true, "file name"));
+    }
+    for (name, langs) in &snap.interps {
+        rows.push((
+            "x".to_string(),
+            format!("#!/usr/bin/env {name}\n"),
+            langs,
+            false,
+            "interpreter",
+        ));
+    }
+    let mut bad = Vec::new();
+    for (path, text, langs, by_name, what) in &rows {
+        let got = detect::detect(path, text);
+        let ok = match expected(&snap, langs, path, *by_name) {
+            Expect::Exact(n) => got == gated(id_of(&n), path),
+            Expect::Unknown => got == detect::UNKNOWN,
+            Expect::OneOf(set) => got == detect::UNKNOWN || set.iter().any(|n| id_of(n) == got),
+        };
+        if !ok {
+            bad.push(format!(
+                "{what} {path:?} {text:?}: detect says {got}, row {langs:?}"
+            ));
+        }
+    }
+    assert!(rows.len() >= 2000, "only {} detections", rows.len());
+    assert!(
+        bad.is_empty(),
+        "{} of {} detections differ:\n{}",
+        bad.len(),
+        rows.len(),
+        bad.join("\n")
+    );
+}
+
+/// T3: only the first HEAD_BYTES bytes are read, cut at a char boundary.
+#[test]
+fn head_is_bounded() {
+    let marker = |pad: usize| format!("{}class A\n", "\n".repeat(pad)); // "class A" ends at byte pad + 7
+    assert_eq!(
+        detect::detect("x.h", &marker(4088)),
+        "c++",
+        "marker ends at byte 4095"
+    );
+    assert_eq!(
+        detect::detect("x.h", &marker(4089)),
+        "c++",
+        "marker ends at byte 4096"
+    );
+    assert_eq!(
+        detect::detect("x.h", &marker(4090)),
+        "c",
+        "marker ends at byte 4097"
+    );
+    // a 3-byte char straddles byte 4096: the head is the 4094 bytes before it
+    let t = format!("class A\n{}€€€", "x".repeat(4094 - 8));
+    assert!(!t.is_char_boundary(4096) && t.is_char_boundary(4094));
+    assert_eq!(detect::detect("x.h", &t), "c++");
+    assert_eq!(detect::detect("x.h", &t), detect::detect("x.h", &t[..4094]));
+    // 10 MiB: the answer is that of the first 4096 bytes, however late the marker lies
+    let big = format!("{}std::string s;\n", "x".repeat(10 << 20));
+    assert_eq!(detect::detect("x.h", &big), "c");
+    assert_eq!(
+        detect::detect("x.h", &big),
+        detect::detect("x.h", &big[..4096])
+    );
+    assert_eq!(
+        detect::detect_with("x.h", &big, Some(Switch::HeadBound)),
+        "c++",
+        "the switch reads the whole text"
+    );
+}
+
+/// T4: spelling and case.
+#[test]
+fn spelling_and_case() {
+    let tsx = "export const a = <div/>;\n";
+    let qt = "<TS version=\"2.1\">\n";
+    let xml = "<?xml version=\"1.0\"?>\n";
+    let cases: [(&str, &str, &str); 34] = [
+        ("Mixed.Py", "print(1)\n", "python"),
+        ("UPPER.PY", "print(1)\n", "python"),
+        ("Makefile", "all:\n", "makefile"),
+        ("MAKEFILE", "all:\n", "unknown"),
+        ("Dockerfile", "FROM x\n", "dockerfile"),
+        ("dockerfile", "FROM x\n", "unknown"),
+        ("CASE.RS", "fn main() {}\n", "unknown"),
+        ("A.TS", "export const a = 1;\n", "unknown"),
+        ("x.rs.in", "fn main() {}\n", "unknown"),
+        ("a.d.ts", "declare const a: number;\n", "typescript"),
+        ("a.test.py", "print(1)\n", "python"),
+        ("noext", "x\n", "unknown"),
+        (".hidden", "x\n", "unknown"),
+        (".gitignore", "target\n", "ignore list"),
+        ("x.ſh", "echo\n", "unknown"),
+        ("x.ｐｙ", "print(1)\n", "unknown"),
+        ("x.", "x\n", "unknown"),
+        ("Cargo.toml", "[package]\n", "toml"),
+        ("sub/Cargo.toml", "[package]\n", "toml"),
+        ("A.TSX", tsx, "unknown"),
+        ("A.TS", qt, "unknown"),
+        ("X.RS", xml, "unknown"),
+        ("A.RS", "#!/bin/sh\n", "unknown"),
+        ("a.Mts", "export {};\n", "unknown"),
+        ("b.CTS", "export {};\n", "unknown"),
+        ("x.tsx", tsx, "tsx"),
+        ("x.ts", qt, "xml"),
+        ("x.rs", xml, "xml"),
+        ("x.mts", "export {};\n", "typescript"),
+        ("x.cts", "export {};\n", "typescript"),
+        ("README.MD", "# Title\n", "markdown"),
+        ("d/A.RS", "fn main() {}\n", "unknown"),
+        ("x.Tsx", tsx, "unknown"),
+        ("x.rS", "fn main() {}\n", "unknown"),
+    ];
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|(p, t, want)| {
+            let got = detect::detect(p, t);
+            (got != *want).then(|| format!("{p:?}: detect says {got}, expected {want}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+const HEADS: [&str; 9] = [
+    "",
+    "fn main() {}\n",
+    "export const a = 1;\n",
+    "export const a = <div/>;\n",
+    "<?xml version=\"1.0\"?>\n",
+    "<TS version=\"2.1\">\n",
+    "#!/bin/sh\n",
+    "#!/usr/bin/env node\n",
+    "#!/usr/bin/env rust-script\n",
+];
+
+/// Every case variant of ".rs", ".ts", ".mts", ".cts" and ".tsx" except the exact lowercase one.
+fn tier2_case_variants() -> Vec<String> {
+    let mut out = Vec::new();
+    for ext in [".rs", ".ts", ".mts", ".cts", ".tsx"] {
+        let letters = &ext[1..];
+        for mask in 1..(1u32 << letters.len()) {
+            let v: String = letters
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if mask >> i & 1 == 1 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            out.push(format!(".{v}"));
+        }
+    }
+    out
+}
+
+/// T5: the detector never claims a partition the full dispatch does not own, and the five spellings in another case are
+/// unknown whatever the head says. (guard: the stub answers unknown everywhere and passes it)
+#[test]
+fn detector_agrees_with_owners() {
+    let d = full_dispatch();
+    let variants = tier2_case_variants();
+    assert_eq!(variants.len(), 3 + 3 + 7 + 7 + 7);
+    let mut paths: Vec<String> = manifest().into_iter().map(|c| c.path).collect();
+    for v in &variants {
+        paths.push(format!("a{v}"));
+        paths.push(format!("d/a{v}"));
+    }
+    let mut bad = Vec::new();
+    for p in &paths {
+        for h in HEADS {
+            let got = detect::detect(p, h);
+            if (got == "rust" || got == "typescript") && d.owner(p) != Some(got) {
+                bad.push(format!(
+                    "{p:?} with {h:?}: detect says {got}, the dispatch owner is {:?}",
+                    d.owner(p)
+                ));
+            }
+        }
+    }
+    for v in &variants {
+        for p in [format!("a{v}"), format!("d/a{v}")] {
+            for h in HEADS {
+                let got = detect::detect(&p, h);
+                if got != detect::UNKNOWN {
+                    bad.push(format!(
+                        "{p:?} with {h:?}: detect says {got}, expected unknown"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// T6: each rule switch makes at least one manifest entry fail, and the named witnesses fail.
+#[test]
+fn rule_switches_each_fail_a_manifest_entry() {
+    let entries: Vec<Case> = manifest()
+        .into_iter()
+        .filter(|c| c.absent.is_none())
+        .collect();
+    let texts: Vec<String> = entries.iter().map(|c| text_of(&c.bytes)).collect();
+    let failing = |off: Option<Switch>| -> Vec<&str> {
+        entries
+            .iter()
+            .zip(&texts)
+            .filter(|(c, t)| detect::detect_with(&c.path, t, off) != c.expect)
+            .map(|(c, _)| c.path.as_str())
+            .collect()
+    };
+    assert_eq!(
+        failing(None),
+        Vec::<&str>::new(),
+        "with no rule off every entry holds"
+    );
+    let witnesses: [(Switch, &[&str]); 8] = [
+        (Switch::Filename, &["d1/Makefile"]),
+        (Switch::Shebang, &["run-env", "run-env-s", "run-plain"]),
+        (Switch::Extension, &["a.py", "a.go"]),
+        (Switch::Generic, &["b.target"]),
+        (Switch::Heuristics, &["bound/ends-4095.h"]),
+        (
+            Switch::HeadBound,
+            &["bound/ends-4097.h", "bound/shebang-4097"],
+        ),
+        (Switch::PathGate, &["Big.TSX", "Decl.RS"]),
+        (Switch::ResultGate, &["x.rs.in"]),
+    ];
+    for (sw, names) in witnesses {
+        let f = failing(Some(sw));
+        assert!(!f.is_empty(), "{sw:?} off changes no entry");
+        for w in names {
+            assert!(
+                f.contains(w),
+                "{sw:?} off does not fail its witness {w}: {f:?}"
+            );
+        }
+    }
+}
+
+/// T7: the text forms: CRLF, UTF-8 BOM, UTF-16 LE and BE with BOM, through index::decode, and unsupported input.
+#[test]
+fn text_forms() {
+    let mut bad = Vec::new();
+    let mut n = 0;
+    for c in manifest()
+        .iter()
+        .chain(ambiguous().iter())
+        .filter(|c| c.absent.is_none())
+    {
+        let content =
+            c.rule.starts_with("heur-") || c.rule.starts_with("shebang-") || c.rule == "head-bound";
+        if !content {
+            continue;
+        }
+        let plain = std::str::from_utf8(&c.bytes)
+            .expect("UTF-8 entry")
+            .replace("\r\n", "\n");
+        let forms: [(&str, Vec<u8>); 4] = [
+            ("crlf", lf_to_crlf(plain.as_bytes())),
+            ("bom", [&[0xEF, 0xBB, 0xBF][..], plain.as_bytes()].concat()),
+            ("utf16le", utf16(plain.as_bytes(), true)),
+            ("utf16be", utf16(plain.as_bytes(), false)),
+        ];
+        for (name, bytes) in forms {
+            n += 1;
+            let want = c.forms.get(name).map_or(c.expect.as_str(), |s| s.as_str());
+            let got = detect::detect(&c.path, &text_of(&bytes));
+            if got != want {
+                bad.push(format!(
+                    "{} as {name}: detect says {got}, expected {want}",
+                    c.id
+                ));
+            }
+        }
+    }
+    assert!(n > 200, "only {n} forms");
+    assert!(
+        bad.is_empty(),
+        "{} forms differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+    // an unsupported encoding has an empty head: the path alone decides
+    for bytes in [
+        &[0xC3u8, 0x28][..],
+        &[0xFF, 0xFE, 0x41][..],
+        &[0xFE, 0xFF, 0xD8, 0x00][..],
+    ] {
+        assert!(
+            matches!(decode(bytes), Decoded::Unsupported),
+            "{bytes:?} should be unsupported"
+        );
+    }
+    assert_eq!(detect::detect("a.h", ""), "c");
+    assert_eq!(detect::detect("a.md", ""), "markdown");
+    assert_eq!(detect::detect("a.cs", ""), "unknown");
+}
+
+/// T7b: the lexical contract of the shebang line (design S5-2 rule 2), by hand.
+#[test]
+fn shebang_lexical_contract() {
+    let cases: [(&str, &str, &str); 27] = [
+        ("a", "#!/usr/bin/env python3.11\nx = 1\n", "python"),
+        ("a", "#! /usr/bin/env  bash\n", "shell"),
+        ("a", "#!/usr/bin/env\tbash\n", "shell"),
+        ("a", "#!/usr/bin/env -S python3 -u\n", "python"),
+        ("a", "#!/usr/bin/env -i FOO=1 bash\n", "shell"),
+        ("a", "#!/usr/bin/env -u NAME python\n", "unknown"),
+        ("a", "#!/usr/bin/env -S\"python3 -u\"\n", "unknown"),
+        ("a", "#!/usr/bin/env --chdir=d python\n", "unknown"),
+        ("a", "#!/usr/bin/env FOO=1\n", "unknown"),
+        ("a", "#!/usr/bin/env\n", "unknown"),
+        ("a", "#!\n", "unknown"),
+        ("a", "#!C:\\Python\\python.exe\n", "unknown"),
+        ("a", "#!/bin/nodejs\n", "javascript"),
+        ("a", "#!/usr/bin/env node\n", "unknown"),
+        ("run.pl", "#!/usr/bin/perl\nprint 1;\n", "perl"),
+        ("a", "#!/usr/bin/env rust-script\n", "unknown"),
+        ("a", "echo\n#!/bin/sh\n", "unknown"),
+        ("a", " #!/bin/sh\n", "unknown"),
+        ("a", "#!/bin/sh\r\necho\r\n", "shell"),
+        ("run.txt", "#!/bin/sh\n", "shell"),
+        ("스크립트", "#!/usr/bin/env python3\n", "python"),
+        ("a", "#!/usr/bin/osascript -l JavaScript\n", "unknown"),
+        ("a", "#!/usr/bin/osascript\n", "applescript"),
+        ("a", "#!/usr/bin/python3.\n", "unknown"),
+        ("a", "#!/usr/bin/PYTHON3\n", "unknown"),
+        ("a.py", "#!/bin/true\nprint(1)\n", "python"),
+        ("x.rs", "#!/bin/sh\n", "unknown"),
+    ];
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|(p, t, want)| {
+            let got = detect::detect(p, t);
+            (got != *want).then(|| format!("{p:?} with {t:?}: detect says {got}, expected {want}"))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

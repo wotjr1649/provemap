@@ -69,3 +69,26 @@ pub fn build_regex(pattern: &str) -> Result<regex::bytes::Regex, regex::Error> {
         .unicode(false)
         .build()
 }
+
+/// Development-only switches (design S5-8): each disables one rule of [detect_with].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    Filename,
+    Shebang,
+    Extension,
+    Generic,
+    Heuristics,
+    HeadBound,
+    PathGate,
+    ResultGate,
+}
+
+/// STUB (commit A): everything is unknown.
+pub fn detect(path: &str, text: &str) -> &'static str {
+    detect_with(path, text, None)
+}
+
+/// STUB (commit A): everything is unknown.
+pub fn detect_with(_path: &str, _text: &str, _off: Option<Switch>) -> &'static str {
+    UNKNOWN
+}

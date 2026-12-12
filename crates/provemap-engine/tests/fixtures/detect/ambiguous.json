@@ -1,0 +1,97 @@
+{
+  "format": 2,
+  "linguist": "v9.8.1",
+  "head_bytes": 4096,
+  "groups": [
+    { "group": ".h", "rules": ["objective-c","c++","c"], "default": 2, "cases": [
+      {"name":"objc","path":"a.h","bytes":[{"text":"@interface A\n@end\n"}],"expect":"objective-c","rule":"heur-named","covers":0,"why":"the first rule: a line starting with @interface"},
+      {"name":"objc-import","path":"b.h","bytes":[{"text":"#import \"a.h\"\n"}],"expect":"objective-c","rule":"heur-named","covers":0,"why":"#import of a .h file"},
+      {"name":"objc-first","path":"c.h","bytes":[{"text":"@interface A\nclass B {};\n"}],"expect":"objective-c","rule":"heur-named","covers":0,"why":"both markers: the first rule wins"},
+      {"name":"cpp-class","path":"d.h","bytes":[{"text":"class A {};\n"}],"expect":"c++","rule":"heur-named","covers":1,"why":"a class declaration"},
+      {"name":"cpp-std","path":"e.h","bytes":[{"text":"std::string s;\n"}],"expect":"c++","rule":"heur-named","covers":1,"why":"a std:: name"},
+      {"name":"c-default","path":"f.h","bytes":[{"text":"int a;\n"}],"expect":"c","rule":"heur-default","covers":"default","why":"no marker: the group ends in C"},
+      {"name":"objc-beyond-head","path":"g.h","bytes":[{"repeat":{"text":"\n","count":4096}},{"text":"@interface A\n"}],"expect":"c","rule":"head-bound","covers":"default","why":"the marker lies beyond the first 4096 bytes"}
+    ] },
+    { "group": ".m", "rules": ["objective-c","mercury","muf","m","wolfram language","matlab","matlab","limbo"], "default": null, "cases": [
+      {"name":"objc","path":"a.m","bytes":[{"text":"@implementation A\n@end\n"}],"expect":"objective-c","rule":"heur-named","covers":0,"why":"a line starting with @implementation"},
+      {"name":"mercury","path":"b.m","bytes":[{"text":":- module a.\n"}],"expect":"mercury","rule":"heur-pattern","covers":1,"why":"the Mercury module line"},
+      {"name":"muf","path":"c.m","bytes":[{"text":": main 1 ;\n"}],"expect":"muf","rule":"heur-pattern","covers":2,"why":"a line starting with \": \""},
+      {"name":"m","path":"d.m","bytes":[{"text":"; comment\n"}],"expect":"m","rule":"heur-list","covers":3,"why":"one of the pattern list of the M rule: a line starting with ;"},
+      {"name":"wolfram","path":"e.m","bytes":[{"text":"(* note *)\n"}],"expect":"wolfram language","rule":"heur-and","covers":4,"why":"both tests of the and-rule: (* and a line ending in *)","forms":{"crlf":"unknown"}},
+      {"name":"matlab-percent","path":"f.m","bytes":[{"text":"% comment\n"}],"expect":"matlab","rule":"heur-pattern","covers":5,"why":"a line starting with %"},
+      {"name":"matlab-function","path":"g.m","bytes":[{"text":"function y = f(x)\n"}],"expect":"matlab","rule":"heur-list","covers":6,"why":"a function header"},
+      {"name":"limbo","path":"h.m","bytes":[{"text":"Cmd: module {\n"}],"expect":"limbo","rule":"heur-pattern","covers":7,"why":"a module declaration"},
+      {"name":"none","path":"i.m","bytes":[{"text":"x = 1;\n"}],"expect":"unknown","rule":"heur-nomatch","covers":"nomatch","why":"no rule holds and the group has no default"}
+    ] },
+    { "group": ".cs", "rules": ["smalltalk","c#"], "default": null, "cases": [
+      {"name":"smalltalk","path":"a.cs","bytes":[{"text":"!Object methodsFor: 'x'!\n"}],"expect":"smalltalk","rule":"heur-pattern","covers":0,"why":"a methodsFor: bang"},
+      {"name":"using","path":"b.cs","bytes":[{"text":"using System;\n"}],"expect":"c#","rule":"heur-pattern","covers":1,"why":"a using line"},
+      {"name":"namespace","path":"c.cs","bytes":[{"text":"namespace N {\n"}],"expect":"c#","rule":"heur-pattern","covers":1,"why":"a namespace line"},
+      {"name":"comment","path":"d.cs","bytes":[{"text":"// hello\n"}],"expect":"c#","rule":"heur-pattern","covers":1,"why":"a line comment"},
+      {"name":"none","path":"e.cs","bytes":[{"text":"class A {}\n"}],"expect":"unknown","rule":"heur-nomatch","covers":"nomatch","why":"the cost of undecided-is-unknown (design S5-2)"},
+      {"name":"using-beyond-head","path":"f.cs","bytes":[{"repeat":{"text":"\n","count":4096}},{"text":"using System;\n"}],"expect":"unknown","rule":"head-bound","covers":"nomatch","why":"the marker lies beyond the head"}
+    ] },
+    { "group": ".pl", "rules": ["prolog","perl","raku"], "default": null, "cases": [
+      {"name":"prolog","path":"a.pl","bytes":[{"text":"a :- b.\n"}],"expect":"prolog","rule":"heur-pattern","covers":0,"why":"a :- before any #"},
+      {"name":"perl","path":"b.pl","bytes":[{"text":"use strict;\nmy $x = 1;\n"}],"expect":"perl","rule":"heur-and","covers":1,"why":"the and-rule: no \"use v6\" and the named Perl patterns"},
+      {"name":"raku","path":"c.pl","bytes":[{"text":"use v6;\nclass A {}\n"}],"expect":"raku","rule":"heur-negative","covers":2,"why":"the negative pattern of the Perl rule holds it back"},
+      {"name":"none","path":"d.pl","bytes":[{"text":"print \"hi\";\n"}],"expect":"unknown","rule":"heur-nomatch","covers":"nomatch","why":"no rule holds"}
+    ] },
+    { "group": ".rs", "rules": ["rust","renderscript","xml"], "default": null, "cases": [
+      {"name":"rust","path":"a.rs","bytes":[{"text":"fn main() {}\n"}],"expect":"rust","rule":"heur-pattern","covers":0,"why":"a line starting with fn"},
+      {"name":"renderscript","path":"b.rs","bytes":[{"text":"#include \"x.h\"\n"}],"expect":"renderscript","rule":"heur-pattern","covers":1,"why":"#include"},
+      {"name":"xml","path":"c.rs","bytes":[{"text":"<?xml version=\"1.0\"?>\n"}],"expect":"xml","rule":"heur-pattern","covers":2,"why":"an XML declaration"},
+      {"name":"empty","path":"d.rs","bytes":[{"text":""}],"expect":"unknown","rule":"heur-nomatch","covers":"nomatch","why":"an empty head: the cost of a group without default and of 4 KiB"},
+      {"name":"comment","path":"e.rs","bytes":[{"text":"// only a comment\n"}],"expect":"unknown","rule":"heur-nomatch","covers":"nomatch","why":"comment-only head"},
+      {"name":"path-gate","path":"F.RS","bytes":[{"text":"fn main() {}\n"}],"expect":"unknown","rule":"gate-path","covers":"gate","why":"a Rust head does not make an upper-case spelling Rust"}
+    ] },
+    { "group": ".ts", "rules": ["xml","typescript"], "default": 1, "cases": [
+      {"name":"xml","path":"a.ts","bytes":[{"text":"<TS version=\"2.1\">\n"}],"expect":"xml","rule":"heur-pattern","covers":0,"why":"a Qt translation file"},
+      {"name":"typescript","path":"b.ts","bytes":[{"text":"export const a = 1;\n"}],"expect":"typescript","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".tsx", "rules": ["xml","tsx"], "default": 1, "cases": [
+      {"name":"xml","path":"a.tsx","bytes":[{"text":"<?xml version=\"1.0\"?>\n"}],"expect":"xml","rule":"heur-pattern","covers":0,"why":"an XML declaration"},
+      {"name":"tsx","path":"b.tsx","bytes":[{"text":"export const a = <div/>;\n"}],"expect":"tsx","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".md", "rules": ["markdown","gcc machine description","markdown"], "default": 2, "cases": [
+      {"name":"first","path":"a.md","bytes":[{"text":"# Title\n"}],"expect":"markdown","rule":"heur-pattern","covers":0,"why":"a line starting with #"},
+      {"name":"empty","path":"b.md","bytes":[{"text":""}],"expect":"markdown","rule":"heur-list","covers":0,"why":"the second pattern of the list matches an empty text"},
+      {"name":"gcc","path":"c.md","bytes":[{"text":";; machine\n(define_insn \"x\"\n"}],"expect":"gcc machine description","rule":"heur-pattern","covers":1,"why":"a define_ line; no line of the first rule"},
+      {"name":"default","path":"d.md","bytes":[{"text":"  indented only\n"}],"expect":"markdown","rule":"heur-default","covers":"default","why":"no rule holds: the default"}
+    ] },
+    { "group": ".json", "rules": ["oasv2-json","oasv3-json","json"], "default": 2, "cases": [
+      {"name":"oas2","path":"a.json","bytes":[{"text":"{\"swagger\": \"2.0\"}\n"}],"expect":"oasv2-json","rule":"heur-pattern","covers":0,"why":"swagger 2.x"},
+      {"name":"oas3","path":"b.json","bytes":[{"text":"{\"openapi\": \"3.0.0\"}\n"}],"expect":"oasv3-json","rule":"heur-pattern","covers":1,"why":"openapi 3.x"},
+      {"name":"json","path":"c.json","bytes":[{"text":"{}\n"}],"expect":"json","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".txt", "rules": ["hosts file","adblock filter list","text"], "default": 2, "cases": [
+      {"name":"hosts","path":"a.txt","bytes":[{"text":"127.0.0.1 localhost\n"}],"expect":"hosts file","rule":"heur-pattern","covers":0,"why":"a language the extension table does not list: heuristics are not intersected","forms":{"crlf":"text"}},
+      {"name":"adblock","path":"b.txt","bytes":[{"text":"[Adblock Plus 2.0]\n||example.com^\n"}],"expect":"adblock filter list","rule":"heur-pattern","covers":1,"why":"a header at the start of the text"},
+      {"name":"text","path":"c.txt","bytes":[{"text":"hello\n"}],"expect":"text","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".yml", "rules": ["miniyaml","oasv2-yaml","oasv3-yaml","yaml"], "default": 3, "cases": [
+      {"name":"mini","path":"a.yml","bytes":[{"text":"\tkey: value\n---\n"}],"expect":"miniyaml","rule":"heur-sibling-ignored","covers":0,"why":"pattern holds; its negative_pattern sibling is ignored"},
+      {"name":"mini-without-dashes","path":"b.yml","bytes":[{"text":"\tkey: value\n"}],"expect":"miniyaml","rule":"heur-sibling-ignored","covers":0,"why":"the ignored negative_pattern would exclude this head"},
+      {"name":"oas2","path":"c.yml","bytes":[{"text":"swagger: \"2.0\"\n"}],"expect":"oasv2-yaml","rule":"heur-pattern","covers":1,"why":"swagger 2.x"},
+      {"name":"oas3","path":"d.yml","bytes":[{"text":"openapi: 3.0.0\n"}],"expect":"oasv3-yaml","rule":"heur-pattern","covers":2,"why":"openapi 3.x"},
+      {"name":"yaml","path":"e.yaml","bytes":[{"text":"a: 1\n"}],"expect":"yaml","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".sql", "rules": ["plpgsql","sqlpl","plsql","tsql","sql"], "default": 4, "cases": [
+      {"name":"plpgsql","path":"a.sql","bytes":[{"text":"CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ $$;\n"}],"expect":"plpgsql","rule":"heur-pattern","covers":0,"why":"LANGUAGE plpgsql"},
+      {"name":"sqlpl","path":"b.sql","bytes":[{"text":"ALTER MODULE m ADD x\n"}],"expect":"sqlpl","rule":"heur-pattern","covers":1,"why":"ALTER MODULE"},
+      {"name":"plsql","path":"c.sql","bytes":[{"text":"SELECT s.nextval FROM dual;\n"}],"expect":"plsql","rule":"heur-pattern","covers":2,"why":".nextval"},
+      {"name":"tsql","path":"d.sql","bytes":[{"text":"GO\n"}],"expect":"tsql","rule":"heur-pattern","covers":3,"why":"a GO line"},
+      {"name":"sql","path":"e.sql","bytes":[{"text":"select 1;\n"}],"expect":"sql","rule":"heur-default","covers":"default","why":"the default"}
+    ] },
+    { "group": ".target", "rules": ["ini"], "default": null, "cases": [
+      {"name":"ini","path":"a.target","bytes":[{"text":"[Unit]\nDescription=x\n"}],"expect":"ini","rule":"heur-and","covers":0,"why":"a section line, a key=value line and no bare line"},
+      {"name":"none","path":"b.target","bytes":[{"text":"hello world\n"}],"expect":"unknown","rule":"ext-generic","covers":"nomatch","why":"generic extension and no rule holds"}
+    ] },
+    { "group": ".mod", "rules": ["xml","nmodl","modula-2","linux kernel module"], "default": 3, "cases": [
+      {"name":"xml","path":"a.mod","bytes":[{"text":"<!ENTITY a \"b\">\n"}],"expect":"xml","rule":"heur-pattern","covers":0,"why":"an ENTITY declaration"},
+      {"name":"nmodl","path":"b.mod","bytes":[{"text":"NEURON { SUFFIX a }\n"}],"expect":"nmodl","rule":"heur-pattern","covers":1,"why":"a NEURON block"},
+      {"name":"modula","path":"c.mod","bytes":[{"text":"MODULE A;\n"}],"expect":"modula-2","rule":"heur-pattern","covers":2,"why":"a MODULE line"},
+      {"name":"two","path":"d.mod","bytes":[{"text":"hello\n"}],"expect":"unknown","rule":"heur-two-language","covers":"default","why":"the last rule always holds and names two languages: undecided"}
+    ] }
+  ]
+}
