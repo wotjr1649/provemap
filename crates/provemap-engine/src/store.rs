@@ -1013,6 +1013,41 @@ mod tests {
         assert!(matches!(maintenance, StoreError::Maintenance { version, .. } if version == third));
         assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
     }
+    /// I7 (a guard added with the check it guards, design revision 3): the statement that compares the rows with the
+    /// partition set, as production builds it, reaches the fact tables through their primary keys. The plan is the
+    /// obligation, not a time: a changed plan that scans a fact table fails here.
+    #[test]
+    fn row_validation_uses_primary_key_seeks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(super::SCHEMA).unwrap();
+        let sql = super::partition_rows_sql(2, 1);
+        let params = ["rust", "typescript", "rust"];
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let text = plan.join("\n");
+        println!("{text}");
+        assert!(
+            plan.iter().any(|d| d.starts_with("SCAN f")),
+            "files is the driver: {text}"
+        );
+        for table in ["symbols", "sites", "anchors", "edges"] {
+            assert!(
+                !plan.iter().any(|d| d.starts_with(&format!("SCAN {table}"))),
+                "{table} is scanned: {text}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|d| d.starts_with(&format!("SEARCH {table} USING PRIMARY KEY"))),
+                "{table} is not searched by its primary key: {text}"
+            );
+        }
+    }
 }
 
 /// One write transaction: replace facts, set edges, then `commit` bumps `graph_version`.
