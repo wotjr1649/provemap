@@ -9,11 +9,13 @@ mod editcost;
 mod fetch;
 mod freshness;
 mod golden;
+mod history;
 mod index;
 mod kinds;
 mod scip;
 mod tsgolden;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -39,6 +41,10 @@ enum Command {
         /// Allow held-out corpora: only with the owner's approval (docs/development.md).
         #[arg(long)]
         held_out_approved: bool,
+        /// Retrieve one commit the corpus pins (primary, alternate or history endpoint) into the cache, verified
+        /// against its listed tree digest; development corpora only, one id (docs/development.md).
+        #[arg(long, conflicts_with = "alt")]
+        pin: Option<String>,
         #[command(flatten)]
         paths: Paths,
     },
@@ -49,6 +55,13 @@ enum Command {
         repository: String,
         /// Full commit SHA.
         commit: String,
+        #[command(flatten)]
+        paths: Paths,
+    },
+    /// Replay every history pair of a development corpus on private copies of its retrieved trees and verify each
+    /// result against the pair's after tree. Reads the cache only; no network (docs/development.md).
+    HistoryReplay {
+        id: String,
         #[command(flatten)]
         paths: Paths,
     },
@@ -242,46 +255,98 @@ impl Paths {
     }
 }
 
+/// What `fetch` was asked: the ids, the flags and the paths.
+#[derive(Clone, Copy)]
+struct FetchArgs<'a> {
+    ids: &'a [String],
+    alt: bool,
+    held_out_approved: bool,
+    pin: Option<&'a str>,
+    paths: &'a Paths,
+}
+
+/// `fetch`: the legacy fetch of listed corpora, or with `--pin` the history retrieval of `history.rs`. `download` is
+/// `fetch::fetch` in the binary and a counting fake in tests, so ordering claims are proved on this code.
+fn fetch_cmd(
+    a: &FetchArgs,
+    download: &dyn Fn(&str, &str, &Path) -> Result<fetch::Tree>,
+    h: &history::Hooks,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let FetchArgs {
+        ids,
+        alt,
+        held_out_approved,
+        pin,
+        paths,
+    } = *a;
+    if pin.is_some() {
+        return Ok(());
+    }
+    let list = corpora::load(&paths.corpora)?;
+    let dest = paths.dest()?;
+    for id in ids {
+        let c = list
+            .iter()
+            .find(|c| &c.id == id)
+            .with_context(|| format!("{id} is not listed"))?;
+        if c.held_out && !held_out_approved {
+            bail!(
+                "{id} is held out: it is fetched only with the owner's approval (--held-out-approved)"
+            );
+        }
+        let (commit, digest) = match (alt, &c.alt_commit, &c.alt_tree_digest) {
+            (false, ..) => (&c.commit, &c.tree_digest),
+            (true, Some(commit), Some(digest)) => (commit, digest),
+            (true, ..) => bail!("{id} has no alt_commit"),
+        };
+        let dir = dest.join(id).join(commit);
+        let tree = download(&c.repository, commit, &dir)?;
+        if &tree.digest != digest {
+            bail!(
+                "{id}@{commit}: tree digest {} differs from the listed {digest}",
+                tree.digest
+            );
+        }
+        writeln!(
+            out,
+            "{id}@{commit}: {} files, digest ok: {}",
+            tree.files,
+            dir.display()
+        )?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Fetch {
             ids,
             alt,
             held_out_approved,
+            pin,
             paths,
-        } => {
-            let list = corpora::load(&paths.corpora)?;
-            let dest = paths.dest()?;
-            for id in &ids {
-                let c = list
-                    .iter()
-                    .find(|c| &c.id == id)
-                    .with_context(|| format!("{id} is not listed"))?;
-                if c.held_out && !held_out_approved {
-                    bail!(
-                        "{id} is held out: it is fetched only with the owner's approval (--held-out-approved)"
-                    );
-                }
-                let (commit, digest) = match (alt, &c.alt_commit, &c.alt_tree_digest) {
-                    (false, ..) => (&c.commit, &c.tree_digest),
-                    (true, Some(commit), Some(digest)) => (commit, digest),
-                    (true, ..) => bail!("{id} has no alt_commit"),
-                };
-                let dir = dest.join(id).join(commit);
-                let tree = fetch::fetch(&c.repository, commit, &dir)?;
-                if &tree.digest != digest {
-                    bail!(
-                        "{id}@{commit}: tree digest {} differs from the listed {digest}",
-                        tree.digest
-                    );
-                }
-                println!(
-                    "{id}@{commit}: {} files, digest ok: {}",
-                    tree.files,
-                    dir.display()
-                );
-            }
-        }
+        } => fetch_cmd(
+            &FetchArgs {
+                ids: &ids,
+                alt,
+                held_out_approved,
+                pin: pin.as_deref(),
+                paths: &paths,
+            },
+            &fetch::fetch,
+            &history::Hooks::real(),
+            &mut std::io::stdout(),
+        )?,
+        Command::HistoryReplay { id, paths } => history::history_replay_cmd(
+            &id,
+            &paths.corpora,
+            &paths.dest()?,
+            &std::env::temp_dir(),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+            &history::Hooks::real(),
+        )?,
         Command::FetchCandidate {
             repository,
             commit,
