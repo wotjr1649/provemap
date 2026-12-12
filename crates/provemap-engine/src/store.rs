@@ -174,6 +174,85 @@ pub fn completion(conn: &Connection) -> Result<Completion> {
     })
 }
 
+/// One row of [LanguageStatus]: a language with at least one file in the snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageCount {
+    pub language: String,
+    /// Linguist's `type` of the id (`programming`, `data`, `markup`, `prose`); `None` for `unknown`.
+    pub kind: Option<&'static str>,
+    pub tier: u8,
+    pub files: u64,
+}
+
+/// The languages of one persisted snapshot (spec B1, design S5-6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageStatus {
+    pub index_state: &'static str,
+    /// `meta.partitions`: each member's name and tier.
+    pub partitions: BTreeMap<String, u8>,
+    /// Ordered by language id bytes.
+    pub languages: Vec<LanguageCount>,
+}
+
+/// The languages of the persisted snapshot: one row for each language with at least one `files` row, ordered by id bytes, with
+/// the tier its partition set gives it (0 for a language no member claims) and Linguist's kind. Called through
+/// `Reader::read`, so the answer carries the `db_epoch` and `graph_version` it was read at. Counts are of the stored rows, not
+/// of the disk (architecture §13 O-5): a file whose read now fails keeps its row and so its label.
+pub fn language_status(conn: &Connection) -> Result<LanguageStatus> {
+    let index_state = completion(conn)?.index_state();
+    let Some(text) = meta(conn, "partitions")? else {
+        // before the first committed sweep: no partition set, so no tier is invented
+        return Ok(LanguageStatus {
+            index_state,
+            partitions: BTreeMap::new(),
+            languages: Vec::new(),
+        });
+    };
+    let partitions = parse_partitions(&text)?;
+    let mut languages = Vec::new();
+    let mut stmt =
+        conn.prepare("SELECT language, count(*) FROM files GROUP BY language ORDER BY language")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (language, files): (String, i64) = (row.get(0)?, row.get(1)?);
+        let live = crate::detect::kind_of(&language);
+        let tier = match partitions.get(&language) {
+            Some(t) => *t,
+            None if live.is_some() || language == crate::detect::UNKNOWN => 0,
+            None => {
+                return Err(StoreError::Corrupt(format!(
+                    "files holds the language {language:?}, which is no language id and no partition"
+                )));
+            }
+        };
+        languages.push(LanguageCount {
+            kind: live.map(crate::detect::Kind::as_str),
+            language,
+            tier,
+            files: files as u64,
+        });
+    }
+    Ok(LanguageStatus {
+        index_state,
+        partitions,
+        languages,
+    })
+}
+
+/// `meta.partitions`: a JSON object from member name to tier 0, 1 or 2.
+fn parse_partitions(text: &str) -> Result<BTreeMap<String, u8>> {
+    let bad = |why: &str| StoreError::Corrupt(format!("meta.partitions {text:?}: {why}"));
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))?;
+    let object = value.as_object().ok_or_else(|| bad("not an object"))?;
+    object
+        .iter()
+        .map(|(name, tier)| match tier.as_u64() {
+            Some(t @ 0..=2) => Ok((name.clone(), t as u8)),
+            _ => Err(bad("a tier is not 0, 1 or 2")),
+        })
+        .collect()
+}
+
 fn strings(conn: &Connection, sql: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(sql)?;
     Ok(stmt

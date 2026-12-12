@@ -9,6 +9,7 @@ use convert::{
     CTest, HTest, Sources, convert, read_generic, read_heuristics, read_languages, translate, union,
 };
 use provemap_engine::confine::Root;
+use provemap_engine::data_dir::{COMPONENTS, Placement, Reason, components_text_of, engine_id};
 use provemap_engine::detect::{self, DETECTOR_VERSION, Kind, Switch, Test, build_regex, table};
 use provemap_engine::index::{Decoded, Dispatch, Enumeration, Extractor, Indexer, decode};
 use provemap_engine::rust::Rust;
@@ -3078,9 +3079,25 @@ fn assert_withdrawn(data: &Path) {
         .unwrap();
 }
 
-#[cfg(windows)]
 fn counts_map(pairs: &[(&str, i64)]) -> BTreeMap<String, i64> {
     pairs.iter().map(|(l, n)| (l.to_string(), *n)).collect()
+}
+
+/// T22's status check: the counts and tier of every row (rust and typescript are members, tier 2; all else tier 0) and the state.
+#[cfg(windows)]
+fn assert_status(data: &Path, counts: &BTreeMap<String, i64>, state: &str, what: &str) {
+    let s = status_of(data).value;
+    assert_eq!(&status_counts(data), counts, "{what}: status counts");
+    assert_eq!(s.index_state, state, "{what}: index_state");
+    assert_eq!(s.partitions, both_partitions(), "{what}: partitions");
+    for r in &s.languages {
+        let tier = if r.language == "rust" || r.language == "typescript" {
+            2
+        } else {
+            0
+        };
+        assert_eq!(r.tier, tier, "{what}: {}", r.language);
+    }
 }
 
 /// T22 (design 2.5, O-5): a locked file keeps the row, hash and label it had; a new unreadable file has no row; the withdrawal is
@@ -3143,6 +3160,7 @@ fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
         ("text", 1),
     ]);
     assert_eq!(label_counts(&data), step1);
+    assert_status(&data, &step1, "ready", "step 1");
     let old_hash = ix.writer().files().unwrap()["inc/y.h"].hash.clone();
     // step 2: y.h would become C++ and is locked; n.py is new and locked; healthy.go is new and readable
     common::put(&root, "inc/y.h", "namespace n {}\n");
@@ -3179,6 +3197,23 @@ fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
         step2,
         "y.h keeps its label, n.py has no row, healthy.go is counted"
     );
+    assert_status(&data, &step2, "building", "step 2, the persisted snapshot");
+    let rows2 = status_of(&data).value;
+    assert!(
+        rows2
+            .languages
+            .iter()
+            .any(|r| r.language == "c" && r.files == 1)
+            && rows2
+                .languages
+                .iter()
+                .any(|r| r.language == "c++" && r.files == 1)
+            && rows2
+                .languages
+                .iter()
+                .all(|r| r.language != "python" || r.files == 1),
+        "y.h is still c, z.h c++, n.py has no row: {rows2:?}"
+    );
     assert_eq!(
         stored_labels(&data).get("inc/y.h").map(String::as_str),
         Some("c")
@@ -3201,6 +3236,7 @@ fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
         ("go", 1),
     ]);
     assert_eq!(label_counts(&data), step3);
+    assert_status(&data, &step3, "ready", "step 3");
     drop(ix);
     let full = base.join("full");
     let mut fresh = pair_indexer(&root, &full);
@@ -3222,6 +3258,12 @@ fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
         BTreeMap::from([("b.txt".to_string(), "text".to_string())])
     );
     assert_eq!(completion(&data2).index_state(), "building");
+    assert_status(
+        &data2,
+        &counts_map(&[("text", 1)]),
+        "building",
+        "lock before the first sweep",
+    );
     drop(held);
     ix.sweep().unwrap();
     assert_eq!(completion(&data2).index_state(), "ready");
@@ -3229,4 +3271,732 @@ fn a_locked_file_keeps_its_label_and_withdraws_every_proof() {
         label_counts(&data2),
         counts_map(&[("python", 1), ("text", 1)])
     );
+    assert_status(
+        &data2,
+        &counts_map(&[("python", 1), ("text", 1)]),
+        "ready",
+        "after the first lock",
+    );
+}
+
+// ================================================================ PR 4: the language status and the B1 closure (design 2.4, S5-6; tests T17 to T26)
+//
+// Every expectation is written by hand or computed from the manifest, never from the status being tested.
+
+fn status_of(data: &Path) -> store::Answer<store::LanguageStatus> {
+    Reader::open(data)
+        .unwrap()
+        .read(store::language_status)
+        .unwrap()
+}
+
+/// (language, files, tier) of every row of a status.
+fn rows(s: &store::LanguageStatus) -> Vec<(String, u64, u8)> {
+    s.languages
+        .iter()
+        .map(|r| (r.language.clone(), r.files, r.tier))
+        .collect()
+}
+
+/// Linguist's type of some languages of the manifest, written down by hand.
+const KINDS: [(&str, &str); 9] = [
+    ("rust", "programming"),
+    ("typescript", "programming"),
+    ("python", "programming"),
+    ("c++", "programming"),
+    ("json with comments", "data"),
+    ("yaml", "data"),
+    ("html", "markup"),
+    ("markdown", "prose"),
+    ("text", "prose"),
+];
+
+fn both_partitions() -> BTreeMap<String, u8> {
+    BTreeMap::from([("rust".to_string(), 2), ("typescript".to_string(), 2)])
+}
+
+/// T17's assertion on one graph of the manifest tree: the status rows equal what the manifest implies (one count per language
+/// over the admitted entries, the tier written in the manifest), with kinds, order, the partition set, and the version of the answer.
+fn check_status(
+    data: &Path,
+    entries: &[Case],
+) -> Result<store::Answer<store::LanguageStatus>, String> {
+    let answer = status_of(data);
+    let s = &answer.value;
+    let mut want: BTreeMap<String, (u64, u8)> = BTreeMap::new();
+    for c in entries.iter().filter(|c| c.absent.is_none() && writable(c)) {
+        let (language, tier) = (c.language.clone().unwrap(), c.tier.unwrap() as u8);
+        let e = want.entry(language.clone()).or_insert((0, tier));
+        if e.1 != tier {
+            return Err(format!("the manifest gives {language} two tiers"));
+        }
+        e.0 += 1;
+    }
+    let want: Vec<(String, u64, u8)> = want.into_iter().map(|(l, (n, t))| (l, n, t)).collect();
+    if rows(s) != want {
+        return Err(format!(
+            "status rows differ:\nstatus   {:?}\nmanifest {want:?}",
+            rows(s)
+        ));
+    }
+    for r in &s.languages {
+        let table_kind = if r.language == "unknown" {
+            None
+        } else {
+            Some(detect::kind_of(&r.language).expect("a live id").as_str())
+        };
+        if r.kind != table_kind {
+            return Err(format!(
+                "{}: kind {:?}, table {table_kind:?}",
+                r.language, r.kind
+            ));
+        }
+        if let Some((_, k)) = KINDS.iter().find(|(l, _)| *l == r.language)
+            && r.kind != Some(*k)
+        {
+            return Err(format!("{}: kind {:?}, expected {k}", r.language, r.kind));
+        }
+    }
+    if s.languages.iter().all(|r| r.language != "unknown") {
+        return Err("the manifest has unknown files but the status has no unknown row".into());
+    }
+    if s.index_state != "ready" {
+        return Err(format!("index_state {}", s.index_state));
+    }
+    if s.partitions != both_partitions() {
+        return Err(format!("partitions {:?}", s.partitions));
+    }
+    if answer.db_epoch.is_empty() || answer.graph_version == 0 {
+        return Err("the answer carries no version".into());
+    }
+    // the per-file map and the status rows agree: the rows are the grouped map
+    let grouped: Vec<(String, u64)> = label_counts(data)
+        .into_iter()
+        .map(|(l, n)| (l, n as u64))
+        .collect();
+    let have: Vec<(String, u64)> = s
+        .languages
+        .iter()
+        .map(|r| (r.language.clone(), r.files))
+        .collect();
+    if grouped != have {
+        return Err(format!(
+            "grouped files {grouped:?} differ from the status {have:?}"
+        ));
+    }
+    Ok(answer)
+}
+
+/// The live ids list: 869 ids of the table, sorted bytewise, strictly increasing, never "unknown", the owners' ids among them.
+#[test]
+fn languages_are_the_sorted_live_ids() {
+    let ids: Vec<&str> = detect::LANGUAGES.iter().copied().collect();
+    assert_eq!(ids.len(), 869, "the live languages of Linguist v9.8.1");
+    let mut table_ids = lang_ids();
+    table_ids.sort_unstable();
+    assert_eq!(ids, table_ids);
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+    assert!(!ids.contains(&detect::UNKNOWN));
+    for id in ["rust", "typescript", "markdown", "tsql", "python", "text"] {
+        assert!(ids.contains(&id), "{id}");
+        assert!(detect::kind_of(id).is_some(), "{id}");
+    }
+    assert!(detect::kind_of("unknown").is_none());
+}
+
+/// T17: the full dispatch over the manifest tree; the status lists every language with kind, tier and count.
+#[test]
+fn status_lists_every_language_with_tier_and_count() {
+    let entries = manifest();
+    let base = common::tmp("s5_t17");
+    let (root, data) = (base.join("root"), base.join("data"));
+    write_manifest_tree(&root, &entries);
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let version = ix.writer().graph_version().unwrap();
+    drop(ix);
+    if let Err(e) = check_labels(&data, &expected_labels(&entries)) {
+        panic!("{e}");
+    }
+    let answer = check_status(&data, &entries).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(answer.graph_version, version);
+    let ids: Vec<&str> = answer
+        .value
+        .languages
+        .iter()
+        .map(|r| r.language.as_str())
+        .collect();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!(ids, sorted, "ordered by language id bytes");
+    // a second read of the same snapshot is the same answer
+    assert_eq!(status_of(&data), answer);
+}
+
+/// S5-5 and the brief: the status changes no stored byte and no engine identity. The components text is the one of PR 3.
+#[test]
+fn identity_is_unchanged_by_the_status() {
+    let hash = blake3::hash(components_text_of(COMPONENTS).as_bytes())
+        .to_hex()
+        .to_string();
+    assert_eq!(
+        hash,
+        "11802cefd421c069c530dd161f404bf8e83e1b1265d3f2229d5054e320bec730"
+    );
+    let history = include_str!("identity_history.txt");
+    assert_eq!(history.lines().count(), 3, "no line is added by this step");
+    assert!(history.lines().last().unwrap().starts_with(&hash));
+    assert_eq!(engine_id(COMPONENTS).len(), 16);
+}
+
+fn status_counts(data: &Path) -> BTreeMap<String, i64> {
+    status_of(data)
+        .value
+        .languages
+        .iter()
+        .map(|r| (r.language.clone(), r.files as i64))
+        .collect()
+}
+
+/// T18: the counts move by exactly each operation, at the next graph_version; a locked new file moves nothing.
+#[test]
+fn counts_follow_versions() {
+    let base = common::tmp("s5_t18");
+    let (root, data) = (base.join("root"), base.join("data"));
+    common::put(&root, "Cargo.toml", "[package]\nname = 'example'\n");
+    common::put(&root, "src/lib.rs", "pub fn f() {}\n");
+    common::put(&root, "notes.txt", "hello\n");
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let expect = |data: &Path, pairs: &[(&str, i64)], what: &str| {
+        assert_eq!(status_counts(data), counts_map(pairs), "{what}");
+    };
+    expect(&data, &[("rust", 2), ("text", 1)], "start");
+    let mut version = status_of(&data).graph_version;
+    let mut next = |data: &Path, what: &str| {
+        let v = status_of(data).graph_version;
+        assert!(v > version, "{what}: the version moves ({version} to {v})");
+        version = v;
+    };
+    common::put(&root, "n.py", "print(1)\n");
+    ix.update(&["n.py".into()]).unwrap();
+    next(&data, "add n.py");
+    expect(
+        &data,
+        &[("python", 1), ("rust", 2), ("text", 1)],
+        "add n.py",
+    );
+    common::put(&root, "m.py", "print(2)\n");
+    ix.update(&["m.py".into()]).unwrap();
+    next(&data, "add m.py");
+    expect(
+        &data,
+        &[("python", 2), ("rust", 2), ("text", 1)],
+        "add m.py",
+    );
+    std::fs::remove_file(root.join("n.py")).unwrap();
+    std::fs::remove_file(root.join("m.py")).unwrap();
+    ix.update(&["n.py".into(), "m.py".into()]).unwrap();
+    next(&data, "remove both");
+    expect(
+        &data,
+        &[("rust", 2), ("text", 1)],
+        "the python row disappears",
+    );
+    assert!(
+        status_of(&data)
+            .value
+            .languages
+            .iter()
+            .all(|r| r.language != "python")
+    );
+    common::put(&root, "src/more.rs", "pub fn g() {}\n");
+    ix.update(&["src/more.rs".into()]).unwrap();
+    next(&data, "add a .rs file");
+    expect(&data, &[("rust", 3), ("text", 1)], "add src/more.rs");
+    // a new file that cannot be read has no row and no count; the graph is building until it is read
+    #[cfg(windows)]
+    {
+        common::put(&root, "l.py", "print(3)\n");
+        let held = lock(&root.join("l.py"));
+        ix.update(&["l.py".into()]).unwrap();
+        expect(&data, &[("rust", 3), ("text", 1)], "a locked new file");
+        assert_eq!(status_of(&data).value.index_state, "building");
+        drop(held);
+        ix.sweep().unwrap();
+        expect(
+            &data,
+            &[("python", 1), ("rust", 3), ("text", 1)],
+            "after the lock",
+        );
+        assert_eq!(status_of(&data).value.index_state, "ready");
+    }
+}
+
+/// T18, refused update: a tier-1 member's resolved edge is refused (S5-4); the status, the partitions and the version are
+/// those before it. A member's own name is a language with its tier from the partition set (here 1).
+#[test]
+fn a_refused_update_moves_no_count() {
+    let base = common::tmp("s5_t18_refused");
+    let (root, data) = (base.join("root"), base.join("data"));
+    common::put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"example\"\nedition = \"2021\"\n",
+    );
+    common::put(
+        &root,
+        "src/lib.rs",
+        "mod helpers;\npub fn main() { helpers::f(); }\n",
+    );
+    common::put(&root, "src/helpers.rs", "pub fn f() {}\n");
+    common::put(&root, "a.toy2", "use x\n");
+    let members = Dispatch::new(vec![Box::new(Rust), Box::new(Tiered(common::Toy2, 1))]);
+    let mut ix = common::indexer_with(&root, &data, members);
+    ix.sweep().unwrap();
+    let before = status_of(&data);
+    assert_eq!(
+        rows(&before.value),
+        [("rust".to_string(), 3, 2), ("toy2".to_string(), 1, 1)]
+    );
+    assert_eq!(
+        before.value.partitions,
+        BTreeMap::from([("rust".to_string(), 2), ("toy2".to_string(), 1)])
+    );
+    common::put(&root, "b.toy2", "def x\n");
+    ix.update(&["b.toy2".into()])
+        .expect_err("the tier-1 site's resolved edge is refused");
+    // the refused path is still owed (the queue), so the graph is building; no row, count, tier or version moved
+    let after = status_of(&data);
+    assert_eq!(
+        after.value.languages, before.value.languages,
+        "nothing moved"
+    );
+    assert_eq!(after.value.partitions, before.value.partitions);
+    assert_eq!(after.graph_version, before.graph_version);
+    assert_eq!(before.value.index_state, "ready");
+    assert_eq!(after.value.index_state, "building");
+    let queued = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .value
+        .queued;
+    assert!(queued.contains(&"b.toy2".to_string()), "{queued:?}");
+}
+
+/// T19: the tier of a language follows the partition set of the graph, never a table.
+#[test]
+fn tier_follows_the_partition_set() {
+    let base = common::tmp("s5_t19");
+    let root = base.join("root");
+    common::put(&root, "Cargo.toml", "[package]\nname = 'example'\n");
+    common::put(&root, "src/lib.rs", "pub fn f() {}\n");
+    common::put(&root, "a.ts", "export function g() {}\n");
+    common::put(&root, "x.py", "print(1)\n");
+    let want = |s: &[(&str, u64, u8)]| -> Vec<(String, u64, u8)> {
+        s.iter().map(|(l, n, t)| (l.to_string(), *n, *t)).collect()
+    };
+    let part = |p: &[(&str, u8)]| -> BTreeMap<String, u8> {
+        p.iter().map(|(n, t)| (n.to_string(), *t)).collect()
+    };
+    let mut ts = common::ts_indexer(&root, &base.join("ts"));
+    ts.sweep().unwrap();
+    drop(ts);
+    let s = status_of(&base.join("ts")).value;
+    assert_eq!(
+        rows(&s),
+        want(&[
+            ("python", 1, 0),
+            ("rust", 1, 0),
+            ("toml", 1, 0),
+            ("typescript", 1, 2)
+        ]),
+        "TypeScript alone: rust is detected only"
+    );
+    assert_eq!(s.partitions, part(&[("typescript", 2)]));
+    let mut rs = common::rust_indexer(&root, &base.join("rs"));
+    rs.sweep().unwrap();
+    drop(rs);
+    let s = status_of(&base.join("rs")).value;
+    assert_eq!(
+        rows(&s),
+        want(&[("python", 1, 0), ("rust", 2, 2), ("typescript", 1, 0)]),
+        "Rust alone: typescript is detected only"
+    );
+    assert_eq!(s.partitions, part(&[("rust", 2)]));
+    let mut full = pair_indexer(&root, &base.join("full"));
+    full.sweep().unwrap();
+    drop(full);
+    let s = status_of(&base.join("full")).value;
+    assert_eq!(
+        rows(&s),
+        want(&[("python", 1, 0), ("rust", 2, 2), ("typescript", 1, 2)])
+    );
+    assert_eq!(s.partitions, both_partitions());
+}
+
+/// T20b: tier 0 never yields a site or an edge: one file for every extension of the table that no member owns, with realistic
+/// text of several languages; and the tier-2 control (a Rust site that resolves, in the same graph).
+#[test]
+fn tier0_never_resolves_and_tier2_is_the_control() {
+    let base = common::tmp("s5_t20b");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let text = "def f():\n    pass\n\nf()\nint main() { f(); }\nimport f from './a';\nuse a::f;\nfn f() { f() }\nfunction f() { f(); }\n";
+    common::put(&root, "Cargo.toml", "[package]\nname = 'example'\n");
+    common::put(
+        &root,
+        "src/lib.rs",
+        "mod helpers;\npub fn main() { helpers::f(); }\n",
+    );
+    common::put(&root, "src/helpers.rs", "pub fn f() {}\n");
+    let owners = full_dispatch();
+    let mut written = 0usize;
+    let mut skipped = Vec::new();
+    for (i, (ext, _)) in table::EXTENSIONS.iter().enumerate() {
+        let path = format!("t{i}{ext}");
+        let bad = ext.chars().any(|c| "<>:\"/\\|?*".contains(c)) || ext.ends_with(' ');
+        if bad || owners.owner(&path).is_some() {
+            skipped.push(path);
+            continue;
+        }
+        common::put(&root, &path, text);
+        written += 1;
+    }
+    assert!(
+        written > 1_400,
+        "{written} files written, skipped {skipped:?}"
+    );
+    let mut ix = pair_indexer(&root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let answer = status_of(&data);
+    let s = &answer.value;
+    assert_eq!(s.index_state, "ready");
+    let unowned: u64 = s
+        .languages
+        .iter()
+        .filter(|r| r.language != "rust")
+        .map(|r| r.files)
+        .sum();
+    assert_eq!(
+        unowned as usize, written,
+        "every file is admitted and counted, skipped {skipped:?}"
+    );
+    assert!(s.languages.len() > 300, "{} languages", s.languages.len());
+    for r in &s.languages {
+        let want = if r.language == "rust" { 2 } else { 0 };
+        assert_eq!(r.tier, want, "{}", r.language);
+    }
+    let (sites, edges, symbols, anchors): (i64, i64, i64, i64) = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let q = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+            Ok((
+                q("SELECT count(*) FROM sites WHERE path LIKE 't%'")?,
+                q("SELECT count(*) FROM edges WHERE site_path LIKE 't%'")?,
+                q("SELECT count(*) FROM symbols WHERE path LIKE 't%'")?,
+                q("SELECT count(*) FROM anchors WHERE path LIKE 't%'")?,
+            ))
+        })
+        .unwrap()
+        .value;
+    assert_eq!((sites, edges, symbols, anchors), (0, 0, 0, 0));
+    let resolved: i64 = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FROM edges WHERE status = 'resolved' AND site_path = 'src/lib.rs'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value;
+    assert!(resolved >= 1, "the tier-2 control resolves");
+}
+
+/// A small tree for the placement tests: what discovery admits and what it must not (ignored, vendored by name, the data directory).
+#[cfg(windows)]
+fn placement_tree(root: &Path) {
+    common::put(root, "a.py", "print(1)\n");
+    common::put(root, "vendor/x.go", "package main\n");
+    common::put(root, "README.txt", "hello\n");
+    common::put(root, ".gitignore", "ignored.py\nnode_modules/\n");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("git is installed");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "one",
+    ]);
+    common::put(root, "ignored.py", "print(2)\n");
+    common::put(root, "node_modules/n.py", "print(3)\n");
+}
+
+/// T21 and T25 (Windows): the status ignores what discovery ignores, in both placements; the data directory is never counted;
+/// a placed reader finds no store before a writer created one.
+#[cfg(windows)]
+#[test]
+fn status_ignores_ignored_and_the_data_directory_and_not_created_is_unchanged() {
+    let top = std::env::temp_dir()
+        .join(format!("provemap-s5-{}", std::process::id()))
+        .join("t21");
+    let _ = std::fs::remove_dir_all(&top);
+    let (inrepo, external, base) = (top.join("in"), top.join("ext"), top.join("base"));
+    for d in [&inrepo, &external, &base] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    placement_tree(&inrepo);
+    placement_tree(&external);
+    // data-named directories of the default placement's root hold detectable files: never walked, whatever their extension
+    common::put(&external, ".provemap/x.py", "print(4)\n");
+    common::put(&external, "deep/er/.PROVEMAP/y.py", "print(5)\n");
+    let engine = engine_id(COMPONENTS);
+    let external_placement = Placement::External { base: base.clone() };
+    let not_created =
+        |root: &Root, placement: &Placement| match Reader::open_placed(root, placement, &engine) {
+            Err(StoreError::Placement(p)) => assert_eq!(p.reason(), Some(Reason::NotCreated)),
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("a reader opened before any writer created a store"),
+        };
+    let (r_in, r_ext) = (Root::new(&inrepo).unwrap(), Root::new(&external).unwrap());
+    // T25: nothing exists yet, in either placement
+    not_created(&r_in, &Placement::InRepository);
+    not_created(&r_ext, &external_placement);
+    assert!(
+        !inrepo.join(".provemap").exists(),
+        "a reader creates nothing"
+    );
+    for (root, placement) in [
+        (&r_in, Placement::InRepository),
+        (&r_ext, external_placement.clone()),
+    ] {
+        let writer = Writer::open_placed(root, &placement, &engine)
+            .unwrap()
+            .expect("a writer");
+        let mut ix = Indexer::new(Root::new(root.path()).unwrap(), writer, full_dispatch());
+        ix.sweep().unwrap();
+        drop(ix);
+    }
+    let read = |root: &Root, placement: &Placement| {
+        Reader::open_placed(root, placement, &engine)
+            .unwrap()
+            .read(store::language_status)
+            .unwrap()
+            .value
+    };
+    let (a, b) = (
+        read(&r_in, &Placement::InRepository),
+        read(&r_ext, &external_placement),
+    );
+    let want: Vec<(String, u64, u8)> = [
+        ("go", 1, 0),
+        ("python", 1, 0),
+        ("text", 1, 0),
+        ("typescript", 1, 2),
+    ]
+    .iter()
+    .map(|(l, n, t)| (l.to_string(), *n, *t))
+    .collect();
+    assert_eq!(
+        rows(&a),
+        want,
+        "in-repository: the engine directory (owner.record, graph.db), ignored.py and node_modules are not counted; vendor/x.go is"
+    );
+    assert_eq!(
+        rows(&b),
+        want,
+        "default placement: .provemap/x.py and .PROVEMAP/y.py are not counted"
+    );
+    assert_eq!(a, b);
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+/// T23 (Windows): the manifest tree and extra spellings under a \\?\ root and a non-ASCII top directory give the status of the
+/// plain root; a refusal of the form would be a finding, never a skip.
+#[cfg(windows)]
+#[test]
+fn windows_spellings_and_roots() {
+    let entries = manifest();
+    let base = common::tmp("s5_t23");
+    let root = base.join("root");
+    write_manifest_tree(&root, &entries);
+    let extras: [(&str, Vec<u8>, &str); 4] = [
+        ("crlf/문서.h", b"class A {};\r\n".to_vec(), "c++"),
+        ("bom.py", b"\xEF\xBB\xBFprint(1)\n".to_vec(), "python"),
+        ("utf16.h", utf16(b"class A {};\n", true), "c++"),
+        (
+            "한글/스크립트",
+            b"#!/usr/bin/env python3\r\nprint(1)\r\n".to_vec(),
+            "python",
+        ),
+    ];
+    let mut labels = expected_labels(&entries);
+    for (p, bytes, language) in &extras {
+        common::put(&root, p, bytes);
+        labels.insert(p.to_string(), language.to_string());
+    }
+    // a valid extended-length path of the existing root: canonicalize gives it whatever separators the ordinary path was
+    // spelled with (a forward-slash target directory included); pasting a prefix before the ordinary path would not
+    let verbatim = std::fs::canonicalize(&root).unwrap();
+    assert!(
+        !root.to_string_lossy().starts_with(r"\\?\"),
+        "the first root is an ordinary path: {root:?}"
+    );
+    assert!(
+        verbatim.to_string_lossy().starts_with(r"\\?\"),
+        "the second root has the extended-length prefix: {verbatim:?}"
+    );
+    let mut statuses = Vec::new();
+    for (name, r) in [("plain", root.clone()), ("verbatim", verbatim)] {
+        let data = base.join(name);
+        let mut ix = pair_indexer(&r, &data);
+        ix.sweep().unwrap();
+        drop(ix);
+        if let Err(e) = check_labels(&data, &labels) {
+            panic!("{name}: {e}");
+        }
+        assert_eq!(status_counts(&data), counts_of(&labels), "{name}");
+        statuses.push(status_of(&data).value);
+    }
+    assert_eq!(
+        statuses[0], statuses[1],
+        "the \\\\?\\ root gives the status of the plain root"
+    );
+}
+
+/// T24: T17's tree under the four settings of S4-7 (enumeration order, one worker or many): each passes the per-file label
+/// assertion and the status assertion, then one status and one dump are equal across them (the equality alone is a guard).
+#[test]
+fn b1_end_to_end_four_settings() {
+    let entries = manifest();
+    let base = common::tmp("s5_t24");
+    let root = base.join("root");
+    write_manifest_tree(&root, &entries);
+    let expected = expected_labels(&entries);
+    let mut first: Option<(store::LanguageStatus, String)> = None;
+    for (name, enumeration, workers) in [
+        ("sorted-1", Enumeration::Sorted, Some(1)),
+        ("sorted-n", Enumeration::Sorted, None),
+        ("reversed-1", Enumeration::Reversed, Some(1)),
+        ("reversed-n", Enumeration::Reversed, None),
+    ] {
+        let data = base.join(name);
+        let mut ix = pair_indexer(&root, &data);
+        ix.enumeration = enumeration;
+        ix.workers = workers;
+        ix.sweep().unwrap();
+        drop(ix);
+        if let Err(e) = check_labels(&data, &expected) {
+            panic!("{name}: {e}");
+        }
+        let answer = check_status(&data, &entries).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let now = (answer.value, common::raw_dump(&data));
+        let baseline = first.get_or_insert_with(|| now.clone());
+        assert!(
+            baseline.0 == now.0,
+            "{name}: the status differs from the first setting's"
+        );
+        assert!(
+            baseline.1 == now.1,
+            "{name}: the dump differs from the first setting's"
+        );
+    }
+}
+
+/// T26: the edges of the status: no partitions yet; an empty ready graph; malformed or out-of-range metadata; a stored language
+/// that no id, partition or "unknown" explains.
+#[test]
+fn status_edges() {
+    let base = common::tmp("s5_t26");
+    // (a) a database made by the writer before its first committed sweep: no meta.partitions
+    let a = base.join("a");
+    drop(Writer::open(&a).unwrap().expect("a writer"));
+    let s = status_of(&a).value;
+    assert!(s.partitions.is_empty() && s.languages.is_empty(), "{s:?}");
+    assert_eq!(s.index_state, "building");
+    // rows without a recorded partition set are never given a tier
+    let raw = |dir: &Path| rusqlite::Connection::open(dir.join("graph.db")).unwrap();
+    let add_file = |dir: &Path, path: &str, language: &str| {
+        raw(dir)
+            .execute(
+                "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
+                 VALUES (?1, ?2, 'utf-8', 1, 0, 'h', 'ok', '[]')",
+                [path, language],
+            )
+            .unwrap();
+    };
+    add_file(&a, "x.py", "python");
+    let s = status_of(&a).value;
+    assert!(s.partitions.is_empty() && s.languages.is_empty(), "{s:?}");
+    // (b) an empty root after a complete sweep
+    let (root_b, data_b) = (base.join("root_b"), base.join("b"));
+    std::fs::create_dir_all(&root_b).unwrap();
+    let mut ix = pair_indexer(&root_b, &data_b);
+    ix.sweep().unwrap();
+    drop(ix);
+    let s = status_of(&data_b).value;
+    assert!(s.languages.is_empty(), "{s:?}");
+    assert_eq!(s.index_state, "ready");
+    assert_eq!(s.partitions, both_partitions());
+    // (c) malformed metadata and a stored language nothing explains
+    let c = base.join("c");
+    drop(Writer::open(&c).unwrap().expect("a writer"));
+    let set = |dir: &Path, text: &str| {
+        raw(dir)
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('partitions', ?1)",
+                [text],
+            )
+            .unwrap();
+    };
+    let corrupt =
+        |dir: &Path, what: &str| match Reader::open(dir).unwrap().read(store::language_status) {
+            Err(StoreError::Corrupt(m)) => m,
+            other => panic!("{what}: expected Corrupt, got {other:?}"),
+        };
+    for text in [
+        "[\"rust\"]",
+        "{\"rust\":9}",
+        "{\"rust\":-1}",
+        "{\"rust\":\"2\"}",
+        "{\"rust\":2.5}",
+        "not json",
+        "null",
+    ] {
+        set(&c, text);
+        let m = corrupt(&c, text);
+        assert!(m.contains("meta.partitions"), "{text}: {m}");
+    }
+    set(&c, "{\"rust\":2}");
+    add_file(&c, "a.rs", "rust");
+    add_file(&c, "b.go", "go");
+    add_file(&c, "c.zz", "unknown");
+    let s = status_of(&c).value;
+    assert_eq!(
+        rows(&s),
+        [
+            ("go".to_string(), 1, 0),
+            ("rust".to_string(), 1, 2),
+            ("unknown".to_string(), 1, 0)
+        ]
+    );
+    assert_eq!(s.languages[2].kind, None);
+    add_file(&c, "d.zz", "no such language");
+    let m = corrupt(&c, "a stored language outside the ids");
+    assert!(m.contains("no such language"), "{m}");
 }

@@ -281,6 +281,19 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   write, and refuses a symbol, site or anchor of a file no partition owns; ownership is fixed by the extractor and never
   configurable. A label is never an input of ownership, reach, resolution or the proof view. Edges and their targets stay
   keyed by site.
+- **Language status:** `store::language_status(conn)` reads the languages of one snapshot; it is called as
+  `reader.read(store::language_status)`, so the answer carries the `db_epoch` and `graph_version` of that read transaction. It
+  returns `index_state` (that of `completion`), `partitions` (`meta.partitions`, name to tier) and one row for each language that
+  has at least one `files` row, ordered by language id bytes (`unknown` sorts as an id): `{language, kind, tier, files}`, from
+  `SELECT language, count(*) FROM files GROUP BY language` in the same transaction. `kind` is Linguist's `type` of the id
+  (`programming`, `data`, `markup`, `prose`) from the committed table, `None` for `unknown` and for a member name that is no
+  Linguist id. The tier of a row is `meta.partitions[language]` when the language is a member, else 0 when it is an id of
+  `detect::LANGUAGES` or `unknown`; any other stored language is `Corrupt`. A missing `meta.partitions` (a database before its
+  first committed sweep) gives no partitions and no rows (no tier is invented), and text that is not a JSON object of names to
+  0, 1 or 2 is `Corrupt`. Counts describe the persisted snapshot, whatever the disk holds now (§13 O-5: a previously indexed
+  file whose read fails keeps its row and label; a new unreadable file has no row); a `building` graph is reported as such with
+  the rows committed so far. Files skipped by discovery have no row. The function writes nothing and changes no stored byte or
+  engine identity component.
 - **`walk_inputs` layout:** `{"skipped": {partition: [paths]}, "packages": {directory: {partition: names|null}}, "exclude": text}`. A partition's `skipped` holds the paths its own `walk_input` says it may probe, plus the linked, placeholder and nested-repository entries (every partition probes those). A partition reads its own part through one projection, `store::walk_inputs_for(conn, partition)`, which returns the single-extractor shape (`skipped` as an array, `packages` by directory with that partition's value, `exclude`), so a language's resolution does not depend on whether it runs alone or beside another. A change in one partition's part, or of `exclude`, is a new-inputs event for that partition (§3: `exclude` for every partition).
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
@@ -678,7 +691,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, file and edge counts by language and status, pending files,
+- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (the wire shape of both is not yet fixed), pending files,
   skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
   `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.
