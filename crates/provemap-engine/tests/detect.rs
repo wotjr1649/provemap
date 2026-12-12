@@ -146,7 +146,7 @@ fn sha256_known_answers() {
     let two_blocks = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
     assert_eq!(
         sha256(two_blocks),
-        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecc9ae8f1e8d50"
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
 }
 
@@ -243,7 +243,7 @@ fn reader_shapes() {
     let e = heur("- extensions: ['.a']\n  rules:\n  - language: Alpha\n    pattern: 'p'\n    and:\n    - negative_pattern: 'n'\n      pattern: 'q'\n").unwrap();
     assert_eq!(
         e.groups[0].rules[0].test,
-        HTest::And(vec![HTest::Neg(vec!["n".into()])])
+        HTest::And(vec![HTest::Pat(vec!["q".into()])])
     );
     let keys: Vec<(&str, &str)> = e
         .ignored
@@ -252,7 +252,7 @@ fn reader_shapes() {
         .collect();
     assert_eq!(
         keys,
-        [("and[0].pattern", "negative_pattern"), ("pattern", "and")]
+        [("and[0].negative_pattern", "pattern"), ("pattern", "and")]
     );
     // named patterns: a scalar and a list, inlined where used
     let f = read_heuristics(
@@ -332,8 +332,8 @@ fn reader_rejects_malformed_input_naming_file_line_and_text() {
             lang(
                 "Alpha:\n  type: programming\n  language_id: 1\nBeta:\n  type: data\n  language_id: 1\n",
             ),
-            5,
-            "Beta:",
+            7,
+            "  language_id: 1",
             "duplicate language_id",
         ),
         (
@@ -384,7 +384,7 @@ fn reader_rejects_malformed_input_naming_file_line_and_text() {
             ),
             7,
             "    - and:",
-            "inside an 'and' item",
+            "unknown key",
         ),
     ];
     for (err, line, text, why) in cases {
@@ -412,6 +412,9 @@ mod crude {
         And(Vec<Et>),
     }
 
+    /// The languages and the test of one rule.
+    pub type Rule = (Vec<String>, Et);
+
     #[derive(Clone, Debug, PartialEq, Eq, Default)]
     pub struct Snap {
         pub langs: Vec<String>,
@@ -419,7 +422,7 @@ mod crude {
         pub files: BTreeMap<String, Vec<String>>,
         pub interps: BTreeMap<String, Vec<String>>,
         pub generic: Vec<String>,
-        pub groups: Vec<(Vec<String>, Vec<(Vec<String>, Et)>)>,
+        pub groups: Vec<(Vec<String>, Vec<Rule>)>,
     }
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -602,7 +605,7 @@ mod crude {
                     .collect();
                 s.groups.push((exts, vec![]));
                 (cur_key, in_and) = (false, false);
-            } else if t == "rules:" {
+            } else if t == "rules:" || t == "disambiguations:" {
             } else if let Some(v) = t.strip_prefix("- language:") {
                 let v = v.trim();
                 let langs = match v.strip_prefix('[') {

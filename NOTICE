@@ -6,3 +6,12 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 Builds of provemap include third-party components under their own licenses
 (MIT, BSD-2-Clause, CC0-1.0 and others). Their notices are collected in
 THIRD_PARTY_NOTICES.md, generated from Cargo.lock when the first release is built.
+
+Language detection data
+-----------------------
+provemap's language detection table (crates/provemap-engine/src/detect/table.rs) is generated from the data files of
+GitHub Linguist v9.8.1 (https://github.com/github-linguist/linguist, commit c09135bc6c34671e03daa576b228b2f8863ab44d):
+lib/linguist/languages.yml, lib/linguist/heuristics.yml and lib/linguist/generic.yml, kept unchanged in
+crates/provemap-engine/data/linguist/ with the licence text.
+
+Linguist is licensed under the MIT License. Copyright (c) 2017 GitHub, Inc.

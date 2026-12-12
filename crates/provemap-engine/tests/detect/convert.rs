@@ -1,7 +1,6 @@
 //! Development-time converter of 0002 S5-10: an exact-shape reader of the three vendored Linguist files and the renderer of the
 //! committed table (src/detect/table.rs), the ambiguity report and the id registry. Test support only; nothing here is part of
 //! the product. Anything the reader does not know is rejected with the file, the line and its text.
-#![allow(clippy::type_complexity)]
 
 use provemap_engine::detect::{Kind, UNKNOWN, build_regex};
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,7 +202,9 @@ impl P<'_> {
             }
             let rest = text[k + 1..].trim_start_matches(' ');
             self.pos += 1;
-            let v = self.after_key(i, rest, no)?;
+            // a block value is reported at its key
+            let mut v = self.after_key(i, rest, no)?;
+            v.no = no;
             ents.push((key, v));
         }
         if ents.is_empty() {
@@ -294,10 +295,6 @@ impl P<'_> {
 }
 
 pub fn parse_doc(file: &str, text: &str) -> R<Doc> {
-    // STUB (commit A): the reader rejects everything
-    if text.len() < usize::MAX {
-        return Err(fail(file, "reader not implemented"));
-    }
     let mut src: Vec<String> = text.split('\n').map(str::to_string).collect();
     if src.last().is_some_and(String::is_empty) {
         src.pop();
@@ -422,7 +419,7 @@ pub fn read_languages(file: &str, text: &str) -> R<Vec<LangRow>> {
             filenames: vec![],
             interpreters: vec![],
         };
-        let (mut kind, mut id) = (None, None);
+        let (mut kind, mut id, mut id_no) = (None, None, 0);
         for (k, v) in entries(&doc, node)? {
             match k.as_str() {
                 "type" => {
@@ -435,6 +432,7 @@ pub fn read_languages(file: &str, text: &str) -> R<Vec<LangRow>> {
                     })
                 }
                 "language_id" => {
+                    id_no = v.no;
                     id = Some(
                         plain_or_double(&doc, v)?
                             .parse::<u32>()
@@ -467,7 +465,7 @@ pub fn read_languages(file: &str, text: &str) -> R<Vec<LangRow>> {
         row.kind = kind.ok_or_else(|| doc.err(node.no, "language without type"))?;
         row.language_id = id.ok_or_else(|| doc.err(node.no, "language without language_id"))?;
         if rows.iter().any(|r| r.language_id == row.language_id) {
-            return Err(doc.err(node.no, "duplicate language_id"));
+            return Err(doc.err(id_no, "duplicate language_id"));
         }
         rows.push(row);
     }
@@ -547,14 +545,8 @@ impl HReader<'_> {
     }
 
     /// Linguist's parse_rule: the first present of and, pattern, negative_pattern, named_pattern decides; the others of the map are
-    /// ignored (reported through 'ignored'). 'item' maps (the elements of an 'and') hold no 'and'.
-    fn lower(
-        &mut self,
-        ents: &[(String, Node)],
-        at: usize,
-        item: bool,
-        ignored: &mut Vec<(String, String)>,
-    ) -> R<HTest> {
+    /// ignored (reported through 'ignored'). An 'and' item is lowered by the same precedence (its keys are checked by the caller).
+    fn lower(&mut self, ents: &[(String, Node)], ignored: &mut Vec<(String, String)>) -> R<HTest> {
         let mut pieces: Vec<(&str, HTest)> = Vec::new();
         for key in CONDITIONS {
             let Some((_, n)) = ents.iter().find(|(k, _)| k == key) else {
@@ -562,9 +554,6 @@ impl HReader<'_> {
             };
             let t = match key {
                 "and" => {
-                    if item {
-                        return Err(self.doc.err(n.no, "'and' inside an 'and' item"));
-                    }
                     let Val::List(items) = &n.v else {
                         return Err(self.doc.err(n.no, "'and' needs a block list"));
                     };
@@ -576,7 +565,7 @@ impl HReader<'_> {
                         let e = entries(self.doc, it)?;
                         self.check_keys(e, &["pattern", "negative_pattern", "named_pattern"])?;
                         let mut inner = Vec::new();
-                        let t = self.lower(e, it.no, true, &mut inner)?;
+                        let t = self.lower(e, &mut inner)?;
                         ignored.extend(
                             inner
                                 .into_iter()
@@ -608,7 +597,6 @@ impl HReader<'_> {
             };
             pieces.push((key, t));
         }
-        let _ = at;
         let mut it = pieces.into_iter();
         let Some((decider, t)) = it.next() else {
             return Ok(HTest::Always);
@@ -720,7 +708,7 @@ pub fn read_heuristics(file: &str, text: &str, langs: &[LangRow]) -> R<Heuristic
                 .ok_or_else(|| doc.err(rule.no, "rule without language"))?;
             let langs = r.languages(&ln.1)?;
             let mut ign = Vec::new();
-            let test = r.lower(re, rule.no, false, &mut ign)?;
+            let test = r.lower(re, &mut ign)?;
             ignored_all.extend(ign.into_iter().map(|(key, decided_by)| Ignored {
                 group: gi,
                 rule: ri,
@@ -745,10 +733,6 @@ pub fn read_heuristics(file: &str, text: &str, langs: &[LangRow]) -> R<Heuristic
 /// Ruby pattern -> Rust 'regex' pattern (S5-10): prefix '(?m)' (Ruby's ^ and $ are line anchors), and the Ruby flag 'm' (dot matches
 /// a newline) is Rust's 's' inside every inline flag group. Nothing else is rewritten.
 pub fn translate(raw: &str) -> String {
-    // STUB (commit A): the translation is the identity
-    if raw.len() < usize::MAX {
-        return raw.to_string();
-    }
     let b = raw.as_bytes();
     let mut out = String::from("(?m)");
     let (mut i, mut class) = (0, false);
@@ -1182,7 +1166,7 @@ fn render_table(c: &Converted, src: &Sources) -> String {
     }
     let _ = writeln!(
         o,
-        "pub static GENERIC: &[&str] = &{};\n",
+        "pub static GENERIC: &[&str] = {};\n",
         str_list(&c.generic)
     );
     let _ = writeln!(o, "pub static GROUPS: &[Group] = &[");
