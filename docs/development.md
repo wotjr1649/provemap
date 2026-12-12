@@ -252,7 +252,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests | 41 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
-| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector against the hand-written manifest (T1–T7b); the assigned language in the graph, the tier guard and the O-5 locked-file contract (T8–T16, T20a, T22) | 32 tests (about 3 s) |
+| `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector against the hand-written manifest (T1–T7b); the assigned language in the graph, the tier guard and the O-5 locked-file contract (T8–T16, T20a, T22); the language status (`store::language_status`, `detect::LANGUAGES`): counts, kinds and tiers against the manifest, versions, partition sets, tier-0 and tier-2 resolution, both data placements, `\\?\` roots, the four settings, corrupt metadata, identity unchanged (T17–T26) | 43 tests (about 4 s) |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | 4 tests (about 35 s together, in parallel) |
 | `provemap-engine:test/exclusion` | PR | same | same | 0002 B10(b) (the data directory `.provemap` is never indexed, scanned, classified or read by path) | 10 tests (b2 and b4 Windows only) |
 | `provemap-engine:test/failure` | PR | same | same | 0001 O-5 failure isolation (architecture §13) | 22 tests |
@@ -292,8 +292,9 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `acc-registered` | ACC | S4 to S10, each from its registered plan | per plan | 0002 B4 (1,000 seeds per language), B5 (the corpora part; its fixture part is `provemap-engine:test/conformance_rows`), B7 to B9, B13; comparison tools ("Comparison and evaluation tools") | rows are added by their steps |
 
 Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
-somewhere): 0001 A4(b) (S7), A6 and A7 (S9), A8 (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B1 (S5), B2, B3 and B5
-(S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section.
+somewhere): 0001 A4(b) (S7), A6 and A7 (S9), A8 (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B2, B3 and B5
+(S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section. 0002 B1 (S5) is covered by the
+`provemap-engine:test/detect` row (the pull-request proof is recorded in the change's `status.md`).
 
 **Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
 First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print
