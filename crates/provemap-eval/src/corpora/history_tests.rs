@@ -830,7 +830,7 @@ fn the_verdict_does_not_depend_on_order() {
 
 #[test]
 fn text_forms() {
-    let docs = markdown("docs", '4').history(&(endpoint('2') + &pair(&sha('4'), &sha('2'))));
+    let docs = markdown("docs", '4').history(&(endpoint('5') + &pair(&sha('4'), &sha('5'))));
     let text = list(&[docs.clone(), with_history("p")]);
     assert_eq!(parse(&text).unwrap().len(), 2);
     assert_eq!(parse(&text.replace('\n', "\r\n")).unwrap().len(), 2, "CRLF");

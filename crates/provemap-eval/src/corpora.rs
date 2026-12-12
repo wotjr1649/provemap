@@ -86,13 +86,39 @@ pub struct Pin<'a> {
 impl Corpus {
     /// The pins of the corpus in file order: `commit`, `alt_commit`, then the history endpoints.
     pub fn pins(&self) -> Vec<Pin<'_>> {
-        Vec::new() // stub: replaced together with the rules
+        let alt = self.alt_commit.as_deref().map(|commit| Pin {
+            commit,
+            digest: self.alt_tree_digest.as_deref().unwrap_or_default(),
+        });
+        let endpoints = self.history.iter().flat_map(|h| &h.endpoint).map(|e| Pin {
+            commit: &e.commit,
+            digest: &e.tree_digest,
+        });
+        let own = Pin {
+            commit: &self.commit,
+            digest: &self.tree_digest,
+        };
+        std::iter::once(own).chain(alt).chain(endpoints).collect()
     }
 
     /// Each history pair with its two sides resolved to pins (`None` for a commit the corpus does not pin).
     pub fn pairs(&self) -> Vec<(Option<Pin<'_>>, Option<Pin<'_>>)> {
-        Vec::new() // stub: replaced together with the rules
+        let pins = self.pins();
+        let pin = |commit: &str| pins.iter().find(|p| p.commit == commit).copied();
+        let pairs = self.history.iter().flat_map(|h| &h.pair);
+        pairs.map(|p| (pin(&p.before), pin(&p.after))).collect()
     }
+
+    /// Markdown corpora and corpora with history are checked against every other entry; legacy ones only as before.
+    fn scoped(&self) -> bool {
+        self.language == "markdown" || self.history.is_some()
+    }
+}
+
+/// Repository URLs compared as GitHub compares them: letter case and a trailing `.git`.
+fn norm_repository(u: &str) -> String {
+    let u = u.to_ascii_lowercase();
+    u.strip_suffix(".git").map(str::to_owned).unwrap_or(u)
 }
 
 /// Reads and checks the list.
@@ -111,14 +137,9 @@ fn parse(text: &str) -> Result<Vec<Corpus>> {
 /// The listed corpus of a repository URL, compared as GitHub compares them (letter case, a trailing `.git`), or of a
 /// commit, which a fork or mirror serves under another URL.
 pub fn listed<'a>(corpora: &'a [Corpus], repository: &str, commit: &str) -> Option<&'a Corpus> {
-    let norm = |u: &str| {
-        let u = u.to_ascii_lowercase();
-        u.strip_suffix(".git").map(str::to_owned).unwrap_or(u)
-    };
     corpora.iter().find(|c| {
-        norm(&c.repository) == norm(repository)
-            || c.commit == commit
-            || c.alt_commit.as_deref() == Some(commit)
+        norm_repository(&c.repository) == norm_repository(repository)
+            || c.pins().iter().any(|p| p.commit == commit)
     })
 }
 
@@ -135,19 +156,28 @@ pub fn held_out<'a>(corpora: &'a [Corpus], language: &str) -> HashSet<&'a str> {
     ids.into_iter().take(n).collect()
 }
 
+const EXECUTES: [&str; 5] = [
+    "build_scripts",
+    "proc_macros",
+    "install_scripts",
+    "clr",
+    "triggers",
+];
+
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn check(corpora: &[Corpus]) -> Result<()> {
     let mut ids = HashSet::new();
-    let hex = |s: &str, n: usize| {
-        s.len() == n
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    };
     for c in corpora {
         let id = &c.id;
         if !ids.insert(id.as_str()) {
             bail!("{id} is listed twice");
         }
-        if !["rust", "typescript", "tsql"].contains(&c.language.as_str()) {
+        if !["rust", "typescript", "tsql", "markdown"].contains(&c.language.as_str()) {
             bail!("{id}: unknown language {}", c.language);
         }
         crate::fetch::owner_repo(&c.repository)?;
@@ -166,15 +196,7 @@ fn check(corpora: &[Corpus]) -> Result<()> {
             _ => bail!("{id}: alt_commit and alt_tree_digest go together"),
         }
         for e in &c.executes {
-            if ![
-                "build_scripts",
-                "proc_macros",
-                "install_scripts",
-                "clr",
-                "triggers",
-            ]
-            .contains(&e.as_str())
-            {
+            if !EXECUTES.contains(&e.as_str()) {
                 bail!("{id}: unknown executes flag {e}");
             }
         }
@@ -195,6 +217,118 @@ fn check(corpora: &[Corpus]) -> Result<()> {
                     c.id,
                     !c.held_out
                 );
+            }
+        }
+    }
+    check_scoped(corpora)?;
+    Ok(())
+}
+
+/// Provenance that must be filled in: non-blank licence and reviewer, and a reviewed value with a calendar date.
+fn provenance(
+    what: &str,
+    licence: &str,
+    reviewer: &str,
+    reviewed: &toml::value::Datetime,
+) -> Result<()> {
+    if licence.trim().is_empty() || reviewer.trim().is_empty() {
+        bail!("{what} licence and reviewer must not be blank");
+    }
+    if reviewed.date.is_none() {
+        bail!("{what} reviewed needs a calendar date");
+    }
+    Ok(())
+}
+
+/// The rules of design 224 (history, Markdown); they apply only to entries with history or language `markdown`.
+fn check_scoped(corpora: &[Corpus]) -> Result<()> {
+    for c in corpora.iter().filter(|c| c.scoped()) {
+        let id = &c.id;
+        if c.language == "markdown" {
+            provenance(&format!("{id}:"), &c.licence, &c.reviewer, &c.reviewed)?;
+            let (_, repo) = crate::fetch::owner_repo(&c.repository)?;
+            if *id != format!("markdown-{}", repo.to_ascii_lowercase().replace('_', "-")) {
+                bail!("{id}: a markdown id must be markdown-<repository name>");
+            }
+        }
+        let pins = c.pins();
+        for (i, p) in pins.iter().enumerate() {
+            if pins[..i].iter().any(|q| q.commit == p.commit) {
+                bail!("{id}: commit {} is pinned twice", p.commit);
+            }
+        }
+        let Some(history) = &c.history else { continue };
+        if c.held_out {
+            bail!("{id}: history is refused on a held-out corpus");
+        }
+        for e in &history.endpoint {
+            if !hex(&e.commit, 40) || !hex(&e.tree_digest, 64) {
+                bail!("{id}: history endpoint commit or tree_digest is malformed");
+            }
+            if let Some(flag) = e.executes.iter().find(|f| !EXECUTES.contains(&f.as_str())) {
+                bail!("{id}: history endpoint: unknown executes flag {flag}");
+            }
+            provenance(
+                &format!("{id}: history endpoint"),
+                &e.licence,
+                &e.reviewer,
+                &e.reviewed,
+            )?;
+        }
+        for (i, (p, sides)) in history.pair.iter().zip(c.pairs()).enumerate() {
+            if !hex(&p.before, 40) || !hex(&p.after, 40) {
+                bail!("{id}: history pair commit is malformed");
+            }
+            if sides.0.is_none() || sides.1.is_none() {
+                bail!("{id}: history pair commit is not pinned by this corpus");
+            }
+            if p.before == p.after {
+                bail!("{id}: history pair has the same commit on both sides");
+            }
+            for q in &history.pair[..i] {
+                if (&q.before, &q.after) == (&p.before, &p.after) {
+                    bail!(
+                        "{id}: history pair {} -> {} duplicates another history pair",
+                        p.before,
+                        p.after
+                    );
+                }
+                if (&q.before, &q.after) == (&p.after, &p.before) {
+                    bail!(
+                        "{id}: history pair {} -> {} is the reverse of another history pair",
+                        p.before,
+                        p.after
+                    );
+                }
+            }
+        }
+    }
+    // against every other entry, in both orders: one pass over the unordered pairs with either one in scope
+    for (i, a) in corpora.iter().enumerate() {
+        for b in &corpora[i + 1..] {
+            if !(a.scoped() || b.scoped()) {
+                continue;
+            }
+            let (x, y) = (&a.id, &b.id);
+            if a.id.to_ascii_lowercase() == b.id.to_ascii_lowercase()
+                && (a.language == "markdown" || b.language == "markdown")
+            {
+                bail!("{x} and {y} differ only in letter case");
+            }
+            if norm_repository(&a.repository) == norm_repository(&b.repository) {
+                let roles = if a.held_out == b.held_out {
+                    ""
+                } else {
+                    ": one project cannot be both development and held out"
+                };
+                bail!(
+                    "{x} and {y} both list the repository {}{roles}",
+                    a.repository
+                );
+            }
+            let (pa, pb) = (a.pins(), b.pins());
+            if let Some(p) = pa.iter().find(|p| pb.iter().any(|q| q.commit == p.commit)) {
+                bail!("{x} and {y} both pin commit {}", p.commit);
             }
         }
     }
