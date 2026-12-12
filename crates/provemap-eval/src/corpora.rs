@@ -35,6 +35,64 @@ pub struct Corpus {
     pub reviewer: String,
     #[allow(dead_code, reason = "recorded for reviewers")]
     pub reviewed: toml::value::Datetime,
+    /// Real before/after commit pairs of this project and the commits they use (design 224): never an id, never a
+    /// development input of its own.
+    #[serde(default)]
+    pub history: Option<History>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct History {
+    #[serde(default)]
+    pub endpoint: Vec<Endpoint>,
+    #[serde(default)]
+    pub pair: Vec<Pair>,
+}
+
+/// One further pinned commit of a project, with the review of its own tree.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    pub commit: String,
+    pub tree_digest: String,
+    pub licence: String,
+    pub executes: Vec<String>,
+    #[allow(dead_code, reason = "recorded for reviewers")]
+    pub stripped: Vec<String>,
+    pub reviewer: String,
+    pub reviewed: toml::value::Datetime,
+}
+
+/// A real before/after pair, by full commit SHA; both sides are pins of the same corpus.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pair {
+    pub before: String,
+    pub after: String,
+}
+
+/// A commit a corpus pins, with its tree digest.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Pin<'a> {
+    pub commit: &'a str,
+    #[allow(
+        dead_code,
+        reason = "read by tests and by the pair replay of a later step"
+    )]
+    pub digest: &'a str,
+}
+
+impl Corpus {
+    /// The pins of the corpus in file order: `commit`, `alt_commit`, then the history endpoints.
+    pub fn pins(&self) -> Vec<Pin<'_>> {
+        Vec::new() // stub: replaced together with the rules
+    }
+
+    /// Each history pair with its two sides resolved to pins (`None` for a commit the corpus does not pin).
+    pub fn pairs(&self) -> Vec<(Option<Pin<'_>>, Option<Pin<'_>>)> {
+        Vec::new() // stub: replaced together with the rules
+    }
 }
 
 /// Reads and checks the list.
@@ -142,6 +200,9 @@ fn check(corpora: &[Corpus]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {
