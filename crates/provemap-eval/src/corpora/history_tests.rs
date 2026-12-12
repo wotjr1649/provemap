@@ -141,11 +141,48 @@ fn bad(entries: &[E], phrase: &str) {
     refused(&list(entries), phrase);
 }
 
-/// A refusal that must hold in both list orders.
-#[track_caller]
-fn bad_both_ways(a: &E, b: &E, phrase: &str) {
-    bad(&[a.clone(), b.clone()], phrase);
-    bad(&[b.clone(), a.clone()], phrase);
+/// Collects every failing row, so one run shows which rows fail and not only the first.
+#[derive(Default)]
+struct Rows(Vec<String>);
+
+impl Rows {
+    fn refused(&mut self, label: &str, text: &str, phrase: &str) {
+        match parse(text) {
+            Err(e) if e.to_string().contains(phrase) => {}
+            Err(e) => self
+                .0
+                .push(format!("{label}: expected {phrase:?}, got {e}")),
+            Ok(_) => self.0.push(format!(
+                "{label}: expected {phrase:?}, but the list was accepted"
+            )),
+        }
+    }
+    fn refused_any(&mut self, label: &str, text: &str) {
+        if parse(text).is_ok() {
+            self.0.push(format!("{label}: the list was accepted"));
+        }
+    }
+    fn bad(&mut self, entries: &[E], phrase: &str) {
+        let label = entries
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>()
+            .join("+");
+        self.refused(&label, &list(entries), phrase);
+    }
+    /// A refusal that must hold in both list orders.
+    fn both_ways(&mut self, a: &E, b: &E, phrase: &str) {
+        self.bad(&[a.clone(), b.clone()], phrase);
+        self.bad(&[b.clone(), a.clone()], phrase);
+    }
+    fn done(self) {
+        assert!(
+            self.0.is_empty(),
+            "{} rows failed:\n{}",
+            self.0.len(),
+            self.0.join("\n")
+        );
+    }
 }
 
 #[test]
@@ -209,7 +246,11 @@ fn legacy_only_lists_are_unchanged() {
     for (text, phrase) in cases {
         refused(&text, phrase);
     }
-    // new syntax alone is accepted, and then judged by the new rules: an unrelated legacy fault still fails
+}
+
+#[test]
+fn new_syntax_alone_is_accepted() {
+    // new syntax is accepted on purpose and then judged by the new rules; an unrelated legacy fault still fails
     assert_eq!(ok(&[markdown("docs", '1')]).len(), 1);
     assert_eq!(ok(&[with_history("p")]).len(), 1);
     let mut legacy_fault = with_history("p");
@@ -597,16 +638,20 @@ fn history_is_rejected_when() {
             list(&[rust("p", '1').history(&(broken + &pair(&sha('1'), &two)))]),
         ));
     }
-    for (phrase, text) in &rows {
-        refused(text, phrase);
+    let mut r = Rows::default();
+    for (n, (phrase, text)) in rows.iter().enumerate() {
+        r.refused(&format!("row {n}"), text, phrase);
     }
     // impossible dates and a local time are refused at load; which layer does it is recorded by the first run
     for date in ["2026-02-30", "2026-13-01"] {
-        refused_any(&first(
-            &b,
-            "reviewed = 2026-12-15\n[[corpus.history.endpoint]]",
-            &format!("reviewed = {date}\n[[corpus.history.endpoint]]"),
-        ));
+        r.refused_any(
+            date,
+            &first(
+                &b,
+                "reviewed = 2026-12-15\n[[corpus.history.endpoint]]",
+                &format!("reviewed = {date}\n[[corpus.history.endpoint]]"),
+            ),
+        );
     }
     // a history entry held out by the hash rule
     let trio = ["r1", "r2", "r3"].map(|n| {
@@ -626,12 +671,8 @@ fn history_is_rejected_when() {
         }
         hashed.push(e);
     }
-    bad(&hashed, "history is refused on a held-out corpus");
-}
-
-#[track_caller]
-fn refused_any(text: &str) {
-    parse(text).expect_err(text);
+    r.bad(&hashed, "history is refused on a held-out corpus");
+    r.done();
 }
 
 #[test]
@@ -664,6 +705,7 @@ fn accepted(text: &str) {
 
 #[test]
 fn markdown_and_history_entries_cannot_collide_with_others() {
+    let mut r = Rows::default();
     // G2: the same repository in any spelling, in both list orders, with and without a role clash
     let docs = markdown("docs", '1');
     for url in [
@@ -673,8 +715,8 @@ fn markdown_and_history_entries_cannot_collide_with_others() {
     ] {
         let mut other = rust("other", '2');
         other.repo = url.into();
-        bad_both_ways(&docs, &other, "both list the repository");
-        bad_both_ways(
+        r.both_ways(&docs, &other, "both list the repository");
+        r.both_ways(
             &other.clone().held(),
             &docs,
             "one project cannot be both development and held out",
@@ -684,23 +726,23 @@ fn markdown_and_history_entries_cannot_collide_with_others() {
     owner.repo = "https://github.com/o/shared".into();
     let mut legacy = rust("q", '5');
     legacy.repo = "https://github.com/o/Shared".into();
-    bad_both_ways(&owner, &legacy, "both list the repository");
+    r.both_ways(&owner, &legacy, "both list the repository");
     // G3: a commit pinned by a Markdown or history entry is pinned by no other entry
-    bad_both_ways(&markdown("docs", '5'), &rust("q", '5'), "both pin commit");
-    bad_both_ways(
+    r.both_ways(&markdown("docs", '5'), &rust("q", '5'), "both pin commit");
+    r.both_ways(
         &markdown("docs", '4'),
         &rust("q", '5').alt('4'),
         "both pin commit",
     );
-    bad_both_ways(
+    r.both_ways(
         &with_history("p"),
         &rust("q", '8').alt('2'),
         "both pin commit",
     );
     let other_history = rust("q", '4').history(&(endpoint('3') + &pair(&sha('4'), &sha('3'))));
-    bad_both_ways(&with_history("p"), &other_history, "both pin commit");
+    r.both_ways(&with_history("p"), &other_history, "both pin commit");
     let legacy_pin = rust("q", '1');
-    bad_both_ways(&with_history("p"), &legacy_pin, "both pin commit");
+    r.both_ways(&with_history("p"), &legacy_pin, "both pin commit");
     // G1: a Markdown id follows the header convention; a case-only clash with any id is refused
     for id in [
         "markdown-x",
@@ -711,17 +753,18 @@ fn markdown_and_history_entries_cannot_collide_with_others() {
     ] {
         let mut e = markdown("docs", '1');
         e.id = id.into();
-        bad(&[e], "a markdown id must be markdown-<repository name>");
+        r.bad(&[e], "a markdown id must be markdown-<repository name>");
     }
     let mut underscore = markdown("Foo_Bar", '1');
     bad(
         &[underscore.clone()],
         "a markdown id must be markdown-<repository name>",
     );
+    let clash = rust("Markdown-Docs", '2');
+    r.both_ways(&markdown("docs", '1'), &clash, "differ only in letter case");
+    r.done();
     underscore.id = "markdown-foo-bar".into();
     ok(&[underscore]);
-    let clash = rust("Markdown-Docs", '2');
-    bad_both_ways(&markdown("docs", '1'), &clash, "differ only in letter case");
     // collisions between two legacy entries stay unchecked, as today, with a Markdown entry valid beside them
     let mut twin = rust("A", 'a');
     twin.repo = "https://github.com/o/a".into();
