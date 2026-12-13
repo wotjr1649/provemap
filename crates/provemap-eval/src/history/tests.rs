@@ -3347,3 +3347,17 @@ fn apply_replaces_a_modified_file_and_never_writes_into_the_old_one() {
         "the old file was not written into"
     );
 }
+
+/// The real name source: the prefix, the process id and a counter that never repeats within the process.
+#[test]
+fn real_names_carry_the_prefix_and_the_process_id_and_never_repeat() {
+    let next = Hooks::real().next_name;
+    let (a, b) = (next("pre"), next("pre"));
+    assert_ne!(a, b);
+    for n in [&a, &b] {
+        assert!(
+            n.starts_with(&format!("pre-{}-", std::process::id())),
+            "{n}"
+        );
+    }
+}
