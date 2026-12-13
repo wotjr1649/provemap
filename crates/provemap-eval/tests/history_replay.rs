@@ -345,12 +345,26 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
     }
 }
 
+/// A scratch directory of its own for the direct checks of `support::unused`: created exclusively with a plain
+/// `create_dir` under a test-local name (these tests must not depend on the helper they challenge). A failing test leaves
+/// it in place.
+fn probe_dir(label: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "unused-probe-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(dir.parent().unwrap()).expect("setup: parent");
+    fs::create_dir(&dir).expect("setup: the probe directory must be new");
+    dir
+}
+
 /// The look-up skips what exists (a directory, a plain file) and touches none of it.
 #[test]
 fn an_unused_name_skips_existing_paths_and_touches_none() {
-    let fx = Fx::new();
-    let base = fx.p("names");
-    fs::create_dir(&base).expect("setup: base");
+    let base = probe_dir("skip");
     fs::write(base.join("x"), b"a file").expect("setup: file");
     fs::create_dir(base.join("x-1")).expect("setup: directory");
     fs::write(base.join("x-1").join("sentinel.txt"), b"retained").expect("setup: sentinel");
@@ -365,18 +379,27 @@ fn an_unused_name_skips_existing_paths_and_touches_none() {
         !base.join("x-2").exists() && !base.join("fresh").exists(),
         "the look-up creates nothing"
     );
+    fs::remove_dir_all(&base).expect("setup: removing the test's own probe directory");
 }
 
 /// The search is bounded: when the candidate and its 63 successors all exist the setup fails instead of looping.
 #[test]
-#[should_panic(expected = "setup: no unused name after 64 tries")]
 fn an_exhausted_search_is_a_setup_failure() {
-    let fx = Fx::new();
-    let base = fx.p("names");
-    fs::create_dir(&base).expect("setup: base");
+    let base = probe_dir("exhausted");
     fs::create_dir(base.join("x")).expect("setup: candidate");
     for k in 1..64 {
         fs::create_dir(base.join(format!("x-{k}"))).expect("setup: successor");
     }
-    let _ = support::unused(base.join("x"));
+    let got = std::panic::catch_unwind(|| support::unused(base.join("x")));
+    let payload = got.expect_err("the exhausted search must fail");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("a text panic payload");
+    assert!(
+        message.starts_with("setup: no unused name after 64 tries"),
+        "{message}"
+    );
+    fs::remove_dir_all(&base).expect("setup: removing the test's own probe directory");
 }
