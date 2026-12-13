@@ -28,16 +28,34 @@ struct Fx {
     readonly: RefCell<Vec<PathBuf>>,
 }
 
+/// Claims a new directory below `base` with the first generated name that is still unused. A name that exists (a root a
+/// process left behind, perhaps with a reused process id) is skipped and never touched; any other error is a setup failure.
+fn claim_root(base: &Path, mut next: impl FnMut() -> String) -> PathBuf {
+    for _ in 0..64 {
+        let root = base.join(next());
+        match fs::create_dir(&root) {
+            Ok(()) => return root,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("setup: creating the fixture root {}: {e}", root.display()),
+        }
+    }
+    panic!("setup: no unused fixture name after 64 attempts");
+}
+
 impl Fx {
     fn new(name: &str) -> Fx {
         let base = std::env::temp_dir().join("provemap-eval-history-tests");
         fs::create_dir_all(&base).expect("setup: base");
-        let root = base.join(format!(
-            "{}-{}-{name}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).expect("setup: fixture root (must be new)");
+        let root = claim_root(&base, || {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!(
+                "{}-{nanos}-{}-{name}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+        });
         Fx {
             root,
             owner: true,
@@ -3065,6 +3083,10 @@ fn a_writer_error_after_a_successful_retrieval_is_a_failed_command() {
         );
         // the tree itself is retrieved and verified: the command reports what it could not say
         assert_eq!(dl.count(), 1, "{what}");
+        assert!(
+            w.tree(DOCS, 'a').is_dir(),
+            "{what}: the pinned tree is retrieved"
+        );
         assert_eq!(
             listing(&w.tree(DOCS, 'a'))
                 .values()
@@ -3239,4 +3261,89 @@ fn scan_refuses_the_case_fold_duplicates_of_its_walk() {
     assert!(e.msg.contains("differ only in case"), "{}", e.msg);
     let (files, dirs, rels) = walk(&["Docs/a.md", "docs2/b.md"]);
     finish_scan(Path::new("t"), files, &dirs, &rels).expect("distinct names are accepted");
+}
+
+// ---- fixture identity: retained roots of an earlier process with the same id and counter (OS error 183) --------------
+
+/// A retained fixture root whose name an older scheme would reuse (same process id and counter, as after a process id is
+/// reused) does not break a new fixture: the new one claims an unused name and never touches the retained root.
+#[test]
+fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a_new_fixture() {
+    let base = std::env::temp_dir().join("provemap-eval-history-tests");
+    fs::create_dir_all(&base).expect("setup: base");
+    let start = NEXT.load(Ordering::Relaxed);
+    let mut kept = vec![];
+    for k in start..start + 512 {
+        let p = base.join(format!("{}-{k}-fixture-collision", std::process::id()));
+        match fs::create_dir(&p) {
+            Ok(()) => {
+                fs::write(p.join("sentinel.txt"), b"retained").expect("setup: sentinel");
+                kept.push(p);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("setup: creating {}: {e}", p.display()),
+        }
+    }
+    let fx = Fx::new("fixture-collision");
+    assert!(fx.root.is_dir() && !kept.contains(&fx.root));
+    for p in &kept {
+        assert_eq!(
+            fs::read(p.join("sentinel.txt")).unwrap(),
+            b"retained",
+            "{}",
+            p.display()
+        );
+    }
+    drop(fx);
+    for p in kept {
+        fs::remove_dir_all(&p)
+            .unwrap_or_else(|e| panic!("setup: removing the test's own root {}: {e}", p.display()));
+    }
+}
+
+/// A forced collision: the first generated names exist (one a directory with content, one a plain file); the claim skips
+/// both, returns the first unused name and leaves what it found byte for byte as it was.
+#[test]
+fn claiming_a_fixture_root_skips_every_existing_name_and_touches_none() {
+    let base = Fx::new("claim-base");
+    let (dir, file) = (base.p("taken-dir"), base.p("taken-file"));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("sentinel.txt"), b"retained dir").unwrap();
+    fs::write(&file, b"retained file").unwrap();
+    let mut names = ["taken-dir", "taken-file", "fresh"].into_iter();
+    let before = listing(&base.root);
+    let got = claim_root(&base.root, || names.next().expect("a name").to_owned());
+    assert_eq!(got, base.p("fresh"));
+    assert!(got.is_dir());
+    let mut want = before;
+    want.insert("fresh".to_owned(), Node::Dir);
+    assert_eq!(listing(&base.root), want, "nothing else changed");
+    assert_eq!(fs::read(dir.join("sentinel.txt")).unwrap(), b"retained dir");
+    assert_eq!(fs::read(&file).unwrap(), b"retained file");
+}
+
+/// Apply replaces a modified path by deleting it and creating a new file, never by writing into the old one: a second
+/// hard link (a sibling sentinel in the owned scratch) keeps the old bytes and the new path holds the new ones.
+#[test]
+fn apply_replaces_a_modified_file_and_never_writes_into_the_old_one() {
+    let fx = Fx::new("apply-hard-link");
+    let (before, after, sentinel) = (fx.p("before"), fx.p("after"), fx.p("sentinel"));
+    for d in [&before, &after, &sentinel] {
+        fs::create_dir(d).unwrap();
+    }
+    fs::write(before.join("k.md"), b"old bytes\n").unwrap();
+    fs::write(after.join("k.md"), b"new\n").unwrap();
+    fs::hard_link(before.join("k.md"), sentinel.join("k.md"))
+        .expect("setup: a hard link inside the owned scratch");
+    let ch = Changes {
+        modified: vec!["k.md".to_owned()],
+        ..Changes::default()
+    };
+    apply(&before, &after, &ch, &Hooks::real()).expect("apply");
+    assert_eq!(fs::read(before.join("k.md")).unwrap(), b"new\n");
+    assert_eq!(
+        fs::read(sentinel.join("k.md")).unwrap(),
+        b"old bytes\n",
+        "the old file was not written into"
+    );
 }

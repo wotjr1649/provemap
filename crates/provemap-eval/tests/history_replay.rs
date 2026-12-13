@@ -88,13 +88,29 @@ struct Fx {
 
 impl Fx {
     fn new() -> Fx {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "history-replay-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(root.parent().unwrap()).expect("setup: parent");
-        fs::create_dir(&root).expect("setup: the fixture directory must be new");
+        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        fs::create_dir_all(&base).expect("setup: parent");
+        // an existing name (a root a process left behind, perhaps with a reused process id) is skipped, never touched
+        let mut root = None;
+        for _ in 0..64 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let p = base.join(format!(
+                "history-replay-{}-{nanos}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&p) {
+                Ok(()) => {
+                    root = Some(p);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("setup: creating the fixture directory {}: {e}", p.display()),
+            }
+        }
+        let root = root.expect("setup: no unused fixture name after 64 attempts");
         for d in ["cwd", "temp"] {
             fs::create_dir(root.join(d)).expect("setup: directory");
         }
@@ -302,4 +318,40 @@ fn history_replay_of_an_absent_tree_is_a_refusal_that_creates_nothing() {
     );
     assert!(out.stdout.is_empty());
     assert_eq!(listing(&fx.root), before);
+}
+
+/// A retained root whose name an older scheme would reuse (same process id and counter) does not break a new fixture and
+/// is never touched.
+#[test]
+fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a_new_fixture() {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&base).expect("setup: base");
+    let start = NEXT.load(Ordering::Relaxed);
+    let mut kept = vec![];
+    for k in start..start + 64 {
+        let p = base.join(format!("history-replay-{}-{k}", std::process::id()));
+        match fs::create_dir(&p) {
+            Ok(()) => {
+                fs::write(p.join("sentinel.txt"), b"retained").expect("setup: sentinel");
+                kept.push(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("setup: creating {}: {e}", p.display()),
+        }
+    }
+    let fx = Fx::new();
+    assert!(fx.root.is_dir() && !kept.contains(&fx.root));
+    for p in &kept {
+        assert_eq!(
+            fs::read(p.join("sentinel.txt")).unwrap(),
+            b"retained",
+            "{}",
+            p.display()
+        );
+    }
+    drop(fx);
+    for p in kept {
+        fs::remove_dir_all(&p)
+            .unwrap_or_else(|e| panic!("setup: removing the test's own root {}: {e}", p.display()));
+    }
 }
