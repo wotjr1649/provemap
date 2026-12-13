@@ -1218,3 +1218,27 @@ executes = []
 stripped = []
 reviewer = "Codex, independent static review 236"
 reviewed = 2026-12-13
+
+# markdown-provemap (development, batch 2): the full internal snapshot of this repository at the S6A.1 merge, a later development-only batch with B7 membership chosen by the owner.
+# Primary only, no alternate and no history. The snapshot has 231 files, 21,089,710 bytes and no skipped links after the four stripped policy and configuration files.
+# Independent static review 251 passed with no open finding. The tree digest was recomputed independently. The entry is source provenance metadata and no evaluation use is registered.
+# Licence scopes are kept separate: the project is Apache-2.0 (root LICENSE SHA-256 43070E2D4E532684DE521B885F385D0841030EFA2B1A20BAFB76133A5E1379C1),
+# and the vendored Linguist data is MIT (its LICENSE SHA-256 7717070C5A8C85440FF2312930BB30DD19002AB5BC235C9800042767F6F5242F) with the root NOTICE (SHA-256 27539421428DAC2F11EF6B29917F65629AB07840E58A4F69B419144C927E919F).
+# No licence text or asset is copied here. The retained licences and notices stay intact in any prepared tree.
+# executes is a static warning inventory and never permission to run anything. build_scripts and install_scripts cover the retained CI workflows (build and test steps, toolchain setup, a verified tool download)
+# and one PowerShell script that calls Cargo. proc_macros covers locked derive-macro dependencies, with no local macro crate. triggers covers SQLite trigger declarations in the store schema and one failure test.
+# No local build.rs, manifest build key or T-SQL deployment was observed, and no CLR signal was found.
+# The old golden files inside the snapshot are historical development metadata and never a source of labels.
+[[corpus]]
+id = "markdown-provemap"
+language = "markdown"
+repository = "https://github.com/wotjr1649/provemap"
+commit = "a3e5840b41799f997c0d54e4488bc39e16819230"
+tree_digest = "c52b801622f06095722314bfabf2e5325bd168a307dd572c9ba5c0a86a0d1c40"
+licence = "Apache-2.0; vendored Linguist data: MIT"
+held_out = false
+batch = 2
+executes = ["build_scripts", "proc_macros", "install_scripts", "triggers"]
+stripped = [".cargo/config.toml", "AGENTS.md", "CLAUDE.md", "rust-toolchain.toml"]
+reviewer = "Codex, independent static review 251"
+reviewed = 2026-12-13
