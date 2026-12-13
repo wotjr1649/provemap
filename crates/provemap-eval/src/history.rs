@@ -341,7 +341,18 @@ pub fn scan(dir: &Path, h: &Hooks) -> Res<Scanned> {
             }
         }
     }
-    if let Some((a, b)) = fold_clash(&rels) {
+    finish_scan(dir, files, &dirs, &rels)
+}
+
+/// The checks of a collected walk: no case-fold duplicates, at least one file and no directory without a file below it.
+/// The files come back sorted by path bytes.
+fn finish_scan(
+    dir: &Path,
+    mut files: Vec<(String, u64)>,
+    dirs: &BTreeSet<String>,
+    rels: &[String],
+) -> Res<Scanned> {
+    if let Some((a, b)) = fold_clash(rels) {
         return Err(Fail::new(
             "scan",
             format!("{a} and {b} differ only in case"),
@@ -404,7 +415,9 @@ fn copy_files(
     let mut map = BTreeMap::new();
     let mut made: BTreeSet<&str> = BTreeSet::new();
     for (k, (rel, _)) in from.files.iter().enumerate() {
-        // a directory is created, exclusively, just before its first file, so an interruption never leaves an empty one
+        // directories are created exclusively and just in time, immediately before their first file; there is no crash
+        // guarantee: a process interrupted between creating a directory and writing its file can leave an empty one, which
+        // every reader refuses as `empty-dir`
         for (i, _) in rel.match_indices('/') {
             if made.insert(&rel[..i]) {
                 fs::create_dir(to.join(&rel[..i]))

@@ -2003,14 +2003,27 @@ fn bounds_are_checked_from_metadata_before_any_file_is_opened() {
     assert!(r.out.is_empty() && names(&w.temp).is_empty());
 }
 
-/// Hands out `x` forever and counts what it handed out.
-struct Endless(Rc<Cell<u64>>);
+/// The most bytes one `Endless` reader ever hands out, whatever the code under test does with its limits: a guard that
+/// regressed reads at most this much, never an unbounded stream and never an unbounded file on disk.
+const PHYSICAL_CAP: u64 = 64 << 10;
+/// What the reader fails with once its physical cap is reached; no production message contains it.
+const SENTINEL: &str = "TEST-SENTINEL: the reader's physical cap was reached";
+
+/// Hands out `x` up to `PHYSICAL_CAP` bytes, counts what it handed out in the shared counter and then fails with
+/// `SENTINEL`; the second field is what this reader has handed out itself.
+struct Endless(Rc<Cell<u64>>, u64);
 
 impl Read for Endless {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        buf.fill(b'x');
-        self.0.set(self.0.get() + buf.len() as u64);
-        Ok(buf.len())
+        let room = PHYSICAL_CAP.saturating_sub(self.1);
+        if room == 0 {
+            return Err(io::Error::other(SENTINEL));
+        }
+        let n = buf.len().min(usize::try_from(room).unwrap_or(usize::MAX));
+        buf[..n].fill(b'x');
+        self.1 += n as u64;
+        self.0.set(self.0.get() + n as u64);
+        Ok(n)
     }
 }
 
@@ -2037,10 +2050,14 @@ fn every_stream_is_bounded_by_the_same_budget() {
         let h = handed.clone();
         open_with(move |p| {
             p.starts_with(&under)
-                .then(|| Ok(Box::new(Endless(h.clone())) as Box<dyn Read>))
+                .then(|| Ok(Box::new(Endless(h.clone(), 0)) as Box<dyn Read>))
         })
     };
     let check = |what: &str, e: Fail, handed: &Rc<Cell<u64>>| {
+        assert!(
+            !e.msg.contains(SENTINEL),
+            "{what}: the physical cap was reached: {e}"
+        );
         assert_eq!(e.code, "limit", "{what}: {e}");
         assert!(
             handed.get() <= 101,
@@ -2094,7 +2111,7 @@ fn every_stream_is_bounded_by_the_same_budget() {
     );
     // copy_hashed itself: the read spans the allowance, and no more than limit+1 bytes are taken
     let (mut sink, mut b) = (Vec::new(), Budget::new(limits));
-    let e = copy_hashed(Endless(handed.clone()), &mut sink, &mut b).expect_err("endless source");
+    let e = copy_hashed(Endless(handed.clone(), 0), &mut sink, &mut b).expect_err("endless source");
     check("copy_hashed", e, &handed);
     assert!(sink.len() <= 100);
     // a counter close to the end of u64 errors instead of wrapping
@@ -2401,7 +2418,7 @@ fn every_failure_has_its_code() {
         if hit {
             n.set(n.get() + 1);
         }
-        (hit && n.get() == 2).then(|| Ok(Box::new(Endless(h2.clone())) as Box<dyn Read>))
+        (hit && n.get() == 2).then(|| Ok(Box::new(Endless(h2.clone(), 0)) as Box<dyn Read>))
     });
     let limits = Limits {
         file: 64,
@@ -2421,6 +2438,10 @@ fn every_failure_has_its_code() {
         },
     );
     r.result.expect_err("a file that grew");
+    assert!(
+        !r.err.contains(SENTINEL) && !r.out.contains(SENTINEL),
+        "the physical cap was reached"
+    );
     assert!(
         r.out.contains("pair 3 FAILED limit\n")
             && !r.out.contains("pair 3 FAILED limit\n  verified"),
@@ -2862,7 +2883,7 @@ fn a_killed_run_leaves_its_root_and_a_later_run_never_touches_it() {
     assert_eq!(listing(&root), kept, "the killed run's root is untouched");
 }
 
-// ---- ancestors of the cache trees and writer failures (owner's source audit of implementation 1) -----------------------
+// ---- ancestors of the cache trees and writer failures (found by orchestrator inspection of implementation 1) -----------------------
 
 /// Replay checks dest and dest/<id> as plain directories before it opens anything, each independently of the other.
 #[test]
@@ -3067,4 +3088,155 @@ fn scan_refuses_a_reserved_name_stem_with_an_extension() {
         assert_eq!(e.code, "scan", "{name}");
         assert!(e.msg.contains("reserved_name"), "{name}: {}", e.msg);
     }
+}
+
+// ---- additions after the first mutation pass (survivors R18, R22c, R27 partial, R33e) ---------------------------------
+
+/// The original wholly-absent-parent success witness stays in the cold test; this is a second, independent success case
+/// in which the parent of the target already holds foreign stage and part entries.
+#[test]
+fn pin_success_keeps_foreign_stage_and_part_sentinels_byte_for_byte() {
+    let w = World::new("pin-sentinels");
+    fs::remove_dir_all(w.tree(DOCS, 'a')).unwrap();
+    let parent = w.dest.join(DOCS);
+    let part = format!(".part-{}", full('a'));
+    let sentinels: Vec<(PathBuf, &[u8])> = vec![
+        (parent.join(".stage-old/s.txt"), b"stage sentinel\n"),
+        (
+            parent.join(".stage-1-2-3/deep/n.txt"),
+            b"nested\r\nsentinel",
+        ),
+        (parent.join(format!("{part}/p.txt")), b"part sentinel"),
+        (
+            parent.join(format!("{part}.tar.gz")),
+            b"\x1f\x8b archive sentinel\x00",
+        ),
+    ];
+    for (p, bytes) in &sentinels {
+        fs::create_dir_all(p.parent().unwrap()).expect("setup: sentinel directory");
+        fs::write(p, bytes).expect("setup: sentinel file");
+    }
+    let dl = Dl::new(tree_files('a'));
+    let (r, out) = pin_cmd(&w, &[DOCS], &full('a'), false, &dl, &Hooks::real());
+    r.expect("a cold retrieval beside foreign entries succeeds");
+    assert_eq!((dl.count(), out), (1, pin_out(&w, DOCS, 'a')));
+    for (p, bytes) in &sentinels {
+        assert_eq!(&fs::read(p).unwrap(), bytes, "{} is untouched", p.display());
+    }
+    let listed = names(&parent);
+    let with = |prefix: &str| -> Vec<String> {
+        let mut v: Vec<String> = listed
+            .iter()
+            .filter(|n| n.starts_with(prefix))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        with(".stage-"),
+        [".stage-1-2-3", ".stage-old"],
+        "only this run's own stage is gone"
+    );
+    assert_eq!(with(".part-"), [part.clone(), format!("{part}.tar.gz")]);
+    assert_eq!(
+        listing(&w.tree(DOCS, 'a')).len(),
+        listing_of(&tree_files('a')).len()
+    );
+}
+
+/// Pairs that share an endpoint are all replayed, once each and in list order: a before shared by two pairs, an after
+/// shared by two pairs and a chain link, with distinct commits and a distinct change set for every pair.
+#[test]
+fn pairs_sharing_endpoints_are_all_replayed_once_each_in_list_order() {
+    let ta: Files = &[("a.md", b"a\n"), ("k.md", b"k\n")];
+    let tb: Files = &[("a.md", b"b\n"), ("k.md", b"k\n")];
+    let tc: Files = &[("a.md", b"c\n"), ("k.md", b"k\n"), ("n.md", b"n\n")];
+    let td: Files = &[("d.md", b"d\n")];
+    let e = multi_ent(
+        &[('a', ta), ('b', tb), ('c', tc), ('d', td)],
+        &[('a', 'b'), ('a', 'c'), ('d', 'c'), ('b', 'c')],
+    );
+    let w = World::with("shared-endpoints", vec![e.clone()], true);
+    let r = replay(&w, PAIRS);
+    ok(&r);
+    assert_eq!(
+        r.out,
+        header(&w, PAIRS)
+            + &blk(&e, 1, 'a', 'b', &["M a.md"], [0, 0, 1, 1])
+            + &blk(&e, 2, 'a', 'c', &["M a.md", "A n.md"], [1, 0, 1, 1])
+            + &blk(
+                &e,
+                3,
+                'd',
+                'c',
+                &["A a.md", "D d.md", "A k.md", "A n.md"],
+                [3, 1, 0, 0]
+            )
+            + &blk(&e, 4, 'b', 'c', &["M a.md", "A n.md"], [1, 0, 1, 1])
+            + "result ok pairs 4 no-change 0\n"
+    );
+}
+
+/// A directory that really disappears (no file below it in the after tree) is removed by the apply step and is not
+/// recreated: the final proof would refuse an emptied directory left behind.
+#[test]
+fn a_directory_that_disappears_is_removed_and_not_recreated() {
+    let a: Files = &[
+        ("keep.md", b"k\n"),
+        ("gone/y.md", b"y\n"),
+        ("gone/deep/x.md", b"x\n"),
+    ];
+    let b: Files = &[("keep.md", b"k\n")];
+    let e = pair_ent(a, b);
+    let w = World::with("dir-gone", vec![e.clone()], true);
+    let r = replay(&w, PAIRS);
+    ok(&r);
+    assert_eq!(
+        r.out,
+        header(&w, PAIRS)
+            + &blk(
+                &e,
+                1,
+                'a',
+                'b',
+                &["D gone/deep/x.md", "D gone/y.md"],
+                [0, 2, 0, 1]
+            )
+            + "result ok pairs 1 no-change 0\n"
+    );
+}
+
+/// The case-fold rule is applied to the walk a scan collected (the call site, not only `fold_clash` alone); two names
+/// that differ only in case cannot be created side by side on a case-insensitive file system, so the collected walk is
+/// given directly.
+#[test]
+fn scan_refuses_the_case_fold_duplicates_of_its_walk() {
+    // as the walk collects them: every entry, directories included, in `rels`
+    let walk = |names: &[&str]| -> (Vec<(String, u64)>, BTreeSet<String>, Vec<String>) {
+        let files: Vec<(String, u64)> = names.iter().map(|s| (s.to_string(), 1u64)).collect();
+        let mut dirs = BTreeSet::new();
+        for (r, _) in &files {
+            for (i, _) in r.match_indices('/') {
+                dirs.insert(r[..i].to_owned());
+            }
+        }
+        let rels = files
+            .iter()
+            .map(|f| f.0.clone())
+            .chain(dirs.iter().cloned())
+            .collect();
+        (files, dirs, rels)
+    };
+    let (files, dirs, rels) = walk(&["Docs/a.md", "docs/b.md"]);
+    let e = finish_scan(Path::new("t"), files, &dirs, &rels)
+        .expect_err("a case-fold duplicate directory");
+    assert_eq!(e.code, "scan");
+    assert!(e.msg.contains("differ only in case"), "{}", e.msg);
+    let (files, dirs, rels) = walk(&["a.md", "A.MD"]);
+    let e =
+        finish_scan(Path::new("t"), files, &dirs, &rels).expect_err("a case-fold duplicate file");
+    assert!(e.msg.contains("differ only in case"), "{}", e.msg);
+    let (files, dirs, rels) = walk(&["Docs/a.md", "docs2/b.md"]);
+    finish_scan(Path::new("t"), files, &dirs, &rels).expect("distinct names are accepted");
 }
