@@ -500,3 +500,566 @@ executes = []
 stripped = ["AGENTS.md", "CLAUDE.md"]
 reviewer = "lead agent, static read of the fetched tree"
 reviewed = 2026-12-05
+
+# --- Markdown batch 1 (S6A.2): pins only, registered after independent static admission review 236 (2026-12-13). ---
+
+# markdown-api-guidelines (development): primary D/1, alternate D/3 (the first selected parent) and 23 ordered history endpoints, 25 pins.
+# Licence: the root MIT and Apache-2.0 texts and an explicit dual-choice provenance were verified on every pin (root licence SHA-256
+# values 29662666B44DFF84977B46E05642CDEF910BC3A93A17B5FD86E632BAFA59CF21 and A60EEA817514531668D7E00765731449FE14D059D3249E0BC93B36DE45F759F2);
+# Rust contributor attribution notices are retained in the pinned trees and are metadata only here, with no licence text or assets copied.
+# Retained automation: the endpoints from D/8 to D/25 (18 pins) keep a shell helper (SHA-256
+# 54D5B8EC6854F621DD07603498BD440EC126797980CBEE237B5223C63A4C98F4) that downloads and installs tools and builds a book, so they carry
+# build_scripts and install_scripts; the primary, the alternate and D/2, D/4 to D/7 do not keep it. An empty executes list records
+# only that none of the five categories was found by static reading; it is not permission to execute anything.
+# No proc_macro, CLR or trigger signal was found. Nothing in these pins is built, installed or executed.
+[[corpus]]
+id = "markdown-api-guidelines"
+language = "markdown"
+repository = "https://github.com/rust-lang/api-guidelines"
+commit = "97a0969cb07fe4cabb0eed8a56234053f47d83dc"
+tree_digest = "5288c109227f6f473b60ae51c04a6365f5bb3a8e9f23bba0efd62ab57e86ee6a"
+alt_commit = "1ab86e2f2f5e9c894f9785fc15c66e87499e59f5"
+alt_tree_digest = "ff8e8f0931d83046d0f38c6171df2c630ac393dee2f816576288bd3ec8448630"
+licence = "MIT OR Apache-2.0"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "91939a78784e97ec3e2d84abed905738a7fd4224"
+tree_digest = "993d5baf2c94e5f50612c9c3407912c6196d7c53dee0aafe6ebce126fde52a72"
+licence = "MIT OR Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "71470880846acaa5b6b63ad2c17677b9cea7b0bd"
+tree_digest = "d216b8919ab4bd31e743fc4cb0353cc35fc76dfeb7967d19a646e2bb340ed50d"
+licence = "MIT OR Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "6fbf64040c3baccca639eee9e5e6014f5ba71bcb"
+tree_digest = "ae01560829fafb2577effbede1e3509a949670cbcc06ea8708701cf617bf9abe"
+licence = "MIT OR Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "d24bc130d99dcbba54753d14f53ff84488621541"
+tree_digest = "2c0a4cc66e32d62b7c6e07b3085705e3637ea50169c98d51403bbf341e40dddd"
+licence = "MIT OR Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "4b1cef4abb9211acb2a970537fd4f8ea336abf74"
+tree_digest = "c7949e97836365c9fe566f31c0b7c8aa24f4de1693659b8acae3aabc2e990865"
+licence = "MIT OR Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "dfc5dfa7af463c4b8c19e9591c04b8b63582c9c1"
+tree_digest = "de684197a88baa67275d1e6c76ea9386a4bb2edef8dd6339e04cdf5c7afd11f5"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "bfaa067f5b49c8d678dd8d0138e2f8ce52b2717d"
+tree_digest = "cc07cc78e61dc5824500429ac92745e0e797cfef0b7b63bbfb3ad886c4a1beaa"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "6059365a48b6902fd089501e222cf09a0e23387a"
+tree_digest = "e7fa41ae758a215f66530f6cf2d904f6d2f9ff66610c064738dc44c427e65dd5"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "265ff5ec3719aab739cc0f0bbf390a1c6bdc79a2"
+tree_digest = "5de23ba7dfa10ce208a54174fe72ba540cf489d7f5483925cd6e95eee76d8bcc"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "cf6e71e857a5e0233c2663c6d75c2f0e73626c29"
+tree_digest = "9a64fd7910ba01885606022fba3a0fe4c5a84593152c5d6760540e4c8516f18a"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "df9c5e2ed3cc6ad95d624ee46b7162248d4175fd"
+tree_digest = "47d0ea6d0d21a418b4617b021f013203e6fa5b8865dd27dc3a362670d2f5f321"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "ac585b708c07236142d420fc680a21e08367a271"
+tree_digest = "7d401f1d2f12dc65f723c64b2540bbefbaec7dc03ea17e880297744257cac056"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "e8ca2598f15a48928de2781759c1994e04fb1a0f"
+tree_digest = "f851a4fad52fa26e04cd53f1f79a560c4185acaee26126fdc2c2438ee1c74ee9"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "6517a12443deeef142be5fe6e3ded33a0cc05414"
+tree_digest = "23806a317e49671d79c1c6f9d5a42ef94ea386f8c77c8edca8f275b185d7c0d2"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "b36cc0d2e232a757c2eef8fd752a8a296798f4bd"
+tree_digest = "238ee8bd4e473257d03d90af9039eb414387630add29c14d452be4b56ceb0c9d"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "9b4a4d8dc3a63a54fe2cc83e8cba1d87ca60faf9"
+tree_digest = "c3fdea564f787d47740c80c055d8b65cd7d7d31b70a9ca3e3c50a9648904b676"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "89d17833ed793517453235d9c3046c85fd2f7d88"
+tree_digest = "7d68891d0e18c6d3e8dab168517675996fe660c964ead165d8ec11facdf5cbc0"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "73a37d640841765dd29d930966f54aa68c4a8152"
+tree_digest = "82cbabab44ba45330035834a186d5510d23d1b47ab83a491e6ed6c5d1acdf81b"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "5ac0bd004341f6d90f43cd7c325fe845e904c477"
+tree_digest = "03612c0b0fb60fba02a916bd2ff4fa86d2f8b8351252a4d7b3212963c6d6d991"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "b1922549f5a9432ef41f39bccc0ccd947bf2267b"
+tree_digest = "231afb5a0d23a7d5c5abd77848dc4afb5e2f549305235c8654c33c3314bdc887"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "e0810c51a676718e5645b0dede67d9329f2da110"
+tree_digest = "5169cb3f7868e0edf438e8234189f78b03663d9149e1cc6fbb717ec29c1a8a04"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "e17bacf6f304e09fd8909e249a622d0f3696370c"
+tree_digest = "62d96f5a5b46c8420892f37722ae712f5a0260a3c99f9a417faa08e1f04508f7"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "c10b4e5aca8e33f23bcefef984dbd2e1f9c19852"
+tree_digest = "e924ab231f0de43c006b24ebcee4e4b932899bb6c6691bcd2c0526726f644110"
+licence = "MIT OR Apache-2.0"
+executes = ["build_scripts", "install_scripts"]
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+# markdown-nomicon (development): primary D/26, alternate D/28 (the first selected parent) and 30 ordered history endpoints, 32 pins.
+# Licence: both root texts, MIT and Apache-2.0 (root licence SHA-256 0621878E61F0D0FDA054BCBE02DF75192C28BDE1ECC8289CBD86AEBA2DD72720 and
+# A60EEA817514531668D7E00765731449FE14D059D3249E0BC93B36DE45F759F2), were verified on every pin, with Rust contributor attribution. No explicit
+# choice or conjunction between them was found in the pins, so none is inferred: the licence field is a free-text provenance report, not an SPDX
+# expression, and it reads the same on both roles and on every endpoint. The attribution notices are metadata only; no licence text or assets are copied.
+# Retained automation: none of the five categories was found by static reading (executes = []); an empty list is not permission to execute.
+# Nothing in these pins is built, installed or executed. D/51 and D/53 are distinct commits with the same real tree digest; both stay pinned.
+[[corpus]]
+id = "markdown-nomicon"
+language = "markdown"
+repository = "https://github.com/rust-lang/nomicon"
+commit = "b0bb569883a3e65ab19d4f1adf1b8dbc1629d0a6"
+tree_digest = "6d68829ae4bd7ff08f4e21de7847b64cfb85ade9a1eefef20f3f4d66546f8495"
+alt_commit = "f6bd083c4ccfc4ce6699b8b4154e3c45c5a27a8c"
+alt_tree_digest = "c4fd5f70f91bf8e1d309a6d8f3241c7991a4545be9f36eb8ddc781f64c3650f5"
+licence = "MIT, Apache-2.0"
+held_out = false
+batch = 1
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "6bc2415218d4dd0cb01433d8320f5ccf79c343a1"
+tree_digest = "80000af2869ee7014cc07f0c127990c10aea5f087faa03f7d7bd296d374a1889"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "360a768c6d4fc5910e9c849d793c82f9f3bf3936"
+tree_digest = "7aa64dfd81d3f3cca9024b2ae0b747320725c9954f2b6d254ccd6b90efdbe028"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "83d015105e6d490fc30d6c95da1e56152a50e228"
+tree_digest = "ec8ad29f692739a61f7e05f6a7943ab4254df46a1e7623ca22d6fb5accf44611"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "1842257814919fa62e81bdecd5e8f95be2839dbb"
+tree_digest = "9ecf56f594b561f9f9b472454f96a3dede579a34154dd951567d7f18ce61ad7e"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "ddfa4214487686e91b21aa29afb972c08a8f0d5b"
+tree_digest = "7f0674839dc04135a1ce96f5d1ad1c6dd49d254b5ed778e7c7d5d89923f05f91"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "e3f3af69dce71cd37a785bccb7e58449197d940c"
+tree_digest = "75d48b4a571d8c877252a81050f8ef1fcc0bb3a8822d7c71e32dec588f300937"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "302b995bcb24b70fd883980fd174738c3a10b705"
+tree_digest = "3aaf94ce73ea23426a52e907e750a4bc17483d927808e543cdff7e0e826e129c"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "c369e4b489332f8721fbae630354fa83385d457d"
+tree_digest = "3918ea9fde2ec15e2967874389b23b4a89445e503e9cf686d2126686aa657168"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "927dfbdffcd1f1389276e00a8a2ee3afc892b2f8"
+tree_digest = "a1dc69ef1dcdc0ed9030aa2dc2747aeed0df69bc9e455fc7381792827adf93e1"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "b5f7500fc40775096c2bbd204eae096612cf9047"
+tree_digest = "2a63399dc727f4c20b4d951e51ede786c618b2bcaa633cd04a83789414813829"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "1f3e4cd4fd88b5b5d45feb86a11b6d2f93e5a974"
+tree_digest = "6c2fb27e3e522323b9f988c51002384b01a4c953deccf340a7e50b5c4e1452de"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "79b53665a7c61d171fb8c5ad0b73b371f9ee6ba7"
+tree_digest = "cda3e17792ba378288c1ee7e7f8eed84db48287657274eb5971d4f95a84c3c1c"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "2d3e6f67d5293651180f977ccef60ef7778ae952"
+tree_digest = "822a669b04fa6fbfa0b03f8b5fff3190f23b764c11172af5859e391474c8b469"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "bd1829d235296952bf72ca55635e360584b8805e"
+tree_digest = "2638af57f059b62ec48ee56b16f34cb4e4c38912e46c212af71971fbeb79c355"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "960d610e7f33889a2577f5f17c26f0d5c82b30df"
+tree_digest = "0eff1a1628f2195891a59732ec5b9ab7d930e6d5b0807a7dabcda1192f4aa335"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "03fa5be4590abc32b8294f105c3e3a873ab16b50"
+tree_digest = "3287b52df48470c6424ebea107eaa1fa399e82cf526a4932d7e43a2bc3d78cbf"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "8ca261268068d80c0969260fff15199bad87b587"
+tree_digest = "077632de212ec103e7b9be099ef7b7b73716cd80fe52230c1feb8125dda397cf"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "dd37e21ccee43918ed18a71581bb2af537ffe4fc"
+tree_digest = "c6d78939f8fff203bcc243dadc82e22c6d5ce476a22ddc42ffac865be4206a31"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "ae406aa5287a9e025abb72343aaceec98458c117"
+tree_digest = "06e04be6c96288ef38f10618ab0c4180f169fd70d7775f8912d0a18a53909203"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "03fbddb1f0e0adc8c9cc98df1e7562b608594036"
+tree_digest = "728f2633453932eb9fea95fb779d824df680652d854a52e6169532896131e0bf"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "05532356e7a4dbea2330aabb77611f5179493bb8"
+tree_digest = "c6e02a04be6d1bfc1efc3cd0110a8c35736286a080e8bac0796620119a70a00d"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "9c73283775466d22208a0b28afcab44db4c0cc10"
+tree_digest = "81dc2244d7c12017661a29f1f72ec195c70fe9b5bdca54e59dceb446a346f696"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "f53bfa056929217870a5d2df1366d2e7ba35096d"
+tree_digest = "fb040584a54f699669f64f1b01ccdbafeef7d9d8b6bee9b885f4b2e7acc7cda2"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "8d1e4dccf71114ff56f328f671f2026d8e6b62a2"
+tree_digest = "3884cf941f20d1af401b9b2df029c2758f2882a836285ad6b343ee3c9298f154"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "70db9e4189f64d1d8e2451b1046111fb356b6dc2"
+tree_digest = "b0929b19e80e5a7013100d5461e06e01dbdaf5e165f09169d978f53cc188c604"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "155ea82ab0dba3ff57834197a0dec57003f49e6e"
+tree_digest = "3884cf941f20d1af401b9b2df029c2758f2882a836285ad6b343ee3c9298f154"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "3a43983b76174342b7dbd3e12ea2c49f762e52be"
+tree_digest = "5cb614ec65265a0bdae43f13ff03b2446c68a60fe4eb3333e449de6a4642bf4d"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "16ad2674ec2a566dce7bc6731df57453cf5b9697"
+tree_digest = "fdbba21e983c148be6a06faa0a83b5015bde7d2784a07415a461b8b42f16dd83"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "09044272ec515a23df6952be85751b21c183f5cc"
+tree_digest = "380995cd0182fe4a32928e8d40c9b2009a0ac1b935d6212119a56e5dcdc531fe"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+[[corpus.history.endpoint]]
+commit = "7284d091648b09e39269f201f116858334124f85"
+tree_digest = "c2b9c33d1d29a8e19686fd9d7bd22af3b937fc267b67adddafe5530d88560bc3"
+licence = "MIT, Apache-2.0"
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+# markdown-edition-guide (held out): the named primary H/1 only, no alternate and no history. Licence: root MIT and Apache-2.0 texts with root licensing
+# provenance and Rust attribution were verified (root licence SHA-256 841546DD701DD1C45EAFED93C3FE15FE1B1CA97EB96832965C9BAA6DF7DB82F5 and
+# 769F80B5BCB42ED0AF4E4D2FD74E1AC9BF843CB80C5A29219D1EF3544428A6BB); the notices are metadata only. No automation in the five categories was found by static
+# reading; an empty executes list is not permission to execute. Held-out data is fetched, run or compared only with the owner's approval.
+[[corpus]]
+id = "markdown-edition-guide"
+language = "markdown"
+repository = "https://github.com/rust-lang/edition-guide"
+commit = "ab8544aeed7b792984366aa122ac19bd47ad9a2f"
+tree_digest = "a9d02c64d04636974ff5163baf4ac8b3ca2d27b72690d2e542a69dfb3dee23ee"
+licence = "MIT OR Apache-2.0"
+held_out = true
+batch = 1
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
+
+# markdown-typescript-handbook (held out): the named primary H/2 only, no alternate and no history. The upstream repository is archived; static use only.
+# Licence: the root Apache-2.0 text (SHA-256 C6596EB7BE8581C18BE736C846FB9173B69ECCF6EF94C5135893EC56BD92BA08) with retained project notices that name the
+# Microsoft identity; the generic licence appendix alone is not a copyright declaration. The attribution is kept as metadata only, with no licence text or assets.
+# Retained JavaScript and configuration files are data and are never loaded or executed; an empty executes list is not permission to execute.
+[[corpus]]
+id = "markdown-typescript-handbook"
+language = "markdown"
+repository = "https://github.com/microsoft/TypeScript-Handbook"
+commit = "543d2dff18ef2a081fba88753931142ffe887a1e"
+tree_digest = "c867e64379394d9f5aac1a7819be84fca217b124e9051587b237de8cd4f78999"
+licence = "Apache-2.0"
+held_out = true
+batch = 1
+executes = []
+stripped = []
+reviewer = "Codex, independent static review 236"
+reviewed = 2026-12-13
