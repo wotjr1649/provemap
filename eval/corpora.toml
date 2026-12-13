@@ -502,6 +502,11 @@ reviewer = "lead agent, static read of the fetched tree"
 reviewed = 2026-12-05
 
 # --- Markdown batch 1 (S6A.2): pins only, registered after independent static admission review 236 (2026-12-13). ---
+#
+# Ordinals used below: D/1 to D/57 number the development pins in admission order, project after project (api-guidelines D/1 to D/25,
+# nomicon D/26 to D/57): for each project the primary, the first history endpoint (the selected child), the alternate (the selected
+# parent) and then the remaining history endpoints in list order. H/1 (edition-guide) and H/2 (typescript-handbook) are the held-out
+# primaries. The entries themselves list the primary, the alternate and then every history endpoint in list order.
 
 # markdown-api-guidelines (development): primary D/1, alternate D/3 (the first selected parent) and 23 ordered history endpoints, 25 pins.
 # Licence: the root MIT and Apache-2.0 texts and an explicit dual-choice provenance were verified on every pin (root licence SHA-256
@@ -739,7 +744,7 @@ reviewed = 2026-12-13
 # Licence: both root texts, MIT and Apache-2.0 (root licence SHA-256 0621878E61F0D0FDA054BCBE02DF75192C28BDE1ECC8289CBD86AEBA2DD72720 and
 # A60EEA817514531668D7E00765731449FE14D059D3249E0BC93B36DE45F759F2), were verified on every pin, with Rust contributor attribution. No explicit
 # choice or conjunction between them was found in the pins, so none is inferred: the licence field is a free-text provenance report, not an SPDX
-# expression, and it reads the same on both roles and on every endpoint. The attribution notices are metadata only; no licence text or assets are copied.
+# expression, and it reads the same on the primary, the alternate and all 30 additional pins. The attribution notices are metadata only; no licence text or assets are copied.
 # Retained automation: none of the five categories was found by static reading (executes = []); an empty list is not permission to execute.
 # Nothing in these pins is built, installed or executed. D/51 and D/53 are distinct commits with the same real tree digest; both stay pinned.
 [[corpus]]

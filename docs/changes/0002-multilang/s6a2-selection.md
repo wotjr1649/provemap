@@ -1,7 +1,5 @@
 # S6A.2 prospective Markdown history selection
 
-Status: record only. It is not an approval, a registration of any history pair, an A8 count or an S6 acceptance; the owner's decisions on the sampling choice are in [status.md](status.md), and the pins it refers to are listed in `eval/corpora.toml` (batch 1, development entries `markdown-api-guidelines` and `markdown-nomicon`).
-
 2026-12-13 KST. This record freezes the selection before document qualification. It does not register any history pair, authorize retrieval, or count a case toward A8. Only entries and pins on the approved allow-list on main may be used. The allow-list remains the sole input to the retrieval and replay tools.
 
 ## How the sample was selected
