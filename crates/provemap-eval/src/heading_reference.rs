@@ -690,14 +690,14 @@ fn assert_rejected(property: &str, cases: Vec<(String, String)>) {
             wrong.push(format!("{name}: the edit changed nothing"));
             continue;
         }
-        if property != "shape" {
-            if let Err(f) = decode(altered) {
-                wrong.push(format!(
-                    "{name}: not well-shaped ({}: {})",
-                    f.property, f.at
-                ));
-                continue;
-            }
+        if property != "shape"
+            && let Err(f) = decode(altered)
+        {
+            wrong.push(format!(
+                "{name}: not well-shaped ({}: {})",
+                f.property, f.at
+            ));
+            continue;
         }
         match verify(&c.source, &c.inventory, altered.as_bytes()) {
             Err(f) if f.property == "pin" => {}
