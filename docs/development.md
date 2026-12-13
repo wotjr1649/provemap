@@ -272,7 +272,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
 | `provemap:bin/provemap` | PR | same | same | none (no tests) | |
-| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only) | 133 tests; two of them create a real link and fail locally with Windows error 1314 without the privilege (the CI runner has it) |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | 147 tests, 14 of them in `heading_reference`; two others create a real link and fail locally with Windows error 1314 without the privilege (the CI runner has it) |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | 5 tests |
 | `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; offline, on synthetic lists (0002 S6A.1, S6A.2) | 11 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
 | `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 8 tests, one Windows-only; launches only the built `provemap-eval`, with a cleared environment |
@@ -365,6 +365,42 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   process left behind. The integration tests (`tests/support/mod.rs`) keep their process-and-counter candidate name and first
   look it up read-only, trying `-1` to `-63` after it and failing the setup when the look-up errors or the 64 names are
   taken; the unit fixtures (`claim_root` in `history/tests.rs`) instead generate a new exclusive name after a collision.
+- The heading reference of 0002 S6, P7 is `eval/fixtures/markdown/heading-reference.jsonl`, an input fixture of the
+  plan's P7 Inputs and not an A1 oracle edge golden: it is outside `eval/goldens/`, absent from
+  `eval/goldens/SHA256SUMS`, written by no `golden-*` command and has no refresh path. It records what one dated
+  GitHub REST Contents request returned for the synthetic `eval/fixtures/markdown/headings.md` (media type
+  `application/vnd.github.html+json`, API version 2026-03-10, observed 2026-12-13 with `gh` 2.96.0 on Windows x64).
+  The API version names the protocol; the renderer build behind it was not reported and is not known. The first line
+  is a header: format, repository, commit, source and inventory with blob and SHA-256, request identity, response
+  date, client, platform, and the SHA-256 and byte count of the private response body. That body is not in the
+  repository, and neither CI nor any test recomputes its hash; the header only names the observation. Every further
+  line is one row, 128 in source order, 120 headings and 8 explicit-anchor controls. A row has kind, ordinal, first
+  and last line (1-based, inclusive), start and end (zero-based half-open UTF-8 byte offsets, excluding the LF after
+  the block) and the line of the observation. A heading adds its level, decoded text, anchor and the hrefs of links
+  inside it. A control adds the attribute (`name` or `id`), the authored value and the returned value, and has no
+  anchor and no href. An anchor is `absent` (the 12 empty headings have no sibling anchor and no field) or `present`
+  with href, fragment and id, which may be empty strings (heading 34: href `#`). Absent is not present-empty. The
+  returned id, the public href and the fragment (the part of the href after its first `#`) are independent
+  observations: none is derived from another, no slug is computed and no prefix rule is assumed. Comparison is exact,
+  case-sensitive and bytewise: no Unicode normalization (it would merge six pairs of the 108 hrefs), case folding,
+  percent decoding or whitespace collapse. Returned spellings that several occurrences share are recorded as they
+  were, and say nothing about which target a browser would pick. The values entered the repository after an operator
+  and an independent reviewer read the saved response separately and agreed on every position. `cargo test --offline
+  --locked -p provemap-eval --bin provemap-eval --no-fail-fast heading_reference::` runs the 14 tests of the test-only
+  module `crates/provemap-eval/src/heading_reference.rs`; it reads three checked-out files and starts nothing. Byte
+  pins fix the SHA-256 of the source, the inventory and the reference, so a silent change of a valid observation
+  fails. The content checks are exercised independently of those pins (the test calls them without the pins) and need
+  an exact join with the inventory: strict typed decoding of the reference (unknown and duplicate fields refused; the
+  inventory is read only for the fields the join needs), header identity, kind, ordinal, order and level of every row,
+  coordinates on character boundaries that cover the source completely and in order, control attributes, anchor states
+  and fragments, the separate inline link, the exact membership of the shared returned spellings and twelve critical
+  witnesses. Of the altered inputs, 139 reference strings (38 malformed, 101 well-formed) must each differ from the
+  committed one, fail the pin and, with the pins bypassed, fail the one property they name; one more case with invalid
+  UTF-8 bytes is checked directly as malformed, and 9 whole-file byte alterations (three changes to each of the three
+  files) are refused by the pins. This checks input integrity only: no Markdown is parsed or rendered, the product
+  extractor has not been compared with these values, and the response hash is a record, not a check. The reference
+  describes this one observation. A change to it or its pins needs new evidence and a new independent review. The
+  repository holds no response markup or embedded icon data.
 - A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry
   (`cargo run -p provemap-eval --locked -- fetch-candidate <repository> <commit>` prints its tree digest and what was
   stripped).
