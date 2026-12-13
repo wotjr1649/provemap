@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+mod support;
 const COMMIT: &str = "0000000000000000000000000000000000000000";
 
 struct Fixture {
@@ -16,11 +18,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(language: &'static str) -> Self {
+        let _claim = support::claim_lock();
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "a1-verdict-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        let root = support::unused(root);
         fs::create_dir_all(root.parent().unwrap()).unwrap();
         fs::create_dir(&root).unwrap();
         for name in ["home", "temp", "bin", "goldens/rust", "goldens/typescript"] {
@@ -195,5 +199,42 @@ fn empty_a1_ids_are_rejected_before_evaluation() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("required arguments"));
         assert!(output.stdout.is_empty());
         fixture.finish();
+    }
+}
+
+/// A retained root whose name the earlier scheme would reuse (same process id and counter) is a setup collision, not a
+/// result: a new fixture skips it and never touches it.
+#[test]
+fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a_new_fixture() {
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(&base).expect("setup: base");
+    let mut kept = vec![];
+    let planting = support::claim_lock();
+    for k in 0..64 {
+        let p = base.join(format!("a1-verdict-{}-{k}", std::process::id()));
+        match fs::create_dir(&p) {
+            Ok(()) => {
+                fs::write(p.join("sentinel.txt"), b"retained").expect("setup: sentinel");
+                kept.push(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("setup: creating {}: {e}", p.display()),
+        }
+    }
+    drop(planting);
+    let fixture = Fixture::new("rust");
+    assert!(fixture.root.is_dir() && !kept.contains(&fixture.root));
+    for p in &kept {
+        assert_eq!(
+            fs::read(p.join("sentinel.txt")).unwrap(),
+            b"retained",
+            "{}",
+            p.display()
+        );
+    }
+    fixture.finish();
+    for p in kept {
+        fs::remove_dir_all(&p)
+            .unwrap_or_else(|e| panic!("setup: removing the test's own root {}: {e}", p.display()));
     }
 }

@@ -16,15 +16,15 @@ use tar::EntryType;
 /// Limits that stop a hostile archive from filling the disk: bytes per file, bytes in all, entries of any type,
 /// directories created, and the length of a path.
 #[derive(Clone, Copy)]
-struct Limits {
-    file: u64,
-    total: u64,
-    entries: usize,
-    dirs: usize,
-    path: usize,
+pub(crate) struct Limits {
+    pub(crate) file: u64,
+    pub(crate) total: u64,
+    pub(crate) entries: usize,
+    pub(crate) dirs: usize,
+    pub(crate) path: usize,
 }
 
-const LIMITS: Limits = Limits {
+pub(crate) const LIMITS: Limits = Limits {
     file: 64 << 20,
     total: 2 << 30,
     entries: 100_000,
@@ -258,7 +258,7 @@ fn extract_limited(archive: impl Read, dir: &Path, limits: Limits) -> Result<Tre
 }
 
 /// The tree already in `dir`; any entry other than a regular file or directory is an error.
-fn existing(dir: &Path) -> Result<Tree> {
+pub(crate) fn existing(dir: &Path) -> Result<Tree> {
     fn walk(dir: &Path, rel: &str, files: &mut BTreeMap<String, blake3::Hash>) -> Result<()> {
         for e in fs::read_dir(dir)? {
             let e = e?;
@@ -294,7 +294,7 @@ fn existing(dir: &Path) -> Result<Tree> {
     })
 }
 
-fn digest(files: &BTreeMap<String, blake3::Hash>) -> String {
+pub(crate) fn digest(files: &BTreeMap<String, blake3::Hash>) -> String {
     let mut h = blake3::Hasher::new();
     for (path, hash) in files {
         h.update(hash.to_hex().as_bytes());
