@@ -1182,3 +1182,102 @@ fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
     );
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }
+
+#[test]
+fn o5_busy_recovery_preserves_snapshot_and_matches_full() {
+    type Projection = (
+        Vec<String>,
+        Vec<(String, String, String)>,
+        Vec<String>,
+        &'static str,
+    );
+
+    // files, symbols, queue and readiness as one read transaction sees them
+    fn project(conn: &Connection) -> store::Result<Projection> {
+        let files: Vec<String> = conn
+            .prepare("SELECT path FROM files ORDER BY path")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let symbols: Vec<(String, String, String)> = conn
+            .prepare("SELECT path, kind, name FROM symbols ORDER BY path, kind, name")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let state = store::completion(conn)?;
+        let ready = state.index_state();
+        Ok((files, symbols, state.queued, ready))
+    }
+
+    fn def(path: &str, name: &str) -> (String, String, String) {
+        (path.into(), "toy_def".into(), name.into())
+    }
+
+    let base = tmp("o5_busy_recovery_snapshot");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\nuse x\n");
+    let faults = Faults::default();
+    let mut ix = reopen(&root, &data, faults.clone());
+    let initial = ix.sweep().unwrap().version.unwrap();
+    let old = complete_dump(&data);
+    let epoch = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .db_epoch;
+
+    put(&root, "a.toy", "def y\nuse y\n");
+    put(&root, "waiting.toy", "def missed_event\n");
+    faults.resolve_busy.store(true, Ordering::Relaxed);
+    let Err(StoreError::Sqlite(error)) = ix.update(&["a.toy".into()]) else {
+        panic!("expected the injected resolver BUSY");
+    };
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+    assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(ix.writer().graph_version().unwrap(), initial);
+    assert_eq!(completion(&data).queued, [".git/HEAD", "a.toy"]);
+    assert!(completion(&data).require_ready().is_err());
+    assert_eq!(raw_dump(&data), old);
+
+    let queued = vec![".git/HEAD".to_string(), "a.toy".to_string()];
+    let old_view: Projection = (
+        vec!["a.toy".into()],
+        vec![def("a.toy", "x")],
+        queued,
+        "building",
+    );
+    let mut reader = Reader::open(&data).unwrap();
+    let during = reader
+        .read(|conn| {
+            assert_eq!(project(conn)?, old_view);
+            // the separate writer publishes while this read transaction stays open
+            assert_eq!(ix.sweep().unwrap().version, Some(initial + 1));
+            assert_eq!(project(conn)?, old_view);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        (during.db_epoch.as_str(), during.graph_version),
+        (epoch.as_str(), initial)
+    );
+
+    // the same Reader sees the recovery in its next transaction
+    let after = reader.read(project).unwrap();
+    assert_eq!(
+        (after.db_epoch.as_str(), after.graph_version),
+        (epoch.as_str(), initial + 1)
+    );
+    assert_eq!(
+        after.value,
+        (
+            vec!["a.toy".to_string(), "waiting.toy".into()],
+            vec![def("a.toy", "y"), def("waiting.toy", "missed_event")],
+            vec![],
+            "ready",
+        )
+    );
+    assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
+    drop((reader, ix));
+    assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
+}
