@@ -272,10 +272,10 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
 | `provemap:bin/provemap` | PR | same | same | none (no tests) | |
-| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only) | 132 tests; two of them create a real link and fail locally with Windows error 1314 without the privilege (the CI runner has it) |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only) | 133 tests; two of them create a real link and fail locally with Windows error 1314 without the privilege (the CI runner has it) |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | 5 tests |
-| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (including `history-replay`); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; offline, on synthetic lists (0002 S6A.1, S6A.2) | 11 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
-| `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 7 tests; launches only the built `provemap-eval`, with a cleared environment |
+| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; offline, on synthetic lists (0002 S6A.1, S6A.2) | 11 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
+| `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 8 tests, one Windows-only; launches only the built `provemap-eval`, with a cleared environment |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
 | `a2-typescript` | PR | same | job `eval`, leg `differential-ts`: `provemap-eval differential-typescript typescript-tsyringe --seeds 50` | 0002 B4 (TypeScript, 50 seeds on a development corpus of 87 files) | release build and fetched corpus |
@@ -329,29 +329,42 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   compared as before. Only statically provable facts are checked (that a pair is a real, document-touching change is the
   reviewer's record); the validator never fetches or executes anything. Test: `corpora/history_tests.rs` and
   `tests/corpus_roles.rs`.
-- `cargo run -p provemap-eval --locked -- fetch <id> --pin <commit>` retrieves one pinned commit of one listed corpus
-  (the entry's commit, an `alt_commit` or a `[[corpus.history.endpoint]]` commit; `--alt` and several ids are refused). It
-  refuses, before any network call, an unlisted or held-out id, a pin that is not an exact full lowercase SHA of the entry,
-  and a cache path with a link or reparse point; a held-out corpus has no `--held-out-approved` path here. It downloads
-  into a private stage under `<dest>/<id>`, re-reads and verifies the tree digest from disk, claims the target with one
-  exclusive `create_dir`, copies the verified files into it with exclusive file creation, and verifies it again; a present
-  target is verified, never repaired or overwritten. Its two output lines are `list-sha256 <SHA-256 of the list file bytes>`
-  and `<id>@<commit> digest <digest> files <n> verified`. A failure keeps its stage, names it and exits non-zero; this
-  tool never deletes what it did not create. There is no crash guarantee: an interrupted run can leave an empty directory
-  or a stage, and every reader refuses an empty one.
-- `cargo run -p provemap-eval --locked -- history-replay <id> [--temp <dir>]` has no network or process code. For each
-  `[[corpus.history.pair]]` of a listed, non-held-out id it reads the already retrieved `before` and `after` trees (an absent
-  tree is refused with "is not retrieved: run fetch <id> --pin <commit>"; the cache ancestors must be plain directories),
-  copies `before` into a private root `provemap-replay-<pid>-<nanos>-<n>` below a validated scratch directory (not inside
-  or around the cache), diffs by exact path and BLAKE3, applies the deletions and then the creations, and requires the
-  result to equal `after` in digest and in listing. The last stdout line is `result ok pairs <P> no-change <Z>` or
-  `result FAILED pairs <P> failed <F> codes <c1,c2>`; a failed run keeps its private root and names it, a successful one
-  removes only the root it created. Every read and copy is bounded by the fetch limits. Evaluation tooling only; it
-  executes nothing from a corpus, and it is not the Markdown extractor or the A8 measurement.
-- Test fixtures of the `provemap-eval` tests still claim a new directory with an exclusive `create_dir`; the name is first
-  looked up read-only and skipped with a bounded suffix when it exists (`tests/support/mod.rs`, `claim_root` in
-  `history/tests.rs`), so a root an earlier process left behind, even one with a reused process id, is never reused or
-  removed and an exhausted search fails the setup.
+- `cargo run -p provemap-eval --locked -- fetch <id> --pin <commit>` retrieves one pinned commit of one listed development
+  corpus (the entry's `commit`, its `alt_commit` or a `[[corpus.history.endpoint]]` commit). `--alt` with `--pin` is a usage
+  error. Before any network call it refuses, with status 1 and no file written, more than one id, an unlisted id, a
+  held-out id (`--held-out-approved` does not apply here), a commit that is not a full lowercase SHA pinned by the entry,
+  an id that is not one safe directory name, and a `dest` or `dest/<id>` that exists and is not a plain directory (a link
+  or reparse point). Those are the only path components it checks; it says nothing about what lies above `dest`. An absent
+  target is downloaded into a private stage `.stage-<pid>-<nanos>-<n>` under `<dest>/<id>`, read back and verified against
+  the listed tree digest from disk, claimed with one exclusive `create_dir`, filled with exclusive file creation and
+  verified again; a present target is verified, never repaired or overwritten. Its two output lines are
+  `list-sha256 <SHA-256 of the list file bytes>` and `<id>@<commit> digest <digest> files <n> verified`. A failure once the
+  stage exists keeps the stage and names it in the error, and the tool never deletes what it did not create; a success
+  removes only its own stage, so a failure to write the two lines after a successful retrieval is a non-zero exit with
+  no stage left. There is no crash guarantee: an interrupted run can leave an empty directory or a stage, and every reader
+  refuses an empty directory.
+- `cargo run -p provemap-eval --locked -- history-replay <id>` takes the options `--corpora` and `--dest` after the
+  subcommand and no other; the scratch directory is `std::env::temp_dir()` (TEMP, TMP or TMPDIR). It has no network code
+  and starts no program. Before it creates anything it refuses, with status 1 and no `result` line, an unlisted or held-out
+  id, an id without history pairs, an unsafe id, a pin whose tree is absent (`<id>@<commit> is not retrieved: run fetch <id>
+  --pin <commit>`), a `dest`, `dest/<id>` or pinned tree that is not a plain directory, a scratch directory that is not a
+  plain directory (a link or reparse point is refused, not followed), a scratch directory that equals or lies below the
+  cache, the working directory or a pinned tree (it may be an ancestor of them, so the private child stays disjoint), and a
+  pinned tree whose digest differs from the list. Only then it creates the private root
+  `provemap-replay-<pid>-<nanos>-<n>` with an `.owner` marker directly below the canonical scratch directory. Each pair is
+  copied from the retrieved `before` tree, diffed against `after` by exact path and BLAKE3, changed (deletions, then
+  creations) and required to equal `after` in digest and listing. The first stdout lines are `history-replay <id>`,
+  `list-sha256 <SHA-256>` and `platform <os>-<arch>`. Once the root exists, the last line is `result ok pairs <P> no-change
+  <Z>` (the root is removed, only if its marker is still ours) or `result FAILED pairs <P> failed <F> codes <c1,c2>` with a
+  non-zero exit, and every failure keeps the root and names it on stderr. A failed write of any line is the code `write`,
+  which keeps the root; a failed write or flush of the final `result ok` line comes after the root was removed, so it is
+  a non-zero exit with no root to keep. The fetch limits (per-file and total bytes, entries, directories, path length) bound the reads and copies of corpus files;
+  the list file, the `.owner` marker and a downloaded archive are outside those bounds. Nothing from a corpus is
+  executed. This is evaluation tooling, neither the Markdown extractor nor the A8 measurement.
+- Test fixtures of the `provemap-eval` tests keep an exclusive `create_dir` and never reuse or remove a root an earlier
+  process left behind. The integration tests (`tests/support/mod.rs`) keep their process-and-counter candidate name and first
+  look it up read-only, trying `-1` to `-63` after it and failing the setup when the look-up errors or the 64 names are
+  taken; the unit fixtures (`claim_root` in `history/tests.rs`) instead generate a new exclusive name after a collision.
 - A candidate not yet listed may be fetched, stripped and read statically — never executed — only to write its entry
   (`cargo run -p provemap-eval --locked -- fetch-candidate <repository> <commit>` prints its tree digest and what was
   stripped).
