@@ -402,6 +402,55 @@ impl Watches {
     }
 }
 
+/// The periodic deadline and the paths BUSY left for the next periodic sweep.
+struct Schedule {
+    next_sweep: Instant,
+    deferred: BTreeSet<String>,
+}
+
+impl Schedule {
+    /// Takes pending work once it or the periodic sweep is due at `now`. A periodic selection adds the deferred paths.
+    /// Returns whether it was periodic.
+    fn select(
+        &mut self,
+        now: Instant,
+        timing: &Timing,
+        pending: &mut Pending,
+    ) -> Option<(bool, Pending)> {
+        let periodic = now >= self.next_sweep;
+        if !periodic && pending.due(timing).is_none_or(|due| now < due) {
+            return None;
+        }
+        let mut work = std::mem::take(pending);
+        if periodic {
+            work.paths.append(&mut self.deferred);
+        }
+        Some((periodic, work))
+    }
+
+    /// Settles an attempt on `paths`. Periodic work rearms the deadline from `now()`. Ordinary work leaves it.
+    /// BUSY defers the paths. Any other error is returned.
+    fn finish(
+        &mut self,
+        periodic: bool,
+        paths: Vec<String>,
+        result: store::Result<()>,
+        timing: &Timing,
+        now: impl Fn() -> Instant,
+    ) -> store::Result<()> {
+        if periodic {
+            self.next_sweep = now() + timing.sweep_every;
+        }
+        match result {
+            Err(e) if e.is_busy() => {
+                self.deferred.extend(paths);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+}
+
 /// The loop of [`watch`], fed by any event source.
 pub fn run<E: Extractor>(
     ix: &mut Indexer<E>,
@@ -422,18 +471,20 @@ fn run_with<E: Extractor>(
 ) -> store::Result<()> {
     let root = ix.root().clone();
     let mut rules = None;
-    let mut next_sweep = Instant::now();
+    let mut schedule = Schedule {
+        next_sweep: Instant::now(),
+        deferred: BTreeSet::new(),
+    };
     let mut pending = Pending::default();
-    let mut deferred = BTreeSet::new();
     let mut force_hash = false;
     let mut packages_current = true;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
-        if now < next_sweep && pending.due(timing).is_none_or(|due| now < due) {
+        if now < schedule.next_sweep && pending.due(timing).is_none_or(|due| now < due) {
             let next = pending
                 .due(timing)
-                .unwrap_or(next_sweep)
-                .min(next_sweep)
+                .unwrap_or(schedule.next_sweep)
+                .min(schedule.next_sweep)
                 .min(now + STOP_POLL);
             match events.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Ok(event)) if !event.need_rescan() => {
@@ -468,15 +519,9 @@ fn run_with<E: Extractor>(
                 }
             }
         }
-        let now = Instant::now();
-        let periodic = now >= next_sweep;
-        if !periodic && pending.due(timing).is_none_or(|due| now < due) {
+        let Some((periodic, work)) = schedule.select(Instant::now(), timing, &mut pending) else {
             continue;
-        }
-        let mut work = std::mem::take(&mut pending);
-        if periodic {
-            work.paths.append(&mut deferred);
-        }
+        };
         let coverage = resync();
         force_hash |= coverage.force_hash || !coverage.root_available;
         packages_current &= coverage.packages_current;
@@ -503,16 +548,7 @@ fn run_with<E: Extractor>(
             rules = None;
             ix.discovery_pending()
         };
-        if periodic {
-            next_sweep = Instant::now() + timing.sweep_every;
-        }
-        match result {
-            Ok(()) => {}
-            Err(e) if e.is_busy() => {
-                deferred.extend(paths);
-            }
-            Err(e) => return Err(e),
-        }
+        schedule.finish(periodic, paths, result, timing, Instant::now)?;
     }
     Ok(())
 }
@@ -831,6 +867,286 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    const SWEEP: Duration = Duration::from_millis(1_200);
+
+    fn at(origin: Instant, ms: u64) -> Instant {
+        origin + Duration::from_millis(ms)
+    }
+
+    fn timing(quick: u64, quiet: u64, max_delay: u64) -> Timing {
+        Timing {
+            quick: Duration::from_millis(quick),
+            quiet: Duration::from_millis(quiet),
+            max_delay: Duration::from_millis(max_delay),
+            sweep_every: SWEEP,
+            ..Timing::default()
+        }
+    }
+
+    /// A schedule after startup, with the periodic deadline already armed at +1,200 ms.
+    fn armed(origin: Instant) -> Schedule {
+        Schedule {
+            next_sweep: at(origin, 1_200),
+            deferred: BTreeSet::new(),
+        }
+    }
+
+    fn pending(origin: Instant, ms: u64, signals: impl IntoIterator<Item = Signal>) -> Pending {
+        let mut pending = Pending::default();
+        for signal in signals {
+            pending.add(signal, at(origin, ms));
+        }
+        pending
+    }
+
+    fn path(name: &str) -> Signal {
+        Signal::Path(name.into())
+    }
+
+    fn names(set: &BTreeSet<String>) -> Vec<&str> {
+        set.iter().map(String::as_str).collect()
+    }
+
+    fn busy() -> store::Result<()> {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        )
+        .into())
+    }
+
+    fn clock(at: Instant) -> impl Fn() -> Instant {
+        move || at
+    }
+
+    fn no_clock() -> Instant {
+        unreachable!("ordinary work takes no completion sample")
+    }
+
+    /// Selects the work due at `at`. Returns the periodic flag, the work and its paths as the loop passes them on.
+    fn select(
+        schedule: &mut Schedule,
+        timing: &Timing,
+        pending: &mut Pending,
+        at: Instant,
+    ) -> (bool, Pending, Vec<String>) {
+        let (periodic, mut work) = schedule.select(at, timing, pending).expect("work is due");
+        let paths = std::mem::take(&mut work.paths).into_iter().collect();
+        (periodic, work, paths)
+    }
+
+    /// Ordinary work on `a.toy` is selected at +100 ms. It hits BUSY at +1,600 ms, after the deadline.
+    fn spanning_busy(origin: Instant) -> (Schedule, Timing) {
+        let (mut schedule, timing) = (armed(origin), timing(0, 300, 1_000));
+        let mut queue = pending(origin, 100, [path("a.toy")]);
+        let (periodic, work, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 100));
+        assert!(!periodic && !work.sweep && !work.head);
+        assert_eq!(paths, ["a.toy"]);
+        assert!(schedule.deferred.is_empty() && queue.is_empty());
+        let finished = schedule.finish(periodic, paths, busy(), &timing, clock(at(origin, 1_600)));
+        assert!(finished.is_ok());
+        assert_eq!(names(&schedule.deferred), ["a.toy"]);
+        (schedule, timing)
+    }
+
+    #[test]
+    fn o5_spanning_busy_keeps_deadline() {
+        let origin = Instant::now();
+        let (schedule, _) = spanning_busy(origin);
+        assert_eq!(
+            schedule.next_sweep,
+            at(origin, 1_200),
+            "O5_DEADLINE_RETAINED: ordinary BUSY moved the periodic deadline"
+        );
+    }
+
+    #[test]
+    fn o5_spanning_busy_selects_recovery() {
+        let origin = Instant::now();
+        let (mut schedule, timing) = spanning_busy(origin);
+        let (periodic, work) = schedule
+            .select(at(origin, 1_600), &timing, &mut Pending::default())
+            .expect(
+                "O5_RECOVERY_DUE: the deferred path was not selected after the deadline passed",
+            );
+        assert!(periodic, "O5_RECOVERY_DUE: the selection was not periodic");
+        assert_eq!(names(&work.paths), ["a.toy"]);
+        assert!(schedule.deferred.is_empty());
+    }
+
+    #[test]
+    fn o5_early_busy_waits_for_due_work() {
+        let origin = Instant::now();
+        let (mut schedule, timing) = (armed(origin), timing(0, 300, 1_000));
+        let mut queue = pending(origin, 100, [path("a.toy")]);
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 100));
+        assert!(!periodic);
+        schedule
+            .finish(periodic, paths, busy(), &timing, no_clock)
+            .unwrap();
+        assert_eq!(names(&schedule.deferred), ["a.toy"]);
+        assert_eq!(schedule.next_sweep, at(origin, 1_200));
+
+        // no immediate retry
+        for ms in [200, 300] {
+            assert!(
+                schedule
+                    .select(at(origin, ms), &timing, &mut queue)
+                    .is_none()
+            );
+        }
+        assert_eq!(names(&schedule.deferred), ["a.toy"]);
+
+        // unrelated due traffic runs without the deferred path
+        queue.add(path("b.toy"), at(origin, 900));
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 900));
+        assert!(!periodic);
+        assert_eq!(paths, ["b.toy"]);
+        assert_eq!(names(&schedule.deferred), ["a.toy"]);
+        schedule
+            .finish(periodic, paths, Ok(()), &timing, no_clock)
+            .unwrap();
+        assert_eq!(schedule.next_sweep, at(origin, 1_200));
+
+        // still not due just before the deadline
+        assert!(
+            schedule
+                .select(at(origin, 1_199), &timing, &mut queue)
+                .is_none()
+        );
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
+        assert!(periodic);
+        assert_eq!(paths, ["a.toy"]);
+        assert!(schedule.deferred.is_empty());
+    }
+
+    #[test]
+    fn o5_ordinary_finish_at_boundary() {
+        let origin = Instant::now();
+        for (result, deferred, recovered) in [
+            (Ok(()), vec![], vec![]),
+            (busy(), vec!["a.toy"], vec!["a.toy"]),
+        ] {
+            let (mut schedule, timing) = (armed(origin), timing(0, 300, 1_000));
+            let mut queue = pending(origin, 100, [path("a.toy")]);
+            let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 100));
+            assert!(!periodic);
+            // the attempt ends exactly at the deadline, and takes no completion sample
+            schedule
+                .finish(periodic, paths, result, &timing, no_clock)
+                .unwrap();
+            assert_eq!(schedule.next_sweep, at(origin, 1_200));
+            assert_eq!(names(&schedule.deferred), deferred);
+            let (periodic, work, paths) =
+                select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
+            assert!(periodic && !work.sweep);
+            assert_eq!(paths, recovered);
+            assert!(schedule.deferred.is_empty());
+        }
+    }
+
+    #[test]
+    fn o5_periodic_busy_rearms() {
+        let origin = Instant::now();
+        let (mut schedule, timing) = (armed(origin), timing(0, 300, 1_000));
+        let mut queue = pending(origin, 1_200, [path("a.toy")]);
+        let (periodic, work, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
+        assert!(periodic, "the deadline was due");
+        assert!(!work.sweep && !work.head);
+        assert_eq!(paths, ["a.toy"]);
+
+        let samples = std::cell::Cell::new(0);
+        let sample = || {
+            samples.set(samples.get() + 1);
+            at(origin, 1_600)
+        };
+        schedule
+            .finish(periodic, paths, busy(), &timing, sample)
+            .unwrap();
+        assert_eq!(samples.get(), 1);
+        assert_eq!(schedule.next_sweep, at(origin, 2_800));
+        assert_eq!(names(&schedule.deferred), ["a.toy"]);
+
+        for ms in [1_600, 2_799] {
+            assert!(
+                schedule
+                    .select(at(origin, ms), &timing, &mut queue)
+                    .is_none()
+            );
+        }
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 2_800));
+        assert!(periodic);
+        assert_eq!(paths, ["a.toy"]);
+        assert!(schedule.deferred.is_empty());
+    }
+
+    #[test]
+    fn o5_periodic_beats_debounce() {
+        let origin = Instant::now();
+        let (mut schedule, timing) = (armed(origin), timing(1_000, 1_000, 5_000));
+        schedule
+            .deferred
+            .extend(["old.toy".to_string(), "a.toy".into()]);
+        // the debounce of this traffic ends at +2,100 ms, after the deadline
+        let mut queue = pending(origin, 1_100, [path("a.toy"), path("b.toy")]);
+        assert!(
+            schedule
+                .select(at(origin, 1_199), &timing, &mut queue)
+                .is_none()
+        );
+        assert_eq!(names(&queue.paths), ["a.toy", "b.toy"]);
+        assert_eq!(names(&schedule.deferred), ["a.toy", "old.toy"]);
+
+        let (periodic, work, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
+        assert!(periodic && !work.sweep && !work.head);
+        assert_eq!(paths, ["a.toy", "b.toy", "old.toy"]);
+        assert!(queue.is_empty() && queue.paths.is_empty());
+        assert!(schedule.deferred.is_empty());
+        schedule
+            .finish(periodic, paths, Ok(()), &timing, clock(at(origin, 1_250)))
+            .unwrap();
+        assert_eq!(schedule.next_sweep, at(origin, 2_450));
+    }
+
+    #[test]
+    fn o5_requested_work_and_fatal_errors() {
+        let origin = Instant::now();
+        let (mut schedule, timing) = (armed(origin), timing(0, 0, 1_000));
+        // a requested sweep and a HEAD change run before the deadline without rearming it
+        for (signal, sweep, head) in [(Signal::Sweep, true, false), (Signal::Head, false, true)] {
+            let mut queue = pending(origin, 100, [signal]);
+            let (periodic, work, paths) =
+                select(&mut schedule, &timing, &mut queue, at(origin, 100));
+            assert!(!periodic);
+            assert_eq!((work.sweep, work.head), (sweep, head));
+            assert!(paths.is_empty());
+            schedule
+                .finish(periodic, paths, Ok(()), &timing, no_clock)
+                .unwrap();
+            assert_eq!(schedule.next_sweep, at(origin, 1_200));
+        }
+
+        // a fatal error is returned as it is and defers nothing, whether ordinary or periodic
+        let mut queue = pending(origin, 200, [path("a.toy")]);
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 200));
+        let fatal = || Err(StoreError::Invalid("fatal".into()));
+        let error = schedule
+            .finish(periodic, paths, fatal(), &timing, no_clock)
+            .unwrap_err();
+        assert!(matches!(&error, StoreError::Invalid(message) if message == "fatal"));
+        assert!(schedule.deferred.is_empty());
+        assert_eq!(schedule.next_sweep, at(origin, 1_200));
+
+        let mut queue = pending(origin, 1_200, [path("b.toy")]);
+        let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
+        assert!(periodic);
+        let error = schedule
+            .finish(periodic, paths, fatal(), &timing, clock(at(origin, 1_300)))
+            .unwrap_err();
+        assert!(matches!(&error, StoreError::Invalid(message) if message == "fatal"));
+        assert!(schedule.deferred.is_empty());
     }
 
     #[test]
