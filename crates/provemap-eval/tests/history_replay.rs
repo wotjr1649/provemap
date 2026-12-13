@@ -403,3 +403,20 @@ fn an_exhausted_search_is_a_setup_failure() {
     );
     fs::remove_dir_all(&base).expect("setup: removing the test's own probe directory");
 }
+
+/// Windows refuses a name with a reserved character (invalid name, not "not found"): the look-up fails closed and does
+/// not take the name as absent.
+#[cfg(windows)]
+#[test]
+fn a_look_up_error_other_than_not_found_is_a_setup_failure() {
+    let base = probe_dir("invalid");
+    let got = std::panic::catch_unwind(|| support::unused(base.join("a|b")));
+    let payload = got.expect_err("the look-up must fail");
+    let message = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("a text panic payload");
+    assert!(message.starts_with("setup: cannot look up "), "{message}");
+    fs::remove_dir_all(&base).expect("setup: removing the test's own probe directory");
+}
