@@ -2,34 +2,39 @@
 //! discovers only `tests/*.rs` and `tests/*/main.rs` as test targets), not a target of its own.
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
+static CLAIM: Mutex<()> = Mutex::new(());
 
-/// Creates a new directory below `base` named `<prefix>-<pid>-<nanos>-<n>`. A name that already exists (a root some
-/// process left behind, perhaps one whose process id was reused) is skipped and never touched; any other error is a
-/// setup failure. The directory is the caller's to delete.
-pub fn new_root(base: &Path, prefix: &str) -> PathBuf {
-    fs::create_dir_all(base).expect("setup: the base of the fixture directories");
-    for _ in 0..64 {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let root = base.join(format!(
-            "{prefix}-{}-{nanos}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match fs::create_dir(&root) {
-            Ok(()) => return root,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => panic!(
-                "setup: creating the fixture directory {}: {e}",
-                root.display()
-            ),
+/// Held by a fixture constructor from its first line to its end, so that no other thread of the process looks up or
+/// creates a root between a look-up and the exclusive creation; a test that plants leftovers holds it while it does.
+pub fn claim_lock() -> MutexGuard<'static, ()> {
+    CLAIM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How many names (the candidate and `-1` to `-63` after it) are tried before the setup gives up.
+const TRIES: u32 = 64;
+
+/// The first of `candidate`, `candidate-1`, `candidate-2`, ... that does not exist. The look-up is read-only and never
+/// follows a link; a path that exists (a root an earlier process left behind, perhaps one whose process id was reused)
+/// is skipped and never touched; any error but "not found" and an exhausted search are setup failures. The caller still
+/// creates the directory exclusively, so a name taken in between fails loudly.
+pub fn unused(candidate: PathBuf) -> PathBuf {
+    for k in 0..TRIES {
+        let mut name = candidate.clone().into_os_string();
+        if k > 0 {
+            name.push(format!("-{k}"));
+        }
+        let path = PathBuf::from(name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return path,
+            Ok(_) => {}
+            Err(e) => panic!("setup: cannot look up {}: {e}", path.display()),
         }
     }
-    panic!("setup: no unused fixture name after 64 attempts");
+    panic!(
+        "setup: no unused name after {TRIES} tries from {}",
+        candidate.display()
+    );
 }

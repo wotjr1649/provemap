@@ -7,6 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 mod support;
 
@@ -42,8 +45,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        // a name that exists (a leftover of an earlier process) is skipped, never reused
-        let root = support::new_root(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")), "corpus-roles");
+        let _claim = support::claim_lock();
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "corpus-roles-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // a path that exists (a leftover of an earlier process, perhaps with a reused process id) is skipped, never reused
+        let root = support::unused(root);
+        // as tests/a1_exit.rs: the fixture directory must be new, never a leftover of an earlier process
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&root).unwrap();
         let legacy: String = LEGACY.iter().map(entry).collect();
         let markdown: String = legacy.clone() + &MARKDOWN.iter().map(entry).collect::<String>();
         // a held-out corpus carrying history: loadable by the types, refused by the validator; the table attaches to
@@ -555,6 +567,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&base).expect("setup: base");
     let mut kept = vec![];
+    let planting = support::claim_lock();
     for k in 0..64 {
         let p = base.join(format!("corpus-roles-{}-{k}", std::process::id()));
         match fs::create_dir(&p) {
@@ -566,6 +579,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
             Err(e) => panic!("setup: creating {}: {e}", p.display()),
         }
     }
+    drop(planting);
     let fx = Fixture::new();
     assert!(fx.root.is_dir() && !kept.contains(&fx.root));
     for p in &kept {

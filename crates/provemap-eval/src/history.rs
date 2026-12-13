@@ -1,7 +1,8 @@
 //! History retrieval and pair replay (docs/development.md, "Corpora and oracles"): `fetch <ID> --pin <COMMIT>` retrieves a
 //! pinned commit into the cache and `history-replay <ID>` replays every history pair of a development corpus on
-//! private copies of retrieved trees. Replay has no network or process code; retrieval calls an injected downloader
-//! (`fetch::fetch` in the binary). Everything here is evaluation tooling, never part of the product.
+//! private copies of retrieved trees. Replay has no network or process code; retrieval calls a downloader and temporary
+//! names come from a function, both injected by the binary. Everything here is evaluation tooling, never part of the
+//! product.
 //!
 //! "Cooperative" guarantee: for runs of these two commands on the same destination, at most one run writes below a
 //! given target (the one whose exclusive `create_dir` succeeded), no run writes into a target it did not create, no run
@@ -79,7 +80,7 @@ pub struct Hooks {
     pub attributes: Box<dyn Fn(&Path, &fs::Metadata) -> u32>,
     /// Recursive removal, after the plain-directory check of `remove_tree`.
     pub remove_all: Box<dyn Fn(&Path) -> io::Result<()>>,
-    /// A fresh directory name for a prefix.
+    /// A fresh directory name for a prefix (`crate::unique_name`: the binary owns the process id, the clock and the counter).
     pub next_name: Box<dyn Fn(&str) -> String>,
     /// Retrieval, after the stage verified and immediately before the claim `create_dir(T)`.
     pub before_claim: Box<dyn Fn(&Path)>,
@@ -97,7 +98,7 @@ impl Hooks {
             open: Box::new(|p| Ok(Box::new(File::open(p)?))),
             attributes: Box::new(|_, m| attributes(m)),
             remove_all: Box::new(|p| fs::remove_dir_all(p)),
-            next_name: Box::new(next_name),
+            next_name: Box::new(crate::unique_name),
             before_claim: Box::new(|_| {}),
             fill_step: Box::new(|_, _| Ok(())),
             after_pair: Box::new(|_, _| ControlFlow::Continue(())),
@@ -114,20 +115,6 @@ fn attributes(m: &fs::Metadata) -> u32 {
 #[cfg(not(windows))]
 fn attributes(m: &fs::Metadata) -> u32 {
     if m.file_type().is_symlink() { 0x400 } else { 0 }
-}
-
-/// `<prefix>-<pid>-<nanos>-<n>` with a process-local counter; no random source.
-fn next_name(prefix: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!(
-        "{prefix}-{}-{nanos}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 /// `<dest>/<id>/<commit>` for an id that is one safe path component (a pure function: nothing is touched).
@@ -434,8 +421,8 @@ fn copy_files(
     Ok(map)
 }
 
-/// Materialises `from` below `to` with plain attributes, hashing the bytes written (never `fs::copy`, which would carry a
-/// read-only attribute).
+/// Materialises `from` below `to` with plain attributes: every file is streamed through a reader into a new file while the
+/// bytes are hashed, so no attribute of the source (a read-only flag, say) is carried over.
 pub fn copy_tree(from: &Scanned, to: &Path, h: &Hooks) -> Res<BTreeMap<String, blake3::Hash>> {
     copy_files(from, to, h, &|_| Ok(()))
 }

@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+static NEXT: AtomicU64 = AtomicU64::new(0);
 mod support;
 const ID: &str = "markdown-docs";
 
@@ -87,10 +89,16 @@ struct Fx {
 
 impl Fx {
     fn new() -> Fx {
-        let root = support::new_root(
-            &PathBuf::from(env!("CARGO_TARGET_TMPDIR")),
-            "history-replay",
-        );
+        let _claim = support::claim_lock();
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "history-replay-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // a path that exists (a leftover of an earlier process, perhaps with a reused process id) is skipped, never reused
+        let root = support::unused(root);
+        fs::create_dir_all(root.parent().unwrap()).expect("setup: parent");
+        fs::create_dir(&root).expect("setup: the fixture directory must be new");
         for d in ["cwd", "temp"] {
             fs::create_dir(root.join(d)).expect("setup: directory");
         }
@@ -307,6 +315,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&base).expect("setup: base");
     let mut kept = vec![];
+    let planting = support::claim_lock();
     for k in 0..64 {
         let p = base.join(format!("history-replay-{}-{k}", std::process::id()));
         match fs::create_dir(&p) {
@@ -318,6 +327,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
             Err(e) => panic!("setup: creating {}: {e}", p.display()),
         }
     }
+    drop(planting);
     let fx = Fx::new();
     assert!(fx.root.is_dir() && !kept.contains(&fx.root));
     for p in &kept {
@@ -333,4 +343,40 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
         fs::remove_dir_all(&p)
             .unwrap_or_else(|e| panic!("setup: removing the test's own root {}: {e}", p.display()));
     }
+}
+
+/// The look-up skips what exists (a directory, a plain file) and touches none of it.
+#[test]
+fn an_unused_name_skips_existing_paths_and_touches_none() {
+    let fx = Fx::new();
+    let base = fx.p("names");
+    fs::create_dir(&base).expect("setup: base");
+    fs::write(base.join("x"), b"a file").expect("setup: file");
+    fs::create_dir(base.join("x-1")).expect("setup: directory");
+    fs::write(base.join("x-1").join("sentinel.txt"), b"retained").expect("setup: sentinel");
+    assert_eq!(support::unused(base.join("x")), base.join("x-2"));
+    assert_eq!(support::unused(base.join("fresh")), base.join("fresh"));
+    assert_eq!(fs::read(base.join("x")).unwrap(), b"a file");
+    assert_eq!(
+        fs::read(base.join("x-1").join("sentinel.txt")).unwrap(),
+        b"retained"
+    );
+    assert!(
+        !base.join("x-2").exists() && !base.join("fresh").exists(),
+        "the look-up creates nothing"
+    );
+}
+
+/// The search is bounded: when the candidate and its 63 successors all exist the setup fails instead of looping.
+#[test]
+#[should_panic(expected = "setup: no unused name after 64 tries")]
+fn an_exhausted_search_is_a_setup_failure() {
+    let fx = Fx::new();
+    let base = fx.p("names");
+    fs::create_dir(&base).expect("setup: base");
+    fs::create_dir(base.join("x")).expect("setup: candidate");
+    for k in 1..64 {
+        fs::create_dir(base.join(format!("x-{k}"))).expect("setup: successor");
+    }
+    let _ = support::unused(base.join("x"));
 }

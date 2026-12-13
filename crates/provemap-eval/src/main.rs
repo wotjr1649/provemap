@@ -267,6 +267,21 @@ struct FetchArgs<'a> {
 
 /// `fetch`: the legacy fetch of listed corpora, or with `--pin` the history retrieval of `history.rs`. `download` is
 /// `fetch::fetch` in the binary and a counting fake in tests, so ordering claims are proved on this code.
+/// `<prefix>-<pid>-<nanos>-<n>` with a process-local counter; no random source. The history commands take their temporary
+/// names from here (`history::Hooks::next_name`), so `history.rs` owns no process interaction.
+fn unique_name(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{prefix}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 fn fetch_cmd(
     a: &FetchArgs,
     download: &dyn Fn(&str, &str, &Path) -> Result<fetch::Tree>,

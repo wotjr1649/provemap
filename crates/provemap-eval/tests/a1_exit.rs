@@ -2,6 +2,9 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 mod support;
 const COMMIT: &str = "0000000000000000000000000000000000000000";
@@ -15,8 +18,15 @@ struct Fixture {
 
 impl Fixture {
     fn new(language: &'static str) -> Self {
-        // a name that exists (a leftover of an earlier process) is skipped, never reused
-        let root = support::new_root(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")), "a1-verdict");
+        let _claim = support::claim_lock();
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "a1-verdict-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let root = support::unused(root);
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
+        fs::create_dir(&root).unwrap();
         for name in ["home", "temp", "bin", "goldens/rust", "goldens/typescript"] {
             fs::create_dir_all(root.join(name)).unwrap();
         }
@@ -199,6 +209,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     fs::create_dir_all(&base).expect("setup: base");
     let mut kept = vec![];
+    let planting = support::claim_lock();
     for k in 0..64 {
         let p = base.join(format!("a1-verdict-{}-{k}", std::process::id()));
         match fs::create_dir(&p) {
@@ -210,6 +221,7 @@ fn a_retained_fixture_root_with_the_same_process_id_and_counter_does_not_break_a
             Err(e) => panic!("setup: creating {}: {e}", p.display()),
         }
     }
+    drop(planting);
     let fixture = Fixture::new("rust");
     assert!(fixture.root.is_dir() && !kept.contains(&fixture.root));
     for p in &kept {
