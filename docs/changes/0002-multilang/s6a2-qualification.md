@@ -51,7 +51,7 @@ The registered lines hash covers the 37 lines in registered order, each the proj
 
 ## Qualification rules applied
 
-A selection can qualify by one of two routes. Route (a) is an actual edit of an admitted Markdown document of the pinned tree. Route (b) is an actual document occurrence whose target or proof changes even though no document is edited, for example a file that a reference names appears, disappears or moves. A changed tree digest alone never qualified a row. All 37 qualified pairs qualify by route (a), through real document edits. No route (b) case was needed or invented, because the sample has no added, removed or renamed file. The independent review applied the rules of the product to all 2,778 regular files of the 55 endpoints.
+A selection can qualify by one of two routes. Route (a) is an actual edit of an admitted Markdown document of the pinned tree. Route (b) is an actual document occurrence whose target or proof changes even though no document is edited, for example a file that a reference names appears, disappears or moves. A changed tree digest alone never qualified a row. All 37 qualified pairs qualify by route (a), through real document edits. Every included row independently meets route (a), so none needed route (b) alone. The sample has no added, removed or renamed file, and this record does not claim that no line, fragment or symbol proof changed inside an edited file. The three workflow-only rows were checked separately and no route (b) witness was found for them. The independent review applied the rules of the product to all 2,778 regular files of the 55 endpoints.
 
 - **Policy, discovery and strict text.** Every file decoded as UTF-8 without a byte order mark. No file had a NUL byte in its first 8 KiB, a lone CR, or a size over the 4 MiB limit. The largest file has 37,893 bytes. No nested repository, reparse point or ignored input was seen.
 - **Ignore rules.** Each tree has only its root `.gitignore`, with three distinct versions across the trees. Each pattern was checked against the paths of its tree, and none can match a changed document.
@@ -72,7 +72,7 @@ The sample must contain a real broken reference and an unaffected valid control.
 
 - The two controls have identical source files and different versions of `src/about.md`. Their target hashes differ, so they are not mixed.
 - N5 was found by the reviewer in the blind pass. A13 was proposed afterwards and checked separately by the reviewer and the operator. A13 is not credited as an independent discovery.
-- Both positives are added references to targets that were never present. The record makes no claim about a deleted formerly valid target or about a published website.
+- Both positives are added references to targets absent in both snapshots of each pair. The record makes no claim about a deleted formerly valid target or about a published website.
 
 ## Admission and what comes later
 
