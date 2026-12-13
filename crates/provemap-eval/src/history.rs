@@ -68,26 +68,33 @@ fn io_fail(what: impl fmt::Display, e: io::Error) -> Fail {
     }
 }
 
+type ReadHook = Box<dyn Fn(&Path) -> io::Result<Vec<u8>>>;
+type OpenHook = Box<dyn Fn(&Path) -> io::Result<Box<dyn Read>>>;
+type AttributesHook = Box<dyn Fn(&Path, &fs::Metadata) -> u32>;
+type RemoveHook = Box<dyn Fn(&Path) -> io::Result<()>>;
+type FillHook = Box<dyn Fn(usize, &Path) -> io::Result<()>>;
+type AfterPairHook = Box<dyn Fn(usize, &Path) -> ControlFlow<()>>;
+
 /// The points where a test acts or observes; the binary passes `Hooks::real()`. None of them is a feature.
 pub struct Hooks {
     /// Bounds of every tree this run reads or writes.
     pub limits: Limits,
     /// Reads the corpus list (once).
-    pub read: Box<dyn Fn(&Path) -> io::Result<Vec<u8>>>,
+    pub read: ReadHook,
     /// Opens a file of a tree for reading.
-    pub open: Box<dyn Fn(&Path) -> io::Result<Box<dyn Read>>>,
+    pub open: OpenHook,
     /// The Windows file attributes of an entry (0 elsewhere, 0x400 for a link).
-    pub attributes: Box<dyn Fn(&Path, &fs::Metadata) -> u32>,
+    pub attributes: AttributesHook,
     /// Recursive removal, after the plain-directory check of `remove_tree`.
-    pub remove_all: Box<dyn Fn(&Path) -> io::Result<()>>,
+    pub remove_all: RemoveHook,
     /// A fresh directory name for a prefix (`crate::unique_name`: the binary owns the process id, the clock and the counter).
     pub next_name: Box<dyn Fn(&str) -> String>,
     /// Retrieval, after the stage verified and immediately before the claim `create_dir(T)`.
     pub before_claim: Box<dyn Fn(&Path)>,
     /// Retrieval, after the `k`-th file (1-based) of the fill of `T`.
-    pub fill_step: Box<dyn Fn(usize, &Path) -> io::Result<()>>,
+    pub fill_step: FillHook,
     /// Replay, after pair `k` verified and before its private directory is removed; `Break` is an interruption.
-    pub after_pair: Box<dyn Fn(usize, &Path) -> ControlFlow<()>>,
+    pub after_pair: AfterPairHook,
 }
 
 impl Hooks {

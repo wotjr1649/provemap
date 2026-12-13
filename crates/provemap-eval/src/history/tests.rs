@@ -469,13 +469,15 @@ impl World {
     }
 }
 
+type During = Box<dyn Fn(&Path)>;
+
 // ---- the counting fake downloader and the commands --------------------------------------------------------------
 
 /// Writes a synthetic tree where the real fetcher would, and counts its calls; it never touches the network.
 struct Dl {
     calls: RefCell<Vec<PathBuf>>,
     files: Vec<(&'static str, &'static [u8])>,
-    during: RefCell<Option<Box<dyn Fn(&Path)>>>,
+    during: RefCell<Option<During>>,
 }
 
 impl Dl {
@@ -2045,9 +2047,7 @@ impl Read for Endless {
     }
 }
 
-fn open_with(
-    f: impl Fn(&Path) -> Option<io::Result<Box<dyn Read>>> + 'static,
-) -> Box<dyn Fn(&Path) -> io::Result<Box<dyn Read>>> {
+fn open_with(f: impl Fn(&Path) -> Option<io::Result<Box<dyn Read>>> + 'static) -> OpenHook {
     Box::new(move |p| f(p).unwrap_or_else(|| Ok(Box::new(fs::File::open(p)?))))
 }
 
@@ -2479,7 +2479,7 @@ fn every_failure_has_its_code() {
 
 #[test]
 fn a_removal_error_is_a_failure_and_the_directory_is_kept() {
-    let fail = |name: &'static str| -> Box<dyn Fn(&Path) -> io::Result<()>> {
+    let fail = |name: &'static str| -> RemoveHook {
         Box::new(move |p| {
             if p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with(name) || n == name)
@@ -2612,9 +2612,7 @@ fn the_private_copy_does_not_carry_the_read_only_attribute() {
 fn a_changed_cache_fails_the_run_after_the_pairs_verified() {
     let w = World::new("cache-changed");
     let c = w.tree(DOCS, 'c');
-    for rel in ["keep.md"] {
-        w.fx.set_readonly(&c.join(rel));
-    }
+    w.fx.set_readonly(&c.join("keep.md"));
     let tamper = move |k: usize, _: &Path| {
         if k == 1 {
             clear_readonly(&c.join("keep.md"));
