@@ -1281,3 +1281,235 @@ fn o5_busy_recovery_preserves_snapshot_and_matches_full() {
     drop((reader, ix));
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }
+
+// Task 264, phase A: fabricated evidence records for the O5 observation of
+// o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline (design 263). Nothing
+// here runs the watch loop, a store or a thread; times are a real Instant base plus
+// fixed offsets. judge() is the one acceptance/report path. Its verdict is, for now,
+// only the legacy judgment projected from the records.
+mod o5_evidence {
+    use std::time::{Duration, Instant};
+
+    /// The unmodified periodic interval of the threaded test.
+    pub const T: Duration = Duration::from_millis(1_200);
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Kind {
+        Startup,
+        InjectedBefore,
+        InjectedAfter,
+        Recovery,
+    }
+
+    /// One worker marker: X, B0, B1 or R of design 263 section 3.
+    pub struct Entry {
+        pub kind: Kind,
+        pub name: &'static str,
+        pub resets: usize,
+        pub at: Instant,
+    }
+
+    /// One admitted observer iteration.
+    pub struct Poll {
+        pub epoch_ok: bool,
+        pub version: u64,
+        pub present: bool,
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct Final {
+        pub version: u64,
+        pub present: bool,
+        pub ready: bool,
+    }
+
+    pub struct Evidence {
+        pub entries: Vec<Entry>,
+        pub sampled_resets: usize,
+        pub polls: Vec<Poll>,
+        pub joined: bool,
+        pub final_resets: usize,
+        pub final_state: Final,
+        /// None: the complete-versus-full comparison was not reached.
+        pub equality: Option<bool>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Reason {
+        Accepted,
+        WorkerFailed,
+        NotRolledBack,
+        Miss,
+        EqualityFailed,
+        OrdinaryUnproved,
+        NoPoll,
+    }
+
+    /// The old assertion message's causal claim.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Attribution {
+        DeadlineMoved,
+    }
+
+    pub struct Report {
+        /// The old judgment alone, kept beside the stricter one.
+        pub legacy: Reason,
+        pub reason: Reason,
+        pub attribution: Option<Attribution>,
+        /// B0 - X and B1 - B0, measured but not yet part of the verdict.
+        pub ordinary: Option<Duration>,
+        pub crossing: Option<Duration>,
+        pub sequence_ok: bool,
+        pub polls_consistent: bool,
+        pub eventual: bool,
+    }
+
+    pub fn at(base: Instant, ms: u64) -> Instant {
+        base.checked_add(Duration::from_millis(ms))
+            .expect("a fixed offset fits the Instant range")
+    }
+
+    /// The accepted sequence: X at the base, then B0, B1 and R at the given offsets,
+    /// one reset, a positive version-2 poll, a successful join, equality passed.
+    pub fn accepted(base: Instant, b0: u64, b1: u64, r: u64) -> Evidence {
+        let entry = |kind, name, resets, ms| Entry {
+            kind,
+            name,
+            resets,
+            at: at(base, ms),
+        };
+        Evidence {
+            entries: vec![
+                entry(Kind::Startup, "x", 0, 0),
+                entry(Kind::InjectedBefore, "y", 0, b0),
+                entry(Kind::InjectedAfter, "y", 0, b1),
+                entry(Kind::Recovery, "y", 1, r),
+            ],
+            sampled_resets: 1,
+            polls: vec![Poll {
+                epoch_ok: true,
+                version: 2,
+                present: true,
+            }],
+            joined: true,
+            final_resets: 1,
+            final_state: Final {
+                version: 2,
+                present: true,
+                ready: true,
+            },
+            equality: Some(true),
+        }
+    }
+
+    pub fn judge(e: &Evidence) -> Report {
+        // The last admitted sample is the old caught_up: the loop stops at the first true.
+        let caught_up = e.polls.last().is_some_and(|p| p.present);
+        let legacy = if !e.joined {
+            Reason::WorkerFailed
+        } else if e.sampled_resets != 1 {
+            Reason::NotRolledBack
+        } else if !caught_up {
+            Reason::Miss
+        } else if e.equality != Some(true) {
+            Reason::EqualityFailed
+        } else {
+            Reason::Accepted
+        };
+        let span = |a: usize, b: usize| -> Option<Duration> {
+            e.entries.get(b)?.at.checked_duration_since(e.entries.get(a)?.at)
+        };
+        let want = [
+            (Kind::Startup, "x", 0),
+            (Kind::InjectedBefore, "y", 0),
+            (Kind::InjectedAfter, "y", 0),
+            (Kind::Recovery, "y", 1),
+        ];
+        Report {
+            legacy,
+            reason: legacy,
+            attribution: (legacy == Reason::Miss).then_some(Attribution::DeadlineMoved),
+            ordinary: span(0, 1),
+            crossing: span(1, 2),
+            sequence_ok: e.entries.len() == want.len()
+                && e.entries
+                    .iter()
+                    .zip(want)
+                    .all(|(g, (k, n, r))| g.kind == k && g.name == n && g.resets == r)
+                && e.entries
+                    .windows(2)
+                    .all(|w| w[1].at.checked_duration_since(w[0].at).is_some()),
+            polls_consistent: e.polls.iter().all(|p| {
+                p.epoch_ok && matches!((p.version, p.present), (1, false) | (2, true))
+            }),
+            eventual: e.final_resets == 1
+                && e.final_state
+                    == Final {
+                        version: 2,
+                        present: true,
+                        ready: true,
+                    },
+        }
+    }
+}
+
+#[test]
+fn o5_witness_requires_an_ordinary_crossing() {
+    use o5_evidence::{Reason, T, accepted, judge};
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    // Ordinary selection well inside T, with the full pause spanning T.
+    let inside = judge(&accepted(base, 100, 1_600, 1_700));
+    assert_eq!(
+        (inside.ordinary, inside.crossing),
+        (Some(Duration::from_millis(100)), Some(Duration::from_millis(1_500))),
+        "O5_ORDINARY_SANITY spans"
+    );
+    assert_eq!(
+        (inside.legacy, inside.reason),
+        (Reason::Accepted, Reason::Accepted),
+        "O5_ORDINARY_SANITY verdict"
+    );
+    // Same positive facts, but B0 - X is exactly T: the ordinary branch is not proved.
+    let at_bound = judge(&accepted(base, 1_200, 2_700, 2_800));
+    assert_eq!(
+        (
+            at_bound.ordinary,
+            at_bound.sequence_ok,
+            at_bound.polls_consistent,
+            at_bound.legacy
+        ),
+        (Some(T), true, true, Reason::Accepted),
+        "O5_ORDINARY_UNPROVED input at the bound, old projection accepts"
+    );
+    assert_eq!(
+        at_bound.reason,
+        Reason::OrdinaryUnproved,
+        "O5_ORDINARY_UNPROVED"
+    );
+}
+
+#[test]
+fn o5_poll_distinguishes_absent_and_negative_samples() {
+    use o5_evidence::{Attribution, Evidence, Reason, accepted, judge};
+    use std::time::Instant;
+
+    // Valid worker offsets, one reset, successful join, eventual ready/present
+    // version 2, but no admitted iteration and no completed read.
+    let no_poll = judge(&Evidence {
+        polls: vec![],
+        equality: None,
+        ..accepted(Instant::now(), 100, 1_600, 1_700)
+    });
+    assert_eq!(
+        (no_poll.legacy, no_poll.eventual, no_poll.sequence_ok),
+        (Reason::Miss, true, true),
+        "O5_NO_POLL input is a miss in both phases"
+    );
+    assert_eq!(
+        (no_poll.reason, no_poll.attribution),
+        (Reason::NoPoll, None::<Attribution>),
+        "O5_NO_POLL"
+    );
+}
