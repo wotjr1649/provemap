@@ -9,6 +9,8 @@ mod editcost;
 mod fetch;
 mod freshness;
 mod golden;
+#[cfg(test)]
+mod heading_reference;
 mod history;
 mod index;
 mod kinds;
