@@ -3,8 +3,8 @@
 Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
 relations are resolved, candidate or unresolved, never guessed.
 
-> **Status: design.** Nothing is usable yet. The first milestone is the proof of concept in
-> [docs/changes/0001-poc](docs/changes/0001-poc/).
+> **Status: engine development.** The Rust, TypeScript/TSX and Markdown graph is being tested in
+> [0002-multilang](docs/changes/0002-multilang/). The CLI and MCP host trial are planned for S7.
 
 ## Why
 

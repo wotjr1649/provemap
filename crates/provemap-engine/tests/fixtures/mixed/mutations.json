@@ -1,4 +1,7 @@
 [
+ {"name":"rename-heading","path":"target.md","a":"# Start","b":"# Finish","partition":"markdown"},
+ {"name":"restore-missing","path":"missing.md","text":"# Title\n","partition":"markdown"},
+ {"name":"overflow","path":"target.md","a":"\nline\n","b":"\n","partition":"markdown"},
  {
   "partition": "rust",
   "name": "touch-total",

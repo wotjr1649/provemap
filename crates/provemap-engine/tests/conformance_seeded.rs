@@ -4,9 +4,15 @@
 mod common;
 mod conformance;
 
+use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
+
+#[test]
+fn markdown_incremental_equals_full() {
+    ops::seeds(&[&MarkdownAdapter], "markdown", "markdown_incremental").unwrap();
+}
 
 #[test]
 fn rust_incremental_equals_full() {

@@ -326,7 +326,7 @@ pub(crate) const MODULE_VISIBILITY_STEPS: usize = 64;
 /// The most steps the textual scope of a macro is followed.
 pub(crate) const MACRO_SCOPE_STEPS: usize = 64;
 
-pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+pub(crate) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
     let (edge, r) = site
         .key
         .kind

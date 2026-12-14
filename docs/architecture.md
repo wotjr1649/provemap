@@ -129,7 +129,10 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      records in `meta` the paths the walk skipped that resolution may probe (resolution inputs, TypeScript/JavaScript
      sources, and the linked, placeholder and nested-repository directories it did not enter), the ambient module names
      declared in what the walk did not read (each `node_modules` directory in the root or above it, other ignored
-     TypeScript files and directories, nested repositories, links; §7), and the text of `.git/info/exclude` (when at most 64 KiB; a sweep re-reads it). Other files are indexed as paths only (targets for links and imports, no symbols) and carry the language the detector gives them.
+     TypeScript files and directories, nested repositories, links; §7), and the text of `.git/info/exclude` (when at most 64 KiB; a sweep re-reads it). Markdown uses the same detector on the same decoded buffer.
+     Fixed Rust and TypeScript owners take precedence. A potential Markdown path (including ambiguous `.md`
+     and `.scd`) reserves routing only. Only a `markdown` detection produces Markdown facts. Reclassification
+     replaces the facts in one transaction. Other files are indexed as paths with the detector label.
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
@@ -177,8 +180,11 @@ that target lies inside the root.
   A Rust file module's name span is the name in its `mod x;` declaration; a crate root has no name token, so its name
   span is the empty span at the start of its root file (owner decision 2026-12-04). Likewise a TypeScript module target (of a namespace
   import, `import x = require(…)`, `export * as ns` or a JSON module) is the empty span at the start of its file.
-- A **reference site** is `(path, start byte, end byte, site kind)`. Edges join a site to symbol keys, so replacing one
-  file's facts never orphans edges from other files.
+- A **reference site** is `(path, start byte, end byte, site kind)`. Document sites cover the complete
+  delimited use. A document file target uses the symbol-key carrier with kind `@file` and qualified name
+  equal to its path, an anchor uses `@anchor` and its exact public fragment, and a physical line uses `@line`,
+  its path and a positive one-based line in the ordinal. File and anchor ordinals are zero. These keys do not
+  manufacture code definitions. The store checks targets on write and again when their files change.
 
 ### Invalidation
 
@@ -217,17 +223,17 @@ The differential test (§11) is the proof that this set is sufficient; a mutatio
 test fails, the rule is widened, never the test.
 
 - **Per partition (mixed indexing).** When the indexer has several extractors (`index::Dispatch`: one per partition, the
-  language id of §5), each rule is evaluated for each partition on its own inputs. A path belongs to the first extractor, by
-  name, that claims it, so a changed symbol or file feeds only its owner's rules 3 and 5, a resolution input (rule 4)
+  language id of §5), each rule is evaluated for each partition on its own inputs. Fixed owners are ordered by name, followed by Markdown. Within code partitions, a changed symbol or file feeds only its owner's rules 3 and 5. A resolution input (rule 4)
   reaches the sites of its owner, and the sites rules 1 to 6 load are read with the partition's `language` predicate
   (rule 2 matches names among its own sites only). The owner of a deleted or renamed path is the one that owned it
   before. A file added or removed by discovery (an ignore edit that admits or drops a `.rs` file) reaches the owner of
   that file by rule 5 as an add or a remove does; ignore files themselves are TypeScript inputs, so an edit that changes
-  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is not. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner. In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver reads the presence of paths only for `mod` files it names (`.rs`, `mod.rs`), all of them Rust-owned, so it needs no such rule; this is not a cross-language rule (§7). A change of `.git/info/exclude` text reaches every partition. Rule 6 is
-  unchanged (a site and its targets are of one partition). What the O-5 gate (§13) withdraws stays engine-wide: a failed
+  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is not. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner. In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver reads the presence of paths only for `mod` files it names (`.rs`, `mod.rs`), all of them Rust-owned, so it needs no such rule; this is not a cross-language rule (§7). A change of `.git/info/exclude` text reaches every partition. Rule 6 also reaches document sites from their stored targets. What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
-  by partition (`resolved_by_partition`; the counts sum to `resolved`), which is how a test shows that an edit reached
-  no site of another language. The set of partitions, each with its tier, is recorded in `meta.partitions`, in the transaction that publishes the first version; an indexer with another set or another tier
+  by partition (`resolved_by_partition`; the counts sum to `resolved`), including attempts that produce no edge.
+  Document rules also reach sites by changed names and paths across partitions. They check both relative and
+  root spellings, top-level directory appearance, anchor and line changes, and Rust crate/module context including
+  symbol-free file additions and removals. Code partitions still treat potential foreign paths conservatively. The set of partitions, each with its tier, is recorded in `meta.partitions`, in the transaction that publishes the first version; an indexer with another set or another tier
   refuses the graph (`Invalid`), and so does one that finds the graph published (version above 0) without the record (`Corrupt`: a lost
   record is not an initial state, so nothing is stamped on it, for the same writer as for another; `apply` reads the record inside the
   publishing transaction, so a loss during an attempt is refused there and rolled back). On its first attempt an indexer also checks the stored rows against the stored set (§5) and refuses a graph they contradict. A refusal
@@ -271,20 +277,24 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 |---|---|
 | `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges |
+| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path and physical line count |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
-| `sites` | reference sites with looked-up name, qualifier, site kind and language |
-| `edges` | site → symbol key(s) with kind, status, reason, decider |
+| `sites` | reference sites with looked-up name, qualifier, site kind, language and conditional silence flag |
+| `edges` | site → symbol or document key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
 
+- **Schema 6:** CRLF, LF and lone CR each end one physical line. A trailing ending adds no extra line.
+  Empty text has zero lines. Failed and undecodable inputs cannot prove a line or anchor. A suppressed
+  Markdown code site is marked silent and has no edge or targets. A later eligible resolution clears that flag.
+  Active sites still require edges. A schema change selects a new engine directory.
 - **Language columns:** `files.language` is the file's assigned language and is never null: the id of the partition (one
   extractor's language: `rust`, `typescript`, ...) that owns the file, not the dialect the extractor parsed it as (a
   `Cargo.toml` is `rust`, a `.tsx` file `typescript`), else the detector's label (§3), else `unknown`; a file the
   encoding gate cannot decode is labelled by its path alone. `symbols.language` and `sites.language` hold the partition
   of an owned file only. The store derives the language of a file's symbols and sites from the file's record in the same
   write, and refuses a symbol, site or anchor of a file no partition owns; ownership is fixed by the extractor and never
-  configurable. A label is never an input of ownership, reach, resolution or the proof view. Edges and their targets stay
+  configurable. Only Markdown uses detection to confirm ownership. Resolvers never infer a target from a detector label. Edges and their targets stay
   keyed by site.
 - **Language status:** `store::language_status(conn)` reads the languages of one snapshot; it is called as
   `reader.read(store::language_status)`, so the answer carries the `db_epoch` and `graph_version` of that read transaction. It
@@ -356,12 +366,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 7. Language rules
 
-- **A resolver reads only its own partition.** Every statement of a language's resolver and invalidation code that reads `symbols`
+- **Code resolvers read only their own partition.** Every code resolver or invalidator statement that reads `symbols`
   names that language (`language = 'rust'`, `language = 'typescript'`); a symbol of another partition is never a target, a
   candidate, a module, a rename step or a reason for a site to re-resolve. Path existence in `files` is the one language-neutral
   read, and only of paths no other partition owns: a path another partition owns is unknown to a proof that reads path presence
   (§3, "Proof view"), so a site that probes one is not proven in a mixed graph, while the same site in a TypeScript-only graph,
-  where a `.rs` file is a path-only file, sees it as an ordinary file. There are no cross-language rules: no edge connects a site to a symbol of another language. A test scans
+  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust and TypeScript definitions
+  for document mentions. The reverse direction is unavailable. A test scans
   the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
   languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone, except where it probes a path another partition owns, where the mixed graph withholds the proof.
 - **Mixed indexing dispatches by owner.** `Dispatch` sends extraction and resolution of a path to the member that owns it, a
@@ -683,6 +694,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   never interpreted. Heading anchors come from an in-house GitHub-compatible slugger pinned by a golden corpus of
   synthetic headings rendered by GitHub, including Korean. Code comments citing documents, decision-record
   `Supersedes:` lines and fenced examples are deferred (feature ledger).
+  The S6 dispatcher includes Rust, TypeScript and Markdown. The Rust binder resolves crate-qualified document
+  paths from the recognized library root, preserving its proof limitations. No SQL definitions are inferred before
+  S9. `markdown::drift` reads the current transaction in document and byte order and returns only the five
+  reasons listed in §8. Inactive sites, ambiguity and temporary proof withdrawal do not raise alarms.
 
 ## 8. MCP surface
 
@@ -768,8 +783,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 11. Verification
 
-- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges, language, never null), `symbols`
-  and `sites` (each with its language as the last column), `edges` (with status, reason, decider and candidate sets) and
+- **Canonical dump:** a sorted text rendering of `files` (hash, encoding, parse status, error ranges, physical lines, language, never null), `symbols`
+  and `sites` (including language and a trailing `silent` marker for inactive sites), `edges` (with status, reason, decider and candidate sets) and
   `anchors`. `error_ranges` is always empty; `parse_status` is `ok`, `unsupported_encoding` or an input failure
   (`parse_timeout`, `parse_error`, `parse_panic`). Two graphs are equal when their
   dumps are byte-identical.

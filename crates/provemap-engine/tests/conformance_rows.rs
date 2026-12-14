@@ -7,12 +7,17 @@ mod conformance;
 use conformance::adapter::{Adapter, Outcome};
 #[cfg(windows)]
 use conformance::b5;
+use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::rows;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
 
 fn adapters() -> Vec<Box<dyn Adapter>> {
-    vec![Box::new(RustAdapter), Box::new(TypeScriptAdapter)]
+    vec![
+        Box::new(RustAdapter),
+        Box::new(TypeScriptAdapter),
+        Box::new(MarkdownAdapter),
+    ]
 }
 
 /// Rows 1 to 3 and 6 of one adapter on its own fixture, alone.
@@ -37,6 +42,12 @@ fn assert_rows(who: &str, rows: &[(&'static str, Outcome)]) -> Vec<(&'static str
         }
     }
     pending
+}
+
+#[test]
+fn markdown_rows_parse_extract_resolve() {
+    let pending = assert_rows("markdown", &alone_rows(&MarkdownAdapter));
+    assert_eq!(pending, [("query", "S7")]);
 }
 
 #[test]

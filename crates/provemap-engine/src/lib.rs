@@ -9,6 +9,7 @@ pub mod discover;
 pub mod fresh;
 pub mod git_index;
 pub mod index;
+pub mod markdown;
 pub mod model;
 mod pin;
 mod placement;

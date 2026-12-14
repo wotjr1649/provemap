@@ -14,6 +14,7 @@ mod heading_reference;
 mod history;
 mod index;
 mod kinds;
+mod markdown_replay;
 mod scip;
 mod tsgolden;
 
@@ -32,6 +33,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Verify S6 labels and paired controls using prepared PROVEMAP_P7_INPUT and PROVEMAP_P7_OUTPUT directories.
+    MarkdownReplay,
     /// Fetch listed corpora by commit, strip them and check their tree digests.
     Fetch {
         /// Corpus ids from the corpus list.
@@ -350,6 +353,7 @@ fn fetch_cmd(
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::MarkdownReplay => markdown_replay::run(),
         Command::Fetch {
             ids,
             alt,

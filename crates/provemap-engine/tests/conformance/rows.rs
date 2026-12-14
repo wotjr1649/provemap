@@ -327,9 +327,10 @@ fn expected_spans(
                     [n[0], n[1], i[0], i[1]],
                 ));
             }
-            ["site", kind, name, r] => {
+            ["site", kind, name, r, raw @ ..] if raw.len() <= 1 => {
                 let r = range(r).ok_or_else(bad)?;
-                if slice(r).as_deref() != Some(*name) {
+                // The spelling of a delimited use includes more than its lookup name.
+                if slice(r).as_deref() != Some(raw.first().copied().unwrap_or(name)) {
                     return Err(bad());
                 }
                 out.push((

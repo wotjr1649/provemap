@@ -1,0 +1,91 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.md",
+   "symbols": [],
+   "sites": [
+    "link|target.md#start|"
+   ],
+   "spans": [
+    "site|link|target.md#start|8..32|[Start](target.md#start)"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.md",
+   "symbols": [],
+   "sites": [
+    "code|target.md:2|"
+   ],
+   "spans": [
+    "site|code|target.md:2|15..28|`target.md:2`"
+   ]
+  }
+ ],
+ "extract": {
+  "guide.md": {
+   "symbols": [],
+   "sites": [
+    "code|target.md:2|",
+    "code|target.md:8|",
+    "link|missing.md|",
+    "link|target.md#start|"
+   ]
+  }
+ },
+ "extract_spans": {
+  "guide.md": [
+   "site|link|target.md#start|9..33|[Start](target.md#start)",
+   "site|link|missing.md|35..53|[Lost](missing.md)",
+   "site|code|target.md:2|55..68|`target.md:2`",
+   "site|code|target.md:8|70..83|`target.md:8`"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "link",
+   "polarity": "positive",
+   "path": "guide.md",
+   "needle": "^[Start](target.md#start)",
+   "status": "resolved",
+   "reason": null,
+   "decider": "md.link",
+   "targets": [
+    "target.md:start"
+   ]
+  },
+  {
+   "rule": "link",
+   "polarity": "negative",
+   "path": "guide.md",
+   "needle": "^[Lost](missing.md)",
+   "status": "unresolved",
+   "reason": "missing_file",
+   "decider": "md.link",
+   "targets": []
+  },
+  {
+   "rule": "line",
+   "polarity": "positive",
+   "path": "guide.md",
+   "needle": "^`target.md:2`",
+   "status": "resolved",
+   "reason": null,
+   "decider": "md.path",
+   "targets": [
+    "target.md:target.md"
+   ]
+  },
+  {
+   "rule": "line",
+   "polarity": "negative",
+   "path": "guide.md",
+   "needle": "^`target.md:8`",
+   "status": "unresolved",
+   "reason": "line_out_of_range",
+   "decider": "md.path",
+   "targets": []
+  }
+ ]
+}

@@ -4,9 +4,20 @@ mod common;
 mod conformance;
 
 use conformance::adapter::{Adapter, Rule};
+use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
+
+#[test]
+fn markdown_mutation_matrix() {
+    ops::matrix(
+        &[&MarkdownAdapter],
+        "markdown",
+        "markdown_mutation",
+        &MarkdownAdapter.mutation_rules(),
+    );
+}
 
 #[test]
 fn rust_mutation_matrix() {
@@ -33,7 +44,7 @@ fn typescript_mutation_matrix() {
 fn mixed_mutation_matrix() {
     let rules: Vec<(u8, Rule)> = RustAdapter.mutation_rules();
     ops::matrix(
-        &[&RustAdapter, &TypeScriptAdapter],
+        &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_mutation",
         &rules,

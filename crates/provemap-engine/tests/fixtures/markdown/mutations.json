@@ -1,0 +1,19 @@
+[
+ {
+  "name": "rename-heading",
+  "path": "target.md",
+  "a": "# Start",
+  "b": "# Finish"
+ },
+ {
+  "name": "restore-missing",
+  "path": "missing.md",
+  "text": "# Title\n"
+ },
+ {
+  "name": "overflow",
+  "path": "target.md",
+  "a": "\nline\n",
+  "b": "\n"
+ }
+]

@@ -3,6 +3,7 @@
 //! opens every graph through the placed constructors; it deletes only the engine directory it took from \`Admitted::dir()\`.
 
 use super::adapter::Adapter;
+use super::markdown_adapter::MarkdownAdapter;
 use super::ops::{Rng, install, operate, script_inputs};
 use super::rust_adapter::RustAdapter;
 use super::typescript_adapter::TypeScriptAdapter;
@@ -23,8 +24,8 @@ impl Drop for Top {
     }
 }
 
-fn adapters() -> [&'static dyn Adapter; 2] {
-    [&RustAdapter, &TypeScriptAdapter]
+fn adapters() -> [&'static dyn Adapter; 3] {
+    [&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter]
 }
 
 fn dispatch() -> Dispatch {

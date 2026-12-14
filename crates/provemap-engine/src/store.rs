@@ -376,8 +376,10 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
 CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE files (
     path TEXT PRIMARY KEY, language TEXT NOT NULL, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
-    hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL
+    hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL,
+    line_count INTEGER NOT NULL DEFAULT 0 CHECK(line_count >= 0), folded_path TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
+CREATE INDEX files_folded ON files(folded_path);
 CREATE TABLE symbols (
     path TEXT NOT NULL, kind TEXT NOT NULL, qualified_name TEXT NOT NULL, ordinal INTEGER NOT NULL, name TEXT NOT NULL,
     name_start INTEGER NOT NULL, name_end INTEGER NOT NULL, item_start INTEGER NOT NULL, item_end INTEGER NOT NULL,
@@ -391,6 +393,7 @@ CREATE INDEX symbols_qualified_name ON symbols (qualified_name);
 CREATE TABLE sites (
     path TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
     qualifier TEXT, language TEXT NOT NULL,
+    silent INTEGER NOT NULL DEFAULT 0 CHECK(silent=0 OR (silent=1 AND language='markdown' AND kind='code')),
     PRIMARY KEY (path, start, end, kind)
 ) WITHOUT ROWID;
 CREATE INDEX sites_name ON sites (name);
@@ -1050,6 +1053,52 @@ mod tests {
     }
 }
 
+fn document_kind(kind: &str) -> bool {
+    matches!(kind, "@file" | "@anchor" | "@line")
+}
+
+fn valid_document_target(c: &Connection, t: &crate::model::SymbolKey) -> Result<bool> {
+    let sql = match t.kind.as_str() {
+        "@file" if t.qualified_name == t.path && t.ordinal == 0 => {
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 AND parse_status='ok' AND ?2=0)"
+        }
+        "@line" if t.qualified_name == t.path && t.ordinal > 0 => {
+            "SELECT EXISTS(SELECT 1 FROM files WHERE path=?1 AND parse_status='ok' AND line_count>=?2)"
+        }
+        "@anchor" if t.ordinal == 0 && !t.qualified_name.is_empty() => {
+            return Ok(c
+                .prepare_cached(
+                    "SELECT count(*)=1 FROM anchors JOIN files USING(path)
+                 WHERE path=?1 AND anchor=?2 AND parse_status='ok'",
+                )?
+                .query_row(params![t.path, t.qualified_name], |r| r.get(0))?);
+        }
+        _ => return Ok(false),
+    };
+    Ok(c.prepare_cached(sql)?
+        .query_row(params![t.path, t.ordinal], |r| r.get(0))?)
+}
+
+fn clear_edge(c: &Connection, s: &crate::model::SiteKey, silent: bool) -> Result<()> {
+    let site = params![s.path, s.span.start, s.span.end, s.kind];
+    if silent || s.kind == "code" {
+        let updated = c
+            .prepare_cached(
+                "UPDATE sites SET silent=?5 WHERE path=?1 AND start=?2 AND end=?3 AND kind=?4",
+            )?
+            .execute(params![s.path, s.span.start, s.span.end, s.kind, silent])?;
+        if updated != 1 {
+            return Err(invalid("inactive site not found"));
+        }
+    }
+    let key = "site_path=?1 AND site_start=?2 AND site_end=?3 AND site_kind=?4";
+    for table in ["edge_targets", "edges"] {
+        c.prepare_cached(&format!("DELETE FROM {table} WHERE {key}"))?
+            .execute(site)?;
+    }
+    Ok(())
+}
+
 /// One write transaction: replace facts, set edges, then `commit` bumps `graph_version`.
 pub struct WriteTxn<'a> {
     writer: &'a mut Writer,
@@ -1159,8 +1208,8 @@ impl WriteTxn<'_> {
         let c = self.conn();
         let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
         c.prepare_cached(
-            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges, line_count, folded_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?
         .execute(
             params![
@@ -1171,7 +1220,7 @@ impl WriteTxn<'_> {
                 f.mtime_ns,
                 f.hash,
                 f.parse_status,
-                serde_json::to_string(&ranges).expect("plain data")
+                serde_json::to_string(&ranges).expect("plain data"), f.line_count, crate::confine::fold_case(&f.path)
             ],
         )?;
         // symbols and sites carry the language of the file that holds them (architecture §5): never another value
@@ -1269,21 +1318,39 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
+    pub(crate) fn silence(&mut self, s: &crate::model::SiteKey) -> Result<()> {
+        let result = clear_edge(self.conn(), s, true);
+        self.track(result)
+    }
+
     fn set_edge_inner(&mut self, edge: &Edge) -> Result<()> {
         edge.check().map_err(invalid)?;
         let s = &edge.site;
         let c = self.conn();
         let site = params![s.path, s.span.start, s.span.end, s.kind];
-        let exists: Option<i64> = c
+        let language: Option<String> = c
             .prepare_cached(
-                "SELECT 1 FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
+                "SELECT language FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
             )?
             .query_row(site, |r| r.get(0))
             .optional()?;
-        if exists.is_none() {
+        let Some(language) = language else {
             return Err(invalid(format!("edge for a missing site {s:?}")));
-        }
+        };
+        let document = matches!(
+            edge.kind,
+            crate::model::EdgeKind::DocFile | crate::model::EdgeKind::DocLink
+        );
         for t in &edge.targets {
+            if document {
+                if language != "markdown" || !valid_document_target(c, t)? {
+                    return Err(invalid(format!("invalid document target {t:?}")));
+                }
+                continue;
+            }
+            if document_kind(&t.kind) {
+                return Err(invalid("reserved target on a symbol edge"));
+            }
             let found: Option<i64> = c
                 .prepare_cached(
                     "SELECT 1 FROM symbols WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
@@ -1294,11 +1361,7 @@ impl WriteTxn<'_> {
                 return Err(invalid(format!("edge target is not a symbol: {t:?}")));
             }
         }
-        let key = "site_path = ?1 AND site_start = ?2 AND site_end = ?3 AND site_kind = ?4";
-        c.prepare_cached(&format!("DELETE FROM edge_targets WHERE {key}"))?
-            .execute(site)?;
-        c.prepare_cached(&format!("DELETE FROM edges WHERE {key}"))?
-            .execute(site)?;
+        clear_edge(c, s, false)?;
         c.prepare_cached(
             "INSERT INTO edges (site_path, site_start, site_end, site_kind, kind, status, reason, decider, count)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1362,17 +1425,33 @@ impl WriteTxn<'_> {
         let c = &self.writer.conn;
         for path in &self.touched {
             let unresolved: i64 = c.query_row(
-                "SELECT count(*) FROM sites s WHERE s.path = ?1 AND NOT EXISTS (SELECT 1 FROM edges e WHERE
+                "SELECT count(*) FROM sites s WHERE s.path = ?1 AND s.silent=0 AND NOT EXISTS (SELECT 1 FROM edges e WHERE
                  e.site_path = s.path AND e.site_start = s.start AND e.site_end = s.end AND e.site_kind = s.kind)",
                 [path],
                 |r| r.get(0),
             )?;
             let dangling: i64 = c.query_row(
-                "SELECT count(*) FROM edge_targets t WHERE t.path = ?1 AND NOT EXISTS (SELECT 1 FROM symbols s WHERE
+                "SELECT count(*) FROM edge_targets t WHERE t.path = ?1 AND t.kind NOT IN ('@file','@anchor','@line') AND NOT EXISTS (SELECT 1 FROM symbols s WHERE
                  s.path = t.path AND s.kind = t.kind AND s.qualified_name = t.qualified_name AND s.ordinal = t.ordinal)",
                 [path],
                 |r| r.get(0),
             )?;
+            let mut docs = c.prepare_cached(
+                "SELECT DISTINCT kind,qualified_name,ordinal FROM edge_targets
+                 WHERE path=?1 AND kind IN ('@file','@anchor','@line')",
+            )?;
+            for row in docs.query_map([path], |r| {
+                Ok(crate::model::SymbolKey {
+                    path: path.clone(),
+                    kind: r.get(0)?,
+                    qualified_name: r.get(1)?,
+                    ordinal: r.get(2)?,
+                })
+            })? {
+                if !valid_document_target(c, &row?)? {
+                    return Err(invalid(format!("{path}: dangling document target")));
+                }
+            }
             if unresolved > 0 || dangling > 0 {
                 return Err(invalid(format!(
                     "{path}: {unresolved} sites without an edge, {dangling} edges to removed symbols"
@@ -1635,16 +1714,17 @@ pub fn dump(conn: &Connection) -> Result<String> {
         },
     )?;
     rows(
-        "SELECT path, hash, encoding, parse_status, error_ranges, language FROM files ORDER BY path",
+        "SELECT path, hash, encoding, parse_status, error_ranges, language, line_count FROM files ORDER BY path",
         &mut |r, o| {
             write!(
                 o,
-                "file\t{}\t{}\t{}\t{}\t{}\t{}",
+                "file\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 s(r, 0)?,
                 s(r, 1)?,
                 s(r, 2)?,
                 s(r, 3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, u32>(6)?,
                 s(r, 5)?
             )
             .ok();
@@ -1682,7 +1762,7 @@ pub fn dump(conn: &Connection) -> Result<String> {
         },
     )?;
     rows(
-        "SELECT path, start, end, kind, name, qualifier, language FROM sites ORDER BY path, start, end, kind",
+        "SELECT path, start, end, kind, name, qualifier, language, silent FROM sites ORDER BY path, start, end, kind",
         &mut |r, o| {
             write!(
                 o,
@@ -1696,6 +1776,9 @@ pub fn dump(conn: &Connection) -> Result<String> {
                 s(r, 6)?
             )
             .ok();
+            if r.get::<_, bool>(7)? {
+                o.push_str("\tsilent");
+            }
             Ok(())
         },
     )?;

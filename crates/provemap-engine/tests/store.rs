@@ -562,12 +562,14 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
 // ---- S4 PR 1: language columns and engine identity (docs/architecture.md §2, §5, §11) ----
 
 /// Every `name=version` line of the identity. A limit or a version that changes shows here, so the change is deliberate.
-const IDENTITY: &str = "schema=5
+const IDENTITY: &str = "schema=6
 detector=1
 extractor.rust=1
 resolver.rust=1
 extractor.typescript=1
 resolver.typescript=1
+extractor.markdown=2
+resolver.markdown=2
 graph.inputs.max_file_bytes=4194304
 graph.inputs.binary_probe_bytes=8192
 graph.inputs.exclude_text_bytes=65536
@@ -855,6 +857,21 @@ fn version_guard() {
         );
         dumps.push(dump);
     }
+    // Preserve the Rust and TS witnesses above and exercise the document partition in its mixed view.
+    common::put(
+        &root,
+        "docs/guide.md",
+        "# Guide\n\n[here](#guide) [line](readme.txt:1) [gone](absent.md) `guard::a::helper` `helper()` `missing()`\n",
+    );
+    let md = base.join("markdown");
+    common::indexer_with(&root, &md, provemap_engine::markdown::mixed())
+        .sweep()
+        .unwrap();
+    let graph = common::dump(&md);
+    assert!(
+        graph.contains("anchor\t") && graph.contains("md.mention") && graph.contains("\tsilent")
+    );
+    dumps.push(graph);
     let hash = |text: &str| blake3::hash(text.as_bytes()).to_hex().to_string();
     let components = hash(&data_dir::components_text_of(COMPONENTS));
     let output = hash(&dumps.join("\n--\n"));
@@ -945,4 +962,60 @@ fn components_mismatch_beats_a_pending_reset_marker() {
         "database, sidecars and the marker are as found"
     );
     assert!(d.join("graph.db.reset").exists());
+}
+
+#[test]
+fn reserved_document_targets_are_checked_on_write_and_commit() {
+    let d = dir("document_keys");
+    let mut writer = Writer::open(&d).unwrap().unwrap();
+    let mut source = version_facts("source.md", 1);
+    source.file.language = "markdown".into();
+    source.symbols.clear();
+    source.sites[0].kind = "link".into();
+    let mut destination = version_facts("target.md", 1);
+    destination.file.language = "markdown".into();
+    destination.symbols.clear();
+    destination.sites.clear();
+    destination.anchors.push(Anchor {
+        anchor: "intro".into(),
+        span: Span { start: 0, end: 5 },
+        explicit: false,
+        text: Some("Intro".into()),
+    });
+    let mut edge = resolved("source.md", SITE, key("target.md", "intro", 0));
+    edge.kind = EdgeKind::DocLink;
+    edge.site.kind = "link".into();
+    edge.targets[0].kind = "@anchor".into();
+    edge.targets[0].qualified_name = "intro".into();
+    let mut t = writer.begin().unwrap();
+    t.replace_file(&source).unwrap();
+    t.replace_file(&destination).unwrap();
+    t.set_edge(&edge).unwrap();
+    t.commit().unwrap();
+    for (kind, name, ordinal) in [
+        ("@file", "other.md", 0),
+        ("@line", "target.md", 0),
+        ("@line", "target.md", 2),
+        ("@anchor", "intro", 1),
+        ("@anchor", "absent", 0),
+    ] {
+        let mut bad = edge.clone();
+        let target = &mut bad.targets[0];
+        target.kind = kind.into();
+        target.qualified_name = name.into();
+        target.ordinal = ordinal;
+        let mut t = writer.begin().unwrap();
+        assert!(t.set_edge(&bad).is_err());
+        assert!(t.commit().is_err());
+    }
+    let mut bad = edge.clone();
+    bad.kind = EdgeKind::Calls;
+    assert!(writer.begin().unwrap().set_edge(&bad).is_err());
+    let mut t = writer.begin().unwrap();
+    destination.anchors.clear();
+    t.replace_file(&destination).unwrap();
+    assert!(t.commit().is_err());
+    let mut t = writer.begin().unwrap();
+    t.remove_file("target.md").unwrap();
+    assert!(t.commit().is_err());
 }
