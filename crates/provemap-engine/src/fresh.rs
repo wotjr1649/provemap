@@ -3,7 +3,7 @@
 use crate::confine::Root;
 use crate::discover::Rules;
 use crate::index::{Decoded, Look, decode, hash, look, path_identity};
-use crate::store::{self, Answer, Completion, MAX_WAIT, MinVersion, POLL, Reader, StoreError};
+use crate::store::{self, Answer, Completion, MinVersion, Reader, StoreError};
 use rusqlite::{Connection, OptionalExtension};
 use std::time::{Duration, Instant};
 
@@ -80,11 +80,10 @@ pub fn read_fresh<T>(
     wait: Duration,
     query: impl FnOnce(&Connection) -> store::Result<T>,
 ) -> store::Result<(Answer<T>, Freshness)> {
-    let deadline = Instant::now() + wait.min(MAX_WAIT);
-    if paths.len() > MAX_FRESH_PATHS {
-        return Err(StoreError::Invalid(format!(
-            "at most {MAX_FRESH_PATHS} fresh_paths"
-        )));
+    let deadline = Instant::now() + wait.min(crate::settings::wait());
+    let max = crate::settings::get().answers.max_fresh_paths;
+    if paths.len() > max {
+        return Err(StoreError::Invalid(format!("at most {max} fresh_paths")));
     }
     let mut rules = Rules::new(root);
     let mut expected = Vec::new();
@@ -138,7 +137,9 @@ pub fn read_fresh<T>(
         {
             break;
         }
-        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            crate::settings::poll().min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
     let answer = reader.read(|conn| Ok((state(conn)?, query(conn)?)))?;
     let ((pending, completion), value) = answer.value;

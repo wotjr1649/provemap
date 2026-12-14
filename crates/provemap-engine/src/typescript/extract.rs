@@ -5,7 +5,7 @@
 //! is recorded, and code nested deeper than [MAX_DEPTH] has no symbols or sites.
 
 use super::{Qual, kind, role, vis};
-use crate::index::{Extraction, PARSE_LIMIT, parse};
+use crate::index::{Extraction, parse};
 use crate::model::{EdgeKind, Site, Span, Symbol};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tree_sitter::Node;
@@ -150,7 +150,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
     } else {
         tree_sitter_typescript::LANGUAGE_TYPESCRIPT
     };
-    let tree = parse(lang.into(), text, PARSE_LIMIT)?;
+    let tree = parse(lang.into(), text, crate::settings::parse_timeout())?;
     let root = tree.root_node();
     let file = path.rsplit('/').next().unwrap_or(path);
     // a file with a top-level import or export is a module (tsc's `isAnExternalModuleIndicatorNode`, which leaves out
@@ -527,7 +527,7 @@ impl<'t> Ex<'t> {
     }
 
     fn walk1(&mut self, n: Node, sc: usize, depth: u32) {
-        if depth > MAX_DEPTH {
+        if depth > crate::settings::get().graph.typescript.extract_depth {
             self.mark_deep(sc);
             return;
         }
@@ -1049,7 +1049,7 @@ impl<'t> Ex<'t> {
         attrs: Vec<String>,
         d: u32,
     ) {
-        if d > MAX_DEPTH {
+        if d > crate::settings::get().graph.typescript.extract_depth {
             self.mark_deep(sc);
             return;
         }
@@ -1230,7 +1230,7 @@ impl<'t> Ex<'t> {
     /// A class, interface, type literal or object literal member: a symbol (when its name is an identifier), then its
     /// parameters, type and body in a scope of its own.
     fn member(&mut self, m: Node, sc: usize, d: u32, in_class: bool) {
-        if d > MAX_DEPTH {
+        if d > crate::settings::get().graph.typescript.extract_depth {
             self.mark_deep(sc);
             return;
         }
@@ -1750,7 +1750,7 @@ impl<'t> Ex<'t> {
                 .flatten()
                 .filter(|d| d.ns & ns != 0)
                 .map(|d| d.at)
-                .take(MAX_DECLS + 1)
+                .take(crate::settings::get().graph.typescript.max_declarations + 1)
                 .collect();
             if !found.is_empty() {
                 return (found, false, deep);
@@ -1773,7 +1773,7 @@ impl<'t> Ex<'t> {
                     .flatten()
                     .filter(|(j, d)| *j != i && d.ns & ns != 0)
                     .map(|(_, d)| d.at)
-                    .take(MAX_DECLS + 1)
+                    .take(crate::settings::get().graph.typescript.max_declarations + 1)
                     .collect();
                 if !found.is_empty() {
                     return (found, false, deep);
@@ -1865,7 +1865,10 @@ impl<'t> Ex<'t> {
     // ---- pass 2: sites
 
     fn walk2(&mut self, n: Node, sc: usize, depth: u32, this: This) {
-        if depth > MAX_DEPTH || n.is_error() || n.is_missing() {
+        if depth > crate::settings::get().graph.typescript.extract_depth
+            || n.is_error()
+            || n.is_missing()
+        {
             return;
         }
         let sc = self.opens.get(&n.id()).copied().unwrap_or(sc);
@@ -2120,7 +2123,13 @@ impl<'t> Ex<'t> {
             match cur.kind() {
                 "member_expression" | "nested_identifier" => {
                     match (field(cur, "property"), field(cur, "object")) {
-                        (Some(p), Some(o)) if segs.len() < MAX_CHAIN => {
+                        (Some(p), Some(o))
+                            if segs.len()
+                                < crate::settings::get()
+                                    .graph
+                                    .typescript
+                                    .receiver_chain_segments =>
+                        {
                             segs.push(self.text(p).to_string());
                             cur = o;
                         }
@@ -2244,7 +2253,7 @@ fn shape(src: &str, n: Node, overload: bool) -> Vec<String> {
 /// (a type parameter or an alias may be `void`); not a union or intersection of types that cannot.
 fn may_be_void(src: &str, t: Option<Node>, depth: u32) -> bool {
     let Some(t) = t else { return true };
-    if depth > MAX_DEPTH {
+    if depth > crate::settings::get().graph.typescript.extract_depth {
         return true;
     }
     match t.kind() {
@@ -2268,7 +2277,7 @@ fn may_be_void(src: &str, t: Option<Node>, depth: u32) -> bool {
 
 /// Whether a type has a `this is` or `asserts this` predicate (past the depth bound: may have).
 fn this_predicate(n: Node, depth: u32) -> bool {
-    depth > MAX_DEPTH
+    depth > crate::settings::get().graph.typescript.extract_depth
         || (n.kind() == "this"
             && n.parent()
                 .is_some_and(|p| matches!(p.kind(), "type_predicate" | "asserts")))
@@ -2313,7 +2322,7 @@ fn holds_object(src: &str, ty: Option<Node>, value: Option<Node>) -> bool {
 /// Whether parameters use `?.`, `??` or object rest, which below ES2020 (ES2017) keep the function body's
 /// declarations in scope in their initializers (TypeScript's `requiresScopeChange`).
 fn scope_change(n: Node, depth: u32) -> bool {
-    depth > MAX_DEPTH
+    depth > crate::settings::get().graph.typescript.extract_depth
         || n.kind() == "optional_chain"
         || (matches!(
             n.kind(),

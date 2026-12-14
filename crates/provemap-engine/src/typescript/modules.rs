@@ -950,7 +950,12 @@ impl Modules {
                 if !seen.insert(r.clone()) {
                     continue;
                 }
-                if seen.len() > MAX_PROJECT_REFERENCES {
+                if seen.len()
+                    > crate::settings::get()
+                        .graph
+                        .typescript
+                        .project_reference_max_configs
+                {
                     return Err(Reason::CfgUnknown);
                 }
                 let rc = self.load(&r).map_err(|_| Reason::CfgUnknown)?;
@@ -1044,7 +1049,7 @@ impl Modules {
         if let Some(c) = self.confs.get(config) {
             return c.clone();
         }
-        if self.loading >= MAX_EXTENDS {
+        if self.loading >= crate::settings::get().graph.typescript.extends_max_depth {
             self.cut = true;
             return Err(Reason::ParseError);
         }

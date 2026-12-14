@@ -26,7 +26,7 @@ fn alone_rows(adapter: &dyn Adapter) -> Vec<(&'static str, Outcome)> {
         ("parse", rows::parse(adapter)),
         ("extract", rows::extract(adapter)),
         ("resolve", rows::resolve(adapter)),
-        ("query", rows::query()),
+        ("query", rows::query(adapter)),
     ]
 }
 
@@ -47,19 +47,19 @@ fn assert_rows(who: &str, rows: &[(&'static str, Outcome)]) -> Vec<(&'static str
 #[test]
 fn markdown_rows_parse_extract_resolve() {
     let pending = assert_rows("markdown", &alone_rows(&MarkdownAdapter));
-    assert_eq!(pending, [("query", "S7")]);
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[test]
 fn rust_rows_parse_extract_resolve() {
     let pending = assert_rows("rust", &alone_rows(&RustAdapter));
-    assert_eq!(pending, [("query", "S7")]);
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[test]
 fn typescript_rows_parse_extract_resolve() {
     let pending = assert_rows("typescript", &alone_rows(&TypeScriptAdapter));
-    assert_eq!(pending, [("query", "S7")]);
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[test]
@@ -71,6 +71,7 @@ fn mixed_rows_extract_resolve_and_partitions_alone() {
         ("extract", rows::mixed_extract(&refs)),
         ("resolve", rows::mixed_resolve(&refs)),
         ("partitions alone", rows::partitions_alone(&refs)),
+        ("query", rows::mixed_query(&refs)),
     ];
     assert!(assert_rows("mixed", &rows).is_empty());
 }

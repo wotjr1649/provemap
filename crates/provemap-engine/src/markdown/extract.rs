@@ -18,7 +18,7 @@ mod slug;
 #[cfg(test)]
 mod tests;
 
-use crate::index::{ExtractionError, PARSE_LIMIT};
+use crate::index::ExtractionError;
 use crate::model::{Anchor, Site, Span};
 use comrak::nodes::{Node, NodeValue, Sourcepos};
 use comrak::{Arena, Options, try_parse_document};
@@ -32,7 +32,7 @@ pub(super) fn extract(text: &str) -> Result<Facts, ExtractionError> {
         return Err(ExtractionError::Failed);
     }
     let arena = Arena::new();
-    let deadline = Instant::now() + PARSE_LIMIT;
+    let deadline = Instant::now() + crate::settings::parse_timeout();
     let root = try_parse_document(&arena, text, &options(), &|| Instant::now() >= deadline)
         .map_err(|_| ExtractionError::Timeout)?;
     let mut walk = Walk {

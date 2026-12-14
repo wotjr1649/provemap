@@ -619,7 +619,10 @@ pub(crate) const BINARY_PROBE_BYTES: usize = 8192;
 /// A NUL byte in the first 8 KiB, unless the file starts with a UTF-16 byte order mark.
 fn is_binary(bytes: &[u8]) -> bool {
     !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
-        && bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0)
+        && bytes[..bytes
+            .len()
+            .min(crate::settings::get().graph.inputs.binary_probe_bytes)]
+            .contains(&0)
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -761,10 +764,10 @@ impl<E: Extractor> Indexer<E> {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
-            .clamp(1, 8);
+            .clamp(1, crate::settings::get().workers.max_threads);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
-            .stack_size(16 << 20)
+            .stack_size(crate::settings::get().workers.stack_bytes)
             .thread_name(|i| format!("provemap-extract-{i}"))
             .build()
             .ok();
@@ -777,7 +780,7 @@ impl<E: Extractor> Indexer<E> {
             workers: None,
             packages: None,
             pool,
-            batch_bytes: 64 << 20,
+            batch_bytes: crate::settings::get().workers.read_batch_bytes,
             read_stats: HashMap::new(),
             discovery_observed: false,
             checkpoint_owed: None,
@@ -1133,6 +1136,9 @@ impl<E: Extractor> Indexer<E> {
             })
             .collect();
         let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
+        if full {
+            self.writer.record_sweep(&report.skipped)?;
+        }
         self.read_stats = stats;
         if let Some(packages) = packages {
             self.packages = Some(packages);
@@ -1610,7 +1616,7 @@ impl<E: Extractor> Indexer<E> {
         let custom = match self.workers {
             Some(n) if n > 1 => rayon::ThreadPoolBuilder::new()
                 .num_threads(n)
-                .stack_size(16 << 20)
+                .stack_size(crate::settings::get().workers.stack_bytes)
                 .build()
                 .ok(),
             _ => None,
@@ -1650,7 +1656,7 @@ impl<E: Extractor> Indexer<E> {
         let language = extractor.language(&f.rel);
         let mut owner = extractor.owner(&f.rel);
         let label: String;
-        let mut lines = 0;
+        let mut lines = Vec::new();
         let (encoding, parse_status) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
                 // Path routing is conservative. Only the detector may grant Markdown ownership.
@@ -1728,7 +1734,7 @@ impl<E: Extractor> Indexer<E> {
         encoding: &str,
         parse_status: &str,
         facts: Extracted,
-        line_count: u32,
+        line_ends: Vec<u8>,
     ) -> FileFacts {
         FileFacts {
             file: FileRecord {
@@ -1738,7 +1744,8 @@ impl<E: Extractor> Indexer<E> {
                 encoding: encoding.to_string(),
                 size: f.size,
                 mtime_ns: f.mtime_ns,
-                line_count,
+                line_count: (line_ends.len() / 4) as u32,
+                line_ends,
                 hash,
                 parse_status: parse_status.to_string(),
                 error_ranges: vec![],
@@ -2085,15 +2092,23 @@ fn sites_named(
     Ok(())
 }
 
-fn physical_lines(text: &str) -> u32 {
+fn physical_lines(text: &str) -> Vec<u8> {
     let b = text.as_bytes();
-    let mut n = 0;
+    let mut ends = Vec::new();
     for (i, &c) in b.iter().enumerate() {
         if c == b'\n' || (c == b'\r' && b.get(i + 1) != Some(&b'\n')) {
-            n += 1;
+            let width = if c == b'\n' && i > 0 && b[i - 1] == b'\r' {
+                2
+            } else {
+                1
+            };
+            ends.extend_from_slice(&((((i + 1) as u32) << 2) | width).to_le_bytes());
         }
     }
-    n + u32::from(!text.is_empty() && !text.ends_with(['\n', '\r']))
+    if !text.is_empty() && !text.ends_with(['\n', '\r']) {
+        ends.extend_from_slice(&((text.len() as u32) << 2).to_le_bytes());
+    }
+    ends
 }
 
 fn load_sites<P: rusqlite::Params>(

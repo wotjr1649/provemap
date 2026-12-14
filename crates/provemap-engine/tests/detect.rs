@@ -3442,14 +3442,21 @@ fn identity_is_unchanged_by_the_status() {
     let history = include_str!("identity_history.txt");
     let s5 = "11802cefd421c069c530dd161f404bf8e83e1b1265d3f2229d5054e320bec730";
     assert!(history.lines().nth(2).unwrap().starts_with(s5));
+    assert!(
+        history
+            .lines()
+            .nth(4)
+            .unwrap()
+            .starts_with("e2c7ed28c5d20bc4d8d0bd4d3dbbc6877a458f31d35219448bb3afc3c0757b12")
+    );
     assert_eq!(
         hash,
-        "e2c7ed28c5d20bc4d8d0bd4d3dbbc6877a458f31d35219448bb3afc3c0757b12"
+        "f6abe1d93ceb166baefb91cfe09eb7807c5fe224aaa82d5056f33ff740ca6b09"
     );
     assert_eq!(
         history.lines().count(),
-        5,
-        "only the two S6 identities are appended"
+        6,
+        "S7 appends the indexed line table identity"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);

@@ -1,3 +1,357 @@
-//! `provemap.exe`: the MCP server and command-line entry points (docs/architecture.md §2).
+//! Windows CLI and the stdio service. Only the lease holder ever indexes.
+mod answer;
+mod mcp;
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand, ValueEnum};
+use provemap_engine::{
+    confine::{Root, fold_case, local_path, user_file},
+    data_dir::{self, Placement},
+    index::Indexer,
+    markdown, settings,
+    store::{self, Reader, Writer},
+    watch,
+};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::Read,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-fn main() {}
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Keep owned graph data in the selected worktree (explicit opt-in).
+    #[arg(long, global = true)]
+    in_repository: bool,
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    Index {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long)]
+        full: bool,
+    },
+    Status {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    Serve {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    Hook {
+        #[arg(value_enum)]
+        event: Event,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    HostConfig {
+        #[arg(value_parser=["codex"])]
+        host: String,
+    },
+    /// Print the editor schema without opening a repository.
+    SettingsSchema,
+}
+#[derive(Clone, ValueEnum)]
+#[value(rename_all = "PascalCase")]
+enum Event {
+    SessionStart,
+    UserPromptSubmit,
+}
+
+/// Decode strictly first. Only known schema names and fixed constraints may reach diagnostics.
+fn parse_settings(input: &[u8]) -> Result<settings::Settings> {
+    serde_json::from_slice(input).map_err(|error| {
+        let location = format!(
+            "settings.json line {}, column {}",
+            error.line(),
+            error.column()
+        );
+        let message = error.to_string();
+        if message.starts_with("unknown field") {
+            return anyhow::anyhow!("{location}: unknown key, see settings-schema");
+        }
+        if let Some(rest) = message.strip_prefix("duplicate field `") {
+            let field = rest.split('`').next().unwrap_or("");
+            if field.len() <= 64
+                && settings::schema()
+                    .to_string()
+                    .contains(&format!("\"{field}\":"))
+            {
+                return anyhow::anyhow!("{location}: duplicate key {field}");
+            }
+            return anyhow::anyhow!("{location}: duplicate key");
+        }
+        // A diagnostic-only parse cannot recover an invalid file or erase a duplicate.
+        fn mismatch(schema: &Value, v: &Value, path: &str) -> Option<String> {
+            if let Some(fields) = schema["properties"].as_object() {
+                if !v.is_object() {
+                    return Some(format!("{path} requires an object"));
+                }
+                for (k, rule) in fields {
+                    if let Some(x) = v.get(k)
+                        && let Some(reason) = mismatch(rule, x, &format!("{path}.{k}"))
+                    {
+                        return Some(reason);
+                    }
+                }
+            } else if schema["type"] == "integer"
+                && !v
+                    .as_u64()
+                    .is_some_and(|n| n <= schema["maximum"].as_u64().unwrap())
+            {
+                return Some(format!(
+                    "{path} requires an integer in {}..={}",
+                    schema["minimum"], schema["maximum"]
+                ));
+            } else if schema["type"] == "string" && !v.is_string() {
+                return Some(format!("{path} requires a string"));
+            }
+            None
+        }
+        let detail = serde_json::from_slice::<Value>(input)
+            .ok()
+            .and_then(|v| mismatch(&settings::schema(), &v, "settings"))
+            .unwrap_or_else(|| "expected strict JSON with bounded integer settings".into());
+        anyhow::anyhow!("{location}: {detail}")
+    })
+}
+
+#[derive(Clone)]
+struct Project {
+    root: Root,
+    placement: Placement,
+    id: String,
+    writer: Arc<AtomicBool>,
+}
+impl Project {
+    fn open(dir: Option<PathBuf>, hook: bool, in_repository: bool) -> Result<Self> {
+        let profile = PathBuf::from(env::var_os("USERPROFILE").context("missing USERPROFILE")?);
+        let path = if let Some(p) = dir {
+            std::path::absolute(p)?
+        } else {
+            let cwd = if hook {
+                let v: Value = serde_json::from_reader(std::io::stdin().take(1 << 20))
+                    .context("hook input")?;
+                PathBuf::from(v["cwd"].as_str().context("missing cwd")?)
+            } else {
+                env::current_dir()?
+            };
+            local_path(&cwd)?;
+            let mut found = None;
+            for p in cwd.ancestors() {
+                if p.join(".git").try_exists()? {
+                    found = Some(p.to_owned());
+                    break;
+                }
+            }
+            found.context("no repository, specify --root")?
+        };
+        local_path(&path)?;
+        let root = Root::new(&path)?;
+        let canonical = Root::new(&profile)?;
+        ensure!(
+            root.path().parent().is_some()
+                && fold_case(&root.path().to_string_lossy())
+                    != fold_case(&canonical.path().to_string_lossy()),
+            "refused root"
+        );
+        let home = env::var_os("PROVEMAP_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| profile.join(".provemap"));
+        let input = user_file(&home, &root, "settings.json", 65536)
+            .context("refused settings location or file")?;
+        let config = parse_settings(input.as_deref().unwrap_or(b"{}"))?;
+        settings::install(config).map_err(anyhow::Error::msg)?;
+        let id = data_dir::engine_id(settings::components());
+        let placement = if in_repository {
+            Placement::InRepository
+        } else {
+            let base = data_dir::default_base()?;
+            local_path(&base)?;
+            Placement::External { base }
+        };
+        Ok(Self {
+            root,
+            placement,
+            id,
+            writer: Arc::default(),
+        })
+    }
+    fn reader(&self) -> store::Result<Reader> {
+        Reader::open_placed(&self.root, &self.placement, &self.id)
+    }
+    fn acquire(&self) -> store::Result<Option<Writer>> {
+        let w = Writer::open_placed(&self.root, &self.placement, &self.id)?;
+        if let Some(w) = &w {
+            w.begin_startup()?;
+            self.writer.store(true, Ordering::Release);
+        }
+        Ok(w)
+    }
+    fn status(&self) -> Result<Value> {
+        answer::run(self, "status", json!({}))
+    }
+    fn index(&self, full: bool) -> Result<u8> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(mut w) = self.acquire()? {
+                if full && w.graph_version()? > 0 {
+                    w.rebuild()?;
+                    w.begin_startup()?;
+                }
+                let mut ix = Indexer::new(self.root.clone(), w, markdown::mixed());
+                ix.rehash()?;
+                let status = self.status()?;
+                println!("{status}");
+                return Ok(if status["index_state"] == "ready" {
+                    0
+                } else {
+                    1
+                });
+            }
+            if Instant::now() >= deadline {
+                println!("{}", self.status()?);
+                return Ok(3);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    fn serve(self) -> Result<()> {
+        let mut first = self.acquire()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let worker = self.clone();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()?;
+        let (done, mut ended) = tokio::sync::oneshot::channel();
+        let handle = thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                loop {
+                    if let Some(w) = first.take() {
+                        let mut ix = Indexer::new(worker.root.clone(), w, markdown::mixed());
+                        ix.rehash()?;
+                        watch::watch(&mut ix, &watch::Timing::default(), &signal)?;
+                        return Ok(());
+                    }
+                    for _ in 0..40 {
+                        if signal.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    first = worker.acquire()?;
+                }
+            })();
+            let _ = done.send(());
+            result
+        });
+        let result = runtime.block_on(async {
+            tokio::select! {
+            v=mcp::serve(self)=>v,
+            _=&mut ended=>Err(anyhow::anyhow!("watcher stopped"))
+            }
+        });
+        stop.store(true, Ordering::Release);
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("indexing failed"))??;
+        result
+    }
+    fn hook(&self) -> Result<()> {
+        let mut reader = match self.reader() {
+            Ok(r) => r,
+            Err(store::StoreError::Placement(e))
+                if matches!(e.reason(), Some(data_dir::Reason::NotCreated)) =>
+            {
+                println!("provemap version 0 building pending 0 tool explore");
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let answer = reader.read(|c| {
+            let count: i64 = c.query_row("SELECT count(*) FROM queue", [], |r| r.get(0))?;
+            let ready = store::meta(c, "full_sweep_seen")?.as_deref() == Some("true")
+                && count == 0
+                && store::meta(c, "startup")?.as_deref() != Some("1")
+                && store::meta(c, "discovery_pending")?.as_deref() != Some("true")
+                && store::meta(c, "failed_inputs")?.is_none_or(|s| s == "[]")
+                && store::meta(c, "rehash_owed")?.is_none_or(|s| s == "null");
+            Ok((count, ready))
+        })?;
+        let line = format!(
+            "provemap version {} {} pending {} tool explore",
+            answer.graph_version,
+            if answer.value.1 { "ready" } else { "building" },
+            answer.value.0
+        );
+        ensure!(
+            line.len() < settings::get().answers.hook_chars,
+            "hook limit"
+        );
+        println!("{line}");
+        Ok(())
+    }
+}
+fn run() -> Result<u8> {
+    let cli = Cli::parse();
+    match cli.action {
+        Action::Index { root, full } => {
+            return Project::open(root, false, cli.in_repository)?.index(full);
+        }
+        Action::Serve { root } => Project::open(root, false, cli.in_repository)?.serve()?,
+        Action::Status { root } => println!(
+            "{}",
+            Project::open(root, false, cli.in_repository)?.status()?
+        ),
+        Action::Hook { root, .. } => Project::open(root, true, cli.in_repository)?.hook()?,
+        Action::SettingsSchema => println!("{}", settings::schema()),
+        Action::HostConfig { .. } => {
+            let exe = env::current_exe()?
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_owned();
+            ensure!(
+                !exe.contains(['"', '%', '!', '`', '$', '\n', '\r']),
+                "unsupported executable path"
+            );
+            let hook = |event: &str| json!([{"hooks":[{"type":"command","command":format!("\"{}\" hook {}",exe,event)}]}]);
+            println!(
+                "# config.toml\n[mcp_servers.provemap]\ncommand = {}\nargs = [\"serve\"]\n\n# hooks.json\n{}",
+                json!(exe),
+                json!({"hooks":{"SessionStart":hook("SessionStart"),"UserPromptSubmit":hook("UserPromptSubmit")}})
+            );
+        }
+    }
+    Ok(0)
+}
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            if let Some(store::StoreError::Placement(p)) = e.downcast_ref::<store::StoreError>()
+                && let Some(reason) = p.reason()
+            {
+                eprintln!("provemap: {}", reason.as_str())
+            } else if e.is::<store::StoreError>() || e.is::<std::io::Error>() {
+                eprintln!("provemap: operation failed")
+            } else {
+                eprintln!("provemap: {e}")
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

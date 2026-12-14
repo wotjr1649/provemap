@@ -170,6 +170,73 @@ pub(crate) fn local_components(path: &Path) -> Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
+/// Resolve only a local drive path, before probing any part of it.
+pub fn local_path(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for part in local_components(path)
+        .map_err(|_| io::ErrorKind::InvalidInput)?
+        .iter()
+        .skip(1)
+    {
+        check_component(part).map_err(|_| io::ErrorKind::InvalidInput)?;
+    }
+    Ok(())
+}
+
+/// Read a bounded private input outside the project, pinning each ancestor while it is checked.
+pub fn user_file(
+    home: &Path,
+    root: &Root,
+    name: &str,
+    max: u64,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    local_path(home)?;
+    check_component(name)?;
+    let mut pins = Vec::new();
+    let mut dirs: Vec<_> = home.ancestors().collect();
+    dirs.reverse();
+    for dir in dirs {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Err(Refusal::OutsideRoot.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        let pin = crate::pin::Pin::open(dir, false).map_err(|_| Refusal::OutsideRoot)?;
+        if fold_case(&strip_verbatim(dir).to_string_lossy())
+            != fold_case(&pin.path().to_string_lossy())
+            || probe_attributes(&dir.join(".git"))?.is_some()
+        {
+            return Err(Refusal::OutsideRoot.into());
+        }
+        pins.push(pin);
+    }
+    if crate::data_dir::overlaps(&strip_verbatim(home), root.path())
+        .map_err(|_| Refusal::OutsideRoot)?
+    {
+        return Err(Refusal::OutsideRoot.into());
+    }
+    let path = home.join(name);
+    let (file, final_path) = match platform::open(&path) {
+        Err(ReadError::Refused(Refusal::Missing)) => return Ok(None),
+        other => other?,
+    };
+    if platform::links(&file)? != 1
+        || fold_case(&strip_verbatim(&path).to_string_lossy())
+            != fold_case(&strip_verbatim(&final_path).to_string_lossy())
+    {
+        return Err(Refusal::OutsideRoot.into());
+    }
+    let mut data = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > max {
+        return Err(Refusal::TooLarge.into());
+    }
+    Ok(Some(data))
+}
+
 impl Root {
     /// Opens the root: its final path (links resolved, long names) is the confinement boundary.
     pub fn new(dir: &Path) -> io::Result<Root> {
@@ -404,7 +471,7 @@ impl Root {
 
     /// Reads a file once, refusing everything §10 refuses. The returned `rel` is canonical.
     pub fn read(&self, rel: &str) -> Result<FileRead, ReadError> {
-        self.read_up_to(rel, MAX_FILE)
+        self.read_up_to(rel, crate::settings::get().graph.inputs.max_file_bytes)
     }
 
     /// [Root::read] with another size cap (`too_large` past it).

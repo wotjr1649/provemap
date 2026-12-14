@@ -19,6 +19,7 @@ blake3.workspace = true
 oxc_resolver.workspace = true
 ignore.workspace = true
 fs4.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

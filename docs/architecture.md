@@ -33,7 +33,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
   `<repo-id>` is the first 16 hex digits of BLAKE3 over the canonical root path (case-folded on
   Windows); `<engine-id>` is the first 16 hex digits of BLAKE3 over the schema version, the language detector's version
   (`detector`), the extractor and resolver version of every language extractor the build contains
-  (`extractor.<name>`, `resolver.<name>`) and the default value of every graph-content limit (the detector's
+  (`extractor.<name>`, `resolver.<name>`) and the effective value of every graph-content limit (the detector's
   `graph.detect.head_bytes` among them) (`COMPONENTS` in `data_dir.rs`, one `name=value` line each), whether or not a run
   uses them; a version is raised by hand whenever the output for the same bytes changes, and a test fails when it
   is not (§11). Processes of the same build share one graph per root; different builds never rebuild each other's graph.
@@ -68,8 +68,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     (foreign files added later are never touched), from creating `.git` around the location later, or a hostile process of
     the same user from replacing `graph.db` after admission.
   - **In-repository mode** (`Placement::InRepository`; spec B10(b)): `<root>\.provemap\<engine-id>`, used only when the
-    launcher enables it for a root (never from repository content; until the CLI flag of S7 the placed constructors take
-    it as an argument). While `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is set, even empty, every writer and every
+    launcher enables it for a root with `--in-repository`. While `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is set, even empty, every writer and every
     placed reader refuses (`env_git`). The root is checked and pinned like a default-mode data path (form, top-down probe
     of every existing component, pin, probe again). An existing `.provemap` that is a reparse point, a placeholder or not a
     directory is refused (`foreign_entry`); otherwise it is admitted as found, **without reading the git index again**
@@ -252,6 +251,10 @@ test fails, the rule is widened, never the test.
   `.cache`; `.pnpm` counts) and for an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
+- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher schedules
+  a package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
+  entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
+  Other hints, excluded paths, aliases and rule paths retain their classification.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
@@ -275,9 +278,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the graph-limit defaults), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
+| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path and physical line count |
+| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
 | `sites` | reference sites with looked-up name, qualifier, site kind, language and conditional silence flag |
 | `edges` | site → symbol or document key(s) with kind, status, reason, decider |
@@ -701,6 +704,29 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 ## 8. MCP surface
 
+### Product startup and settings (S7)
+
+The binary reads at most 64 KiB of strict UTF-8 JSON from `%USERPROFILE%\.provemap\settings.json`.
+`PROVEMAP_HOME` replaces the directory. Only a missing file uses defaults. Select a local absolute directory
+outside worktrees and the analysed root. The opener checks the path components, refuses aliases, linked files and
+reparse traversal and pins the directories. An optional string `$schema` is editor metadata only. A duplicate,
+unknown key, wrong type or invalid limit stops startup before placement. Library and evaluation callers use
+defaults. No settings reload occurs during the process.
+
+Run `provemap settings-schema` for the nested editor schema and per-field ranges. Defaults are the maxima.
+Numeric minima are 1 except for a 16 MiB worker stack, a 100 ms sweep interval, 4 KiB batch and WAL limits and
+160 hook characters. The loader also requires quick ≤ quiet ≤ maximum delay, ambient file count ≤ entry count,
+ambient file bytes ≤ total bytes and answer defaults ≤ their maxima. Storage reset and placement initialization
+share a wait, separate from the answer wait. Zero remains a valid per-request wait.
+`graph` controls admission, detection, parsing and language proof limits. All active graph components feed
+directory selection and database identity checks. Schema 7 includes the Markdown candidate limit and stores each decoded line end and newline width as one little-endian word. `watch`, `workers`, `storage` and `answers`
+reuse the same graph. A returning lease holder marks startup in the store and hashes the tree even for a
+previously used configuration. Until a full sweep finishes, readers report building and structural tools
+report input_pending. A sweep also records its time and skipped inputs for the live envelope.
+`index --full` rebuilds only the selected graph. An incomplete index returns nonzero with its status.
+
+### Query contract
+
 - rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. Four tools, all read-only: each carries
   `readOnlyHint: true`, readers cannot write (§5), and the server has no write path.
 - **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
@@ -722,10 +748,18 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (the wire shape of both is not yet fixed), pending files,
+- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
   skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
   `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.
+
+The key object contains path, kind, qualified_name and ordinal. Explore includes incoming counts in
+`in_counts` alongside outgoing counts. Relations traverse breadth first and deduplicate sites. A line target uses the indexed line table for outgoing spans.
+Drift returns `items`. Internal page hashes and sizes stay inside the process. Cursors carry an offset and a
+digest of the project, engine, tool, request, answer settings, epoch and version. The final read transaction
+checks this digest. Reissue the same request with the cursor to continue. The server drops snippets first
+and then trailing items to meet the serialized budget. If the envelope or first item cannot fit, the tool
+returns an error. A reader never restores a stale snippet. Span line numbers come from the indexed snapshot, even for unchecked files. In returned key objects literal backslashes are encoded as `\u{5C}` before invisible characters are escaped. Pass the key object unchanged to `relations`.
 
 ## 9. Hooks
 
@@ -865,7 +899,7 @@ limits and trust boundaries remain.
   with the graph facts, version, epoch and metadata unchanged, the unversioned `queue` aside, which keeps what earlier attempts registered; the
   recovery is the explicit `Writer::rebuild`).
 - Bump the existing compatibility/schema component for the new stored status/reason/meta semantics. No table-layout
-  or storage-engine redesign is proposed. O-8's extractor and resolver version components, and the graph-limit defaults, are part of the engine id since the mixed-indexing change 0002 S4 (§2).
+  or storage-engine redesign is proposed. O-8's extractor and resolver version components, and the effective graph limits, are part of the engine id since the mixed-indexing change 0002 S4 (§2).
 
 ### Admission, proof scope and resolution (sections 3, 6 and 7)
 

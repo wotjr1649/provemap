@@ -2,9 +2,7 @@
 //! dump (docs/architecture.md §2, §5, §11).
 
 use crate::confine::Root;
-use crate::data_dir::{
-    Admitted, COMPONENTS, Hooks, Lease, Placement, PlacementError, Reason, admit_with,
-};
+use crate::data_dir::{Admitted, Hooks, Lease, Placement, PlacementError, Reason, admit_with};
 use crate::model::{Edge, FileFacts, Span};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -19,8 +17,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const WAL_CHECKPOINT_BYTES: u64 = 64 << 20;
 /// The longest a reader waits for `min_version` (architecture §10).
 pub const MAX_WAIT: Duration = Duration::from_millis(2000);
-pub(crate) const POLL: Duration = Duration::from_millis(10);
-const BUSY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -365,7 +361,81 @@ fn queued(conn: &Connection) -> Result<Vec<String>> {
     strings(conn, "SELECT path FROM queue ORDER BY path")
 }
 
-fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
+/// Coordinates come from the same decoded bytes as the graph, even if a live read is stale.
+fn line_table(conn: &Connection, path: &str) -> Result<Vec<u8>> {
+    let ends: Vec<u8> = conn
+        .prepare_cached("SELECT line_ends FROM files WHERE path=?1")?
+        .query_row([path], |r| r.get(0))?;
+    if !ends.len().is_multiple_of(4) {
+        return Err(StoreError::Corrupt("invalid line table".into()));
+    }
+    Ok(ends)
+}
+
+pub fn line_span(conn: &Connection, path: &str, line: usize) -> Result<serde_json::Value> {
+    let bytes = line_table(conn, path)?;
+    let (table, _) = bytes.as_chunks::<4>();
+    if line == 0 || line > table.len() {
+        return Err(invalid("line out of range"));
+    }
+    let start = if line == 1 {
+        0
+    } else {
+        u32::from_le_bytes(table[line - 2]) >> 2
+    };
+    let last = u32::from_le_bytes(table[line - 1]);
+    let end = (last >> 2)
+        .checked_sub(last & 3)
+        .filter(|end| *end >= start)
+        .ok_or_else(|| invalid("invalid line bounds"))?;
+    Ok(serde_json::json!({"start_byte":start,"end_byte":end}))
+}
+
+pub fn add_coordinates(conn: &Connection, page: &mut serde_json::Value) -> Result<()> {
+    use serde_json::Value;
+    fn visit<'a>(node: &'a mut Value, by_path: &mut BTreeMap<String, Vec<&'a mut Value>>) {
+        match node {
+            Value::Array(items) => {
+                for item in items {
+                    visit(item, by_path)
+                }
+            }
+            Value::Object(obj) => {
+                let path = obj.get("path").and_then(Value::as_str).map(str::to_owned);
+                for (k, value) in obj {
+                    if matches!(k.as_str(), "span" | "item_span")
+                        && value.is_object()
+                        && let Some(p) = &path
+                    {
+                        by_path.entry(p.clone()).or_default().push(value);
+                    } else {
+                        visit(value, by_path);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    let mut spans = BTreeMap::new();
+    visit(page, &mut spans);
+    for (path, items) in spans {
+        let bytes = line_table(conn, &path)?;
+        let (table, _) = bytes.as_chunks::<4>();
+        let line =
+            |pos: u64| 1 + table.partition_point(|v| u64::from(u32::from_le_bytes(*v) >> 2) <= pos);
+        for span in items {
+            if let (Some(start), Some(end)) =
+                (span["start_byte"].as_u64(), span["end_byte"].as_u64())
+            {
+                span["start_line"] = Value::from(line(start));
+                span["end_line"] = Value::from(line(end.saturating_sub(1).max(start)));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
         .optional()?)
@@ -377,7 +447,7 @@ CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE files (
     path TEXT PRIMARY KEY, language TEXT NOT NULL, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
     hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL,
-    line_count INTEGER NOT NULL DEFAULT 0 CHECK(line_count >= 0), folded_path TEXT NOT NULL DEFAULT ''
+    line_count INTEGER NOT NULL DEFAULT 0 CHECK(line_count >= 0), folded_path TEXT NOT NULL DEFAULT '', line_ends BLOB NOT NULL DEFAULT X''
 ) WITHOUT ROWID;
 CREATE INDEX files_folded ON files(folded_path);
 CREATE TABLE symbols (
@@ -449,12 +519,12 @@ const RESET_MARK: &str = "graph.db.reset";
 // file; Windows is the product platform, so this is handled when another platform is supported.
 fn replace_db(dir: &Path) -> Result<()> {
     std::fs::write(dir.join(RESET_MARK), b"")?;
-    let deadline = Instant::now() + MAX_WAIT;
+    let deadline = Instant::now() + crate::settings::reset_wait();
     while let Err(e) = delete_db(dir) {
         if Instant::now() >= deadline {
             return Err(e);
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(crate::settings::poll());
     }
     Ok(())
 }
@@ -489,7 +559,7 @@ fn new_epoch() -> String {
 }
 
 fn components_text() -> String {
-    COMPONENTS
+    crate::settings::components()
         .iter()
         .map(|(name, version)| format!("{name}={version}"))
         .collect::<Vec<_>>()
@@ -570,7 +640,7 @@ pub fn walk_inputs_for(conn: &Connection, partition: &str) -> Result<Option<Stri
     Ok(Some(serde_json::Value::Object(out).to_string()))
 }
 
-fn read_version(conn: &Connection) -> Result<(String, u64)> {
+pub fn read_version(conn: &Connection) -> Result<(String, u64)> {
     let epoch: String =
         conn.query_row("SELECT value FROM meta WHERE key = 'db_epoch'", [], |r| {
             r.get(0)
@@ -654,7 +724,9 @@ impl Writer {
         let conn = match Self::open_db(dir) {
             Err(e) if is_corrupt(&e) => {
                 let raw = Connection::open(db_path(dir))?;
-                raw.busy_timeout(BUSY)?;
+                raw.busy_timeout(Duration::from_millis(
+                    crate::settings::get().storage.busy_timeout_ms,
+                ))?;
                 // Replacing is the fallback when SQLite cannot even read the schema (a damaged header or schema page).
                 if reset_db(&raw).is_err() {
                     drop(raw);
@@ -679,7 +751,9 @@ impl Writer {
 
     fn open_db(dir: &Path) -> Result<Connection> {
         let mut conn = Connection::open(db_path(dir))?;
-        conn.busy_timeout(BUSY)?;
+        conn.busy_timeout(Duration::from_millis(
+            crate::settings::get().storage.busy_timeout_ms,
+        ))?;
         // Reads every page, so damage anywhere is found before the writer relies on the file.
         let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if check != "ok" {
@@ -696,16 +770,27 @@ impl Writer {
         }
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
         conn.query_row(
-            &format!("PRAGMA journal_size_limit = {WAL_CHECKPOINT_BYTES}"),
+            &format!(
+                "PRAGMA journal_size_limit = {}",
+                crate::settings::get().storage.wal_maintenance_bytes
+            ),
             [],
             |r| r.get::<_, i64>(0),
         )?;
         // The graph is a derived cache: a commit lost in a power cut is rebuilt from the files.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // a full build's pages mostly stay in memory until its commit; readers keep SQLite's default (architecture §10)
-        conn.pragma_update(None, "cache_size", -32 * 1024)?;
+        conn.pragma_update(
+            None,
+            "cache_size",
+            -crate::settings::get().storage.writer_cache_kib,
+        )?;
         // the statements of replace_file, remove_file and set_edge (18), prepared once per connection
-        conn.set_prepared_statement_cache_capacity(32);
+        conn.set_prepared_statement_cache_capacity(
+            crate::settings::get()
+                .storage
+                .writer_statement_cache_entries,
+        );
         if exists == 0 {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA)?;
@@ -725,6 +810,29 @@ impl Writer {
     pub fn rebuild(&mut self) -> Result<()> {
         reset_db(&self.conn)?;
         self.conn = Self::open_db(&self.dir)?;
+        Ok(())
+    }
+
+    /// Removal hints can arrive while the directory is being deleted. Look up the last
+    /// published spelling without opening the disappearing path. '/' sorts just before '0'.
+    pub(crate) fn indexed_subtree(&self, rel: &str) -> Result<bool> {
+        let path = crate::confine::fold_case(rel);
+        Ok(self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM files WHERE folded_path=?1 OR (folded_path>=?2 AND folded_path<?3))")?
+        .query_row(params![path,format!("{path}/"),format!("{path}0")],|r|r.get(0))?)
+    }
+
+    /// The lease holder publishes reconciliation before exposing any cached answers.
+    pub fn begin_startup(&self) -> Result<()> {
+        self.conn
+            .execute("INSERT OR REPLACE INTO meta VALUES ('startup','1')", [])?;
+        Ok(())
+    }
+
+    pub(crate) fn record_sweep(&self, skipped: &[(String, String)]) -> Result<()> {
+        if self._pin.is_some() {
+            let json = serde_json::to_string(skipped).map_err(|_| invalid("invalid sweep data"))?;
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES ('startup','0'),('last_sweep',?1),('skipped',?2)",params![now_ms().to_string(),json])?;
+        }
         Ok(())
     }
 
@@ -811,7 +919,10 @@ impl Writer {
 
     /// `true` when an active reader made restart maintenance defer to a subsequent attempt.
     pub(crate) fn checkpoint(&self, version: u64) -> Result<bool> {
-        self.checkpoint_above(version, WAL_CHECKPOINT_BYTES)
+        self.checkpoint_above(
+            version,
+            crate::settings::get().storage.wal_maintenance_bytes,
+        )
     }
 
     fn checkpoint_above(&self, version: u64, limit: u64) -> Result<bool> {
@@ -1208,8 +1319,8 @@ impl WriteTxn<'_> {
         let c = self.conn();
         let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
         c.prepare_cached(
-            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges, line_count, folded_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges, line_count, folded_path, line_ends)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?
         .execute(
             params![
@@ -1220,7 +1331,7 @@ impl WriteTxn<'_> {
                 f.mtime_ns,
                 f.hash,
                 f.parse_status,
-                serde_json::to_string(&ranges).expect("plain data"), f.line_count, crate::confine::fold_case(&f.path)
+                serde_json::to_string(&ranges).expect("plain data"), f.line_count, crate::confine::fold_case(&f.path), f.line_ends
             ],
         )?;
         // symbols and sites carry the language of the file that holds them (architecture §5): never another value
@@ -1551,7 +1662,9 @@ fn connect(dir: &Path) -> Result<Connection> {
         db_path(dir),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(BUSY)?;
+    conn.busy_timeout(Duration::from_millis(
+        crate::settings::get().storage.busy_timeout_ms,
+    ))?;
     conn.pragma_update(None, "query_only", true)?;
     // a database whose writer has not created its schema yet has nothing to compare, and a damaged one fails at its
     // first read as before
@@ -1665,7 +1778,7 @@ impl Reader {
         wait: Duration,
         query: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<Answer<T>> {
-        let deadline = Instant::now() + wait.min(MAX_WAIT);
+        let deadline = Instant::now() + wait.min(crate::settings::wait());
         loop {
             let now = self.read(|_| Ok(()))?;
             if now.db_epoch != min.db_epoch
@@ -1674,7 +1787,7 @@ impl Reader {
             {
                 break;
             }
-            std::thread::sleep(POLL);
+            std::thread::sleep(crate::settings::poll());
         }
         let mut answer = self.read(query)?;
         answer.reached =
@@ -1714,17 +1827,18 @@ pub fn dump(conn: &Connection) -> Result<String> {
         },
     )?;
     rows(
-        "SELECT path, hash, encoding, parse_status, error_ranges, language, line_count FROM files ORDER BY path",
+        "SELECT path, hash, encoding, parse_status, error_ranges, language, line_count, line_ends FROM files ORDER BY path",
         &mut |r, o| {
             write!(
                 o,
-                "file\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "file\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 s(r, 0)?,
                 s(r, 1)?,
                 s(r, 2)?,
                 s(r, 3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, u32>(6)?,
+                blake3::hash(&r.get::<_, Vec<u8>>(7)?),
                 s(r, 5)?
             )
             .ok();

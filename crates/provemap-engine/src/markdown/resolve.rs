@@ -33,7 +33,7 @@ fn decide(mut e: Edge, targets: Vec<SymbolKey>, weak: bool) -> Edge {
             e.status = Status::Candidate;
             e.reason = Some(Reason::ShortName);
         }
-        2..=10 => {
+        n if n <= crate::settings::get().graph.markdown.max_candidates => {
             e.status = Status::Candidate;
             e.reason = Some(Reason::AmbiguousName);
         }
