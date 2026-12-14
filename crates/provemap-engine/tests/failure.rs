@@ -219,6 +219,43 @@ struct Faults {
     resolve_busy: Arc<AtomicBool>,
     pause_on_busy: std::time::Duration,
     resets: Arc<AtomicUsize>,
+    /// Opt-in observation record of the O5 deadline test; None for every other user.
+    log: Option<Arc<o5_evidence::Log<std::thread::ThreadId>>>,
+}
+
+impl Faults {
+    /// A time stamp, taken only when a record is attached: other users stay uninstrumented.
+    fn stamp(&self) -> Option<std::time::Instant> {
+        self.log.as_ref().map(|_| std::time::Instant::now())
+    }
+
+    /// Records one successful resolution, written by the calling (worker) thread, when a
+    /// record is attached and the stamps were taken.
+    fn mark(
+        &self,
+        site: &SiteRow,
+        kind: o5_evidence::Kind,
+        at: Option<std::time::Instant>,
+        end: Option<std::time::Instant>,
+    ) {
+        let (Some(log), Some(at)) = (&self.log, at) else {
+            return;
+        };
+        let name = match (site.key.path.as_str(), site.name.as_str()) {
+            ("a.toy", "x") => "x",
+            ("a.toy", "y") => "y",
+            _ => "?",
+        };
+        let resets = self.resets.load(Ordering::Relaxed);
+        let entry = o5_evidence::Entry {
+            kind,
+            name,
+            resets,
+            at,
+            end,
+        };
+        log.mark(std::thread::current().id(), entry);
+    }
 }
 
 impl Extractor for Faults {
@@ -251,9 +288,14 @@ impl Extractor for Faults {
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         let edge = Toy.resolve(conn, site)?;
         if self.resolve_busy.swap(false, Ordering::Relaxed) {
+            // B0 and B1 bracket the pause with nothing between them; the entry is written after.
+            let b0 = self.stamp();
             std::thread::sleep(self.pause_on_busy);
+            let b1 = self.stamp();
+            self.mark(site, o5_evidence::Kind::Injected, b0, b1);
             return Err(busy());
         }
+        self.mark(site, o5_evidence::Kind::Resolved, self.stamp(), None);
         Ok(edge)
     }
 
@@ -1116,20 +1158,95 @@ fn o5_watch_defers_busy_work_until_the_periodic_deadline() {
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
 }
 
+/// The waiting file's presence, as the threaded O5 test reads it.
+fn waiting_present(conn: &Connection) -> store::Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM files WHERE path = 'waiting.toy')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Stops and joins the watcher on every path, so an early return or an unwinding assertion
+/// neither leaves it running nor panics a second time.
+struct Worker {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<store::Result<()>>>,
+}
+
+impl Worker {
+    fn signal(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn id(&self) -> std::thread::ThreadId {
+        self.handle
+            .as_ref()
+            .expect("worker not yet joined")
+            .thread()
+            .id()
+    }
+
+    fn join(&mut self) -> std::thread::Result<store::Result<()>> {
+        self.handle.take().expect("worker joined once").join()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if self.handle.is_none() {
+            return;
+        }
+        self.signal();
+        // Reached only when an earlier failure is unwinding: say so without panicking.
+        if !matches!(self.join(), Ok(Ok(()))) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "O5_CLEANUP the worker ended with an error or a panic after an earlier failure"
+            );
+        }
+    }
+}
+
 #[test]
 fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
     use notify::{Event, EventKind};
+    use o5_evidence::{Evidence, Final, Log, Observer, Reason, Sample, Stage, WorkerEnd, judge};
     use provemap_engine::watch::{Timing, run};
     use std::time::{Duration, Instant};
 
     let base = tmp("o5_watch_busy_deadline");
+    // tmp ignores cleanup errors: the base must really be empty before the first put, and
+    // a listing error fails the setup too.
+    assert!(
+        std::fs::read_dir(&base)
+            .expect("O5_SETUP the test base cannot be listed")
+            .next()
+            .is_none(),
+        "O5_SETUP the test base is not empty"
+    );
     let (root, data) = (base.join("root"), base.join("data"));
     put(&root, "a.toy", "def x\nuse x\n");
+    let log = Arc::new(Log::default());
     let faults = Faults {
         pause_on_busy: Duration::from_millis(1_500),
+        log: Some(log.clone()),
         ..Faults::default()
     };
     let mut ix = reopen(&root, &data, faults.clone());
+    // The newly opened store must read as version 0 with the default completion, before
+    // the worker is spawned. Any failure is a setup failure; nothing is cleaned up or retried.
+    let fresh = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap();
+    assert_eq!(
+        (fresh.graph_version, &fresh.value),
+        (0, &Completion::default()),
+        "O5_SETUP the newly opened store is not at version 0 with the default completion"
+    );
+    let baseline = fresh.db_epoch;
     let (send, events) = std::sync::mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
@@ -1138,12 +1255,23 @@ fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
         sweep_every: Duration::from_millis(1_200),
         ..Timing::default()
     };
-    let worker = std::thread::spawn(move || run(&mut ix, &events, &timing, &worker_stop));
+    let mut worker = Worker {
+        stop,
+        handle: Some(std::thread::spawn(move || {
+            run(&mut ix, &events, &timing, &worker_stop)
+        })),
+    };
     let startup = Instant::now();
-    while !completion(&data).full_sweep_seen && startup.elapsed() < Duration::from_secs(4) {
+    let mut seen = completion(&data).full_sweep_seen;
+    while !seen && startup.elapsed() < Duration::from_secs(4) {
         std::thread::sleep(Duration::from_millis(5));
+        seen = completion(&data).full_sweep_seen;
     }
+    // No fault is sent into a startup that was not seen to complete. Unwinding stops and
+    // joins the worker.
+    assert!(seen, "O5_SETUP startup completion was not seen within 4 s");
 
+    let mut observer = Observer::default();
     put(&root, "waiting.toy", "def missed_event\n");
     put(&root, "a.toy", "def y\nuse y\n");
     faults.resolve_busy.store(true, Ordering::Relaxed);
@@ -1153,32 +1281,1334 @@ fn o5_ordinary_busy_does_not_move_an_elapsed_periodic_deadline() {
     while faults.resets.load(Ordering::Relaxed) == 0 && event.elapsed() < Duration::from_secs(4) {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let rolled_back = faults.resets.load(Ordering::Relaxed) == 1;
+    let sampled_resets = faults.resets.load(Ordering::Relaxed);
+    let rolled_back = sampled_resets == 1;
     let after_busy = Instant::now();
     let mut caught_up = false;
     while after_busy.elapsed() < Duration::from_millis(550) {
-        caught_up = Reader::open(&data)
-            .unwrap()
-            .read(|conn| {
-                Ok(conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = 'waiting.toy')",
-                    [],
-                    |r| r.get(0),
-                )?)
-            })
-            .unwrap()
-            .value;
+        // One fresh reader per iteration, dropped before the sleep. P1 is the first action
+        // of the query, once the read transaction holds its snapshot. P2 follows the read's
+        // return and the reader's drop.
+        let p0 = Instant::now();
+        let mut p1 = p0;
+        let outcome = match Reader::open(&data) {
+            Err(_) => Err(Stage::Open),
+            Ok(mut reader) => reader
+                .read(|conn| {
+                    p1 = Instant::now();
+                    waiting_present(conn)
+                })
+                .map_err(|_| Stage::Read),
+        };
+        let p2 = Instant::now();
+        match outcome {
+            Ok(answer) => {
+                caught_up = answer.value;
+                observer.admit(
+                    answer.db_epoch == baseline,
+                    caught_up,
+                    Sample {
+                        p0,
+                        p1,
+                        p2,
+                        version: answer.graph_version,
+                    },
+                );
+            }
+            // An error is never read as a negative and never retried.
+            Err(stage) => {
+                observer.fail(stage);
+                break;
+            }
+        }
         if caught_up {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    stop.store(true, Ordering::Relaxed);
-    worker.join().unwrap().unwrap();
-    assert!(rolled_back);
+    worker.signal();
+    observer.close();
+    let worker_id = worker.id();
+    // The one join; only its bounded category is kept.
+    let worker_end = o5_evidence::end(&worker.join());
+
+    // After the join only: the worker's entries, the final counts and one separate
+    // snapshot. A read error here is kept as data and cannot decide the old assertions.
+    let (entries, marks_invalid) = log.finish(worker_id);
+    let final_state = Reader::open(&data)
+        .ok()
+        .and_then(|mut reader| {
+            reader
+                .read(|conn| Ok((store::completion(conn)?, waiting_present(conn)?)))
+                .ok()
+        })
+        .map(|answer| Final {
+            epoch_ok: answer.db_epoch == baseline,
+            version: answer.graph_version,
+            present: answer.value.1,
+            ready: answer.value.0.index_state() == "ready",
+        });
+    let mut evidence = Evidence {
+        startup: seen,
+        worker: worker_end,
+        entries,
+        marks_invalid,
+        sampled_resets,
+        origin: after_busy,
+        observer,
+        final_resets: faults.resets.load(Ordering::Relaxed),
+        flag_consumed: !faults.resolve_busy.load(Ordering::Relaxed),
+        final_state,
+        equality: None,
+    };
+    // Judged before the comparison runs, so the comparison is still "not reached" here.
+    let pending = judge(&evidence);
+    // Without a poll error the original worker check comes first, now by category only.
+    // With one, the stage stays the primary failure and the join category is reported
+    // beside it; neither case runs the comparison.
+    if pending.error.is_none() {
+        assert_eq!(
+            pending.worker,
+            WorkerEnd::Returned,
+            "O5_WORKER the watcher ended with an error or a panic: {pending:?}"
+        );
+    }
+    assert_eq!(
+        pending.error, None,
+        "O5_POLL_ERROR an open or read error ended the observer; it is a hard failure, not a missed poll: {pending:?}"
+    );
+    assert!(
+        rolled_back,
+        "O5_SAMPLED_RESETS the reset count was {sampled_resets} at the sample, not 1; this alone \
+         does not show whether the rollback happened: {pending:?}"
+    );
     assert!(
         caught_up,
-        "the elapsed periodic deadline was moved after ordinary BUSY"
+        "O5_MISS no admitted iteration saw a positive result for waiting.toy before the loop \
+         ended; the cause is not established by this run: {pending:?}"
     );
+    let (complete, full) = (complete_dump(&data), full_dump(&root, &base.join("full")));
+    evidence.equality = Some(complete == full);
+    let report = judge(&evidence);
+    assert_eq!(
+        complete, full,
+        "O5_EQUALITY the complete and full dumps differ: {report:?}"
+    );
+    assert_eq!(report.reason, Reason::Accepted, "O5_EVIDENCE {report:?}");
+}
+
+#[test]
+fn o5_busy_recovery_preserves_snapshot_and_matches_full() {
+    type Projection = (
+        Vec<String>,
+        Vec<(String, String, String)>,
+        Vec<String>,
+        &'static str,
+    );
+
+    // files, symbols, queue and readiness as one read transaction sees them
+    fn project(conn: &Connection) -> store::Result<Projection> {
+        let files: Vec<String> = conn
+            .prepare("SELECT path FROM files ORDER BY path")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let symbols: Vec<(String, String, String)> = conn
+            .prepare("SELECT path, kind, name FROM symbols ORDER BY path, kind, name")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let state = store::completion(conn)?;
+        let ready = state.index_state();
+        Ok((files, symbols, state.queued, ready))
+    }
+
+    fn def(path: &str, name: &str) -> (String, String, String) {
+        (path.into(), "toy_def".into(), name.into())
+    }
+
+    let base = tmp("o5_busy_recovery_snapshot");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\nuse x\n");
+    let faults = Faults::default();
+    let mut ix = reopen(&root, &data, faults.clone());
+    let initial = ix.sweep().unwrap().version.unwrap();
+    let old = complete_dump(&data);
+    let epoch = Reader::open(&data)
+        .unwrap()
+        .read(store::completion)
+        .unwrap()
+        .db_epoch;
+
+    put(&root, "a.toy", "def y\nuse y\n");
+    put(&root, "waiting.toy", "def missed_event\n");
+    faults.resolve_busy.store(true, Ordering::Relaxed);
+    let Err(StoreError::Sqlite(error)) = ix.update(&["a.toy".into()]) else {
+        panic!("expected the injected resolver BUSY");
+    };
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+    assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
+    assert_eq!(ix.writer().graph_version().unwrap(), initial);
+    assert_eq!(completion(&data).queued, [".git/HEAD", "a.toy"]);
+    assert!(completion(&data).require_ready().is_err());
+    assert_eq!(raw_dump(&data), old);
+
+    let queued = vec![".git/HEAD".to_string(), "a.toy".to_string()];
+    let old_view: Projection = (
+        vec!["a.toy".into()],
+        vec![def("a.toy", "x")],
+        queued,
+        "building",
+    );
+    let mut reader = Reader::open(&data).unwrap();
+    let during = reader
+        .read(|conn| {
+            assert_eq!(project(conn)?, old_view);
+            // the separate writer publishes while this read transaction stays open
+            assert_eq!(ix.sweep().unwrap().version, Some(initial + 1));
+            assert_eq!(project(conn)?, old_view);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        (during.db_epoch.as_str(), during.graph_version),
+        (epoch.as_str(), initial)
+    );
+
+    // the same Reader sees the recovery in its next transaction
+    let after = reader.read(project).unwrap();
+    assert_eq!(
+        (after.db_epoch.as_str(), after.graph_version),
+        (epoch.as_str(), initial + 1)
+    );
+    assert_eq!(
+        after.value,
+        (
+            vec!["a.toy".to_string(), "waiting.toy".into()],
+            vec![def("a.toy", "y"), def("waiting.toy", "missed_event")],
+            vec![],
+            "ready",
+        )
+    );
+    assert_eq!(faults.resets.load(Ordering::Relaxed), 1);
+    drop((reader, ix));
     assert_eq!(complete_dump(&data), full_dump(&root, &base.join("full")));
+}
+
+// Task 264: evidence for the threaded O5 test above (design 263). This module holds the
+// typed records, the worker-side Log, the Observer and judge(), the one acceptance and
+// report path. The threaded test feeds it recorded facts. The four tests below feed it
+// fabricated records, with a real Instant base plus fixed offsets and no I/O, thread
+// work or sleeping. Nothing here reproduces or reruns the historical failure.
+mod o5_evidence {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    /// The unmodified periodic interval of the threaded test.
+    pub const T: Duration = Duration::from_millis(1_200);
+    /// The unmodified observation window, counted from the sampled reset.
+    const GUARD: Duration = Duration::from_millis(550);
+
+    /// X and R are Resolved; the injected resolution holds B0 and B1 in one entry.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Kind {
+        Resolved,
+        Injected,
+    }
+
+    /// One successful resolution of the worker. For the injected one, at is B0, taken
+    /// immediately before the pause, and end is B1, taken immediately after it.
+    #[derive(Clone, Copy)]
+    pub struct Entry {
+        pub kind: Kind,
+        pub name: &'static str,
+        pub resets: usize,
+        pub at: Instant,
+        pub end: Option<Instant>,
+    }
+
+    /// The accepted sequence X, injected (B0, B1), R: kind, site name, reset count.
+    const WANT: [(Kind, &str, usize); 3] = [
+        (Kind::Resolved, "x", 0),
+        (Kind::Injected, "y", 0),
+        (Kind::Resolved, "y", 1),
+    ];
+
+    struct Marks<I> {
+        entries: [Option<Entry>; 3],
+        len: usize,
+        who: Option<I>,
+        invalid: bool,
+    }
+
+    /// Worker-side record of resolutions, with three entries. Only the worker writes it and
+    /// the observer reads it after the join. A fourth entry, a second writer or a poisoned
+    /// lock makes it invalid; nothing is dropped silently. The writer identity is generic
+    /// so that synthetic cases compare fixed identities with the same code as the real
+    /// ThreadId comparison.
+    pub struct Log<I>(Mutex<Marks<I>>);
+
+    impl<I> Default for Log<I> {
+        fn default() -> Self {
+            Log(Mutex::new(Marks {
+                entries: [None; 3],
+                len: 0,
+                who: None,
+                invalid: false,
+            }))
+        }
+    }
+
+    impl<I: Copy + PartialEq> Log<I> {
+        pub fn mark(&self, who: I, entry: Entry) {
+            let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let m = &mut *guard;
+            m.invalid |= *m.who.get_or_insert(who) != who;
+            match m.entries.get_mut(m.len) {
+                Some(slot) => {
+                    *slot = Some(entry);
+                    m.len += 1;
+                }
+                None => m.invalid = true,
+            }
+        }
+
+        /// After the join: the entries, and whether any of them cannot be trusted.
+        pub fn finish(&self, worker: I) -> ([Option<Entry>; 3], bool) {
+            let poisoned = self.0.is_poisoned();
+            let m = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                m.entries,
+                poisoned || m.invalid || m.who.is_some_and(|w| w != worker),
+            )
+        }
+    }
+
+    /// One admitted observer iteration: P0 before the open, P1 once the read transaction
+    /// holds its snapshot, P2 after the read returned.
+    #[derive(Clone, Copy)]
+    pub struct Sample {
+        pub p0: Instant,
+        pub p1: Instant,
+        pub p2: Instant,
+        pub version: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Stage {
+        Open,
+        Read,
+    }
+
+    /// How the watcher thread ended. Only this category is kept: neither the error nor the
+    /// panic payload is printed.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum WorkerEnd {
+        Returned,
+        Failed,
+        Panicked,
+    }
+
+    /// The category of the one join result.
+    pub fn end<E>(joined: &std::thread::Result<Result<(), E>>) -> WorkerEnd {
+        match joined {
+            Ok(Ok(())) => WorkerEnd::Returned,
+            Ok(Err(_)) => WorkerEnd::Failed,
+            Err(_) => WorkerEnd::Panicked,
+        }
+    }
+
+    /// Constant-space summary of the timed loop. An answer is consistent only as negative
+    /// at version 1 or positive at version 2 of the baseline epoch, in order, before the
+    /// first positive, while the loop is open. The first inconsistency stays on record.
+    /// A call after the loop closed or after a positive marks the summary invalid but is
+    /// not counted and stores nothing, so it cannot turn a miss into a pass.
+    #[derive(Default)]
+    pub struct Observer {
+        count: u8,
+        first_negative: Option<Sample>,
+        last_negative: Option<Sample>,
+        positive: Option<Sample>,
+        bad: Option<u8>,
+        error: Option<Stage>,
+        closed: bool,
+    }
+
+    impl Observer {
+        pub fn admit(&mut self, epoch_ok: bool, present: bool, s: Sample) {
+            let prev = self.positive.or(self.last_negative);
+            let sound = epoch_ok
+                && matches!((s.version, present), (1, false) | (2, true))
+                && s.p0 <= s.p1
+                && s.p1 <= s.p2
+                && prev.is_none_or(|p| p.p2 <= s.p0);
+            let open = !self.closed && self.positive.is_none();
+            let next = self.count.checked_add(1);
+            if !open || !sound || next.is_none() {
+                self.bad = self.bad.or(Some(next.unwrap_or(u8::MAX)));
+            }
+            let Some(n) = next.filter(|_| open) else {
+                return;
+            };
+            self.count = n;
+            if present {
+                self.positive = Some(s);
+            } else {
+                self.first_negative = self.first_negative.or(Some(s));
+                self.last_negative = Some(s);
+            }
+        }
+
+        /// An open or read error is a hard failure, fatal before the old Boolean existed.
+        /// It is never read as a negative sample.
+        pub fn fail(&mut self, stage: Stage) {
+            self.error = self.error.or(Some(stage));
+        }
+
+        pub fn close(&mut self) {
+            self.closed = true;
+        }
+    }
+
+    /// A post-join snapshot. It is evidence of the eventual state only.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Final {
+        pub epoch_ok: bool,
+        pub version: u64,
+        pub present: bool,
+        pub ready: bool,
+    }
+
+    pub const FINAL_OK: Final = Final {
+        epoch_ok: true,
+        version: 2,
+        present: true,
+        ready: true,
+    };
+
+    pub struct Evidence {
+        /// The startup completion marker the setup loop last read.
+        pub startup: bool,
+        pub worker: WorkerEnd,
+        pub entries: [Option<Entry>; 3],
+        pub marks_invalid: bool,
+        /// The reset count at the old rolled_back sample.
+        pub sampled_resets: usize,
+        /// The origin of the 550 ms window, taken right after that sample.
+        pub origin: Instant,
+        pub observer: Observer,
+        pub final_resets: usize,
+        pub flag_consumed: bool,
+        pub final_state: Option<Final>,
+        /// None: the complete-versus-full comparison was not reached.
+        pub equality: Option<bool>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Reason {
+        Accepted,
+        SetupFailed,
+        SequenceInvalid,
+        OrdinaryUnproved,
+        CrossingUnproved,
+        /// The reset count was not one at the old sample. This alone does not show
+        /// whether the rollback happened.
+        SampledResets,
+        FinalResets,
+        RecoveryMissing,
+        ReadError,
+        /// The watcher returned an error or panicked.
+        WorkerFailed,
+        PollInconsistent,
+        NoPoll,
+        NegativeOnly,
+        FinalState,
+        EqualityFailed,
+        EqualityNotReached,
+        /// The old caught_up Boolean alone.
+        Miss,
+    }
+
+    /// The old assertion message's causal claim.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Attribution {
+        DeadlineMoved,
+    }
+
+    /// Where a snapshot sits against the window. Evidence only: the Boolean of an
+    /// admitted poll decides, and a sample at or past the boundary does not date the
+    /// actual return.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Class {
+        /// P2 inside the window.
+        Inside,
+        /// P1 inside, P2 at or past the boundary.
+        SnapshotInside,
+        /// P0 inside, P1 at or past the boundary.
+        Overlap,
+        /// P0 at or past the boundary: the guard admitted the iteration earlier.
+        Late,
+    }
+
+    /// P0 - A, P1 - A and P2 - A at full precision; None when a sample precedes the origin.
+    fn offsets(origin: Instant, s: Sample) -> Option<[Duration; 3]> {
+        let at = |t: Instant| t.checked_duration_since(origin);
+        Some([at(s.p0)?, at(s.p1)?, at(s.p2)?])
+    }
+
+    fn class([p0, p1, p2]: [Duration; 3]) -> Class {
+        if p2 < GUARD {
+            Class::Inside
+        } else if p1 < GUARD {
+            Class::SnapshotInside
+        } else if p0 < GUARD {
+            Class::Overlap
+        } else {
+            Class::Late
+        }
+    }
+
+    /// Debug output is the bounded diagnostic of the threaded test. It carries no causal
+    /// claim: the old one is only available through legacy_claim() and is never printed.
+    #[derive(Debug)]
+    pub struct Report {
+        /// The old judgment alone, kept beside the stricter one.
+        pub legacy: Reason,
+        /// The first failing dimension, or the legacy outcome when none fails.
+        pub reason: Reason,
+        /// Hard failure, setup, branch, reset and recovery, observer, final snapshot,
+        /// comparison.
+        pub problems: [Option<Reason>; 7],
+        /// No input of this evidence can show why a poll missed, so none is claimed.
+        pub attribution: Option<Attribution>,
+        /// B0 - X and B1 - B0, measured even when the sequence is incomplete.
+        pub ordinary: Option<Duration>,
+        pub crossing: Option<Duration>,
+        pub sequence_ok: bool,
+        pub polls_consistent: bool,
+        pub eventual: bool,
+        pub polls: u8,
+        pub first_bad: Option<u8>,
+        pub error: Option<Stage>,
+        pub worker: WorkerEnd,
+        /// The first positive and the first and last negative sample: class and checked
+        /// P0 - A, P1 - A, P2 - A offsets.
+        pub positive: Option<Class>,
+        pub first_negative: Option<Class>,
+        pub last_negative: Option<Class>,
+        pub positive_at: Option<[Duration; 3]>,
+        pub first_negative_at: Option<[Duration; 3]>,
+        pub last_negative_at: Option<[Duration; 3]>,
+    }
+
+    impl Report {
+        /// What the old assertion message would have claimed, for comparison only.
+        pub fn legacy_claim(&self) -> Option<Attribution> {
+            (self.legacy == Reason::Miss).then_some(Attribution::DeadlineMoved)
+        }
+    }
+
+    pub fn judge(e: &Evidence) -> Report {
+        let o = &e.observer;
+        let legacy = if o.error.is_some() {
+            Reason::ReadError
+        } else if e.worker != WorkerEnd::Returned {
+            Reason::WorkerFailed
+        } else if e.sampled_resets != 1 {
+            Reason::SampledResets
+        } else if o.positive.is_none() {
+            Reason::Miss
+        } else {
+            match e.equality {
+                Some(true) => Reason::Accepted,
+                Some(false) => Reason::EqualityFailed,
+                None => Reason::EqualityNotReached,
+            }
+        };
+
+        // Branch. X, B0 and B1 are stamps of one worker, in order. The unobserved startup
+        // completion S satisfies X <= S, so any periodic selection after startup is at or
+        // after S + T >= X + T. B0 - X < T therefore puts the injected selection before
+        // every periodic one: the event was consumed by the ordinary path. S <= B0 then
+        // gives the armed deadline D <= B0 + T, and B1 - B0 > T puts B1 after it, so D had
+        // elapsed by B1. D itself was never sampled. This is a sufficient witness and can
+        // reject a slow genuine run. R follows the reset and precedes publication, so no
+        // stamp dates the COMMIT or the next selection.
+        let entry = |i: usize| e.entries[i];
+        let fits = |i: usize| {
+            entry(i).is_some_and(|m| {
+                (m.kind, m.name, m.resets) == WANT[i]
+                    && (m.kind == Kind::Injected) == m.end.is_some()
+            })
+        };
+        let times = [
+            entry(0).map(|m| m.at),
+            entry(1).map(|m| m.at),
+            entry(1).and_then(|m| m.end),
+            entry(2).map(|m| m.at),
+        ];
+        let span = |a: usize, b: usize| -> Option<Duration> {
+            times[b]?.checked_duration_since(times[a]?)
+        };
+        let ordered = times
+            .windows(2)
+            .all(|w| w[0].zip(w[1]).is_none_or(|(a, b)| b >= a));
+        let prefix_ok = !e.marks_invalid && ordered && fits(0) && fits(1);
+        let (ordinary, crossing) = (span(0, 1), span(1, 2));
+        let branch = if !prefix_ok {
+            Some(Reason::SequenceInvalid)
+        } else if ordinary.is_none_or(|d| d >= T) {
+            Some(Reason::OrdinaryUnproved)
+        } else if crossing.is_none_or(|d| d <= T) {
+            Some(Reason::CrossingUnproved)
+        } else {
+            None
+        };
+
+        // The reset counts and the one-shot flag are counted and ordered here; neither
+        // confirms a cleanup.
+        let reset = if e.sampled_resets != 1 {
+            Some(Reason::SampledResets)
+        } else if e.final_resets != 1 || !e.flag_consumed {
+            Some(Reason::FinalResets)
+        } else if !fits(2) {
+            Some(Reason::RecoveryMissing)
+        } else {
+            None
+        };
+
+        let at_of = |s: Option<Sample>| s.and_then(|s| offsets(e.origin, s));
+        let (positive_at, first_negative_at, last_negative_at) = (
+            at_of(o.positive),
+            at_of(o.first_negative),
+            at_of(o.last_negative),
+        );
+        let samples = [o.positive, o.first_negative, o.last_negative];
+        let polls_consistent = o.bad.is_none()
+            && o.closed
+            && samples
+                .iter()
+                .flatten()
+                .all(|s| offsets(e.origin, *s).is_some());
+        // An open or read error ended the loop: it is the primary hard failure, ahead of a
+        // join failure, which is reported beside it. Absence of samples is then no miss.
+        let hard = match (o.error, e.worker) {
+            (Some(_), _) => Some(Reason::ReadError),
+            (None, WorkerEnd::Returned) => None,
+            (None, _) => Some(Reason::WorkerFailed),
+        };
+        let observer = if !polls_consistent {
+            Some(Reason::PollInconsistent)
+        } else if o.error.is_some() {
+            None
+        } else if o.count == 0 {
+            Some(Reason::NoPoll)
+        } else if o.positive.is_none() {
+            Some(Reason::NegativeOnly)
+        } else {
+            None
+        };
+
+        let final_ok = e.final_state == Some(FINAL_OK);
+        let problems = [
+            hard,
+            (!e.startup).then_some(Reason::SetupFailed),
+            branch,
+            reset,
+            observer,
+            (!final_ok).then_some(Reason::FinalState),
+            match e.equality {
+                Some(true) => None,
+                Some(false) => Some(Reason::EqualityFailed),
+                None => Some(Reason::EqualityNotReached),
+            },
+        ];
+        Report {
+            legacy,
+            reason: problems.iter().flatten().next().copied().unwrap_or(legacy),
+            problems,
+            attribution: None,
+            ordinary,
+            crossing,
+            sequence_ok: prefix_ok && fits(2),
+            polls_consistent,
+            eventual: e.final_resets == 1 && final_ok,
+            polls: o.count,
+            first_bad: o.bad,
+            error: o.error,
+            worker: e.worker,
+            positive: positive_at.map(class),
+            first_negative: first_negative_at.map(class),
+            last_negative: last_negative_at.map(class),
+            positive_at,
+            first_negative_at,
+            last_negative_at,
+        }
+    }
+
+    pub fn at(base: Instant, ms: u64) -> Instant {
+        base.checked_add(Duration::from_millis(ms))
+            .expect("a fixed offset fits the Instant range")
+    }
+
+    /// The accepted sequence entered through Log by fixed writer 1, at offsets X, B0, B1, R.
+    pub fn record(base: Instant, ms: [u64; 4]) -> Log<u8> {
+        let log = Log::default();
+        let [x, b, r] = WANT;
+        let rows = [(x, ms[0], None), (b, ms[1], Some(ms[2])), (r, ms[3], None)];
+        for ((kind, name, resets), start, end) in rows {
+            let entry = Entry {
+                kind,
+                name,
+                resets,
+                at: at(base, start),
+                end: end.map(|ms| at(base, ms)),
+            };
+            log.mark(1, entry);
+        }
+        log
+    }
+
+    pub fn sample(origin: Instant, p0: u64, p1: u64, p2: u64, version: u64) -> Sample {
+        Sample {
+            p0: at(origin, p0),
+            p1: at(origin, p1),
+            p2: at(origin, p2),
+            version,
+        }
+    }
+
+    /// A closed observer fed rows of (P0, P1, P2 offsets from the origin, version, present).
+    pub fn observed(origin: Instant, rows: &[(u64, u64, u64, u64, bool)]) -> Observer {
+        let mut o = Observer::default();
+        for &(p0, p1, p2, version, present) in rows {
+            o.admit(true, present, sample(origin, p0, p1, p2, version));
+        }
+        o.close();
+        o
+    }
+
+    /// X at the base, then B0, B1 and R at the given offsets; one reset; one positive
+    /// version-2 poll shortly after R; final ready state; equality passed.
+    pub fn accepted(base: Instant, b0: u64, b1: u64, r: u64) -> Evidence {
+        let (entries, marks_invalid) = record(base, [0, b0, b1, r]).finish(1);
+        let origin = at(base, r);
+        Evidence {
+            startup: true,
+            worker: WorkerEnd::Returned,
+            entries,
+            marks_invalid,
+            sampled_resets: 1,
+            origin,
+            observer: observed(origin, &[(5, 6, 7, 2, true)]),
+            final_resets: 1,
+            flag_consumed: true,
+            final_state: Some(FINAL_OK),
+            equality: Some(true),
+        }
+    }
+
+    /// The accepted evidence with its polls replaced; offsets count from its origin.
+    pub fn polled(base: Instant, rows: &[(u64, u64, u64, u64, bool)]) -> Evidence {
+        let e = accepted(base, 100, 1_600, 1_700);
+        Evidence {
+            observer: observed(e.origin, rows),
+            ..e
+        }
+    }
+}
+
+/// A named mutation of accepted evidence and the reason it must be judged with.
+type Row = (
+    &'static str,
+    fn(&mut o5_evidence::Evidence),
+    o5_evidence::Reason,
+);
+
+#[test]
+fn o5_witness_requires_an_ordinary_crossing() {
+    use o5_evidence::{Entry, Reason, T, accepted, at, judge};
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    // Ordinary selection well inside T, with the full pause spanning T.
+    let inside = judge(&accepted(base, 100, 1_600, 1_700));
+    assert_eq!(
+        (inside.ordinary, inside.crossing),
+        (
+            Some(Duration::from_millis(100)),
+            Some(Duration::from_millis(1_500))
+        ),
+        "O5_ORDINARY_SANITY spans"
+    );
+    assert_eq!(
+        (inside.legacy, inside.reason),
+        (Reason::Accepted, Reason::Accepted),
+        "O5_ORDINARY_SANITY verdict"
+    );
+    // Same positive facts, but B0 - X is exactly T: the ordinary branch is not proved.
+    let at_bound = judge(&accepted(base, 1_200, 2_700, 2_800));
+    assert_eq!(
+        (
+            at_bound.ordinary,
+            at_bound.sequence_ok,
+            at_bound.polls_consistent,
+            at_bound.legacy
+        ),
+        (Some(T), true, true, Reason::Accepted),
+        "O5_ORDINARY_UNPROVED input at the bound, old projection accepts"
+    );
+    assert_eq!(
+        at_bound.reason,
+        Reason::OrdinaryUnproved,
+        "O5_ORDINARY_UNPROVED"
+    );
+
+    // Both inequalities are strict, in whole milliseconds. The old judgment accepts every row.
+    for (b0, b1, want) in [
+        (1_199, 2_699, Reason::Accepted),
+        (1_201, 2_701, Reason::OrdinaryUnproved),
+        (100, 1_300, Reason::CrossingUnproved),
+        (100, 1_299, Reason::CrossingUnproved),
+        (100, 1_301, Reason::Accepted),
+    ] {
+        let report = judge(&accepted(base, b0, b1, b1 + 100));
+        assert_eq!(
+            (report.legacy, report.reason),
+            (Reason::Accepted, want),
+            "O5_ORDINARY_ROW b0={b0} b1={b1}"
+        );
+    }
+
+    // A reversed pause or a missing X leaves the sequence unproved, not just the bound.
+    let mut reversed = accepted(base, 100, 1_600, 1_700);
+    reversed.entries[1] = reversed.entries[1].map(|m| Entry {
+        end: Some(at(base, 50)),
+        ..m
+    });
+    let reversed = judge(&reversed);
+    assert_eq!(
+        (reversed.reason, reversed.crossing),
+        (Reason::SequenceInvalid, None),
+        "O5_ORDINARY_REVERSED"
+    );
+    let mut no_x = accepted(base, 100, 1_600, 1_700);
+    no_x.entries[0] = None;
+    let no_x = judge(&no_x);
+    assert_eq!(
+        (no_x.reason, no_x.ordinary),
+        (Reason::SequenceInvalid, None),
+        "O5_ORDINARY_NO_X"
+    );
+}
+
+#[test]
+fn o5_witness_requires_the_injected_sequence() {
+    use o5_evidence::{Entry, Evidence, Kind, Reason, WorkerEnd, accepted, at, end, judge, record};
+    use std::time::Instant;
+
+    let base = Instant::now();
+    let rows: [Row; 15] = [
+        ("accepted sequence", |_: &mut Evidence| {}, Reason::Accepted),
+        (
+            "wrong site",
+            |e: &mut Evidence| e.entries[1] = e.entries[1].map(|m| Entry { name: "?", ..m }),
+            Reason::SequenceInvalid,
+        ),
+        (
+            "startup not confirmed",
+            |e: &mut Evidence| e.startup = false,
+            Reason::SetupFailed,
+        ),
+        (
+            "no injection recorded, as after a real error before it",
+            |e: &mut Evidence| e.entries[1] = None,
+            Reason::SequenceInvalid,
+        ),
+        (
+            "injected entry without its pause end",
+            |e: &mut Evidence| e.entries[1] = e.entries[1].map(|m| Entry { end: None, ..m }),
+            Reason::SequenceInvalid,
+        ),
+        (
+            "second injection in place of the recovery",
+            |e: &mut Evidence| {
+                e.entries[2] = e.entries[2].map(|m| Entry {
+                    kind: Kind::Injected,
+                    resets: 0,
+                    ..m
+                });
+            },
+            Reason::RecoveryMissing,
+        ),
+        (
+            "recovery stamped before the reset",
+            |e: &mut Evidence| e.entries[2] = e.entries[2].map(|m| Entry { resets: 0, ..m }),
+            Reason::RecoveryMissing,
+        ),
+        (
+            "recovery missing",
+            |e: &mut Evidence| e.entries[2] = None,
+            Reason::RecoveryMissing,
+        ),
+        (
+            "extra reset after the sample",
+            |e: &mut Evidence| e.final_resets = 2,
+            Reason::FinalResets,
+        ),
+        (
+            "one-shot flag not consumed",
+            |e: &mut Evidence| e.flag_consumed = false,
+            Reason::FinalResets,
+        ),
+        (
+            "reset count other than one at the sample",
+            |e: &mut Evidence| e.sampled_resets = 2,
+            Reason::SampledResets,
+        ),
+        (
+            "recovery stamped before B1",
+            |e: &mut Evidence| {
+                e.entries[2] = e.entries[2]
+                    .zip(e.entries[0])
+                    .map(|(r, x)| Entry { at: x.at, ..r });
+            },
+            Reason::SequenceInvalid,
+        ),
+        (
+            "record flagged invalid",
+            |e: &mut Evidence| e.marks_invalid = true,
+            Reason::SequenceInvalid,
+        ),
+        (
+            "watcher returned an error",
+            |e: &mut Evidence| e.worker = WorkerEnd::Failed,
+            Reason::WorkerFailed,
+        ),
+        (
+            "watcher panicked",
+            |e: &mut Evidence| e.worker = WorkerEnd::Panicked,
+            Reason::WorkerFailed,
+        ),
+    ];
+    for (label, mutate, want) in rows {
+        let mut e = accepted(base, 100, 1_600, 1_700);
+        mutate(&mut e);
+        assert_eq!(judge(&e).reason, want, "O5_SEQUENCE {label}");
+    }
+
+    // The three join outcomes map to their categories without a thread.
+    let returned: std::thread::Result<Result<(), ()>> = Ok(Ok(()));
+    let failed: std::thread::Result<Result<(), ()>> = Ok(Err(()));
+    let panicked: std::thread::Result<Result<(), ()>> = Err(Box::new("worker panic"));
+    assert_eq!(
+        (end(&returned), end(&failed), end(&panicked)),
+        (WorkerEnd::Returned, WorkerEnd::Failed, WorkerEnd::Panicked),
+        "O5_WORKER_END"
+    );
+
+    // A valid X/B prefix without R still proves the branch but cannot pass the case.
+    let mut prefix = accepted(base, 100, 1_600, 1_700);
+    prefix.entries[2] = None;
+    let prefix = judge(&prefix);
+    assert_eq!(
+        (
+            prefix.ordinary.is_some(),
+            prefix.crossing.is_some(),
+            prefix.sequence_ok,
+            prefix.reason
+        ),
+        (true, true, false, Reason::RecoveryMissing),
+        "O5_SEQUENCE_PREFIX"
+    );
+
+    // The record itself, with fixed writer identities: an entry from a writer other than
+    // the run thread, or a fourth entry, invalidates it. The prefix stays measurable.
+    let from = |(entries, marks_invalid)| Evidence {
+        entries,
+        marks_invalid,
+        ..accepted(base, 100, 1_600, 1_700)
+    };
+    let times = [0, 100, 1_600, 1_700];
+    assert_eq!(
+        judge(&from(record(base, times).finish(1))).reason,
+        Reason::Accepted,
+        "O5_LOG_OWN"
+    );
+    let foreign = judge(&from(record(base, times).finish(2)));
+    assert_eq!(
+        (foreign.ordinary.is_some(), foreign.reason),
+        (true, Reason::SequenceInvalid),
+        "O5_LOG_FOREIGN_WORKER"
+    );
+    let full = record(base, times);
+    full.mark(
+        1,
+        Entry {
+            kind: Kind::Resolved,
+            name: "y",
+            resets: 1,
+            at: at(base, 1_800),
+            end: None,
+        },
+    );
+    assert_eq!(
+        judge(&from(full.finish(1))).reason,
+        Reason::SequenceInvalid,
+        "O5_LOG_OVERFLOW"
+    );
+}
+
+#[test]
+fn o5_poll_distinguishes_absent_and_negative_samples() {
+    use o5_evidence::{
+        Attribution, Class, Evidence, Observer, Reason, Stage, WorkerEnd, accepted, at, end, judge,
+        observed, polled, sample,
+    };
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    // Valid worker offsets, one reset, successful join, eventual ready/present
+    // version 2, but no admitted iteration and no completed read.
+    let no_poll = judge(&Evidence {
+        observer: observed(base, &[]),
+        equality: None,
+        ..accepted(base, 100, 1_600, 1_700)
+    });
+    assert_eq!(
+        (no_poll.legacy, no_poll.eventual, no_poll.sequence_ok),
+        (Reason::Miss, true, true),
+        "O5_NO_POLL input is a miss in both phases"
+    );
+    assert_eq!(
+        (no_poll.reason, no_poll.attribution),
+        (Reason::NoPoll, None::<Attribution>),
+        "O5_NO_POLL"
+    );
+    assert_eq!(
+        no_poll.legacy_claim(),
+        Some(Attribution::DeadlineMoved),
+        "O5_NO_POLL the old claim, projected for comparison only"
+    );
+    // Every failing dimension stays visible: the unreached comparison is not hidden by the miss.
+    assert_eq!(
+        (no_poll.problems[4], no_poll.problems[6]),
+        (Some(Reason::NoPoll), Some(Reason::EqualityNotReached)),
+        "O5_NO_POLL simultaneous problems"
+    );
+
+    // Negative snapshots only, final state ready: also a miss, and a different one.
+    let negative = judge(&polled(
+        base,
+        &[(5, 6, 7, 1, false), (15, 16, 17, 1, false)],
+    ));
+    assert_eq!(
+        (negative.legacy, negative.reason, negative.attribution),
+        (Reason::Miss, Reason::NegativeOnly, None),
+        "O5_NEGATIVE_ONLY"
+    );
+    assert_eq!(
+        (
+            negative.polls,
+            negative.first_negative,
+            negative.last_negative,
+            negative.eventual
+        ),
+        (2, Some(Class::Inside), Some(Class::Inside), true),
+        "O5_NEGATIVE_ONLY evidence"
+    );
+    // The retained P0 - A, P1 - A and P2 - A offsets are emitted at full precision.
+    let ms = |p: [u64; 3]| Some(p.map(Duration::from_millis));
+    assert_eq!(
+        (negative.first_negative_at, negative.last_negative_at),
+        (ms([5, 6, 7]), ms([15, 16, 17])),
+        "O5_NEGATIVE_ONLY offsets"
+    );
+    // One negative snapshot whose post-call sample is past the boundary.
+    let edge = judge(&polled(base, &[(540, 549, 551, 1, false)]));
+    assert_eq!(
+        (edge.reason, edge.last_negative),
+        (Reason::NegativeOnly, Some(Class::SnapshotInside)),
+        "O5_NEGATIVE_BRACKETS_BOUNDARY"
+    );
+    assert_eq!(
+        edge.last_negative_at,
+        ms([540, 549, 551]),
+        "O5_NEGATIVE_BRACKETS_BOUNDARY offsets"
+    );
+
+    // An open or read error was fatal before the old Boolean: it is not a miss and not a
+    // negative sample, with or without an earlier negative.
+    let origin = at(base, 1_700);
+    for (stage, polls) in [(Stage::Open, 0), (Stage::Read, 1)] {
+        let mut observer = Observer::default();
+        if polls == 1 {
+            observer.admit(true, false, sample(origin, 5, 6, 7, 1));
+        }
+        observer.fail(stage);
+        observer.close();
+        let report = judge(&Evidence {
+            observer,
+            ..polled(base, &[])
+        });
+        assert_eq!(
+            (report.legacy, report.reason, report.error, report.polls),
+            (Reason::ReadError, Reason::ReadError, Some(stage), polls),
+            "O5_READ_ERROR {stage:?}"
+        );
+        assert_eq!(report.legacy_claim(), None, "O5_READ_ERROR {stage:?} claim");
+    }
+
+    // A join failure never masks the observer error: the stage stays the primary failure
+    // and the worker's end is reported beside it.
+    let failed: std::thread::Result<Result<(), ()>> = Ok(Err(()));
+    let panicked: std::thread::Result<Result<(), ()>> = Err(Box::new("worker panic"));
+    for (joined, want) in [
+        (&failed, WorkerEnd::Failed),
+        (&panicked, WorkerEnd::Panicked),
+    ] {
+        let mut observer = Observer::default();
+        observer.fail(Stage::Read);
+        observer.close();
+        let report = judge(&Evidence {
+            observer,
+            worker: end(joined),
+            ..polled(base, &[])
+        });
+        assert_eq!(
+            (
+                report.reason,
+                report.problems[0],
+                report.worker,
+                report.error
+            ),
+            (
+                Reason::ReadError,
+                Some(Reason::ReadError),
+                want,
+                Some(Stage::Read)
+            ),
+            "O5_READ_ERROR_WITH_WORKER {want:?}"
+        );
+    }
+
+    // The first inconsistent iteration stays on record although a later read is good.
+    let mut observer = Observer::default();
+    observer.admit(true, false, sample(origin, 5, 6, 7, 1));
+    observer.admit(false, false, sample(origin, 15, 16, 17, 1));
+    observer.admit(true, true, sample(origin, 25, 26, 27, 2));
+    observer.close();
+    let sticky = judge(&Evidence {
+        observer,
+        ..polled(base, &[])
+    });
+    assert_eq!(
+        (sticky.legacy, sticky.reason, sticky.first_bad, sticky.polls),
+        (Reason::Accepted, Reason::PollInconsistent, Some(2), 3),
+        "O5_FIRST_INCONSISTENCY_KEPT"
+    );
+
+    // An answer after the loop closed is invalid, is not counted, stores nothing and
+    // cannot rescue a miss.
+    let mut late = Observer::default();
+    late.close();
+    late.admit(true, true, sample(origin, 5, 6, 7, 2));
+    let late = judge(&Evidence {
+        observer: late,
+        ..polled(base, &[])
+    });
+    assert_eq!(
+        (late.legacy, late.reason, late.positive, late.polls),
+        (Reason::Miss, Reason::PollInconsistent, None, 0),
+        "O5_CLOSED_OBSERVER_CANNOT_RESCUE"
+    );
+}
+
+#[test]
+fn o5_poll_preserves_the_guard_and_snapshot_rules() {
+    use o5_evidence::{
+        Class, Evidence, FINAL_OK, Final, Observer, Reason, accepted, at, judge, polled, sample,
+    };
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let origin = at(base, 1_700);
+    // Negative at version 1, then positive at version 2, same epoch.
+    let both = judge(&polled(base, &[(5, 6, 7, 1, false), (15, 16, 17, 2, true)]));
+    assert_eq!(
+        (both.reason, both.polls, both.first_negative, both.positive),
+        (
+            Reason::Accepted,
+            2,
+            Some(Class::Inside),
+            Some(Class::Inside)
+        ),
+        "O5_GUARD_NEGATIVE_THEN_POSITIVE"
+    );
+    // The window classes and their exact boundaries. The positive of an admitted poll
+    // keeps the old Boolean whatever its samples say: the class is evidence only.
+    for (p, want) in [
+        ((10, 20, 30), Class::Inside),
+        ((540, 549, 549), Class::Inside),
+        ((540, 549, 550), Class::SnapshotInside),
+        ((549, 549, 900), Class::SnapshotInside),
+        ((549, 550, 551), Class::Overlap),
+        ((550, 551, 552), Class::Late),
+    ] {
+        let report = judge(&polled(base, &[(p.0, p.1, p.2, 2, true)]));
+        assert_eq!(
+            (report.reason, report.positive, report.positive_at),
+            (
+                Reason::Accepted,
+                Some(want),
+                Some([p.0, p.1, p.2].map(Duration::from_millis))
+            ),
+            "O5_GUARD_CLASS {p:?}"
+        );
+    }
+
+    // Answers that cannot be reported as full success, each with its first bad iteration.
+    for (label, rows, first_bad) in [
+        ("version 1 with the file", vec![(5, 6, 7, 1, true)], 1),
+        ("version 2 without the file", vec![(5, 6, 7, 2, false)], 1),
+        ("P1 before P0", vec![(10, 5, 12, 1, false)], 1),
+        (
+            "second read overlaps the first",
+            vec![(5, 6, 20, 1, false), (10, 11, 12, 2, true)],
+            2,
+        ),
+        (
+            "sample after the positive",
+            vec![(5, 6, 7, 2, true), (8, 9, 10, 2, true)],
+            2,
+        ),
+    ] {
+        let report = judge(&polled(base, &rows));
+        assert_eq!(
+            (report.reason, report.first_bad, report.polls_consistent),
+            (Reason::PollInconsistent, Some(first_bad), false),
+            "O5_GUARD_INCONSISTENT {label}"
+        );
+    }
+    // A sample after the positive is invalid but is not a counted iteration.
+    let after = judge(&polled(base, &[(5, 6, 7, 2, true), (8, 9, 10, 2, true)]));
+    assert_eq!(
+        (after.polls, after.positive),
+        (1, Some(Class::Inside)),
+        "O5_GUARD_AFTER_POSITIVE_NOT_COUNTED"
+    );
+    let mut wrong_epoch = Observer::default();
+    wrong_epoch.admit(false, true, sample(origin, 5, 6, 7, 2));
+    wrong_epoch.close();
+    let wrong_epoch = judge(&Evidence {
+        observer: wrong_epoch,
+        ..polled(base, &[])
+    });
+    assert_eq!(
+        (wrong_epoch.legacy, wrong_epoch.reason),
+        (Reason::Accepted, Reason::PollInconsistent),
+        "O5_GUARD_WRONG_EPOCH"
+    );
+    let mut before_origin = polled(base, &[(5, 6, 7, 2, true)]);
+    before_origin.origin = at(base, 10_000);
+    let before_origin = judge(&before_origin);
+    assert_eq!(
+        (
+            before_origin.reason,
+            before_origin.positive,
+            before_origin.positive_at,
+        ),
+        (Reason::PollInconsistent, None, None),
+        "O5_GUARD_BEFORE_ORIGIN"
+    );
+    let mut flood = Observer::default();
+    for _ in 0..256 {
+        flood.admit(true, false, sample(origin, 1, 1, 1, 1));
+    }
+    flood.close();
+    let flood = judge(&Evidence {
+        observer: flood,
+        ..polled(base, &[])
+    });
+    assert_eq!(
+        (flood.reason, flood.first_bad, flood.polls),
+        (Reason::PollInconsistent, Some(u8::MAX), u8::MAX),
+        "O5_GUARD_COUNT_OVERFLOW"
+    );
+
+    // A positive snapshot or an eventual state after the loop does not cure these, and a
+    // skipped or failed comparison is never success.
+    let rows: [Row; 7] = [
+        (
+            "final snapshot not ready",
+            |e: &mut Evidence| {
+                e.final_state = Some(Final {
+                    ready: false,
+                    ..FINAL_OK
+                })
+            },
+            Reason::FinalState,
+        ),
+        (
+            "final snapshot at version 1",
+            |e: &mut Evidence| {
+                e.final_state = Some(Final {
+                    version: 1,
+                    ..FINAL_OK
+                })
+            },
+            Reason::FinalState,
+        ),
+        (
+            "final snapshot of another epoch",
+            |e: &mut Evidence| {
+                e.final_state = Some(Final {
+                    epoch_ok: false,
+                    ..FINAL_OK
+                })
+            },
+            Reason::FinalState,
+        ),
+        (
+            "final snapshot without the file",
+            |e: &mut Evidence| {
+                e.final_state = Some(Final {
+                    present: false,
+                    ..FINAL_OK
+                })
+            },
+            Reason::FinalState,
+        ),
+        (
+            "final snapshot unreadable",
+            |e: &mut Evidence| e.final_state = None,
+            Reason::FinalState,
+        ),
+        (
+            "comparison not reached",
+            |e: &mut Evidence| e.equality = None,
+            Reason::EqualityNotReached,
+        ),
+        (
+            "comparison failed",
+            |e: &mut Evidence| e.equality = Some(false),
+            Reason::EqualityFailed,
+        ),
+    ];
+    for (label, mutate, want) in rows {
+        let mut e = accepted(base, 100, 1_600, 1_700);
+        mutate(&mut e);
+        assert_eq!(judge(&e).reason, want, "O5_GUARD_FINAL {label}");
+    }
+    // A final snapshot failure and the comparison status are both reported.
+    let mut both_bad = accepted(base, 100, 1_600, 1_700);
+    both_bad.final_state = None;
+    both_bad.equality = None;
+    let both_bad = judge(&both_bad);
+    assert_eq!(
+        (both_bad.problems[5], both_bad.problems[6]),
+        (Some(Reason::FinalState), Some(Reason::EqualityNotReached)),
+        "O5_GUARD_FINAL_AND_COMPARISON_VISIBLE"
+    );
 }
