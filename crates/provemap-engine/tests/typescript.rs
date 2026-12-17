@@ -751,7 +751,8 @@ namespace N {
 
 /// Review of 71b63ff, P2 (before it, pre-existing): the bodies of `declare global` in one file are one symbol table, so a
 /// lookup in one body reads the declarations of the others before the module's own, as `tsc` does (the `var x` of the
-/// first body, not the module's `const x`).
+/// first body, not the module's `const x`). A declaration of a global body is never a proof (F1 of the review of
+/// d26e75c: the TypeScript library may declare the name too), so the answer is a `candidate` among those found.
 #[test]
 fn a_lookup_in_one_declare_global_body_reads_the_other_bodies() {
     let value = "export {};
@@ -774,11 +775,21 @@ declare global {
 ";
     for (name, path) in [("ts_gb_value", "a.ts"), ("tsx_gb_value", "a.tsx")] {
         let g = Graph::new(name, &[(path, value)]);
-        g.resolves((path, "typeof ^x"), (path, "var ^x"));
+        g.is(
+            (path, "typeof ^x"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "var ^x")],
+        );
     }
     for (name, path) in [("ts_gb_type", "a.ts"), ("tsx_gb_type", "a.tsx")] {
         let g = Graph::new(name, &[(path, ty)]);
-        g.resolves((path, "v: ^T"), (path, "interface ^T { b"));
+        g.is(
+            (path, "v: ^T"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "interface ^T { b")],
+        );
     }
 }
 
@@ -871,6 +882,94 @@ export function u(d: N.D) { d.m(); }
             ("a.ts", "namespace ^N {\n  export class D"),
         ],
     );
+}
+
+/// F1 (review of d26e75c): a name found in a `declare global` body, the same body or another, is not proven: the
+/// TypeScript library may also declare it (`Array`, `Window`), as for any other global.
+#[test]
+fn a_name_found_in_a_declare_global_body_is_not_proven() {
+    let cross = "export {};
+declare global {
+  interface Array<T> { zz(): void }
+}
+declare global {
+  var a: Array<number>;
+}
+";
+    let same = "export {};
+declare global {
+  interface Array<T> { zz(): void }
+  var a: Array<number>;
+}
+";
+    let window = "export {};
+declare global {
+  interface Window { zz: number }
+}
+declare global {
+  var w: Window;
+}
+";
+    for (name, src, site, target) in [
+        ("x1", cross, "a: ^Array", "interface ^Array"),
+        ("x2", same, "a: ^Array", "interface ^Array"),
+        ("x8", window, "w: ^Window", "interface ^Window"),
+    ] {
+        for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+            let g = Graph::new(&format!("{kind}_gl_{name}"), &[(path, src)]);
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[(path, target)],
+            );
+        }
+    }
+}
+
+/// F2 (review of d26e75c): a name that finds a namespace declared in several bodies of one merge group is not
+/// resolved to the body the lookup meets first, even when that is its own body (`tsc` answers every body).
+#[test]
+fn a_namespace_found_in_its_own_body_of_a_merged_group_is_not_resolved_to_one() {
+    let global = "export {};
+declare global {
+  namespace G { export const a = 1; }
+}
+declare global {
+  namespace G { export const b = 1; }
+  var q: typeof G.a;
+}
+";
+    let nested = "export {};
+namespace O { export namespace N { export const a = 1; } }
+namespace O {
+  export namespace N { export const b = 1; }
+  export const u = N.a;
+}
+export const v = O.N.b;
+";
+    for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+        let g = Graph::new(&format!("{kind}_gl_x7"), &[(path, global)]);
+        g.is(
+            (path, "typeof ^G.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^G { export const a"),
+                (path, "namespace ^G { export const b"),
+            ],
+        );
+        let g = Graph::new(&format!("{kind}_ns_x10"), &[(path, nested)]);
+        g.is(
+            (path, "u = ^N.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^N { export const a"),
+                (path, "namespace ^N { export const b"),
+            ],
+        );
+    }
 }
 
 /// M1 (review of af23be4): `import x = require()` follows the `export =` of a module whose file scope holds an
