@@ -140,6 +140,8 @@ struct Ex<'t> {
     exported: bool,
     /// The bodies of each namespace or enum declared by name: (merge kind, scope, name) → body scopes.
     merged: HashMap<(u8, usize, String), Vec<usize>>,
+    /// The groups in [Ex::merged] with a body marked `deep`, computed once after `mark_error_scopes`.
+    merged_deep: HashSet<(u8, usize, String)>,
     /// What each group of bodies in [Ex::merged] makes visible in the others, by name: (body scope, declaration).
     merged_decls: HashMap<MergeKey, HashMap<String, Vec<(usize, Decl)>>>,
     /// A declaration file (`.d.ts`), whose code is all ambient.
@@ -207,6 +209,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
         parent: None,
         exported: false,
         merged: HashMap::new(),
+        merged_deep: HashSet::new(),
         merged_decls: HashMap::new(),
         dts: declaration_file(path),
         import_names: HashSet::new(),
@@ -1821,10 +1824,7 @@ impl<'t> Ex<'t> {
             }
             if let Some(key) = &scope.merge {
                 // an `ERROR` in any body of the group may have swallowed or reshaped a declaration this lookup reads
-                deep |= self
-                    .merged
-                    .get(key)
-                    .is_some_and(|bodies| bodies.iter().any(|&j| j != i && self.scopes[j].deep));
+                deep |= self.merged_deep.contains(key);
                 // the other declarations' exports (namespaces) or members (enums)
                 let found: Vec<u32> = self
                     .merged_decls
@@ -1852,6 +1852,9 @@ impl<'t> Ex<'t> {
     /// namespace body, every member of an enum body.
     fn index_merged(&mut self) {
         for (key, bodies) in &self.merged {
+            if bodies.iter().any(|&j| self.scopes[j].deep) {
+                self.merged_deep.insert(key.clone());
+            }
             let mut by_name: HashMap<String, Vec<(usize, Decl)>> = HashMap::new();
             for &j in bodies {
                 for (name, ds) in &self.scopes[j].decls {
