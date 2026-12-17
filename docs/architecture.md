@@ -139,7 +139,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
-3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and Python (Tier 1, §7); comrak for Markdown.
+3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and the Tier 1 languages Go, Java and Python (§7); comrak for Markdown.
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
    found outside error ranges, identically in full and incremental builds.
@@ -357,7 +357,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
   `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
-- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `md.link`. Precision is
+- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `go.name`, `java.name`, `md.link`. Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
   `ambiguous_name`, `ambiguous_schema`, `no_such_target`, `external`, `dynamic_arg`, `dynamic_sql_literal`,
@@ -375,7 +375,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   candidate, a module, a rename step or a reason for a site to re-resolve. Path existence in `files` is the one language-neutral
   read, and only of paths no other partition owns: a path another partition owns is unknown to a proof that reads path presence
   (§3, "Proof view"), so a site that probes one is not proven in a mixed graph, while the same site in a TypeScript-only graph,
-  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Python) definitions
+  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Go, Java, Python) definitions
   for document mentions. The reverse direction is unavailable. A test scans
   the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
   languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone, except where it probes a path another partition owns, where the mixed graph withholds the proof.
@@ -389,7 +389,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   language below tier 2 fails the update (`StoreError::Invalid` naming the path and the tier; the transaction rolls back, nothing is
   downgraded). The same guard rejects a `resolved` edge whose symbol target (not a pseudo target) is owned by a member below tier 2, whatever
   the site's language: a Tier 1 symbol is never proven. The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers (§3, §5: a published graph without the record, or with rows that contradict it, is refused, not adopted).
-- **Tier 1 languages: Python** (`tier1/`, contract `docs/changes/0002-multilang/tier1-adapter.md`). One adapter runs the grammar's
+- **Tier 1 languages: Python, Go and Java** (`tier1/`, contract `docs/changes/0002-multilang/tier1-adapter.md`). One adapter runs the grammar's
   pinned `tags.scm` through a tree-sitter query; per language only a `Spec` (grammar commit, query, capture rows, versions) and
   `Rules` (scope names, symbol kinds, qualifiers) differ, and the spec digest is pinned by a test. Facts come from matches with
   `@name` and exactly one `@definition.*` or `@reference.*`; a fact under an ERROR node or with a damaged name is dropped.
@@ -397,7 +397,16 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   suffix `.err` (`calls.call.err`); with no target it is `unresolved parse_error`, not `no_such_target`. Resolution reads only
   its own partition by name and kind: a qualified site with 1 to 10 targets is `candidate` `receiver_unknown`, an unqualified one
   `short_name` (1) or `ambiguous_name` (2 to 10), more than 10 is `unresolved ambiguous_name` with the count, none is
-  `no_such_target`; decider `py.name`; never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
+  `no_such_target`; decider `py.name` (`go.name`, `java.name`); never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
+  **Go** (tree-sitter-go 0.25.0): functions, methods and types (kind `struct` or `interface` from the type field, else `type`); a method is
+  qualified `Recv.M` from its receiver type and has no parent; call sites (identifier or selector field, also in parentheses; qualifier
+  from the operand chain) target functions and methods, every `type_identifier` outside a type's own name is a `type_ref.type` site
+  (qualifier: the package of a `pkg.T`) targeting types; package `var`, `const`, `import` and `package` produce nothing. Files are `.go`.
+  **Java** (the owner fork of tree-sitter-java 3.1.0): classes, interfaces and methods, qualified from the package and every enclosing
+  declaration (an enum, record, method or constructor names what lies inside it; enums, records, constructors and fields have no
+  symbol); calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
+  sites (`type_list`) target interfaces, a construction is `type_ref.class` and a superclass `extends.class`, both targeting classes.
+  Files are `.java`, `.jav` and `.jsh`. Both sites' spans are the name node.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
