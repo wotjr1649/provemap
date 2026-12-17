@@ -5,17 +5,23 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "provemap s7 {} {}",
+            "provemap s7 {} {} {}",
             std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed), // parallel tests in one process can read the same clock value
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
