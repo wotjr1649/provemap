@@ -732,7 +732,8 @@ fn deep_nesting_completes_without_a_stack_overflow() {
     assert_eq!(sites.len(), 20_000);
     // nested scopes need one more column of indentation each, so n levels are n²/2 bytes: 20,000 do not fit the 4 MiB file limit
     // (about 2,800 do), and the grammar's own indentation stack ends before 1,000. 500 levels parse and are all kept with their
-    // qualified names; 2,500 (3 MB) complete within the parse limit, with no stack overflow and every fact under the ERROR dropped.
+    // qualified names; 2,500 (3 MB) complete within the parse limit, with no stack overflow, and every definition is under the ERROR
+    // the grammar raises, so none is kept.
     let nested = |depth: usize| {
         let mut text = String::new();
         for i in 0..depth {
@@ -751,7 +752,11 @@ fn deep_nesting_completes_without_a_stack_overflow() {
             .join(".")
     );
     assert_eq!(syms[499].parent, Some(498));
-    assert!(nested(2_500).len() <= 2_500);
+    assert_eq!(
+        nested(2_500).len(),
+        0,
+        "every definition of the over-deep file is under an ERROR"
+    );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
