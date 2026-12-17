@@ -621,7 +621,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     a sibling scope's error does not reach a lookup that stays out of them, and sites inside the `ERROR` itself are still
     left out; the rule holds for every lookup: lexical sites, the names an `export { x }`, `export = x`, heritage
     clause or `import X = A.B` looks up, and any export of a module whose file scope is marked, which no import,
-    `export *` or namespace member proves), or
+    `export *` or namespace member proves; every `deep` mark withholds those proofs too, not only the lexical ones: an
+    `ERROR`, the depth bound, a parameter shadowing a body's declaration, an opaque merge and a global body; a lookup
+    that reads the merged declarations of a namespace or enum group in which any body is marked is itself marked), or
     one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
     or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
     resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), or one such a

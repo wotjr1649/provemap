@@ -1820,6 +1820,11 @@ impl<'t> Ex<'t> {
                 deep = true;
             }
             if let Some(key) = &scope.merge {
+                // an `ERROR` in any body of the group may have swallowed or reshaped a declaration this lookup reads
+                deep |= self
+                    .merged
+                    .get(key)
+                    .is_some_and(|bodies| bodies.iter().any(|&j| j != i && self.scopes[j].deep));
                 // the other declarations' exports (namespaces) or members (enums)
                 let found: Vec<u32> = self
                     .merged_decls
