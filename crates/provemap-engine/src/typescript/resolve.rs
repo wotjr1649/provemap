@@ -5,7 +5,7 @@
 //! declaration (several declarations of one merged symbol count as one, except overloads, whose call tsc decides by the
 //! arguments); a member of any other receiver is `candidate` among the members of that name.
 
-use super::extract::{NS, TYPE, VALUE, meanings};
+use super::extract::{DEEP_AT, ERROR_SCOPE, NS, TYPE, VALUE, meanings};
 use super::modules::{IndexFs, Modules, bare};
 use super::{Qual, kind, role, vis};
 use crate::index::{Foreign, SiteRow};
@@ -100,6 +100,8 @@ struct FileSyms {
     ambient: bool,
     /// It declares a namespace or an enum, whose bodies a module augmentation may add to.
     merges: bool,
+    /// An `ERROR` or missing node marked its file scope ([ERROR_SCOPE]).
+    error_scope: bool,
 }
 
 /// What a lookup found: declarations of one symbol (`doubt` unset), possible targets (`doubt` set), or nothing and
@@ -322,6 +324,7 @@ impl R<'_> {
             f.global |= s.visibility.as_deref() == Some(vis::GLOBAL);
             f.ambient |= s.kind() == kind::AMBIENT_MODULE;
             f.merges |= matches!(s.kind(), kind::NAMESPACE | kind::ENUM);
+            f.error_scope |= s.kind() == kind::MODULE && s.has(ERROR_SCOPE);
         }
         f.syms = syms;
         let f = Arc::new(f);
@@ -461,6 +464,9 @@ impl R<'_> {
         let Some((first, rest)) = segs.split_first() else {
             return Ok(Res::none(Reason::NoSuchTarget));
         };
+        let deep = at.contains(&DEEP_AT);
+        let at: Vec<u32> = at.iter().copied().filter(|&a| a != DEEP_AT).collect();
+        let at = at.as_slice();
         if at.len() > crate::settings::get().graph.typescript.max_declarations {
             self.cut = true;
             return Ok(Res::none(Reason::AmbiguousName));
@@ -484,7 +490,7 @@ impl R<'_> {
             }
             res = self.members(&res, seg)?;
         }
-        if augment {
+        if augment || deep {
             res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
         }
         Ok(res)
@@ -517,7 +523,11 @@ impl R<'_> {
                 .find(|s| s.kind() == kind::EXPORT && s.name == "=")
                 .cloned()
             {
-                return self.follow_export(&e);
+                let mut r = self.follow_export(&e)?;
+                if f.error_scope {
+                    r.doubt = r.doubt.or(Some(Reason::AmbiguousName));
+                }
+                return Ok(r);
             }
         }
         if name == "*" || name == "=" || !is_typescript(&target) {
@@ -629,6 +639,10 @@ impl R<'_> {
         if res.defs.is_empty() && res.why.is_none() {
             res.why = Some(Reason::NoSuchTarget);
         }
+        // error recovery in the module may have dropped an export or reshaped one: nothing it exports is proven
+        if f.error_scope {
+            res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
+        }
         Ok(res)
     }
 
@@ -644,6 +658,9 @@ impl R<'_> {
                     .split(',')
                     .filter_map(|n| n.parse().ok())
                     .collect();
+                // the lookup passed a scope with an `ERROR`: what it found is not every declaration of the name
+                let deep = at.contains(&DEEP_AT);
+                let at: Vec<u32> = at.into_iter().filter(|&a| a != DEEP_AT).collect();
                 if at.is_empty() {
                     return Ok(Res::none(Reason::NoSuchTarget));
                 }
@@ -657,6 +674,9 @@ impl R<'_> {
                     for b in self.binding(&path, a)? {
                         res.add(self.follow(b)?);
                     }
+                }
+                if deep {
+                    res.doubt = res.doubt.or(Some(Reason::AmbiguousName));
                 }
                 Ok(res)
             }

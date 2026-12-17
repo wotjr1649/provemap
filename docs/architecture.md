@@ -614,10 +614,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     give the receiver any of these types (or another type assignable to it, whose member is not in the set; shortcut:
     structural subtypes are not searched, a set of every assignable type would need type checking), and likewise
     `this.x` when such a class redeclares the member; a lookup past the depth bound, one that passes a scope with an
-    `ERROR` or missing node as a direct part (owner decision 2026-12-17, F1: error recovery may have dropped or reshaped a
-    declaration there, as when an `ERROR` ends in `let`; the scope is the innermost one the node is in plus the function or
-    module scope a `var` of it would hoist to, so a sibling or nested scope's error does not reach a lookup that stays out of
-    them, and sites inside the `ERROR` itself are still left out), or
+    `ERROR` or missing node (owner decisions 2026-12-17, F1: error recovery may have dropped or reshaped a declaration
+    there, as when an `ERROR` ends in `let`, or swallowed the next statement of the list it is in, as an `ERROR` in an
+    arrow function's body does; the marked scopes are the innermost one the node is in, the nearest statement-list scope
+    above it (a block, function body or the file) and the function or module scope a `var` of either would hoist to, so
+    a sibling scope's error does not reach a lookup that stays out of them, and sites inside the `ERROR` itself are still
+    left out; the rule holds for every lookup: lexical sites, the names an `export { x }`, `export = x`, heritage
+    clause or `import X = A.B` looks up, and any export of a module whose file scope is marked, which no import,
+    `export *` or namespace member proves), or
     one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
     or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
     resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), or one such a

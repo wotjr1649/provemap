@@ -23,6 +23,12 @@ pub(crate) const MAX_CHAIN: usize = 16;
 /// The most declarations of one name a lookup reports. A lookup that finds more keeps one more start, which tells
 /// resolution the site is not proven.
 pub(crate) const MAX_DECLS: usize = 64;
+/// The attribute of a file's module symbol when an `ERROR` or missing node marked its file scope: no export of the module
+/// is proven (owner decision 2026-12-17, F1).
+pub(super) const ERROR_SCOPE: &str = "error_scope";
+/// A pseudo start ending the declaration starts of a binding a lookup found through a marked scope (a `local` export
+/// signature, a chain's or a `super:` attribute's starts): the binding is not proven. No name starts there.
+pub(super) const DEEP_AT: u32 = u32::MAX;
 const MERGE_OPAQUE: u8 = 0;
 const MERGE_NS: u8 = 1;
 const MERGE_ENUM: u8 = 2;
@@ -142,6 +148,8 @@ struct Ex<'t> {
     /// ([Ex::narrowing]) by binding start.
     import_names: HashSet<String>,
     narrowable: HashMap<u32, BTreeSet<String>>,
+    /// An `ERROR` or missing node marked the file scope ([Ex::mark_error_scopes]).
+    error_file: bool,
 }
 
 pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
@@ -203,10 +211,14 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
         dts: declaration_file(path),
         import_names: HashSet::new(),
         narrowable: HashMap::new(),
+        error_file: false,
     };
     ex.opens.insert(root.id(), 0);
     ex.children1(root, 0, 0);
     ex.mark_error_scopes(root);
+    if ex.error_file {
+        ex.symbols[0].attributes.push(ERROR_SCOPE.into());
+    }
     ex.index_merged();
     ex.fill_pending();
     ex.import_names = ex
@@ -279,6 +291,15 @@ fn export_declarations(body: Node) -> bool {
     named(body)
         .iter()
         .any(|c| c.kind() == "export_statement" && field(*c, "declaration").is_none())
+}
+
+/// The declaration starts of a lookup as a signature or attribute field, ending in [DEEP_AT] when it passed a marked scope.
+fn starts(at: &[u32], deep: bool) -> String {
+    let mut v: Vec<String> = at.iter().map(u32::to_string).collect();
+    if deep {
+        v.push(DEEP_AT.to_string());
+    }
+    v.join(",")
 }
 
 fn named(n: Node) -> Vec<Node> {
@@ -519,25 +540,35 @@ impl<'t> Ex<'t> {
         self.scopes[h].deep = true;
     }
 
-    /// Owner decision of 2026-12-17 (F1): error recovery may drop or reshape declarations (an `ERROR` that ends in a
-    /// `let` hides it), so a lookup that passes a scope with an `ERROR` or missing node as a direct part is not proven.
-    /// The scope is the one the node is in (the innermost opened by an ancestor), plus the function or module scope a
-    /// `var` of it would hoist to ([Ex::mark_deep]); an `ERROR` in a sibling or nested scope does not reach a lookup
-    /// that stays out of those scopes.
+    /// Owner decisions of 2026-12-17 (F1): error recovery may drop or reshape declarations (an `ERROR` that ends in a
+    /// `let` hides it), so a lookup that passes a scope holding an `ERROR` or missing node is not proven. The scopes
+    /// are the one the node is in (the innermost opened by an ancestor), the nearest statement-list scope above it (a
+    /// block, function body or the file: the recovery may swallow the next statement of that list, as an arrow body's
+    /// `ERROR` does), and the function or module scope a `var` of either would hoist to ([Ex::mark_deep]); a sibling
+    /// scope's `ERROR` does not reach a lookup that stays out of those scopes.
     fn mark_error_scopes(&mut self, root: Node) {
         if !root.has_error() {
             return;
         }
         // an explicit stack: the tree may be as deep as the parse allows, and only nodes with an error below are entered
-        let mut stack = vec![(root, 0usize)];
-        while let Some((n, sc)) = stack.pop() {
-            let sc = self.opens.get(&n.id()).copied().unwrap_or(sc);
+        let mut stack = vec![(root, 0usize, 0usize)];
+        while let Some((n, sc, st)) = stack.pop() {
+            let opened = self.opens.get(&n.id()).copied();
+            let sc = opened.unwrap_or(sc);
+            let st = match opened {
+                Some(o) if matches!(n.kind(), "program" | "statement_block" | "switch_body") => o,
+                _ => st,
+            };
             let mut cursor = n.walk();
             for c in n.children(&mut cursor) {
                 if c.is_error() || c.is_missing() {
-                    self.mark_deep(sc);
+                    for s in [sc, st] {
+                        // a module whose file scope is marked proves no export (`error_scope` on its symbol)
+                        self.error_file |= s == 0 || self.hoist_scope(s) == 0;
+                        self.mark_deep(s);
+                    }
                 } else if c.has_error() {
-                    stack.push((c, sc));
+                    stack.push((c, sc, st));
                 }
             }
         }
@@ -1853,9 +1884,8 @@ impl<'t> Ex<'t> {
             match p {
                 Pending::Export { sym, name, scope } => {
                     // every declaration of the name: a site takes those with its meaning
-                    let (at, ..) = self.lookup(scope, &name, ALL);
-                    let at: Vec<String> = at.iter().map(u32::to_string).collect();
-                    self.symbols[sym].signature = Some(format!("local\t{}", at.join(",")));
+                    let (at, _, deep) = self.lookup(scope, &name, ALL);
+                    self.symbols[sym].signature = Some(format!("local\t{}", starts(&at, deep)));
                 }
                 Pending::Super {
                     sym,
@@ -1864,11 +1894,10 @@ impl<'t> Ex<'t> {
                     scope,
                     ns,
                 } => {
-                    let (at, ..) = self.lookup(scope, &head, ns);
-                    let at: Vec<String> = at.iter().map(u32::to_string).collect();
+                    let (at, _, deep) = self.lookup(scope, &head, ns);
                     self.symbols[sym]
                         .attributes
-                        .push(format!("super:{ns}/{}/{chain}", at.join(",")));
+                        .push(format!("super:{ns}/{}/{chain}", starts(&at, deep)));
                 }
                 Pending::Chain {
                     sym,
@@ -1878,10 +1907,9 @@ impl<'t> Ex<'t> {
                     prefix,
                     ns,
                 } => {
-                    let (at, ..) = self.lookup(scope, &head, ns);
-                    let at: Vec<String> = at.iter().map(u32::to_string).collect();
+                    let (at, _, deep) = self.lookup(scope, &head, ns);
                     self.symbols[sym].signature =
-                        Some(format!("{prefix}{}\t{chain}", at.join(",")));
+                        Some(format!("{prefix}{}\t{chain}", starts(&at, deep)));
                 }
             }
         }

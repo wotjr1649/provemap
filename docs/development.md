@@ -269,7 +269,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 58 tests |
 | `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
 | `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4); a file no language owns has a label and no facts (0002 S5), document target integrity (S6) | 25 tests |
-| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 115 tests |
+| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 123 tests |
 | `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
