@@ -1779,8 +1779,13 @@ mod tests {
         assert!(in_error(tree, error + 1, error + 2));
         let (inside, dropped) = sites(tree, kinds);
         let words: Vec<_> = inside.iter().map(|s| &a[s.0..s.1]).collect();
-        // the sites in the error (p, P, q, p) are left out, and those after it equal the file without it
-        assert!(dropped >= 3, "{dropped} {words:?}");
+        // the four sites in the error (p, P, q, p) are left out, and those after it equal the file without it
+        assert_eq!(dropped, 4, "{words:?}");
+        // `e`, before the error, is kept
+        assert!(
+            inside.contains(&(6, 7, "references".to_owned(), false)),
+            "{words:?}"
+        );
         assert!(
             inside
                 .iter()
