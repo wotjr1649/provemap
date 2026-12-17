@@ -410,7 +410,8 @@ export const w = 2 satisfies number
 }
 
 /// 5.0.0: a block-bodied arrow that `tsc` rejects as an operand (`x = () => {}();`) is an `ERROR` node. Names in it are
-/// not proven; the code after it is parsed and keeps its edges.
+/// not proven; the code after it is parsed, but a lookup that passes the file scope holding the `ERROR` is not proven
+/// either (owner decision 2026-12-17, F1), so `f1()` in `f2` is not `resolved`.
 #[test]
 fn a_block_arrow_as_an_operand_is_an_error_and_proves_nothing() {
     let src = "export function f1() {}
@@ -419,7 +420,7 @@ export function f2() { f1(); }
 ";
     let g = Graph::new("ts_g5_arrow_operand", &[("a.ts", src)]);
     g.not_resolved(("a.ts", "=> { ^f1(); }"));
-    g.resolves(("a.ts", "f2() { ^f1(); }"), ("a.ts", "function ^f1"));
+    g.not_resolved(("a.ts", "f2() { ^f1(); }"));
 }
 
 /// F1 (review of 588df02, 2026-12-17): with no newline-terminated statement after it, a block-bodied arrow operand
@@ -437,13 +438,13 @@ export function g2() {
 #[test]
 fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_ts() {
     let g = Graph::new("ts_f1_arrow_swallow", &[("a.ts", F1_SOURCE)]);
-    g.resolves(("a.ts", "return ^f1"), ("a.ts", "let ^f1"));
+    g.not_resolved(("a.ts", "return ^f1"));
 }
 
 #[test]
 fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_tsx() {
     let g = Graph::new("tsx_f1_arrow_swallow", &[("a.tsx", F1_SOURCE)]);
-    g.resolves(("a.tsx", "return ^f1"), ("a.tsx", "let ^f1"));
+    g.not_resolved(("a.tsx", "return ^f1"));
 }
 
 /// Owner decision 2026-12-17 on F1: a lexical lookup that passes a scope with an `ERROR` in it is not proven. The
@@ -462,7 +463,8 @@ fn a_lookup_through_a_scope_with_an_error_is_a_candidate() {
 }
 
 /// Negative control: an `ERROR` in a sibling function does not demote a proof in this one, not even of a name it takes
-/// from the file scope, and the file's own proofs outside the erroring function stay.
+/// from the file scope, and the file's own proofs outside the erroring function stay. Inside the erroring function a
+/// lookup of a name found before the `ERROR` is demoted, so the control tells the rule from no rule.
 #[test]
 fn an_error_in_a_sibling_scope_does_not_demote_a_proof() {
     let src = "const top = 1;
@@ -471,15 +473,167 @@ export function ok() {
   return a + top;
 }
 export function bad() {
+  const k = 3;
   const e = () => {}()
   let z = 2;
-  return z;
+  return k;
 }
 ";
     let g = Graph::new("ts_f1_sibling", &[("a.ts", src)]);
     g.resolves(("a.ts", "return ^a"), ("a.ts", "const ^a = 1"));
     g.resolves(("a.ts", "+ ^top"), ("a.ts", "const ^top = 1"));
-    g.not_resolved(("a.ts", "return ^z"));
+    g.is(
+        ("a.ts", "return ^k"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "const ^k = 3")],
+    );
+}
+
+/// R1 (review of 2464882): an `ERROR` inside an arrow function's expression body swallows the next statement of the
+/// enclosing function, so the enclosing function's statement list is marked, not only the arrow's scope. `tsc` binds
+/// `return x` to the local `let x`.
+#[test]
+fn an_error_in_an_arrow_body_demotes_the_enclosing_statement_list() {
+    let src = "const x = 1;
+export function o() {
+  const g = () => () => {}()
+  let x = 2;
+  return x;
+}
+";
+    for (name, path) in [("ts_r1_e1", "a.ts"), ("tsx_r1_e1", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "return ^x"));
+    }
+}
+
+/// R1, the ternary variant: the `ERROR` is a child of a `ternary_expression` inside the arrow.
+#[test]
+fn an_error_in_a_ternary_arm_demotes_the_enclosing_statement_list() {
+    let src = "const x = 1;
+export function o() {
+  const g = (d: boolean) => d ? 1 : () => {}()
+  let x = 2;
+  return x;
+}
+";
+    for (name, path) in [("ts_r1_e3", "a.ts"), ("tsx_r1_e3", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "return ^x"));
+    }
+}
+
+/// R2 (review of 2464882): a module whose file scope holds an `ERROR` proves no export through `export *` or its own
+/// export list: the swallowed `export let x` made `export * from './d'` win, where `tsc` binds `c.ts`'s own `x`.
+fn star_files(c_tail: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "d.ts",
+            "export const x = 1;\nexport function f() {}\n".into(),
+        ),
+        (
+            "b.ts",
+            "import { x, f } from './c';\nexport const y = x;\nf();\n".into(),
+        ),
+        (
+            "c.ts",
+            format!("export * from './d';\nconst e = () => {{}}()\n{c_tail}"),
+        ),
+    ]
+}
+
+fn star_graph(name: &str, c_tail: &str) -> Graph {
+    let files = star_files(c_tail);
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    Graph::new(name, &files)
+}
+
+#[test]
+fn a_star_export_through_a_module_with_an_error_is_not_proven_let() {
+    let g = star_graph(
+        "ts_r2_star_let",
+        "export let x = 2;\nexport function f() {}\n",
+    );
+    g.not_resolved(("b.ts", "{ ^x, f }"));
+    g.not_resolved(("b.ts", "= ^x;"));
+}
+
+#[test]
+fn a_star_export_through_a_module_with_an_error_is_not_proven_const() {
+    let g = star_graph(
+        "ts_r2_star_const",
+        "export const x = 2;\nexport function f() {}\n",
+    );
+    g.not_resolved(("b.ts", "{ ^x, f }"));
+    g.not_resolved(("b.ts", "= ^x;"));
+}
+
+#[test]
+fn a_star_export_through_a_module_with_an_error_is_not_proven_fn() {
+    let g = star_graph("ts_r2_star_fn", "export function f() {}\n");
+    g.not_resolved(("b.ts", "{ x, ^f }"));
+    g.not_resolved(("b.ts", "^f();"));
+}
+
+/// R2, b2: an export list names a declaration the `ERROR` swallowed; the type `x` alone is not every declaration.
+#[test]
+fn an_export_list_in_a_module_with_an_error_is_not_proven() {
+    let c = "type x = string;
+const e = () => {}()
+let x = 2;
+export { x };
+";
+    let b = "import { x } from './c';
+export const y = x;
+export type T = x;
+";
+    let g = Graph::new("ts_r2_export_list", &[("c.ts", c), ("b.ts", b)]);
+    g.not_resolved(("c.ts", "export { ^x }"));
+    g.not_resolved(("b.ts", "{ ^x }"));
+}
+
+/// R2, heritage: the class a `class D extends Unrelated` names was looked up through a scope with an `ERROR`, so the
+/// graph does not know what D extends and D.m is one of the targets of `v.m()` for a `v: Base`.
+#[test]
+fn a_heritage_looked_up_through_a_scope_with_an_error_is_not_proven() {
+    let src = "export class Base { m() {} }
+class Unrelated {}
+export namespace N {
+  const e = () => {}()
+  let Unrelated = Base;
+  export class D extends Unrelated { m() {} }
+}
+export function use(v: Base) {
+  v.m();
+}
+";
+    let g = Graph::new("ts_r2_heritage", &[("a.ts", src)]);
+    g.is(
+        ("a.ts", "v.^m();"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[
+            ("a.ts", "class Base { ^m() {} }"),
+            ("a.ts", "class D extends Unrelated { ^m() {} }"),
+        ],
+    );
+}
+
+/// R2, `import X = A.B`: the chain's first name was looked up through a scope with an `ERROR`.
+#[test]
+fn an_import_alias_chain_looked_up_through_a_scope_with_an_error_is_not_proven() {
+    let src = "export {};
+namespace A { export const B = 1; }
+export namespace N {
+  const e = () => {}()
+  let A = 2;
+  export import X = A.B;
+}
+export const u = N.X;
+";
+    let g = Graph::new("ts_r2_alias_chain", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "N.^X;"));
 }
 
 // Regression tests: each wrong `resolved` edge A1 found on the development corpora, reduced.
