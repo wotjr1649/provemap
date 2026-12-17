@@ -1814,16 +1814,33 @@ impl<'t> Ex<'t> {
         while let Some(i) = s {
             let scope = &self.scopes[i];
             deep |= scope.deep;
-            let found: Vec<u32> = scope
+            let own: Vec<&Decl> = scope
                 .decls
                 .get(name)
                 .into_iter()
                 .flatten()
                 .filter(|d| d.ns & ns != 0)
-                .map(|d| d.at)
                 .take(crate::settings::get().graph.typescript.max_declarations + 1)
                 .collect();
-            if !found.is_empty() {
+            if !own.is_empty() {
+                let mut found: Vec<u32> = own.iter().map(|d| d.at).collect();
+                if let Some(key) = &scope.merge {
+                    // the TypeScript library may declare the name a `declare global` body declares too
+                    deep |= key.0 == MERGE_GLOBAL;
+                    // a namespace of this body is also declared in the other bodies of the group, and tsc answers all
+                    if own.iter().any(|d| d.ns & NS != 0) {
+                        found.extend(
+                            self.merged_decls
+                                .get(key)
+                                .and_then(|m| m.get(name))
+                                .into_iter()
+                                .flatten()
+                                .filter(|(j, d)| *j != i && d.ns & ns & NS != 0)
+                                .map(|(_, d)| d.at)
+                                .take(crate::settings::get().graph.typescript.max_declarations + 1),
+                        );
+                    }
+                }
                 return (found, false, deep);
             }
             if let Some(b) = scope.shadow
@@ -1849,7 +1866,8 @@ impl<'t> Ex<'t> {
                     .take(crate::settings::get().graph.typescript.max_declarations + 1)
                     .collect();
                 if !found.is_empty() {
-                    return (found, false, deep);
+                    // the TypeScript library may declare the name a `declare global` body declares too
+                    return (found, false, deep || key.0 == MERGE_GLOBAL);
                 }
                 // other files may add to a body declared in the global scope or inside `declare module` or
                 // `namespace A.B`

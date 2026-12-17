@@ -612,8 +612,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `resolved` (flow-sensitive narrowing is not modelled).
   - `candidate` with `ambiguous_name`: overloads the argument count leaves several of, and several overloads named by a
     decorator or a JSX tag name, which tsc chooses by arguments provemap does not count; a name that finds more than one
-    namespace declaration (a namespace declared in several bodies, whose every body tsc answers: the targets are the
-    declarations of all of them, not the first); a name two `export *` barrels
+    namespace declaration, or a namespace declaration of its own body that the other bodies of its merge group (the
+    bodies of an enclosing namespace of that name, or the `declare global` bodies of the file) declare too (a namespace
+    declared in several bodies, whose every body tsc answers: the targets are the declarations of all of them, not the
+    first); a name two `export *` barrels
     export differently; globals (a script's top level, `declare global`), which TypeScript's own library may also
     declare; a local declaration beside an import of its name; a shorthand property `{ x }`, where tsc may report the
     property instead; a call through a variable without initializer, one typed `new () => T`, or a parameter
@@ -638,7 +640,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `ERROR`, the depth bound, a parameter shadowing a body's declaration, an opaque merge and a global body; a lookup
     that reads the merged declarations of a namespace, enum or `declare global` group in which any body is marked is
     itself marked; the `declare global` bodies of one file are one scope, so a lookup in one reads every declaration of
-    the others, exported or not, before the module's own, as tsc does, and a body in another file is not read), or
+    the others, exported or not, before the module's own, as tsc does, and a body in another file is not read; a
+    declaration found in a `declare global` body, in the lookup's own body or another, is marked too, as the TypeScript
+    library may declare the name as well), or
     one that leaves a `namespace A.B` body, a `declare module` body, or a namespace or enum body in the global scope
     or inside such a body, whose merged declarations may be elsewhere; in a file a `declare module` of the graph
     resolves to (a module augmentation, which may add exports to it and to its namespaces and enums), or one such a
