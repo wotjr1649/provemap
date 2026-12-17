@@ -599,6 +599,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub/a.toy"), "def x\n").unwrap();
         let root = Root::new(&dir).unwrap();
+        // Watcher events carry the root's final spelling, not TEMP's (an 8.3 alias on the CI runner).
+        let dir = root.path().to_path_buf();
         let writer = Writer::open(&base.join("data")).unwrap().unwrap();
         let mut ix = Indexer::new(root.clone(), writer, crate::toy::Toy);
         ix.sweep().unwrap();
