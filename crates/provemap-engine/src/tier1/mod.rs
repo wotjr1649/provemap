@@ -83,11 +83,42 @@ pub trait Rules: Sync {
     /// The name of a class or function scope node (the nodes whose names qualify the names inside them); `None` for any other node
     /// and for one whose name is absent or damaged.
     fn scope_name<'t>(&self, node: Node<'t>, text: &'t str) -> Option<&'t str>;
-    /// The symbol kind of a definition the table gave `default`, inside the scope node `enclosing` (the innermost one outside every ERROR).
-    fn symbol_kind(&self, default: &'static str, enclosing: Option<Node<'_>>) -> &'static str;
-    /// The looked-up name of a captured `@name` node, or `None` for no fact.
-    fn name<'t>(&self, name: Node<'t>, text: &'t str) -> Option<&'t str> {
+    /// The symbol kind of a definition the table gave `default`: `item` is its `@definition` node, `enclosing` the scope node around it
+    /// (the innermost one outside every ERROR).
+    fn symbol_kind(
+        &self,
+        default: &'static str,
+        item: Node<'_>,
+        enclosing: Option<Node<'_>>,
+    ) -> &'static str;
+    /// The looked-up name of a captured `@name` node (of a definition when `def`), or `None` for no fact.
+    /// `parent` is the parent node of `name` (passed by the walk: `Node::parent` costs the depth of the tree).
+    fn name<'t>(
+        &self,
+        name: Node<'t>,
+        _def: bool,
+        _parent: Option<Node<'t>>,
+        text: &'t str,
+    ) -> Option<&'t str> {
         text.get(name.byte_range())
+    }
+    /// What every top-level qualified name of the file starts with (a Java package).
+    fn prefix(&self, _root: Node<'_>, _text: &str) -> Option<String> {
+        None
+    }
+    /// The owner a definition or scope belongs to when no enclosing scope says so (a Go method's receiver type), for a top-level node.
+    fn owner(&self, _node: Node<'_>, _text: &str) -> Option<String> {
+        None
+    }
+    /// The edge kind of a reference when several rows of `refs` share its capture suffix (Java `reference.class`: a construction or
+    /// a superclass); `None` takes the first row.
+    fn ref_edge(
+        &self,
+        _suffix: &str,
+        _name: Node<'_>,
+        _parent: Option<Node<'_>>,
+    ) -> Option<EdgeKind> {
+        None
     }
     /// The receiver text of a reference, from the parent node of its name.
     fn qualifier(&self, name: Node<'_>, parent: Option<Node<'_>>, text: &str) -> Option<String>;
@@ -190,6 +221,18 @@ impl StaticQuery {
         // 2. one walk with an explicit stack: scopes outside every ERROR, the error marks, and the context of each captured node
         let mut scopes: Vec<Scope> = vec![];
         let mut seen: HashMap<usize, Seen> = HashMap::new();
+        let prefix = spec.rules.prefix(root, text);
+        // the qualified name of a top-level scope or definition: its owner and the file's prefix, then the name
+        let top = |node: Node, name: &str| {
+            let own = match spec.rules.owner(node, text) {
+                Some(o) => format!("{o}.{name}"),
+                None => name.to_string(),
+            };
+            match &prefix {
+                Some(p) => format!("{p}.{own}"),
+                None => own,
+            }
+        };
         let mut file_marked = false;
         let mut stack: Vec<(u32, bool, Node)> = vec![]; // (scope, in error, node) of the ancestors
         let mut walker = root.walk();
@@ -211,7 +254,7 @@ impl StaticQuery {
                     && let Some(name) = spec.rules.scope_name(node, text)
                 {
                     let qualified = match scope {
-                        NONE => name.to_string(),
+                        NONE => top(node, name),
                         s => format!("{}.{name}", scopes[s as usize].qualified),
                     };
                     own = scopes.len() as u32;
@@ -272,7 +315,7 @@ impl StaticQuery {
             if n.in_error || f.name.has_error() || f.name.is_error() || f.name.is_missing() {
                 continue;
             }
-            let Some(name) = spec.rules.name(f.name, text) else {
+            let Some(name) = spec.rules.name(f.name, f.def, n.parent, text) else {
                 continue;
             };
             let span = |n: Node| Span {
@@ -288,11 +331,12 @@ impl StaticQuery {
                     .unwrap();
                 let enclosing = it.enclosing;
                 let qualified_name = match enclosing {
-                    NONE => name.to_string(),
+                    NONE => top(f.item, name),
                     s => format!("{}.{name}", scopes[s as usize].qualified),
                 };
                 let kind = spec.rules.symbol_kind(
                     kind,
+                    f.item,
                     (enclosing != NONE).then(|| scopes[enclosing as usize].node),
                 );
                 symbols.push((
@@ -311,7 +355,13 @@ impl StaticQuery {
                     enclosing,
                 ));
             } else {
-                let (_, edge_kind, _) = spec.refs.iter().find(|(s, _, _)| *s == f.suffix).unwrap();
+                let (_, first, _) = spec.refs.iter().find(|(s, _, _)| *s == f.suffix).unwrap();
+                // a row of the table must exist for the kind a rule picks
+                let edge_kind = spec
+                    .rules
+                    .ref_edge(f.suffix, f.name, n.parent)
+                    .filter(|k| spec.refs.iter().any(|(s, e, _)| *s == f.suffix && e == k))
+                    .unwrap_or(*first);
                 let marked = match n.enclosing {
                     NONE => file_marked,
                     s => scopes[s as usize].chain_marked,

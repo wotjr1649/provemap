@@ -54,7 +54,12 @@ impl Rules for PythonRules {
     }
 
     /// A `def` directly in a class body is a method; blocks (`if`, `for`, `with`) are not Python scopes.
-    fn symbol_kind(&self, default: &'static str, enclosing: Option<Node<'_>>) -> &'static str {
+    fn symbol_kind(
+        &self,
+        default: &'static str,
+        _item: Node<'_>,
+        enclosing: Option<Node<'_>>,
+    ) -> &'static str {
         match (default, enclosing.map(|n| n.kind())) {
             ("function", Some("class_definition")) => "method",
             _ => default,

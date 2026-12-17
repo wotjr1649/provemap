@@ -1402,15 +1402,15 @@ fn the_go_and_java_pins_and_spec_digests_are_bumped_together() {
     // (grammar commit, BLAKE3 of the compiled tags text, Spec digest, extractor version, resolver version)
     const GO_PIN: (&str, &str, &str, u32, u32) = (
         "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
-        "pending",
-        "pending",
+        "144b2b17084b1c575f4bdfed6fc9f64f560cb5fa1972ea5978d73d105f206b5b",
+        "62550dd42da6f05245428b6120806f9ff3f16ad9db6e350245bd0d644cda2fa1",
         1,
         1,
     );
     const JAVA_PIN: (&str, &str, &str, u32, u32) = (
         "e4705f1491030829f80bd0792acbe31a2e0d0c2f",
-        "pending",
-        "pending",
+        "3c4bd3266e7f92e8a83bc20bb50117c44a65df89565688999bfbcc0e4d84c297",
+        "f803413ea42ba70f36924a1b7d0d525c0356a1ff86c586421e6e19cc670f1ac9",
         1,
         1,
     );
@@ -1768,8 +1768,8 @@ fn go_and_java_constructs_outside_the_contract_give_no_row_and_no_edge() {
     let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["Other", "g", "f", "h", "k"],
-        "the alias name is dropped, f()() and fns[0]() give only their inner call: {names:?}"
+        ["Other", "Other", "g", "f", "h", "k"],
+        "the field type and the aliased type are sites, the alias name is dropped, f()() and fns[0]() give only their inner call: {names:?}"
     );
     let java = "package a;\n\nenum Color { RED }\n\nrecord P(int x) {}\n\nclass K {\n    int field;\n\n    K() {}\n\n    void m() {\n        new a.B();\n        new Gen<String>();\n        List<String> xs = null;\n        xs.size();\n    }\n}\n";
     let (syms, sites) = extract_in(&JAVA, "K.java", java);
