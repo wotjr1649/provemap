@@ -5,6 +5,7 @@ mod conformance;
 
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
+use conformance::python_adapter::PythonAdapter;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
 
@@ -15,6 +16,22 @@ fn mixed_incremental_equals_full() {
         &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_incremental",
+    )
+    .unwrap();
+}
+
+/// The Tier 1 fixture: Python beside Rust, TypeScript and Markdown (Markdown reads the Python names; Python stays below tier 2).
+#[test]
+fn mixed_tier1_incremental_equals_full() {
+    ops::seeds(
+        &[
+            &RustAdapter,
+            &TypeScriptAdapter,
+            &MarkdownAdapter,
+            &PythonAdapter,
+        ],
+        "mixed-tier1",
+        "mixed_tier1_incremental",
     )
     .unwrap();
 }

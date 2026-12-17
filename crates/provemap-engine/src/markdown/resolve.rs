@@ -199,28 +199,63 @@ fn path_edge(c: &Connection, s: &SiteRow, as_link: bool) -> store::Result<Option
     )))
 }
 
+fn file_is_tier1(c: &Connection, path: &str) -> store::Result<bool> {
+    let language: Option<String> = c
+        .prepare_cached("SELECT language FROM files WHERE path=?1")?
+        .query_row([path], |r| r.get(0))
+        .optional()?;
+    Ok(language.is_some_and(|l| crate::tier1::IDS.contains(&l.as_str())))
+}
+
 fn ident(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && cs.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-fn symbols(c: &Connection, name: &str, path: Option<&str>) -> store::Result<Vec<SymbolKey>> {
-    let mut stmt = c.prepare_cached(
-        "SELECT path,kind,qualified_name,ordinal FROM symbols WHERE name=?1 AND (?2 IS NULL OR path=?2)
-         AND language IN ('typescript','rust')
+/// The languages whose symbols a mention may name: the two with a resolver, and every Tier 1 language (whose symbols are never
+/// proof, so a mention that names one is at most a candidate).
+static MENTIONED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    std::iter::once("'typescript','rust'".to_string())
+        .chain(crate::tier1::IDS.iter().map(|id| format!("'{id}'")))
+        .collect::<Vec<_>>()
+        .join(",")
+});
+
+/// The symbols a name may mean, and whether one of them belongs to a Tier 1 language.
+fn symbols(
+    c: &Connection,
+    name: &str,
+    path: Option<&str>,
+) -> store::Result<(Vec<SymbolKey>, bool)> {
+    let mut stmt = c.prepare_cached(&format!(
+        "SELECT path,kind,qualified_name,ordinal,language FROM symbols WHERE name=?1 AND (?2 IS NULL OR path=?2)
+         AND language IN ({})
          AND kind NOT IN ('package','dependency','workspace','config','use','use_glob','macro_items','crate')
-         ORDER BY path,name_start,kind,qualified_name,ordinal")?;
-    Ok(stmt
+         ORDER BY path,name_start,kind,qualified_name,ordinal",
+        *MENTIONED
+    ))?;
+    let mut tier1 = false;
+    let keys = stmt
         .query_map(params![name, path], |r| {
-            Ok(SymbolKey {
-                path: r.get(0)?,
-                kind: r.get(1)?,
-                qualified_name: r.get(2)?,
-                ordinal: r.get(3)?,
-            })
+            Ok((
+                SymbolKey {
+                    path: r.get(0)?,
+                    kind: r.get(1)?,
+                    qualified_name: r.get(2)?,
+                    ordinal: r.get(3)?,
+                },
+                r.get::<_, String>(4)?,
+            ))
         })?
-        .collect::<rusqlite::Result<_>>()?)
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(k, language)| {
+            tier1 |= crate::tier1::IDS.contains(&language.as_str());
+            k
+        })
+        .collect();
+    Ok((keys, tier1))
 }
 
 fn rust_path(c: &Connection, s: &SiteRow, parts: &[&str]) -> store::Result<Option<Edge>> {
@@ -241,7 +276,7 @@ fn rust_path(c: &Connection, s: &SiteRow, parts: &[&str]) -> store::Result<Optio
             return Ok(None);
         }
         let suffix = parts[usize::from(relative)..].join("::");
-        let mut defs = symbols(c, last, None)?;
+        let mut defs = symbols(c, last, None)?.0;
         defs.retain(|k| {
             k.path.ends_with(".rs")
                 && (k.qualified_name == suffix
@@ -321,6 +356,7 @@ pub(super) fn resolve(c: &Connection, s: &SiteRow) -> store::Result<Option<Edge>
         if ident(name)
             && [".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx"]
                 .iter()
+                .chain(crate::tier1::SPECS.iter().flat_map(|s| s.extensions))
                 .any(|ext| p.ends_with(ext))
         {
             let Some(path) = path_from("", p) else {
@@ -333,12 +369,22 @@ pub(super) fn resolve(c: &Connection, s: &SiteRow) -> store::Result<Option<Edge>
             if let Err(r) = file(c, &path)? {
                 return Ok(Some(unresolved(s, EdgeKind::DocSymbol, r)));
             }
-            return Ok(Some(decide(e, symbols(c, name, Some(&path))?, false)));
+            let (targets, tier1) = symbols(c, name, Some(&path))?;
+            // a Tier 1 file whose extractor lacks the name says nothing about the code: not drift (D-043)
+            if targets.is_empty() && file_is_tier1(c, &path)? {
+                return Ok(Some(unresolved(
+                    s,
+                    EdgeKind::DocSymbol,
+                    Reason::NotExtracted,
+                )));
+            }
+            // an edge into a Tier 1 definition is at most a candidate, whatever the path says
+            return Ok(Some(decide(e, targets, tier1)));
         }
         return Ok(None);
     }
     if let Some(name) = v.strip_suffix("()").filter(|name| ident(name)) {
-        let targets = symbols(c, name, None)?;
+        let targets = symbols(c, name, None)?.0;
         return Ok((!targets.is_empty()).then(|| decide(e, targets, true)));
     }
     // dbo is the only known SQL schema until the T-SQL partition is present.

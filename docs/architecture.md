@@ -139,7 +139,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
-3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX and T-SQL; comrak for Markdown.
+3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and Python (Tier 1, §7); comrak for Markdown.
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
    found outside error ranges, identically in full and incremental builds.
@@ -310,7 +310,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   **only before the first committed sweep (graph version 0)**; on a published graph (version above 0) a missing record is `Corrupt`,
   never an empty or ready status. Text that is not a JSON object of names to 0, 1 or 2, or that repeats a name (whatever the tiers: the
   text is read key by key), is `Corrupt`. The rows must agree with the set, in the same snapshot: a file whose language is no member has
-  no symbols, sites or anchors, and a file whose language is below tier 2 (a non-member is tier 0) has no `resolved` edge; a contradiction
+  no symbols, sites or anchors, and a file whose language is below tier 2 (a non-member is tier 0) has no `resolved` edge, and no `resolved` edge targets a symbol (not a `@file`, `@line` or `@anchor` pseudo target) of a member file below tier 2 (target guard); a contradiction
   (the rows an earlier build left when it stamped a new set on a graph whose record was lost) is `Corrupt` naming the language and the
   rule. The check is one statement driven by `files`, reaching `symbols`, `sites`, `anchors` and `edges` by their primary keys' first column, so no fact
   table is scanned and no index or schema change is needed (a test pins the plan); tier-2 files are not probed. A graph whose members repeat a
@@ -357,12 +357,13 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
   `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
-- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `md.link`. Precision is
+- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `md.link`. Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
   `ambiguous_name`, `ambiguous_schema`, `no_such_target`, `external`, `dynamic_arg`, `dynamic_sql_literal`,
   `dynamic_sql_variable`, `macro_unexpanded`, `cfg_unknown`, `short_name`, `missing_file`, `missing_anchor`,
-  `case_mismatch`, `outside_root`, `line_out_of_range`, `unsupported_encoding`.
+  `case_mismatch`, `outside_root`, `line_out_of_range`, `unsupported_encoding`, `not_extracted` (a Markdown `path#Name` into a
+  file of a Tier 1 language that has no symbol of that name: the extractor may not have produced it, D-043).
 - **Kinds:** `imports`, `calls`, `references`, `type_ref`, `implements`, `extends`; T-SQL `proc_call`, `table_read`,
   `table_write` (compared with the catalog together as `table_use`), `view_use`, `function_call`; documents
   `doc_link`, `doc_file`, `doc_symbol`. Containment is a symbol attribute (parent key), not an edge.
@@ -374,7 +375,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   candidate, a module, a rename step or a reason for a site to re-resolve. Path existence in `files` is the one language-neutral
   read, and only of paths no other partition owns: a path another partition owns is unknown to a proof that reads path presence
   (§3, "Proof view"), so a site that probes one is not proven in a mixed graph, while the same site in a TypeScript-only graph,
-  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust and TypeScript definitions
+  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Python) definitions
   for document mentions. The reverse direction is unavailable. A test scans
   the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
   languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone, except where it probes a path another partition owns, where the mixed graph withholds the proof.
@@ -386,7 +387,17 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   graph is its member's, and 0 when no member has it. A tier-1 member (extracted, never proven) never stores a `resolved`
   edge: before an edge is written the indexer looks up the tier of the owner of the edge's site, and a `resolved` edge from a
   language below tier 2 fails the update (`StoreError::Invalid` naming the path and the tier; the transaction rolls back, nothing is
-  downgraded). The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers (§3, §5: a published graph without the record, or with rows that contradict it, is refused, not adopted).
+  downgraded). The same guard rejects a `resolved` edge whose symbol target (not a pseudo target) is owned by a member below tier 2, whatever
+  the site's language: a Tier 1 symbol is never proven. The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers (§3, §5: a published graph without the record, or with rows that contradict it, is refused, not adopted).
+- **Tier 1 languages: Python** (`tier1/`, contract `docs/changes/0002-multilang/tier1-adapter.md`). One adapter runs the grammar's
+  pinned `tags.scm` through a tree-sitter query; per language only a `Spec` (grammar commit, query, capture rows, versions) and
+  `Rules` (scope names, symbol kinds, qualifiers) differ, and the spec digest is pinned by a test. Facts come from matches with
+  `@name` and exactly one `@definition.*` or `@reference.*`; a fact under an ERROR node or with a damaged name is dropped.
+  An ERROR or missing node marks its innermost class, function or file scope, and a site in a marked scope has the kind
+  suffix `.err` (`calls.call.err`); with no target it is `unresolved parse_error`, not `no_such_target`. Resolution reads only
+  its own partition by name and kind: a qualified site with 1 to 10 targets is `candidate` `receiver_unknown`, an unqualified one
+  `short_name` (1) or `ambiguous_name` (2 to 10), more than 10 is `unresolved ambiguous_name` with the count, none is
+  `no_such_target`; decider `py.name`; never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
@@ -688,7 +699,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   it is resolved:
   - a Rust path containing `::` whose first segment is `crate`, `self`, `super` or a crate or module defined in the
     root;
-  - `<source path>#<Name>` where the path has an indexed source extension;
+  - `<source path>#<Name>` where the path has an indexed source extension (including those of Tier 1 languages; a Tier 1 target
+    is at most `candidate`, and a name missing from an indexed Tier 1 file is `unresolved` `not_extracted`, which `drift` does not list);
   - a T-SQL `schema.object` whose schema is `dbo` or is created in the indexed T-SQL;
   - `name()` when at least one indexed symbol has that name.
 
@@ -758,7 +770,7 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
+- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
   skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
   `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.

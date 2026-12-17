@@ -470,3 +470,183 @@ fn unchecked_spans_and_settings_diagnostics() {
     );
     assert_eq!(page["edges"][0]["from"]["span"]["start_line"], 2);
 }
+
+/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §2): Python through the product binary, with the answers' `db_epoch` and
+/// `graph_version` (`Server::call` checks both on every answer).
+#[test]
+fn python_tier1_through_the_product_binary() {
+    let f = Fixture::new();
+    let python = [
+        (
+            "app/shapes.py",
+            include_str!("../../provemap-engine/tests/fixtures/python/app/shapes.py"),
+        ),
+        (
+            "app/legacy.py",
+            include_str!("../../provemap-engine/tests/fixtures/python/app/legacy.py"),
+        ),
+        (
+            "app/main.py",
+            include_str!("../../provemap-engine/tests/fixtures/python/app/main.py"),
+        ),
+        (
+            "app/그래프.py",
+            include_str!("../../provemap-engine/tests/fixtures/python/app/그래프.py"),
+        ),
+        (
+            "app/broken.py",
+            include_str!("../../provemap-engine/tests/fixtures/python/app/broken.py"),
+        ),
+    ];
+    fs::create_dir(f.0.join("한글/app")).unwrap();
+    for (p, t) in python {
+        f.put(p, t);
+    }
+    let mut s = Server::launch(&f, false);
+    let v0 = s.ready();
+    let area = s.call("explore", json!({"query":"area","languages":["python"]}));
+    let methods: Vec<&Value> = area["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "method")
+        .collect();
+    let mut names: Vec<&str> = methods
+        .iter()
+        .map(|i| i["qualified_name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Circle.area", "Shape.area"], "{area}");
+    for m in &methods {
+        assert_eq!(
+            (&m["in_counts"]["candidate"], &m["in_counts"]["resolved"]),
+            (&json!(2), &json!(0)),
+            "{m}"
+        );
+    }
+    let key = json!({"path":"app/shapes.py","kind":"class","qualified_name":"Circle","ordinal":0});
+    let r = s.call("relations", json!({"target":key,"direction":"in"}));
+    let edges = r["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{r}");
+    assert_eq!(edges[0]["from"]["path"], "app/main.py");
+    assert_eq!(
+        (
+            &edges[0]["status"],
+            &edges[0]["reason"],
+            &edges[0]["decider"]
+        ),
+        (&json!("candidate"), &json!("short_name"), &json!("py.name")),
+        "{r}"
+    );
+    let st = s.call("status", json!({}));
+    let py = st["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["language"] == "python")
+        .unwrap();
+    assert_eq!(
+        (&py["kind"], &py["tier"], &py["files"]),
+        (&json!("programming"), &json!(1), &json!(5)),
+        "{st}"
+    );
+    let describe = json!({"path":"app/shapes.py","kind":"method","qualified_name":"Shape.describe","ordinal":0});
+    let twin = |s: &mut Server| {
+        let r = s.call("relations", json!({"target":describe,"direction":"out"}));
+        r["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["reason"] == "ambiguous_name" || e["reason"] == "short_name")
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let before = twin(&mut s);
+    assert_eq!(before["reason"], "ambiguous_name", "{before}");
+    // the deletion of the twin changes the answer at the next graph_version
+    fs::remove_file(f.0.join("한글/app/legacy.py")).unwrap();
+    let next = json!({"db_epoch":v0["db_epoch"],"graph_version":v0["graph_version"].as_u64().unwrap() + 1});
+    let after = s.call("relations", json!({"target":describe,"direction":"out","fresh_paths":["app/legacy.py"],"wait_ms":2000,"min_version":next}));
+    assert_eq!(after["reached"], true, "{after}");
+    assert!(after["graph_version"].as_u64().unwrap() > v0["graph_version"].as_u64().unwrap());
+    let e = after["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["reason"] == "short_name")
+        .unwrap();
+    assert_eq!(
+        (&e["status"], &e["decider"]),
+        (&json!("candidate"), &json!("py.name")),
+        "{after}"
+    );
+    let st = s.call("status", json!({}));
+    let py = st["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["language"] == "python")
+        .unwrap();
+    assert_eq!(py["files"], 4, "{st}");
+    // the rename of §2, from the base tree (legacy.py restored): the helper site targets legacy only, the inner site keeps its short name
+    f.put("app/legacy.py", python[1].1);
+    let shapes = python[0].1.replacen("def helper(x):", "def helper2(x):", 1);
+    f.put("app/shapes.py", &shapes);
+    let v1 = st["graph_version"].as_u64().unwrap();
+    let next = json!({"db_epoch":st["db_epoch"],"graph_version":v1 + 1});
+    let renamed = s.call("relations", json!({"target":describe,"direction":"out","fresh_paths":["app/legacy.py","app/shapes.py"],"wait_ms":2000,"min_version":next}));
+    assert_eq!(renamed["reached"], true, "{renamed}");
+    let helper: Vec<&Value> = renamed["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["from"]["name"] == "helper")
+        .collect();
+    assert_eq!(helper.len(), 1, "{renamed}");
+    assert_eq!(
+        (
+            &helper[0]["status"],
+            &helper[0]["reason"],
+            &helper[0]["decider"]
+        ),
+        (&json!("candidate"), &json!("short_name"), &json!("py.name")),
+        "{renamed}"
+    );
+    let targets: Vec<&Value> = helper[0]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["key"]["path"])
+        .collect();
+    assert_eq!(targets, [&json!("app/legacy.py")], "{renamed}");
+    let inner = s.call("relations", json!({"target":{"path":"app/shapes.py","kind":"function","qualified_name":"helper2","ordinal":0},"direction":"out"}));
+    assert!(
+        inner["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "candidate"
+                && e["reason"] == "short_name"
+                && e["candidates"][0]["key"]["qualified_name"] == "helper2.inner"),
+        "{inner}"
+    );
+    // no Python edge is resolved: out of each Python file and into every name this fixture shows
+    for path in [
+        "app/shapes.py",
+        "app/main.py",
+        "app/legacy.py",
+        "app/그래프.py",
+        "app/broken.py",
+    ] {
+        let r = s.call("relations", json!({"target":path,"direction":"out"}));
+        for e in r["edges"].as_array().unwrap() {
+            assert_ne!(e["status"], "resolved", "{path}: {e}");
+        }
+    }
+    for q in ["area", "helper", "Circle", "run", "inner"] {
+        let r = s.call("explore", json!({"query":q,"languages":["python"]}));
+        for i in r["items"].as_array().unwrap() {
+            assert_eq!(i["in_counts"]["resolved"], json!(0), "{q}: {i}");
+        }
+    }
+}

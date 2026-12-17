@@ -255,8 +255,8 @@ pub(crate) fn partitions_record(conn: &Connection) -> Result<Option<String>> {
 /// The statement of [partition_rows_agree] for a set of `members` partition names (parameters `?1..`), of which `tier2` are
 /// tier 2 (the parameters after them). It is driven by `files` and reaches each fact table through its primary key's first
 /// column (`path`, or `site_path` for `edges`), so it never scans `symbols`, `sites`, `anchors` or `edges` (the plan is pinned
-/// by a test). Row: the language, and the rule that fired (1: facts of a file no partition owns, which takes precedence; 2: a
-/// resolved edge below tier 2).
+/// by a test). Row: the language, and the rule that fired, the lowest number first (1: facts of a file no partition owns; 2: a
+/// resolved edge below tier 2; 3: a resolved edge whose symbol target is in a file of a member below tier 2).
 pub(crate) fn partition_rows_sql(members: usize, tier2: usize) -> String {
     let list = |from: usize, n: usize| {
         (from..from + n)
@@ -268,12 +268,21 @@ pub(crate) fn partition_rows_sql(members: usize, tier2: usize) -> String {
     let facts = "EXISTS (SELECT 1 FROM symbols WHERE symbols.path = f.path)
             OR EXISTS (SELECT 1 FROM sites WHERE sites.path = f.path)
             OR EXISTS (SELECT 1 FROM anchors WHERE anchors.path = f.path)";
+    // a symbol target of a member below tier 2 (3): the file's own symbols are what a target names, and the pseudo kinds name files
+    let symbol_target = "f.language IN ({member}) AND EXISTS (SELECT 1 FROM edge_targets t JOIN edges e
+                  ON e.site_path = t.site_path AND e.site_start = t.site_start AND e.site_end = t.site_end AND e.site_kind = t.site_kind
+                  WHERE t.path = f.path AND t.kind NOT IN ('@file', '@anchor', '@line') AND e.status = 'resolved')";
+    let symbol_target = symbol_target.replace("{member}", &member);
     format!(
-        "SELECT f.language, CASE WHEN f.language NOT IN ({member}) AND ({facts}) THEN 1 ELSE 2 END
+        "SELECT f.language, CASE WHEN f.language NOT IN ({member}) AND ({facts}) THEN 1
+                                 WHEN EXISTS (SELECT 1 FROM edges WHERE edges.site_path = f.path AND edges.status = 'resolved') THEN 2
+                                 ELSE 3 END
          FROM files f
          WHERE f.language NOT IN ({tier2})
            AND ((f.language NOT IN ({member}) AND ({facts}))
-                OR EXISTS (SELECT 1 FROM edges WHERE edges.site_path = f.path AND edges.status = 'resolved'))
+                OR EXISTS (SELECT 1 FROM edges WHERE edges.site_path = f.path AND edges.status = 'resolved')
+                OR ({symbol_target}))
+         ORDER BY 2, 1
          LIMIT 1"
     )
 }
@@ -305,8 +314,11 @@ pub(crate) fn partition_rows_agree(
         Some((language, 1)) => Err(StoreError::Corrupt(format!(
             "rows contradict meta.partitions: files of language {language:?} hold symbols, sites or anchors but no partition owns that language"
         ))),
-        Some((language, _)) => Err(StoreError::Corrupt(format!(
+        Some((language, 2)) => Err(StoreError::Corrupt(format!(
             "rows contradict meta.partitions: files of language {language:?} hold resolved edges but the tier of that language is below 2"
+        ))),
+        Some((language, _)) => Err(StoreError::Corrupt(format!(
+            "rows contradict meta.partitions: a resolved edge names a symbol of the language {language:?}, whose tier is below 2"
         ))),
     }
 }
@@ -1127,6 +1139,59 @@ mod tests {
         assert!(matches!(maintenance, StoreError::Maintenance { version, .. } if version == third));
         assert_eq!(reader.read(|_| Ok(())).unwrap().graph_version, third);
     }
+    /// A stored `resolved` edge whose symbol target is owned by a member below tier 2 contradicts the partition set (tier-1 adapter
+    /// contract §1 rule 3); a `resolved` edge to a file or a line of such a member, or to a file no member owns, does not.
+    #[test]
+    fn partition_rows_agree_flags_symbol_targets_only() {
+        let partitions = std::collections::BTreeMap::from([
+            ("markdown".to_string(), 2u8),
+            ("python".to_string(), 1u8),
+        ]);
+        let hit = |target_path: &str, kind: &str| {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(super::SCHEMA).unwrap();
+            for (p, l) in [
+                ("guide.md", "markdown"),
+                ("app/shapes.py", "python"),
+                ("notes.txt", "unknown"),
+            ] {
+                conn.execute(
+                    "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges)
+                     VALUES (?1, ?2, 'utf-8', 0, 0, '', 'ok', '[]')",
+                    [p, l],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO edges (site_path, site_start, site_end, site_kind, kind, status, reason, decider, count)
+                 VALUES ('guide.md', 0, 1, 'code', 'doc_symbol', 'resolved', NULL, 'md.mention', NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO edge_targets (site_path, site_start, site_end, site_kind, path, kind, qualified_name, ordinal)
+                 VALUES ('guide.md', 0, 1, 'code', ?1, ?2, 'x', 0)",
+                [target_path, kind],
+            )
+            .unwrap();
+            super::partition_rows_agree(&conn, &partitions)
+        };
+        for (path, kind) in [
+            ("app/shapes.py", "@file"),
+            ("app/shapes.py", "@line"),
+            ("app/shapes.py", "@anchor"),
+            ("notes.txt", "class"),
+            ("guide.md", "@anchor"),
+        ] {
+            assert!(hit(path, kind).is_ok(), "{path} {kind}");
+        }
+        let err = hit("app/shapes.py", "class").unwrap_err();
+        assert!(
+            matches!(err, super::StoreError::Corrupt(_)) && err.to_string().contains("python"),
+            "{err}"
+        );
+    }
+
     /// I7 (a guard added with the check it guards, design revision 3): the statement that compares the rows with the
     /// partition set, as production builds it, reaches the fact tables through their primary keys. The plan is the
     /// obligation, not a time: a changed plan that scans a fact table fails here.
@@ -1149,6 +1214,15 @@ mod tests {
         assert!(
             plan.iter().any(|d| d.starts_with("SCAN f")),
             "files is the driver: {text}"
+        );
+        // the symbol-target rule (tier-1 adapter contract §1 rule 3) reads edge_targets through its target index, driven by files
+        assert!(
+            plan.iter().any(|d| d.contains("edge_targets_target")),
+            "edge_targets is not searched by edge_targets_target: {text}"
+        );
+        assert!(
+            !plan.iter().any(|d| d.starts_with("SCAN edge_targets")),
+            "edge_targets is scanned: {text}"
         );
         for table in ["symbols", "sites", "anchors", "edges"] {
             assert!(

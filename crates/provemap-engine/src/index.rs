@@ -2004,6 +2004,21 @@ impl<E: Extractor> Indexer<E> {
                     edge.site.path
                 )));
             }
+            // tier-1 adapter contract §1 rule 3: nor does a resolved edge name a symbol a tier-0 or tier-1 language owns. A link to
+            // the file or a line of it (a pseudo target) and a target no member owns are not symbol targets of such a language.
+            if edge.status == Status::Resolved
+                && let Some((target, tier)) = edge.targets.iter().find_map(|t| {
+                    (!matches!(t.kind.as_str(), "@file" | "@line" | "@anchor"))
+                        .then(|| Self::owner_tier(&self.extractor, &t.path).filter(|t| *t < 2))
+                        .flatten()
+                        .map(|tier| (t, tier))
+                })
+            {
+                return Err(StoreError::Invalid(format!(
+                    "{}: a resolved edge to {} of a tier {tier} language",
+                    edge.site.path, target.path
+                )));
+            }
             tx.set_edge(edge)?;
         }
         report.version = Some(tx.publish()?);

@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod b5;
 pub mod markdown_adapter;
 pub mod ops;
+pub mod python_adapter;
 pub mod rows;
 pub mod rust_adapter;
 pub mod typescript_adapter;

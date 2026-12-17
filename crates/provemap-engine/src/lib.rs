@@ -17,6 +17,7 @@ pub mod query;
 pub mod rust;
 pub mod settings;
 pub mod store;
+pub mod tier1;
 pub mod toy;
 pub mod typescript;
 pub mod watch;

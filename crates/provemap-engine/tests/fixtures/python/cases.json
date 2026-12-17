@@ -1,0 +1,332 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.py",
+   "symbols": [
+    "class|Box|Box|:",
+    "function|make|make|:",
+    "method|Box.open|open|class:Box"
+   ],
+   "sites": [
+    "calls.call|Box|",
+    "calls.call|open|"
+   ],
+   "spans": [
+    "symbol|class|Box|6..9|0..47|class Box:\n    def open(self):\n        return 1",
+    "symbol|method|open|19..23|15..47|def open(self):\n        return 1",
+    "symbol|function|make|53..57|49..84|def make():\n    return Box().open()",
+    "site|calls.call|Box|72..75",
+    "site|calls.call|open|78..82"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.py",
+   "symbols": [
+    "function|bad|bad|:",
+    "function|good|good|:"
+   ],
+   "sites": [
+    "calls.call.err|good|"
+   ],
+   "spans": [
+    "symbol|function|good|4..8|0..24|def good():\n    return 1",
+    "symbol|function|bad|30..33|26..64|def bad():\n    y = )\n    return good()",
+    "site|calls.call.err|good|58..62"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.py",
+   "symbols": [
+    "function|après|après|:",
+    "function|naïve|naïve|:"
+   ],
+   "sites": [
+    "calls.call|naïve|"
+   ],
+   "spans": [
+    "symbol|function|naïve|4..10|0..26|def naïve():\n    return 1",
+    "symbol|function|après|32..38|28..61|def après():\n    return naïve()",
+    "site|calls.call|naïve|53..59"
+   ]
+  },
+  {
+   "name": "lone_cr",
+   "path": "parse/lone_cr.py",
+   "symbols": [
+    "function|a|a|:",
+    "function|b|b|:"
+   ],
+   "sites": [
+    "calls.call|b|"
+   ],
+   "spans": [
+    "symbol|function|a|4..5|0..23|def a():\r    return b()",
+    "symbol|function|b|29..30|25..46|def b():\r    return 1",
+    "site|calls.call|b|20..21"
+   ]
+  }
+ ],
+ "extract": {
+  "app/shapes.py": {
+   "symbols": [
+    "class|Circle|Circle|:",
+    "class|Shape|Shape|:",
+    "constant|MAX_SIDES|MAX_SIDES|:",
+    "function|helper.inner|inner|function:helper",
+    "function|helper|helper|:",
+    "method|Circle.area|area|class:Circle",
+    "method|Shape.area|area|class:Shape",
+    "method|Shape.describe|describe|class:Shape"
+   ],
+   "sites": [
+    "calls.call|area_of|",
+    "calls.call|area|self",
+    "calls.call|helper|",
+    "calls.call|inner|"
+   ]
+  },
+  "app/legacy.py": {
+   "symbols": [
+    "function|helper|helper|:"
+   ],
+   "sites": []
+  },
+  "app/main.py": {
+   "symbols": [
+    "function|run|run|:",
+    "function|traced|traced|:"
+   ],
+   "sites": [
+    "calls.call|Circle|",
+    "calls.call|area|c",
+    "calls.call|getattr|",
+    "calls.call|h|",
+    "calls.call|print|",
+    "calls.call|run|",
+    "calls.call|run|"
+   ]
+  },
+  "app/그래프.py": {
+   "symbols": [
+    "function|계산|계산|:"
+   ],
+   "sites": [
+    "calls.call|계산|"
+   ]
+  },
+  "app/broken.py": {
+   "symbols": [
+    "function|broken|broken|:",
+    "function|sibling|sibling|:"
+   ],
+   "sites": [
+    "calls.call.err|nothing_defined|",
+    "calls.call|nothing_defined|"
+   ]
+  }
+ },
+ "extract_spans": {
+  "app/shapes.py": [
+   "symbol|constant|MAX_SIDES|0..9|0..14|MAX_SIDES = 12",
+   "symbol|class|Shape|22..27|16..125|class Shape:\n    def area(self):\n        return 0\n\n    def describe(self):\n        return helper(self.area())",
+   "symbol|method|area|37..41|33..65|def area(self):\n        return 0",
+   "symbol|method|describe|75..83|71..125|def describe(self):\n        return helper(self.area())",
+   "symbol|class|Circle|133..139|127..196|class Circle(Shape):\n    def area(self):\n        return area_of(self)",
+   "symbol|method|area|156..160|152..196|def area(self):\n        return area_of(self)",
+   "symbol|function|helper|202..208|198..267|def helper(x):\n    def inner(y):\n        return y\n    return inner(x)",
+   "symbol|function|inner|221..226|217..247|def inner(y):\n        return y",
+   "site|calls.call|helper|106..112",
+   "site|calls.call|area|118..122",
+   "site|calls.call|area_of|183..190",
+   "site|calls.call|inner|259..264"
+  ],
+  "app/legacy.py": [
+   "symbol|function|helper|4..10|0..34|def helper(x, y):\n    return x + y"
+  ],
+  "app/main.py": [
+   "symbol|function|run|48..51|44..134|def run():\n    c = Circle()\n    c.area()\n    h(1)\n    getattr(c, \"area\")()\n    print(\"ok\")",
+   "symbol|function|traced|147..153|143..166|def traced():\n    run()",
+   "site|calls.call|Circle|63..69",
+   "site|calls.call|area|78..82",
+   "site|calls.call|h|89..90",
+   "site|calls.call|getattr|98..105",
+   "site|calls.call|print|123..128",
+   "site|calls.call|run|161..164",
+   "site|calls.call|run|168..171"
+  ],
+  "app/그래프.py": [
+   "symbol|function|계산|4..10|0..43|def 계산(값):\n    return 계산(값 - 1)",
+   "site|calls.call|계산|28..34"
+  ],
+  "app/broken.py": [
+   "symbol|function|sibling|4..11|0..44|def sibling():\n    return nothing_defined(2)",
+   "symbol|function|broken|50..56|46..99|def broken():\n    y = )\n    return nothing_defined(3)",
+   "site|calls.call|nothing_defined|26..41",
+   "site|calls.call.err|nothing_defined|81..96"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.py",
+   "needle": "return ^helper(self.area())",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "py.name",
+   "targets": [
+    "app/legacy.py:helper",
+    "app/shapes.py:helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.py",
+   "needle": "helper(self.^area())",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "py.name",
+   "targets": [
+    "app/shapes.py:Circle.area",
+    "app/shapes.py:Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/shapes.py",
+   "needle": "return ^area_of(self)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "py.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.py",
+   "needle": "    return ^inner(x)",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "py.name",
+   "targets": [
+    "app/shapes.py:helper.inner"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.py",
+   "needle": "c = ^Circle()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "py.name",
+   "targets": [
+    "app/shapes.py:Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.py",
+   "needle": "c.^area()",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "py.name",
+   "targets": [
+    "app/shapes.py:Circle.area",
+    "app/shapes.py:Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.py",
+   "needle": "    ^h(1)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "py.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.py",
+   "needle": "^getattr(c, \"area\")()",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "py.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.py",
+   "needle": "^print(\"ok\")",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "py.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.py",
+   "needle": "traced():\n    ^run()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "py.name",
+   "targets": [
+    "app/main.py:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.py",
+   "needle": "\n\n^run()\n",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "py.name",
+   "targets": [
+    "app/main.py:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/그래프.py",
+   "needle": "return ^계산(값 - 1)",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "py.name",
+   "targets": [
+    "app/그래프.py:계산"
+   ]
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "negative",
+   "path": "app/broken.py",
+   "needle": "^nothing_defined(2)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "py.name",
+   "targets": []
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "positive",
+   "path": "app/broken.py",
+   "needle": "^nothing_defined(3)",
+   "status": "unresolved",
+   "reason": "parse_error",
+   "decider": "py.name",
+   "targets": []
+  }
+ ]
+}
