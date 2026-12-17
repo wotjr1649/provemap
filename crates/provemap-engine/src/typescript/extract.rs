@@ -206,6 +206,7 @@ pub(super) fn extract(path: &str, text: &str, tsx: bool) -> Extraction {
     };
     ex.opens.insert(root.id(), 0);
     ex.children1(root, 0, 0);
+    ex.mark_error_scopes(root);
     ex.index_merged();
     ex.fill_pending();
     ex.import_names = ex
@@ -516,6 +517,30 @@ impl<'t> Ex<'t> {
         let h = self.hoist_scope(scope);
         self.scopes[scope].deep = true;
         self.scopes[h].deep = true;
+    }
+
+    /// Owner decision of 2026-12-17 (F1): error recovery may drop or reshape declarations (an `ERROR` that ends in a
+    /// `let` hides it), so a lookup that passes a scope with an `ERROR` or missing node as a direct part is not proven.
+    /// The scope is the one the node is in (the innermost opened by an ancestor), plus the function or module scope a
+    /// `var` of it would hoist to ([Ex::mark_deep]); an `ERROR` in a sibling or nested scope does not reach a lookup
+    /// that stays out of those scopes.
+    fn mark_error_scopes(&mut self, root: Node) {
+        if !root.has_error() {
+            return;
+        }
+        // an explicit stack: the tree may be as deep as the parse allows, and only nodes with an error below are entered
+        let mut stack = vec![(root, 0usize)];
+        while let Some((n, sc)) = stack.pop() {
+            let sc = self.opens.get(&n.id()).copied().unwrap_or(sc);
+            let mut cursor = n.walk();
+            for c in n.children(&mut cursor) {
+                if c.is_error() || c.is_missing() {
+                    self.mark_deep(sc);
+                } else if c.has_error() {
+                    stack.push((c, sc));
+                }
+            }
+        }
     }
 
     // ---- pass 1: declarations

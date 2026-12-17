@@ -446,6 +446,42 @@ fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_tsx() {
     g.resolves(("a.tsx", "return ^f1"), ("a.tsx", "let ^f1"));
 }
 
+/// Owner decision 2026-12-17 on F1: a lexical lookup that passes a scope with an `ERROR` in it is not proven. The
+/// outer `const f1` is still the only declaration the tree shows, so the edge is a candidate for it, not resolved.
+#[test]
+fn a_lookup_through_a_scope_with_an_error_is_a_candidate() {
+    for (name, path) in [("ts_f1_candidate", "a.ts"), ("tsx_f1_candidate", "a.tsx")] {
+        let g = Graph::new(name, &[(path, F1_SOURCE)]);
+        g.is(
+            (path, "return ^f1"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "const ^f1 = 1")],
+        );
+    }
+}
+
+/// Negative control: an `ERROR` in a sibling function does not demote a proof in this one, not even of a name it takes
+/// from the file scope, and the file's own proofs outside the erroring function stay.
+#[test]
+fn an_error_in_a_sibling_scope_does_not_demote_a_proof() {
+    let src = "const top = 1;
+export function ok() {
+  const a = 1;
+  return a + top;
+}
+export function bad() {
+  const e = () => {}()
+  let z = 2;
+  return z;
+}
+";
+    let g = Graph::new("ts_f1_sibling", &[("a.ts", src)]);
+    g.resolves(("a.ts", "return ^a"), ("a.ts", "const ^a = 1"));
+    g.resolves(("a.ts", "+ ^top"), ("a.ts", "const ^top = 1"));
+    g.not_resolved(("a.ts", "return ^z"));
+}
+
 // Regression tests: each wrong `resolved` edge A1 found on the development corpora, reduced.
 
 /// jotai `(atom: AnyAtom) => void`, swr `[key: string, delay: number]`: parameter names of function types and tuple
