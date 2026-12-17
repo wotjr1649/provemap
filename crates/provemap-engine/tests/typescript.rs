@@ -448,7 +448,8 @@ fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_tsx() {
 }
 
 /// Owner decision 2026-12-17 on F1: a lexical lookup that passes a scope with an `ERROR` in it is not proven. The
-/// outer `const f1` is still the only declaration the tree shows, so the edge is a candidate for it, not resolved.
+/// ERROR still demotes the lookup, so the edge is a candidate, not resolved. Since grammar v5.1.0 parses the next line, the
+/// candidate is the inner `let f1`, the answer of tsc 7.0.2 (owner decision 2026-12-17, "후보를 tsc 정답으로").
 #[test]
 fn a_lookup_through_a_scope_with_an_error_is_a_candidate() {
     for (name, path) in [("ts_f1_candidate", "a.ts"), ("tsx_f1_candidate", "a.tsx")] {
@@ -457,7 +458,7 @@ fn a_lookup_through_a_scope_with_an_error_is_a_candidate() {
             (path, "return ^f1"),
             "candidate",
             Some("ambiguous_name"),
-            &[(path, "const ^f1 = 1")],
+            &[(path, "let ^f1 = 2")],
         );
     }
 }
