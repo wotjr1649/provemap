@@ -50,21 +50,29 @@ if ($Part) {
     exit 0
 }
 
-# Every test as "<binary>::<name>" (unit tests as "unit/<binary>::<name>", doc tests as "doc/<package>::<name>"), listed the way check-test-tiers.ps1 lists the ignored ones.
+# Every test as "<binary>::<name>" (unit tests as "unit/<binary>::<name>", doc tests as "doc/<package>::<name>"). The binaries come from
+# cargo's JSON messages and are run one by one with --list, so a test is attributed to the binary that listed it. (Reading the text of
+# `cargo test -- --list` with 2>&1 attributes by the order of "Running" lines on stderr and test names on stdout, which differ on
+# the CI runner: PR #67 run 50081400915 put the names of one binary under the next.)
 function Listing([string[]]$command) {
-    $lines = cargo @command '--' '--list' 2>&1 | ForEach-Object { "$_" }
-    if ($LASTEXITCODE -ne 0) { throw "cargo $($command -join ' ') -- --list failed with exit code $LASTEXITCODE" }
-    $current = $null
     $out = New-Object System.Collections.Generic.List[string]
-    foreach ($line in $lines) {
-        if ($line -match '^\s+Running (unittests )?(\S+) \(.*[\\/]([^\\/]+?)-[0-9a-f]{16}\.exe\)') {
-            $current = "$(if ($Matches[1]) { 'unit/' })$($Matches[3])"
-        } elseif ($line -match '^\s+Doc-tests (\S+)') {
-            $current = "doc/$($Matches[1])"
-        } elseif ($line -match '^(\S.*): test$') {
-            if (-not $current) { throw "test '$($Matches[1])' listed before any test binary" }
-            $out.Add("$current::$($Matches[1])")
-        }
+    if ($command -contains '--doc') {
+        # no binaries to attribute: every line is a doc test of the workspace
+        $lines = cargo @command '--' '--list'
+        if ($LASTEXITCODE -ne 0) { throw "cargo $($command -join ' ') -- --list failed with exit code $LASTEXITCODE" }
+        foreach ($line in $lines) { if ($line -match '^(\S.*): test$') { $out.Add("doc::$($Matches[1])") } }
+        return , $out
+    }
+    $messages = cargo @command '--no-run' '--message-format=json'
+    if ($LASTEXITCODE -ne 0) { throw "cargo $($command -join ' ') --no-run failed with exit code $LASTEXITCODE" }
+    foreach ($message in $messages) {
+        if (-not $message.StartsWith('{')) { continue }
+        $m = $message | ConvertFrom-Json
+        if ($m.reason -ne 'compiler-artifact' -or -not $m.profile.test -or -not $m.executable) { continue }
+        $binary = if ($m.target.kind -contains 'test') { $m.target.name } else { "unit/$($m.target.name)" }
+        $lines = & $m.executable '--list'
+        if ($LASTEXITCODE -ne 0) { throw "$($m.executable) --list failed with exit code $LASTEXITCODE" }
+        foreach ($line in $lines) { if ($line -match '^(\S.*): test$') { $out.Add("$binary::$($Matches[1])") } }
     }
     , $out
 }
