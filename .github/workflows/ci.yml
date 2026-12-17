@@ -119,7 +119,40 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  test:
+  # The pull-request test run is split over two parallel jobs so that the run stays inside the 600 s of spec B11 (the clock is wall
+  # time). scripts/run-tests.ps1 names the four slowest integration-test targets for `test-heavy`; `test-rest` runs every other
+  # test target, the unit tests and the doc tests, and proves with -Verify that the two halves together are exactly `cargo test
+  # --workspace --locked`. Both run the 60-second rule. `test-heavy` only reads the cargo cache; `test-rest` builds every test
+  # target (the tier-table check and -Verify need them) and is the job that saves it.
+  test-heavy:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Restored on every run; saved only by a push to main (never by a pull request), so only code already on main
+      # writes a cache. A hit never replaces running a check.
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-test-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-test-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Test (heavy half)
+        run: ./scripts/run-tests.ps1 -Part heavy
+
+  test-rest:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,16 +182,12 @@ jobs:
       # Every Cargo test target and ignored test has a row in the Test tiers table.
       - name: Test tier table
         run: ./scripts/check-test-tiers.ps1
+      # The two halves list every test of the workspace, each once.
+      - name: Test split
+        run: ./scripts/run-tests.ps1 -Verify
       # A test that runs over 60 seconds prints a warning (libtest); in the pull-request tier that fails the job.
-      - name: Test
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'cargo-test.log'
-          cargo test --workspace --locked | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          if ($code -ne 0) { exit $code }
-          if (Select-String -LiteralPath $log -Pattern 'has been running for over 60 seconds' -Quiet) {
-            throw 'a pull-request-tier test ran over 60 seconds (docs/development.md, "Test tiers")'
-          }
+      - name: Test (rest half)
+        run: ./scripts/run-tests.ps1 -Part rest
       - name: Save cargo cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -289,7 +318,7 @@ jobs:
   # only when every job above succeeded (failure, cancelled and skipped all fail) and the run is inside the time budget.
   # `actions: read` is for the budget step, which reads this run's job times.
   ci:
-    needs: [fmt-policy, clippy, test, eval]
+    needs: [fmt-policy, clippy, test-heavy, test-rest, eval]
     if: ${{ always() }}
     runs-on: windows-2025
     permissions:
@@ -300,7 +329,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          $expected = 'clippy', 'eval', 'fmt-policy', 'test'
+          $expected = 'clippy', 'eval', 'fmt-policy', 'test-heavy', 'test-rest'
           $needs = $env:NEEDS | ConvertFrom-Json -AsHashtable
           if (Compare-Object $expected @($needs.Keys | Sort-Object)) { throw "ci aggregates $(@($needs.Keys) -join ', '), not $($expected -join ', ')" }
           $bad = @($expected | Where-Object { $needs[$_].result -ne 'success' })

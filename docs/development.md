@@ -175,12 +175,22 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 ## CI
 
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
-  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test` (the whole workspace
-  test run, the tier-table check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
+  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest` (the whole
+  workspace test run in two halves that run side by side, the tier-table check, the split check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
   `differential-ts`, `mutation-ts-must-fail`, `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
   cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
   with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
   informational and not part of `ci`.
+- **Test split.** `scripts/run-tests.ps1` runs the pull-request test run in two halves, the parallel jobs `test-heavy` and
+  `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the integration-test
+  targets named in the script's `$heavy` list (`conformance_mixed_seeded`, `conformance_matrix`, `differential`,
+  `conformance_seeded`: the slowest by CI time, balanced against the rest); `test-rest` runs every other test target, the unit
+  tests of the library and the binaries, and the doc tests, computed from `cargo metadata`, so a new test target runs in
+  `test-rest` and cannot be left out. Both halves use `--workspace --locked` and then apply the 60-second rule to their own log.
+  `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists every test of each half and of `cargo test --workspace
+  --locked` and fails when a test is in neither half, in both, or only in a half; and the tier-table check. Moving a target
+  between the halves changes `$heavy` and is a change to `scripts/` and `.github/` (owner approval); it moves no test out of
+  the pull-request tier. `test-heavy` only restores the cargo cache; `test-rest` saves it on a push to `main`.
 - Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
@@ -230,10 +240,10 @@ Rules (owner decisions of 2026-12-11 and spec B11):
    every check, seed count and mutation test; nightly only adds.
 2. The PR tier's total is at most 600 s (see "CI"); `cargo test --workspace --locked` stays at about 2 minutes locally. A
    **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly: <reason>"]` and gets a NIGHTLY
-   row from the start. An **existing** PR test that crosses 60 s makes the `test` job fail (libtest's "has been running for
+   row from the start. An **existing** PR test that crosses 60 s makes its test job (`test-heavy` or `test-rest`) fail (libtest's "has been running for
    over 60 seconds") and stays in the PR tier: the slowdown is a design question for the owner, and moving a test to another
    tier needs the owner's approval recorded in `status.md`.
-3. `scripts/check-test-tiers.ps1` (run by the `test` job) fails when a Cargo test target or an `#[ignore]` test has no row in
+3. `scripts/check-test-tiers.ps1` (run by the `test-rest` job) fails when a Cargo test target or an `#[ignore]` test has no row in
    the table below, when a row names neither, when an ignored test's row is not NIGHTLY, or when a row lacks a tier, a
    command or a criterion. It proves that the inventory is covered. It never authorises moving a test or gate to another
    tier: that is rule 1.
@@ -248,7 +258,8 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `deny-licences-sources` | PR | same | `cargo deny check licenses sources` | 0001 A11 | job `fmt-policy` |
 | `deny-bans` | PR | same | `cargo deny --workspace --exclude provemap-eval check bans` | 0001 A11; no network crates in the product | job `fmt-policy` |
 | `git-revs` | PR | same | `pwsh -NoProfile -File scripts/check-git-revs.ps1` | 0001 A11 (grammar git revisions) | job `fmt-policy` |
-| `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test` |
+| `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test-rest` |
+| `test-split` | PR | same | `pwsh -NoProfile -File scripts/run-tests.ps1 -Verify` | 0002 B11 (the two test jobs together run every test once) | job `test-rest` |
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests, and the query-plan guard of the partition-row check (I7: primary-key seeks, no fact-table scan). It also has seven real-transition checks of the watch loop's periodic deadline and deferred BUSY paths, driven by explicit instants and no sleeps (0002 O5 retry coverage) | 80 run, 1 ignored (below) |
 | `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
