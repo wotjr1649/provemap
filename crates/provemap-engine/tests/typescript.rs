@@ -749,6 +749,130 @@ namespace N {
     g.resolves(("a.ts", "return ^x"), ("a.ts", "let ^x = 2"));
 }
 
+/// Review of 71b63ff, P2 (before it, pre-existing): the bodies of `declare global` in one file are one symbol table, so a
+/// lookup in one body reads the declarations of the others before the module's own, as `tsc` does (the `var x` of the
+/// first body, not the module's `const x`).
+#[test]
+fn a_lookup_in_one_declare_global_body_reads_the_other_bodies() {
+    let value = "export {};
+const x = 0;
+declare global {
+  var x: number;
+}
+declare global {
+  function f(): typeof x;
+}
+";
+    let ty = "export {};
+interface T { a: string }
+declare global {
+  interface T { b: number }
+}
+declare global {
+  var v: T;
+}
+";
+    for (name, path) in [("ts_gb_value", "a.ts"), ("tsx_gb_value", "a.tsx")] {
+        let g = Graph::new(name, &[(path, value)]);
+        g.resolves((path, "typeof ^x"), (path, "var ^x"));
+    }
+    for (name, path) in [("ts_gb_type", "a.ts"), ("tsx_gb_type", "a.tsx")] {
+        let g = Graph::new(name, &[(path, ty)]);
+        g.resolves((path, "v: ^T"), (path, "interface ^T { b"));
+    }
+}
+
+/// The same with an `ERROR` in the first body: it may have swallowed or reshaped a declaration the lookup reads, so the
+/// module's `const x` is not proven.
+#[test]
+fn a_lookup_through_declare_global_bodies_with_an_error_is_not_proven() {
+    let src = "export {};
+const x = 0;
+declare global {
+  const e = () => {}()
+  var x: number;
+}
+declare global {
+  function f(): typeof x;
+}
+";
+    for (name, path) in [("ts_gb_error", "a.ts"), ("tsx_gb_error", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "typeof ^x"));
+    }
+}
+
+/// Review of 71b63ff, P2 (before it, pre-existing): `tsc` answers every body of a merged namespace for a reference to
+/// it, so a reference is not `resolved` to just the first body (with or without an `ERROR` in a body).
+#[test]
+fn a_reference_to_a_namespace_declared_in_several_bodies_is_not_resolved_to_one() {
+    let plain = "export {};
+namespace N {
+  export let x = 2;
+}
+namespace N { export const y = 1; }
+export const u = N.x;
+";
+    let error = "export {};
+namespace N {
+  const e = () => {}()
+  export let x = 2;
+}
+namespace N { export const y = 1; }
+export const u = N.x;
+export const w = N.y;
+";
+    let heritage = "export {};
+class Base { m() {} }
+namespace N {
+  const e = () => {}()
+  export class Base { m() {} }
+}
+namespace N {
+  export class D extends Base {}
+}
+export function u(d: N.D) { d.m(); }
+";
+    for (name, path) in [("ts_nsb_plain", "a.ts"), ("tsx_nsb_plain", "a.tsx")] {
+        let g = Graph::new(name, &[(path, plain)]);
+        g.is(
+            (path, "u = ^N.x"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^N {\n  export let"),
+                (path, "namespace ^N { export"),
+            ],
+        );
+        // the member is still proven
+        g.resolves((path, "N.^x"), (path, "let ^x = 2"));
+    }
+    for (name, path) in [("ts_nsb_error", "a.ts"), ("tsx_nsb_error", "a.tsx")] {
+        let g = Graph::new(name, &[(path, error)]);
+        for site in ["u = ^N.x", "w = ^N.y"] {
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[
+                    (path, "namespace ^N {\n  const"),
+                    (path, "namespace ^N { export"),
+                ],
+            );
+        }
+    }
+    let g = Graph::new("ts_nsb_heritage", &[("a.ts", heritage)]);
+    g.is(
+        ("a.ts", "d: ^N.D"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[
+            ("a.ts", "namespace ^N {\n  const"),
+            ("a.ts", "namespace ^N {\n  export class D"),
+        ],
+    );
+}
+
 /// M1 (review of af23be4): `import x = require()` follows the `export =` of a module whose file scope holds an
 /// `ERROR`; the swallowed declaration could be what `export =` names, so the edge is not proven.
 #[test]
