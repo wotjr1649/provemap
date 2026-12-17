@@ -8,6 +8,7 @@ use conformance::adapter::{Adapter, Outcome};
 #[cfg(windows)]
 use conformance::b5;
 use conformance::markdown_adapter::MarkdownAdapter;
+use conformance::python_adapter::PythonAdapter;
 use conformance::rows;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
@@ -53,6 +54,12 @@ fn markdown_rows_parse_extract_resolve() {
 #[test]
 fn rust_rows_parse_extract_resolve() {
     let pending = assert_rows("rust", &alone_rows(&RustAdapter));
+    assert!(pending.is_empty(), "{pending:?}");
+}
+
+#[test]
+fn python_rows_parse_extract_resolve() {
+    let pending = assert_rows("python", &alone_rows(&PythonAdapter));
     assert!(pending.is_empty(), "{pending:?}");
 }
 

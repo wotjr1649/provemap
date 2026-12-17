@@ -1,0 +1,52 @@
+[
+ {
+  "name": "toggle-legacy",
+  "path": "app/legacy.py",
+  "text": "def helper(x, y):\n    return x + y\n"
+ },
+ {
+  "name": "rename-helper",
+  "path": "app/shapes.py",
+  "a": "def helper(x):",
+  "b": "def helper2(x):"
+ },
+ {
+  "name": "rename-container",
+  "path": "app/shapes.py",
+  "a": "class Shape:",
+  "b": "class Form:"
+ },
+ {
+  "name": "toggle-second-circle",
+  "path": "app/more.py",
+  "text": "class Circle:\n    pass\n"
+ },
+ {
+  "name": "toggle-error",
+  "path": "app/broken.py",
+  "a": "    y = )\n",
+  "b": "    y = 1\n"
+ },
+ {
+  "name": "toggle-swallow",
+  "path": "app/swallow.py",
+  "text": "cfg = (1 +\ndef swallowed():\n    return nothing_defined(4)\n"
+ },
+ {
+  "name": "edit-body",
+  "path": "app/main.py",
+  "a": "    print(\"ok\")",
+  "b": "    print(\"ok\")\n    helper(2)"
+ },
+ {
+  "name": "toggle-extra",
+  "path": "app/extra.py",
+  "text": "def extra():\n    return area_of(1) + inner(2)\n"
+ },
+ {
+  "name": "toggle-method",
+  "path": "app/shapes.py",
+  "a": "    def describe(self):",
+  "b": "    def perimeter(self):\n        return 1\n\n    def describe(self):"
+ }
+]

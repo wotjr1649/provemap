@@ -6,6 +6,7 @@ mod conformance;
 use conformance::adapter::{Adapter, Rule};
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
+use conformance::python_adapter::PythonAdapter;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
 
@@ -16,6 +17,16 @@ fn markdown_mutation_matrix() {
         "markdown",
         "markdown_mutation",
         &MarkdownAdapter.mutation_rules(),
+    );
+}
+
+#[test]
+fn python_mutation_matrix() {
+    ops::matrix(
+        &[&PythonAdapter],
+        "python",
+        "python_mutation",
+        &PythonAdapter.mutation_rules(),
     );
 }
 
@@ -47,6 +58,23 @@ fn mixed_mutation_matrix() {
         &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_mutation",
+        &rules,
+    );
+}
+
+/// The Tier 1 fixture runs Rust's matrix as well; Python's mutations in it carry their own partition.
+#[test]
+fn mixed_tier1_mutation_matrix() {
+    let rules: Vec<(u8, Rule)> = RustAdapter.mutation_rules();
+    ops::matrix(
+        &[
+            &RustAdapter,
+            &TypeScriptAdapter,
+            &MarkdownAdapter,
+            &PythonAdapter,
+        ],
+        "mixed-tier1",
+        "mixed_tier1_mutation",
         &rules,
     );
 }

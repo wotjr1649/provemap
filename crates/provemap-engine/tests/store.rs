@@ -276,7 +276,7 @@ fn edges_follow_the_status_rules_and_point_at_existing_symbols() {
         assert_eq!(Reason::parse(r.as_str()), Some(*r));
     }
     assert_eq!(Reason::parse("input_pending"), Some(Reason::InputPending));
-    assert_eq!(Reason::ALL.len(), 19);
+    assert_eq!(Reason::ALL.len(), 20);
     assert_eq!(EdgeKind::ALL.len(), 14);
 }
 
@@ -568,6 +568,8 @@ extractor.rust=1
 resolver.rust=1
 extractor.typescript=1
 resolver.typescript=1
+extractor.python=1
+resolver.python=1
 extractor.markdown=2
 resolver.markdown=2
 graph.markdown.max_candidates=10

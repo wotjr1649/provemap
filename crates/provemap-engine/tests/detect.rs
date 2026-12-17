@@ -1454,6 +1454,24 @@ fn full_dispatch() -> Dispatch {
     Dispatch::new(vec![Box::new(Rust), Box::new(TypeScript::default())])
 }
 
+/// The members the manifest's tiers are read against: the two tier-2 languages and Python, which is tier 1 (Tier 1 contract, B1):
+/// a Python path is owned by it, and a Python label without an owner (a shebang without an extension) shows its tier by label only.
+fn manifest_dispatch() -> Dispatch {
+    Dispatch::new(vec![
+        Box::new(Rust),
+        Box::new(TypeScript::default()),
+        Box::new(provemap_engine::tier1::python::extractor()),
+    ])
+}
+
+/// The tier of a language id in a dispatch: its member's, or 0.
+fn tier_in(d: &Dispatch, language: &str) -> u8 {
+    d.members()
+        .iter()
+        .find(|m| m.name() == language)
+        .map_or(0, |m| m.tier())
+}
+
 fn lang_ids() -> Vec<&'static str> {
     table::LANGS.iter().map(|l| l.id).collect()
 }
@@ -1462,7 +1480,7 @@ fn lang_ids() -> Vec<&'static str> {
 /// full Rust + TypeScript dispatch.
 #[test]
 fn manifest_detected_languages() {
-    let d = full_dispatch();
+    let d = manifest_dispatch();
     let mut bad = Vec::new();
     let mut n = 0;
     for c in manifest()
@@ -1479,7 +1497,8 @@ fn manifest_detected_languages() {
             ));
         }
         if let (Some(language), Some(tier)) = (&c.language, c.tier) {
-            let (want, want_tier) = d.owner(&c.path).map_or((c.expect.as_str(), 0), |o| (o, 2));
+            let want = d.owner(&c.path).unwrap_or(c.expect.as_str());
+            let want_tier = u64::from(tier_in(&d, want));
             if (language.as_str(), tier) != (want, want_tier) {
                 bad.push(format!(
                     "{}: manifest says {language}/{tier}, the dispatch gives {want}/{want_tier}",
@@ -1516,7 +1535,7 @@ fn manifest_is_well_formed_and_covers_the_rules() {
             "{}: language {language}",
             c.id
         );
-        assert!(matches!(c.tier, Some(0 | 2)), "{}: tier", c.id);
+        assert!(matches!(c.tier, Some(0..=2)), "{}: tier", c.id);
         assert!(
             TAGS.contains(&c.rule.as_str()),
             "{}: rule tag {} is not in the closed list",
@@ -2285,7 +2304,7 @@ fn every_file_has_the_expected_language() {
     let base = common::tmp("s5_t8");
     let (root, data) = (base.join("root"), base.join("data"));
     write_manifest_tree(&root, &entries);
-    let mut ix = pair_indexer(&root, &data);
+    let mut ix = common::indexer_with(&root, &data, manifest_dispatch());
     ix.sweep().unwrap();
     drop(ix);
     if let Err(e) = check_labels(&data, &expected_labels(&entries)) {
@@ -2317,29 +2336,39 @@ fn every_file_has_the_expected_language() {
     }
 }
 
-/// T9: a tier-0 file has a label and no facts: no symbol, site, anchor or edge. (guard for the code behaviour; red for the labels)
+/// T9: a tier-0 file has a label and no facts: no symbol, site, anchor or edge. The controls are three languages the frozen detector
+/// maps to one programming language by extension and that no member and no planned list names (Ada, Fortran Free Form, Prolog), and
+/// they run through the product's dispatch (`markdown::mixed()`, where Python is tier 1 and so is no control).
 #[test]
 fn tier0_files_have_no_facts() {
     let base = common::tmp("s5_t9");
     let (root, data) = (base.join("root"), base.join("data"));
     let files = [
-        ("x.py", "def f():\n    pass\n\nf()\n", "python"),
         (
-            "x.go",
-            "package main\n\nfunc f() {}\nfunc main() { f() }\n",
-            "go",
+            "x.adb",
+            "procedure Main is\nbegin\n   Run;\nend Main;\n",
+            "ada",
         ),
         (
-            "x.cs",
-            "using System;\nclass A { void F() {} void G() { F(); } }\n",
-            "c#",
+            "x.f90",
+            "program main\n  call run()\ncontains\n  subroutine run()\n  end subroutine\nend program\n",
+            "fortran free form",
         ),
-        ("x.h", "int f(void);\nint main(void) { return f(); }\n", "c"),
+        ("x.prolog", "run :- helper(1).\nhelper(_).\n", "prolog"),
     ];
-    for (p, text, _) in files {
+    for (p, text, label) in files {
+        assert_eq!(
+            detect::detect(p, ""),
+            label,
+            "{p}: the control is one language by its extension"
+        );
+        assert!(
+            provemap_engine::markdown::mixed().owner(p).is_none(),
+            "{p}: a member owns the control"
+        );
         common::put(&root, p, text);
     }
-    let mut ix = pair_indexer(&root, &data);
+    let mut ix = common::indexer_with(&root, &data, provemap_engine::markdown::mixed());
     ix.sweep().unwrap();
     drop(ix);
     let labels = stored_labels(&data);
@@ -3363,7 +3392,9 @@ fn check_status(
     if s.index_state != "ready" {
         return Err(format!("index_state {}", s.index_state));
     }
-    if s.partitions != both_partitions() {
+    let mut partitions = both_partitions();
+    partitions.insert("python".to_string(), 1);
+    if s.partitions != partitions {
         return Err(format!("partitions {:?}", s.partitions));
     }
     if answer.db_epoch.is_empty() || answer.graph_version == 0 {
@@ -3411,7 +3442,7 @@ fn status_lists_every_language_with_tier_and_count() {
     let base = common::tmp("s5_t17");
     let (root, data) = (base.join("root"), base.join("data"));
     write_manifest_tree(&root, &entries);
-    let mut ix = pair_indexer(&root, &data);
+    let mut ix = common::indexer_with(&root, &data, manifest_dispatch());
     ix.sweep().unwrap();
     let version = ix.writer().graph_version().unwrap();
     drop(ix);
@@ -3451,12 +3482,12 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "f6abe1d93ceb166baefb91cfe09eb7807c5fe224aaa82d5056f33ff740ca6b09"
+        "2a5a20717a9b560603092bf2ae568a96bdba35ddaa94cfd5951c172605abd9c9"
     );
     assert_eq!(
         history.lines().count(),
-        6,
-        "S7 appends the indexed line table identity"
+        7,
+        "Tier 1 appends the identity with the Python extractor and resolver"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);
@@ -3663,7 +3694,7 @@ fn tier0_never_resolves_and_tier2_is_the_control() {
         "mod helpers;\npub fn main() { helpers::f(); }\n",
     );
     common::put(&root, "src/helpers.rs", "pub fn f() {}\n");
-    let owners = full_dispatch();
+    let owners = provemap_engine::markdown::mixed();
     let mut written = 0usize;
     let mut skipped = Vec::new();
     for (i, (ext, _)) in table::EXTENSIONS.iter().enumerate() {
@@ -3680,7 +3711,7 @@ fn tier0_never_resolves_and_tier2_is_the_control() {
         written > 1_400,
         "{written} files written, skipped {skipped:?}"
     );
-    let mut ix = pair_indexer(&root, &data);
+    let mut ix = common::indexer_with(&root, &data, provemap_engine::markdown::mixed());
     ix.sweep().unwrap();
     drop(ix);
     let answer = status_of(&data);
@@ -3697,8 +3728,14 @@ fn tier0_never_resolves_and_tier2_is_the_control() {
         "every file is admitted and counted, skipped {skipped:?}"
     );
     assert!(s.languages.len() > 300, "{} languages", s.languages.len());
+    // a file of a language a member owns but this path does not (Python text under an extension that only content decides)
+    // shows that member's tier by label; every other language is tier 0
     for r in &s.languages {
-        let want = if r.language == "rust" { 2 } else { 0 };
+        let want = if r.language == "rust" {
+            2
+        } else {
+            tier_in(&owners, &r.language)
+        };
         assert_eq!(r.tier, want, "{}", r.language);
     }
     let (sites, edges, symbols, anchors): (i64, i64, i64, i64) = Reader::open(&data)
@@ -3909,7 +3946,7 @@ fn b1_end_to_end_four_settings() {
         ("reversed-n", Enumeration::Reversed, None),
     ] {
         let data = base.join(name);
-        let mut ix = pair_indexer(&root, &data);
+        let mut ix = common::indexer_with(&root, &data, manifest_dispatch());
         ix.enumeration = enumeration;
         ix.workers = workers;
         ix.sweep().unwrap();

@@ -5,6 +5,7 @@
 use super::adapter::Adapter;
 use super::markdown_adapter::MarkdownAdapter;
 use super::ops::{Rng, install, operate, script_inputs};
+use super::python_adapter::PythonAdapter;
 use super::rust_adapter::RustAdapter;
 use super::typescript_adapter::TypeScriptAdapter;
 use provemap_engine::confine::Root;
@@ -24,12 +25,18 @@ impl Drop for Top {
     }
 }
 
-fn adapters() -> [&'static dyn Adapter; 3] {
-    [&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter]
+/// The members of the original mixed fixture, and with Python those of the Tier 1 one.
+fn adapters(tier1: bool) -> Vec<&'static dyn Adapter> {
+    let mut all: Vec<&'static dyn Adapter> =
+        vec![&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter];
+    if tier1 {
+        all.push(&PythonAdapter);
+    }
+    all
 }
 
-fn dispatch() -> Dispatch {
-    Dispatch::new(adapters().iter().map(|a| a.extractor()).collect())
+fn dispatch(tier1: bool) -> Dispatch {
+    Dispatch::new(adapters(tier1).iter().map(|a| a.extractor()).collect())
 }
 
 /// A writer admitted for (root, base), and the engine directory the admission names.
@@ -70,9 +77,15 @@ fn placed_dump(root: &Path, base: &Path) -> String {
 }
 
 /// A fresh full build in \`base\`.
-fn full(root: &Path, base: &Path, enumeration: Enumeration, workers: Option<usize>) -> String {
+fn full(
+    root: &Path,
+    base: &Path,
+    enumeration: Enumeration,
+    workers: Option<usize>,
+    tier1: bool,
+) -> String {
     let (writer, _) = open(root, base);
-    let mut ix = Indexer::new(Root::new(root).unwrap(), writer, dispatch());
+    let mut ix = Indexer::new(Root::new(root).unwrap(), writer, dispatch(tier1));
     ix.enumeration = enumeration;
     ix.workers = workers;
     ix.sweep().unwrap();
@@ -95,9 +108,15 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The original mixed fixture, then the Tier 1 one (Python beside the other three): each is its own top and its own scripted sequence.
 pub fn run() {
+    run_on("mixed", false);
+    run_on("mixed-tier1", true);
+}
+
+fn run_on(fixture_name: &str, tier1: bool) {
     let top = std::env::temp_dir()
-        .join(format!("provemap-s4-{}", std::process::id()))
+        .join(format!("provemap-s4-{}-{fixture_name}", std::process::id()))
         .join("b5");
     let _ = std::fs::remove_dir_all(&top);
     let _guard = Top(top.parent().unwrap().to_path_buf());
@@ -105,8 +124,8 @@ pub fn run() {
         ["fixture", "base-a", "base-b", "base-c", "base-0"].map(|n| top.join(n));
     // a non-ASCII component in the analysed root's path
     let root = fixture.join("색인");
-    let adapters = adapters();
-    let (specs, prefixes) = script_inputs(&adapters, "mixed");
+    let adapters = adapters(tier1);
+    let (specs, prefixes) = script_inputs(&adapters, fixture_name);
     let settings = [
         ("sorted-1", Enumeration::Sorted, Some(1)),
         ("sorted-4", Enumeration::Sorted, Some(4)),
@@ -117,11 +136,11 @@ pub fn run() {
     for (name, enumeration, workers) in settings {
         // the same bytes in every setting: the fixture, then a scripted sequence that does not depend on the index
         let _ = std::fs::remove_dir_all(&fixture);
-        install("mixed", &root);
+        install(fixture_name, &root);
         let (base_a, base_b, base_c, base_0) =
             (a.join(name), b.join(name), c.join(name), zero.join(name));
         let (writer, dir_a) = open(&root, &base_a);
-        let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, dispatch());
+        let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, dispatch(tier1));
         ix.enumeration = enumeration;
         ix.workers = workers;
         ix.sweep().unwrap();
@@ -163,10 +182,10 @@ pub fn run() {
         std::fs::remove_dir_all(&dir_a).unwrap();
         assert!(!dir_a.exists());
         // the same bytes, a new admitted directory; and a fresh build elsewhere
-        let dump_b = full(&root, &base_b, enumeration, workers);
-        let dump_c = full(&root, &base_c, enumeration, workers);
+        let dump_b = full(&root, &base_b, enumeration, workers, tier1);
+        let dump_c = full(&root, &base_c, enumeration, workers, tier1);
         // the baseline: Sorted, one worker, a fresh build of these bytes
-        let dump_0 = full(&root, &base_0, Enumeration::Sorted, Some(1));
+        let dump_0 = full(&root, &base_0, Enumeration::Sorted, Some(1), tier1);
         let expect = baseline.get_or_insert_with(|| dump_0.clone());
         let dumps = [
             ("A (incremental)", &dump_a),

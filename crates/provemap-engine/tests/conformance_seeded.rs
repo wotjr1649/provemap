@@ -6,12 +6,18 @@ mod conformance;
 
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
+use conformance::python_adapter::PythonAdapter;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
 
 #[test]
 fn markdown_incremental_equals_full() {
     ops::seeds(&[&MarkdownAdapter], "markdown", "markdown_incremental").unwrap();
+}
+
+#[test]
+fn python_incremental_equals_full() {
+    ops::seeds(&[&PythonAdapter], "python", "python_incremental").unwrap();
 }
 
 #[test]

@@ -32,6 +32,14 @@ pub const COMPONENTS: &[(&str, u32)] = &[
     ("resolver.rust", crate::rust::RESOLVER_VERSION),
     ("extractor.typescript", crate::typescript::EXTRACTOR_VERSION),
     ("resolver.typescript", crate::typescript::RESOLVER_VERSION),
+    (
+        "extractor.python",
+        crate::tier1::python::SPEC.extractor_version,
+    ),
+    (
+        "resolver.python",
+        crate::tier1::python::SPEC.resolver_version,
+    ),
     ("extractor.markdown", crate::markdown::EXTRACTOR_VERSION),
     ("resolver.markdown", crate::markdown::RESOLVER_VERSION),
     ("graph.markdown.max_candidates", 10),
