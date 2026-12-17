@@ -972,6 +972,44 @@ export const v = O.N.b;
     }
 }
 
+/// F3 (review of f7d0eca, before it pre-existing): a name whose declarations are merged across several bodies, an enum
+/// declared twice or a class with a namespace, is not resolved to one of them (`tsc` answers every declaration).
+#[test]
+fn a_name_merged_across_several_declarations_is_not_resolved_to_one() {
+    let enums = "export {};
+enum E { A }
+enum E { B = 1 }
+export const u = E.A;
+export const v = E.B;
+";
+    let class = "export {};
+class C {}
+namespace C { export const a = 1; }
+export const u = C.a;
+export const v = new C();
+";
+    for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+        let g = Graph::new(&format!("{kind}_merge_x5"), &[(path, enums)]);
+        for site in ["u = ^E.A", "v = ^E.B"] {
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[(path, "enum ^E { A }"), (path, "enum ^E { B")],
+            );
+        }
+        let g = Graph::new(&format!("{kind}_merge_x6"), &[(path, class)]);
+        for site in ["u = ^C.a", "new ^C()"] {
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[(path, "class ^C {}"), (path, "namespace ^C {")],
+            );
+        }
+    }
+}
+
 /// M1 (review of af23be4): `import x = require()` follows the `export =` of a module whose file scope holds an
 /// `ERROR`; the swallowed declaration could be what `export =` names, so the edge is not proven.
 #[test]
