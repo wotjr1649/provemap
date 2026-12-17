@@ -1,11 +1,13 @@
-# Fails unless every git source cargo resolves is one of the three grammar repositories at the commit recorded in
-# docs/changes/0001-poc/plan.md ("Dependency pins"). CI runs it; run it locally the same way:
+# Fails unless every git source cargo resolves is one of the three grammar repositories at the commit in $commits below.
+# The pins are recorded in docs/language-support.md and the 2026-12-17 grammar upgrade entry of
+# docs/changes/0002-multilang/status.md (D-040); the 0001 plan's "Dependency pins" table keeps the earlier SHAs as history.
+# CI runs it; run it locally the same way:
 #   pwsh -NoProfile -File scripts/check-git-revs.ps1
 $ErrorActionPreference = 'Stop'
 $commits = [ordered]@{
-    'https://github.com/wotjr1649/tree-sitter-mssql'      = '7e3202b53790e41c3d46a8a7643cd1f809f3afb8'
-    'https://github.com/wotjr1649/tree-sitter-rust'       = '49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6'
-    'https://github.com/wotjr1649/tree-sitter-typescript' = 'c37edc69610d304fb2a11005ca9c4e52ad1f4863'
+    'https://github.com/wotjr1649/tree-sitter-mssql'      = '2b9b2c787df238d47512e99ceda101e310968fc0'
+    'https://github.com/wotjr1649/tree-sitter-rust'       = 'ae52483e9462d2f1f8e689650cf6191f3ce5df85'
+    'https://github.com/wotjr1649/tree-sitter-typescript' = '4ba61360f145c016381d31d869a762e1df71d473'
 }
 # Dependency entries carry the requested rev; resolved packages add the commit they resolved to after '#'.
 $expected = @($commits.GetEnumerator() | ForEach-Object {

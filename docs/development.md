@@ -266,10 +266,10 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:test/markdown` | PR | same | same | S6 P7 synthetic labels and drift, incremental/full equality, reclassification, silent sites and O5 | Windows locked input included |
 | `markdown-replay` | ACC | S6, after local input approval | `provemap-eval markdown-replay` | Real P7 labels and directed healthy controls, full and incremental comparison | offline, see below |
 | `provemap-engine:test/mixed` | PR | same | same | 0002 B2 (cross-language negatives N1–N11 on a test-local composite extractor; source scan of resolver queries); 0002 S4 PR 3 (dispatch, per-partition reach with the `resolved_by_partition` counter and N12, `walk_inputs` per partition and its TypeScript projection, `meta.partitions`, ancestor `node_modules` through `Dispatch` and the composite, engine-wide O-5 scope on mixed locked inputs) | 50 tests (4 Windows only) |
-| `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 57 tests |
+| `provemap-engine:test/rust` | PR | same | same | 0001 A5; Rust binder and A1 regressions | 58 tests |
 | `provemap-engine:test/smoke` | PR | same | same | pinned parsers (0001 P0, A11) | 3 tests |
 | `provemap-engine:test/store` | PR | same | same | 0001 A4(a) and (c) in process; storage contracts (architecture §2, §5, §11); language columns, engine identity and its version guard (0002 S4); a file no language owns has a label and no facts (0002 S5), document target integrity (S6) | 25 tests |
-| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 105 tests |
+| `provemap-engine:test/typescript` | PR | same | same | TypeScript binder; one regression per wrong `resolved` kind A1 found | 129 tests |
 | `provemap-engine:test/wal_observation` | PR | same | same | 0001 A4(a), WAL below 256 MiB | 5 tests |
 | `provemap-engine:test/watch` | PR | same | same | change detection (architecture §4); 0001 A3 contracts | 12 run, 2 ignored (below) |
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |

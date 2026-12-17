@@ -514,9 +514,10 @@ pub fn edge(
 }
 
 /// The covered sites of a parsed file: `(start, end, kind, method_call)`, sorted, and how many sites inside an `ERROR`
-/// node were left out (owner decision 2026-12-05): there tree-sitter's node types are unreliable (an interface with
-/// consecutive generic call signatures wraps the rest of its file in one, where keywords become names that tsc answers
-/// as the construct they start), so are the sites and their kinds.
+/// node were left out (owner decision 2026-12-05): there tree-sitter's node types are unreliable (under tree-sitter-typescript 3.1.0 an
+/// interface with consecutive generic call signatures wrapped the rest of its file in one, where keywords become
+/// names that tsc answers as the construct they start; 5.0.0 puts a block-bodied arrow that `tsc` rejects, as in
+/// `x = () => {}();`, in one), so are the sites and their kinds.
 pub fn sites(tree: &tree_sitter::Tree, kinds: &Lang) -> (Vec<(usize, usize, String, bool)>, usize) {
     let mut out = vec![];
     let mut in_errors = vec![];
@@ -1742,10 +1743,11 @@ mod tests {
 
     #[test]
     fn sites_inside_parse_errors_are_dropped() {
-        // tree-sitter wraps everything after consecutive generic call signatures in an `ERROR` node, where node types
-        // are unreliable: keywords (reserved or contextual) become names, and names may not be classified as they are
-        // (PR #13 reviews 5 and 6, findings 11 and 14). The same code outside an `ERROR` node keeps its sites
-        let interface = "interface F {\n    <T extends Function>(fn: T): T\n    // c\n    <T extends Function>(name: string, fn: T): T\n}\n";
+        // node types inside an `ERROR` node are unreliable, so its sites are left out (PR #13 reviews 5 and 6, findings
+        // 11 and 14). The same code outside an `ERROR` node keeps its sites. tree-sitter-typescript 5.0.0 ends an error
+        // at the arrow that `tsc` rejects (TS1005), where 3.1.0 wrapped the rest of the file after consecutive generic
+        // call signatures in one, so the code after it is parsed and kept
+        let interface = "const e = (p: P) => { q(p); }();\n";
         let body = "abstract class C {\n    abstract m(): void;\n    override toString() {\n        return \"\";\n    }\n}\nmodule MM {\n    export const v = 1;\n}\nasync function af() {\n    await af();\n}\ndeclare global {\n    interface W {}\n}\ndeclare const dc: number;\ntype Alias = { k: number };\nconst u = { k: 1 } satisfies Alias;\nfunction isA(x: unknown): x is Alias {\n    return true;\n}\nconst oo = { new: 1, default: 2, delete: 3 };\noo.new;\noo.default;\noo.delete;\nexport { af as default };\n";
         let a = format!("{interface}{body}");
         let (mut c, _tmp, _) = corpus("errors", &[("a.ts", a.as_str()), ("b.ts", body)]);
@@ -1773,12 +1775,36 @@ mod tests {
         }
         let f = c.get("a.ts").unwrap();
         let tree = f.tree.as_ref().unwrap();
-        assert!(in_error(tree, interface.len(), interface.len() + 8));
+        let error = interface.find('(').unwrap();
+        assert!(in_error(tree, error + 1, error + 2));
         let (inside, dropped) = sites(tree, kinds);
         let words: Vec<_> = inside.iter().map(|s| &a[s.0..s.1]).collect();
-        // only sites before the parse error are kept
-        assert!(inside.iter().all(|s| s.1 <= interface.len()), "{words:?}");
-        assert!(dropped >= outside.len(), "{dropped} {words:?}");
+        // the four sites in the error (p, P, q, p) are left out, and those after it equal the file without it
+        assert_eq!(dropped, 4, "{words:?}");
+        // `e`, before the error, is kept
+        assert!(
+            inside.contains(&(6, 7, "references".to_owned(), false)),
+            "{words:?}"
+        );
+        assert!(
+            inside
+                .iter()
+                .all(|s| s.1 <= error || s.0 >= interface.len()),
+            "{words:?}"
+        );
+        let after: Vec<_> = inside
+            .iter()
+            .filter(|s| s.0 >= interface.len())
+            .map(|s| {
+                (
+                    s.0 - interface.len(),
+                    s.1 - interface.len(),
+                    s.2.clone(),
+                    s.3,
+                )
+            })
+            .collect();
+        assert_eq!(after, outside, "{words:?}");
     }
 
     #[test]
