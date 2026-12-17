@@ -588,4 +588,65 @@ fn python_tier1_through_the_product_binary() {
         .find(|l| l["language"] == "python")
         .unwrap();
     assert_eq!(py["files"], 4, "{st}");
+    // the rename of §2, from the base tree (legacy.py restored): the helper site targets legacy only, the inner site keeps its short name
+    f.put("app/legacy.py", python[1].1);
+    let shapes = python[0].1.replacen("def helper(x):", "def helper2(x):", 1);
+    f.put("app/shapes.py", &shapes);
+    let v1 = st["graph_version"].as_u64().unwrap();
+    let next = json!({"db_epoch":st["db_epoch"],"graph_version":v1 + 1});
+    let renamed = s.call("relations", json!({"target":describe,"direction":"out","fresh_paths":["app/legacy.py","app/shapes.py"],"wait_ms":2000,"min_version":next}));
+    assert_eq!(renamed["reached"], true, "{renamed}");
+    let helper: Vec<&Value> = renamed["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["from"]["name"] == "helper")
+        .collect();
+    assert_eq!(helper.len(), 1, "{renamed}");
+    assert_eq!(
+        (
+            &helper[0]["status"],
+            &helper[0]["reason"],
+            &helper[0]["decider"]
+        ),
+        (&json!("candidate"), &json!("short_name"), &json!("py.name")),
+        "{renamed}"
+    );
+    let targets: Vec<&Value> = helper[0]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["key"]["path"])
+        .collect();
+    assert_eq!(targets, [&json!("app/legacy.py")], "{renamed}");
+    let inner = s.call("relations", json!({"target":{"path":"app/shapes.py","kind":"function","qualified_name":"helper2","ordinal":0},"direction":"out"}));
+    assert!(
+        inner["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "candidate"
+                && e["reason"] == "short_name"
+                && e["candidates"][0]["key"]["qualified_name"] == "helper2.inner"),
+        "{inner}"
+    );
+    // no Python edge is resolved: out of each Python file and into every name this fixture shows
+    for path in [
+        "app/shapes.py",
+        "app/main.py",
+        "app/legacy.py",
+        "app/그래프.py",
+        "app/broken.py",
+    ] {
+        let r = s.call("relations", json!({"target":path,"direction":"out"}));
+        for e in r["edges"].as_array().unwrap() {
+            assert_ne!(e["status"], "resolved", "{path}: {e}");
+        }
+    }
+    for q in ["area", "helper", "Circle", "run", "inner"] {
+        let r = s.call("explore", json!({"query":q,"languages":["python"]}));
+        for i in r["items"].as_array().unwrap() {
+            assert_eq!(i["in_counts"]["resolved"], json!(0), "{q}: {i}");
+        }
+    }
 }
