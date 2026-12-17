@@ -1454,12 +1454,14 @@ fn full_dispatch() -> Dispatch {
     Dispatch::new(vec![Box::new(Rust), Box::new(TypeScript::default())])
 }
 
-/// The members the manifest's tiers are read against: the two tier-2 languages and Python, which is tier 1 (Tier 1 contract, B1):
+/// The members the manifest's tiers are read against: the two tier-2 languages and the Tier 1 ones (Go, Java, Python; Tier 1 contract, B1):
 /// a Python path is owned by it, and a Python label without an owner (a shebang without an extension) shows its tier by label only.
 fn manifest_dispatch() -> Dispatch {
     Dispatch::new(vec![
         Box::new(Rust),
         Box::new(TypeScript::default()),
+        Box::new(provemap_engine::tier1::go::extractor()),
+        Box::new(provemap_engine::tier1::java::extractor()),
         Box::new(provemap_engine::tier1::python::extractor()),
     ])
 }
@@ -3393,6 +3395,8 @@ fn check_status(
         return Err(format!("index_state {}", s.index_state));
     }
     let mut partitions = both_partitions();
+    partitions.insert("go".to_string(), 1);
+    partitions.insert("java".to_string(), 1);
     partitions.insert("python".to_string(), 1);
     if s.partitions != partitions {
         return Err(format!("partitions {:?}", s.partitions));
@@ -3482,12 +3486,12 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "2a5a20717a9b560603092bf2ae568a96bdba35ddaa94cfd5951c172605abd9c9"
+        "45c2da2f383f24171b3b1b52ac8a616a8a4c45d1876013c61562edd6acf2d249"
     );
     assert_eq!(
         history.lines().count(),
-        7,
-        "Tier 1 appends the identity with the Python extractor and resolver"
+        8,
+        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);

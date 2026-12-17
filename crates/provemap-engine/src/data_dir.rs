@@ -32,6 +32,10 @@ pub const COMPONENTS: &[(&str, u32)] = &[
     ("resolver.rust", crate::rust::RESOLVER_VERSION),
     ("extractor.typescript", crate::typescript::EXTRACTOR_VERSION),
     ("resolver.typescript", crate::typescript::RESOLVER_VERSION),
+    ("extractor.go", crate::tier1::go::SPEC.extractor_version),
+    ("resolver.go", crate::tier1::go::SPEC.resolver_version),
+    ("extractor.java", crate::tier1::java::SPEC.extractor_version),
+    ("resolver.java", crate::tier1::java::SPEC.resolver_version),
     (
         "extractor.python",
         crate::tier1::python::SPEC.extractor_version,

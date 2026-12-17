@@ -1,0 +1,52 @@
+[
+ {
+  "name": "toggle-legacy",
+  "path": "other/Legacy.java",
+  "text": "package other;\n\nclass Legacy {\n    static int helper(int x, int y) {\n        return x + y;\n    }\n\n    static int helper(int x) {\n        return x;\n    }\n}\n"
+ },
+ {
+  "name": "rename-helper",
+  "path": "app/Util.java",
+  "a": "static int helper(int x) {",
+  "b": "static int helper2(int x) {"
+ },
+ {
+  "name": "rename-container",
+  "path": "app/Circle.java",
+  "a": "static class Inner {",
+  "b": "static class Nested {"
+ },
+ {
+  "name": "toggle-second-circle",
+  "path": "app/More.java",
+  "text": "package app;\n\nclass Circle {\n}\n"
+ },
+ {
+  "name": "toggle-error",
+  "path": "app/Broken.java",
+  "a": "        int y = );\n",
+  "b": "        int y = 1;\n"
+ },
+ {
+  "name": "toggle-swallow",
+  "path": "app/Swallow.java",
+  "text": "package app;\n\nclass Swallow {\n    int cfg = (1 +\n    void swallowed() {\n        nothingDefined(4);\n    }\n}\n"
+ },
+ {
+  "name": "edit-body",
+  "path": "app/Main.java",
+  "a": "        run();",
+  "b": "        run();\n        helper(2);"
+ },
+ {
+  "name": "toggle-extra",
+  "path": "app/Extra.java",
+  "text": "package app;\n\nclass Extra {\n    void extra() {\n        areaOf(1);\n        inner(2);\n    }\n}\n"
+ },
+ {
+  "name": "toggle-method",
+  "path": "app/Circle.java",
+  "a": "    public String describe() {",
+  "b": "    public int perimeter() {\n        return 1;\n    }\n\n    public String describe() {"
+ }
+]

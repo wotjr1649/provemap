@@ -1,0 +1,400 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.go",
+   "symbols": [
+    "function|Make|Make|:",
+    "method|Box.Open|Open|:",
+    "struct|Box|Box|:"
+   ],
+   "sites": [
+    "calls.call|Open|",
+    "type_ref.type|Box|",
+    "type_ref.type|Box|"
+   ],
+   "spans": [
+    "symbol|struct|Box|16..19|16..28|Box struct{}",
+    "symbol|method|Open|43..47|30..52|func (b Box) Open() {}",
+    "symbol|function|Make|59..63|54..83|func Make() {\n\tBox{}.Open()\n}",
+    "site|type_ref.type|Box|38..41",
+    "site|type_ref.type|Box|69..72",
+    "site|calls.call|Open|75..79"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.go",
+   "symbols": [
+    "function|bad|bad|:",
+    "function|good|good|:"
+   ],
+   "sites": [
+    "calls.call.err|good|"
+   ],
+   "spans": [
+    "symbol|function|good|16..20|11..25|func good() {}",
+    "symbol|function|bad|32..35|27..57|func bad() {\n\tx := )\n\tgood()\n}",
+    "site|calls.call.err|good|49..53"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.go",
+   "symbols": [
+    "function|après|après|:",
+    "function|naïve|naïve|:"
+   ],
+   "sites": [
+    "calls.call|naïve|"
+   ],
+   "spans": [
+    "symbol|function|naïve|16..22|11..27|func naïve() {}",
+    "symbol|function|après|34..40|29..56|func après() {\n\tnaïve()\n}",
+    "site|calls.call|naïve|46..52"
+   ]
+  },
+  {
+   "name": "lone_cr",
+   "path": "parse/lone_cr.go",
+   "symbols": [
+    "function|a|a|:",
+    "function|b|b|:"
+   ],
+   "sites": [
+    "calls.call|b|"
+   ],
+   "spans": [
+    "symbol|function|a|16..17|11..29|func a() {\r\tb();\r}",
+    "symbol|function|b|36..37|31..42|func b() {}",
+    "site|calls.call|b|23..24"
+   ]
+  }
+ ],
+ "extract": {
+  "app/shapes.go": {
+   "symbols": [
+    "function|helper|helper|:",
+    "interface|Shape|Shape|:",
+    "method|Circle.Area|Area|:",
+    "method|Circle.Describe|Describe|:",
+    "method|Square.Area|Area|:",
+    "struct|Circle|Circle|:",
+    "struct|Square|Square|:",
+    "type|Label|Label|:"
+   ],
+   "sites": [
+    "calls.call|Area|c",
+    "calls.call|areaOf|",
+    "calls.call|helper|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Circle|",
+    "type_ref.type|Radius|",
+    "type_ref.type|Radius|",
+    "type_ref.type|Square|"
+   ]
+  },
+  "app/legacy.go": {
+   "symbols": [
+    "function|helper|helper|:"
+   ],
+   "sites": []
+  },
+  "app/main.go": {
+   "symbols": [
+    "function|main|main|:",
+    "function|run|run|:",
+    "function|traced|traced|:"
+   ],
+   "sites": [
+    "calls.call|Area|c",
+    "calls.call|Helper|app",
+    "calls.call|NewCircle|app",
+    "calls.call|Println|fmt",
+    "calls.call|f|",
+    "calls.call|run|",
+    "calls.call|run|",
+    "calls.call|run|"
+   ]
+  },
+  "app/그래프.go": {
+   "symbols": [
+    "function|계산|계산|:"
+   ],
+   "sites": [
+    "calls.call|계산|"
+   ]
+  },
+  "app/broken.go": {
+   "symbols": [
+    "function|broken|broken|:",
+    "function|sibling|sibling|:"
+   ],
+   "sites": [
+    "calls.call.err|nothingDefined|",
+    "calls.call|nothingDefined|"
+   ]
+  }
+ },
+ "extract_spans": {
+  "app/shapes.go": [
+   "symbol|interface|Shape|39..44|39..66|Shape interface {\n\tArea()\n}",
+   "symbol|struct|Circle|73..79|73..100|Circle struct {\n\tR Radius\n}",
+   "symbol|struct|Square|107..113|107..122|Square struct{}",
+   "symbol|type|Label|129..134|129..141|Label Radius",
+   "symbol|method|Area|160..164|143..181|func (c *Circle) Area() {\n\tareaOf(c)\n}",
+   "symbol|method|Area|199..203|183..208|func (s Square) Area() {}",
+   "symbol|method|Describe|226..234|210..258|func (c Circle) Describe() {\n\thelper(c.Area())\n}",
+   "symbol|function|helper|265..271|260..276|func helper() {}",
+   "site|type_ref.type|Radius|92..98",
+   "site|type_ref.type|Radius|135..141",
+   "site|type_ref.type|Circle|152..158",
+   "site|calls.call|areaOf|170..176",
+   "site|type_ref.type|Square|191..197",
+   "site|type_ref.type|Circle|218..224",
+   "site|calls.call|helper|240..246",
+   "site|calls.call|Area|249..253"
+  ],
+  "app/legacy.go": [
+   "symbol|function|helper|18..24|13..29|func helper() {}"
+  ],
+  "app/main.go": [
+   "symbol|function|run|45..48|40..119|func run() {\n\tc := app.NewCircle()\n\tc.Area()\n\tapp.Helper()\n\tfmt.Println(\"ok\")\n}",
+   "symbol|function|traced|126..132|121..145|func traced() {\n\trun()\n}",
+   "symbol|function|main|152..156|147..185|func main() {\n\trun()\n\t(run)()\n\tf()()\n}",
+   "site|calls.call|NewCircle|63..72",
+   "site|calls.call|Area|78..82",
+   "site|calls.call|Helper|90..96",
+   "site|calls.call|Println|104..111",
+   "site|calls.call|run|138..141",
+   "site|calls.call|run|162..165",
+   "site|calls.call|run|170..173",
+   "site|calls.call|f|178..179"
+  ],
+  "app/그래프.go": [
+   "symbol|function|계산|18..24|13..40|func 계산() {\n\t계산()\n}",
+   "site|calls.call|계산|30..36"
+  ],
+  "app/broken.go": [
+   "symbol|function|sibling|18..25|13..50|func sibling() {\n\tnothingDefined(2)\n}",
+   "symbol|function|broken|57..63|52..96|func broken() {\n\tx := )\n\tnothingDefined(3)\n}",
+   "site|calls.call|nothingDefined|31..45",
+   "site|calls.call.err|nothingDefined|77..91"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/shapes.go",
+   "needle": "R ^Radius\n}",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.go",
+   "needle": "func (c *^Circle) Area",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/shapes.go:Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/shapes.go",
+   "needle": "\t^areaOf(c)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.go",
+   "needle": "func (s ^Square) Area",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/shapes.go:Square"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.go",
+   "needle": "func (c ^Circle) Describe",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/shapes.go:Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.go",
+   "needle": "\t^helper(c.Area())",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "go.name",
+   "targets": [
+    "app/legacy.go:helper",
+    "app/shapes.go:helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.go",
+   "needle": "helper(c.^Area())",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "go.name",
+   "targets": [
+    "app/shapes.go:Circle.Area",
+    "app/shapes.go:Square.Area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/shapes.go",
+   "needle": "type Label ^Radius",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.go",
+   "needle": "app.^NewCircle()",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.go",
+   "needle": "c.^Area()",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "go.name",
+   "targets": [
+    "app/shapes.go:Circle.Area",
+    "app/shapes.go:Square.Area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.go",
+   "needle": "app.^Helper()",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.go",
+   "needle": "fmt.^Println",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.go",
+   "needle": "traced() {\n\t^run()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/main.go:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.go",
+   "needle": "main() {\n\t^run()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/main.go:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.go",
+   "needle": "(^run)()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/main.go:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.go",
+   "needle": "\t^f()()",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/그래프.go",
+   "needle": "\t^계산()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "go.name",
+   "targets": [
+    "app/그래프.go:계산"
+   ]
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "negative",
+   "path": "app/broken.go",
+   "needle": "\t^nothingDefined(2)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "go.name",
+   "targets": []
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "positive",
+   "path": "app/broken.go",
+   "needle": "\t^nothingDefined(3)",
+   "status": "unresolved",
+   "reason": "parse_error",
+   "decider": "go.name",
+   "targets": []
+  }
+ ]
+}

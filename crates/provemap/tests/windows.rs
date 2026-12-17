@@ -650,3 +650,220 @@ fn python_tier1_through_the_product_binary() {
         }
     }
 }
+
+/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §3): Go and Java through the product binary, with the answers' `db_epoch` and
+/// `graph_version` (`Server::call` checks both on every answer). Each fixture is installed whole, then queried and edited.
+fn tier1_files_through_the_product_binary(
+    language: &str,
+    decider: &str,
+    files: &[(&str, &str)],
+    method: &str,
+    methods: [&str; 2],
+    class: (&str, &str, &str, usize),
+    twin: (&str, &str, &str, &str),
+) {
+    let f = Fixture::new();
+    for (p, _) in files {
+        if let Some((dir, _)) = p.rsplit_once('/') {
+            fs::create_dir_all(f.0.join("한글").join(dir)).unwrap();
+        }
+    }
+    for (p, t) in files {
+        f.put(p, t);
+    }
+    let mut s = Server::launch(&f, false);
+    let v0 = s.ready();
+    let found = s.call("explore", json!({"query":method,"languages":[language]}));
+    let methods_found: Vec<&Value> = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "method")
+        .collect();
+    let mut names: Vec<&str> = methods_found
+        .iter()
+        .map(|i| i["qualified_name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, methods, "{found}");
+    for m in &methods_found {
+        assert_eq!(
+            (&m["in_counts"]["candidate"], &m["in_counts"]["resolved"]),
+            (&json!(2), &json!(0)),
+            "{m}"
+        );
+    }
+    let key = json!({"path":class.0,"kind":class.1,"qualified_name":class.2,"ordinal":0});
+    let r = s.call("relations", json!({"target":key,"direction":"in"}));
+    let edges = r["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), class.3, "{r}");
+    for e in edges {
+        assert_eq!(
+            (&e["status"], &e["reason"], &e["decider"]),
+            (&json!("candidate"), &json!("short_name"), &json!(decider)),
+            "{r}"
+        );
+    }
+    let st = s.call("status", json!({}));
+    let row = st["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["language"] == language)
+        .unwrap();
+    assert_eq!(
+        (&row["kind"], &row["tier"], &row["files"]),
+        (&json!("programming"), &json!(1), &json!(files.len())),
+        "{st}"
+    );
+    // the deletion of the twin changes the answer at the next graph_version
+    let (twin_path, caller_path, caller_kind, caller_qn) = twin;
+    let caller =
+        json!({"path":caller_path,"kind":caller_kind,"qualified_name":caller_qn,"ordinal":0});
+    let helper_edge = |s: &mut Server, extra: Value| {
+        let mut args = json!({"target":caller,"direction":"out"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let r = s.call("relations", args);
+        let e = r["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["from"]["name"] == "helper")
+            .cloned()
+            .unwrap_or(Value::Null);
+        (r, e)
+    };
+    let (_, before) = helper_edge(&mut s, json!({}));
+    assert_eq!(before["status"], "candidate", "{before}");
+    let n_before = before["candidates"].as_array().unwrap().len();
+    assert!(n_before >= 2, "{before}");
+    fs::remove_file(f.0.join("한글").join(twin_path)).unwrap();
+    let next = json!({"db_epoch":v0["db_epoch"],"graph_version":v0["graph_version"].as_u64().unwrap() + 1});
+    let (after, e) = helper_edge(
+        &mut s,
+        json!({"fresh_paths":[twin_path],"wait_ms":2000,"min_version":next}),
+    );
+    assert_eq!(after["reached"], true, "{after}");
+    assert!(after["graph_version"].as_u64().unwrap() > v0["graph_version"].as_u64().unwrap());
+    assert_eq!(
+        (&e["status"], &e["decider"]),
+        (&json!("candidate"), &json!(decider)),
+        "{after}"
+    );
+    assert!(
+        e["candidates"].as_array().unwrap().len() < n_before,
+        "{after}"
+    );
+    let st = s.call("status", json!({}));
+    let row = st["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["language"] == language)
+        .unwrap();
+    assert_eq!(row["files"], files.len() - 1, "{st}");
+    // no edge of the language is resolved: out of each of its files and into every name the fixture shows
+    for (p, _) in files {
+        if *p == twin_path {
+            continue;
+        }
+        let r = s.call("relations", json!({"target":p,"direction":"out"}));
+        for e in r["edges"].as_array().unwrap() {
+            assert_ne!(e["status"], "resolved", "{p}: {e}");
+        }
+    }
+    for q in ["area", "helper", "Circle", "run"] {
+        let r = s.call("explore", json!({"query":q,"languages":[language]}));
+        for i in r["items"].as_array().unwrap() {
+            assert_eq!(i["in_counts"]["resolved"], json!(0), "{q}: {i}");
+        }
+    }
+}
+
+#[test]
+fn go_tier1_through_the_product_binary() {
+    tier1_files_through_the_product_binary(
+        "go",
+        "go.name",
+        &[
+            (
+                "app/shapes.go",
+                include_str!("../../provemap-engine/tests/fixtures/go/app/shapes.go"),
+            ),
+            (
+                "app/legacy.go",
+                include_str!("../../provemap-engine/tests/fixtures/go/app/legacy.go"),
+            ),
+            (
+                "app/main.go",
+                include_str!("../../provemap-engine/tests/fixtures/go/app/main.go"),
+            ),
+            (
+                "app/그래프.go",
+                include_str!("../../provemap-engine/tests/fixtures/go/app/그래프.go"),
+            ),
+            (
+                "app/broken.go",
+                include_str!("../../provemap-engine/tests/fixtures/go/app/broken.go"),
+            ),
+        ],
+        "Area",
+        ["Circle.Area", "Square.Area"],
+        ("app/shapes.go", "struct", "Circle", 2),
+        (
+            "app/legacy.go",
+            "app/shapes.go",
+            "method",
+            "Circle.Describe",
+        ),
+    );
+}
+
+#[test]
+fn java_tier1_through_the_product_binary() {
+    tier1_files_through_the_product_binary(
+        "java",
+        "java.name",
+        &[
+            (
+                "app/Shape.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/Shape.java"),
+            ),
+            (
+                "app/Circle.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/Circle.java"),
+            ),
+            (
+                "app/Util.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/Util.java"),
+            ),
+            (
+                "other/Legacy.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/other/Legacy.java"),
+            ),
+            (
+                "app/Main.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/Main.java"),
+            ),
+            (
+                "app/그래프.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/그래프.java"),
+            ),
+            (
+                "app/Broken.java",
+                include_str!("../../provemap-engine/tests/fixtures/java/app/Broken.java"),
+            ),
+        ],
+        "area",
+        ["app.Circle.area", "app.Shape.area"],
+        ("app/Circle.java", "class", "app.Circle", 2),
+        (
+            "other/Legacy.java",
+            "app/Circle.java",
+            "method",
+            "app.Circle.describe",
+        ),
+    );
+}

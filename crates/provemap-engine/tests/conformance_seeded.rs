@@ -4,6 +4,8 @@
 mod common;
 mod conformance;
 
+use conformance::go_adapter::GoAdapter;
+use conformance::java_adapter::JavaAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::python_adapter::PythonAdapter;
@@ -13,6 +15,16 @@ use conformance::typescript_adapter::TypeScriptAdapter;
 #[test]
 fn markdown_incremental_equals_full() {
     ops::seeds_parallel(&[&MarkdownAdapter], "markdown", "markdown_incremental").unwrap();
+}
+
+#[test]
+fn go_incremental_equals_full() {
+    ops::seeds_parallel(&[&GoAdapter], "go", "go_incremental").unwrap();
+}
+
+#[test]
+fn java_incremental_equals_full() {
+    ops::seeds_parallel(&[&JavaAdapter], "java", "java_incremental").unwrap();
 }
 
 #[test]

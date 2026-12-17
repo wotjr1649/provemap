@@ -1,0 +1,385 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.java",
+   "symbols": [
+    "class|p.Box|Box|:",
+    "class|p.Maker|Maker|:",
+    "method|p.Box.open|open|class:p.Box",
+    "method|p.Maker.make|make|class:p.Maker"
+   ],
+   "sites": [
+    "calls.call|open|",
+    "type_ref.class|Box|"
+   ],
+   "spans": [
+    "symbol|class|Box|18..21|12..66|class Box {\n    int open() {\n        return 1;\n    }\n}",
+    "symbol|method|open|32..36|28..64|int open() {\n        return 1;\n    }",
+    "symbol|class|Maker|74..79|68..139|class Maker {\n    int make() {\n        return new Box().open();\n    }\n}",
+    "symbol|method|make|90..94|86..137|int make() {\n        return new Box().open();\n    }",
+    "site|type_ref.class|Box|118..121",
+    "site|calls.call|open|124..128"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.java",
+   "symbols": [
+    "class|p.A|A|:",
+    "method|p.A.bad|bad|class:p.A",
+    "method|p.A.good|good|class:p.A"
+   ],
+   "sites": [
+    "calls.call.err|good|"
+   ],
+   "spans": [
+    "symbol|class|A|18..19|12..101|class A {\n    void good() {}\n\n    void bad() {\n        int y = );\n        good();\n    }\n}",
+    "symbol|method|good|31..35|26..40|void good() {}",
+    "symbol|method|bad|51..54|46..99|void bad() {\n        int y = );\n        good();\n    }",
+    "site|calls.call.err|good|86..90"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.java",
+   "symbols": [
+    "class|p.A|A|:",
+    "method|p.A.après|après|class:p.A",
+    "method|p.A.naïve|naïve|class:p.A"
+   ],
+   "sites": [
+    "calls.call|naïve|"
+   ],
+   "spans": [
+    "symbol|class|A|18..19|12..89|class A {\n    void naïve() {}\n\n    void après() {\n        naïve();\n    }\n}",
+    "symbol|method|naïve|31..37|26..42|void naïve() {}",
+    "symbol|method|après|53..59|48..87|void après() {\n        naïve();\n    }",
+    "site|calls.call|naïve|72..78"
+   ]
+  },
+  {
+   "name": "lone_cr",
+   "path": "parse/lone_cr.java",
+   "symbols": [
+    "class|p.A|A|:",
+    "method|p.A.a|a|class:p.A",
+    "method|p.A.b|b|class:p.A"
+   ],
+   "sites": [
+    "calls.call|b|"
+   ],
+   "spans": [
+    "symbol|class|A|17..18|11..72|class A {\r    void a() {\r        b();\r    }\r    void b() {}\r}",
+    "symbol|method|a|30..31|25..54|void a() {\r        b();\r    }",
+    "symbol|method|b|64..65|59..70|void b() {}",
+    "site|calls.call|b|44..45"
+   ]
+  }
+ ],
+ "extract": {
+  "app/Shape.java": {
+   "symbols": [
+    "interface|app.Shape|Shape|:",
+    "method|app.Shape.area|area|interface:app.Shape"
+   ],
+   "sites": []
+  },
+  "app/Circle.java": {
+   "symbols": [
+    "class|app.Circle.Inner|Inner|class:app.Circle",
+    "class|app.Circle|Circle|:",
+    "method|app.Circle.Inner.go|go|class:app.Circle.Inner",
+    "method|app.Circle.area|area|class:app.Circle",
+    "method|app.Circle.describe|describe|class:app.Circle"
+   ],
+   "sites": [
+    "calls.call|areaOf|",
+    "calls.call|area|this",
+    "calls.call|helper|",
+    "calls.call|helper|Util",
+    "extends.class|Base|",
+    "implements.implementation|Shape|"
+   ]
+  },
+  "app/Util.java": {
+   "symbols": [
+    "class|app.Util|Util|:",
+    "method|app.Util.helper|helper|class:app.Util"
+   ],
+   "sites": []
+  },
+  "other/Legacy.java": {
+   "symbols": [
+    "class|other.Legacy|Legacy|:",
+    "method|other.Legacy.helper|helper|class:other.Legacy",
+    "method|other.Legacy.helper|helper|class:other.Legacy#1"
+   ],
+   "sites": []
+  },
+  "app/Main.java": {
+   "symbols": [
+    "class|app.Main|Main|:",
+    "method|app.Main.main|main|class:app.Main",
+    "method|app.Main.run|run|class:app.Main"
+   ],
+   "sites": [
+    "calls.call|area|c",
+    "calls.call|describe|",
+    "calls.call|println|System.out",
+    "calls.call|run|",
+    "type_ref.class|Circle|",
+    "type_ref.class|Circle|"
+   ]
+  },
+  "app/그래프.java": {
+   "symbols": [
+    "class|app.계산|계산|:",
+    "method|app.계산.값|값|class:app.계산"
+   ],
+   "sites": [
+    "calls.call|값|"
+   ]
+  },
+  "app/Broken.java": {
+   "symbols": [
+    "class|app.Broken|Broken|:",
+    "method|app.Broken.broken|broken|class:app.Broken",
+    "method|app.Broken.sibling|sibling|class:app.Broken"
+   ],
+   "sites": [
+    "calls.call.err|nothingDefined|",
+    "calls.call|nothingDefined|"
+   ]
+  }
+ },
+ "extract_spans": {
+  "app/Shape.java": [
+   "symbol|interface|Shape|31..36|14..56|public interface Shape {\n    int area();\n}",
+   "symbol|method|area|47..51|43..54|int area();"
+  ],
+  "app/Circle.java": [
+   "symbol|class|Circle|27..33|14..290|public class Circle extends Base implements Shape {\n    public int area() {\n        return areaOf(this);\n    }\n\n    public String describe() {\n        return Util.helper(this.area());\n    }\n\n    static class Inner {\n        void go() {\n            helper(1);\n        }\n    }\n}",
+   "symbol|method|area|81..85|70..124|public int area() {\n        return areaOf(this);\n    }",
+   "symbol|method|describe|144..152|130..203|public String describe() {\n        return Util.helper(this.area());\n    }",
+   "symbol|class|Inner|222..227|209..288|static class Inner {\n        void go() {\n            helper(1);\n        }\n    }",
+   "symbol|method|go|243..245|238..282|void go() {\n            helper(1);\n        }",
+   "site|extends.class|Base|42..46",
+   "site|implements.implementation|Shape|58..63",
+   "site|calls.call|areaOf|105..111",
+   "site|calls.call|helper|177..183",
+   "site|calls.call|area|189..193",
+   "site|calls.call|helper|262..268"
+  ],
+  "app/Util.java": [
+   "symbol|class|Util|20..24|14..83|class Util {\n    static int helper(int x) {\n        return x;\n    }\n}",
+   "symbol|method|helper|42..48|31..81|static int helper(int x) {\n        return x;\n    }"
+  ],
+  "other/Legacy.java": [
+   "symbol|class|Legacy|22..28|16..154|class Legacy {\n    static int helper(int x, int y) {\n        return x + y;\n    }\n\n    static int helper(int x) {\n        return x;\n    }\n}",
+   "symbol|method|helper|46..52|35..96|static int helper(int x, int y) {\n        return x + y;\n    }",
+   "symbol|method|helper|113..119|102..152|static int helper(int x) {\n        return x;\n    }"
+  ],
+  "app/Main.java": [
+   "symbol|class|Main|27..31|14..245|public class Main {\n    public static void main(String[] args) {\n        Circle c = new Circle();\n        c.area();\n        System.out.println(\"ok\");\n        new Circle().describe();\n        run();\n    }\n\n    static void run() {}\n}",
+   "symbol|method|main|57..61|38..217|public static void main(String[] args) {\n        Circle c = new Circle();\n        c.area();\n        System.out.println(\"ok\");\n        new Circle().describe();\n        run();\n    }",
+   "symbol|method|run|235..238|223..243|static void run() {}",
+   "site|type_ref.class|Circle|102..108",
+   "site|calls.call|area|122..126",
+   "site|calls.call|println|149..156",
+   "site|type_ref.class|Circle|176..182",
+   "site|calls.call|describe|185..193",
+   "site|calls.call|run|205..208"
+  ],
+  "app/그래프.java": [
+   "symbol|class|계산|20..26|14..68|class 계산 {\n    void 값() {\n        값();\n    }\n}",
+   "symbol|method|값|38..41|33..66|void 값() {\n        값();\n    }",
+   "site|calls.call|값|54..57"
+  ],
+  "app/Broken.java": [
+   "symbol|class|Broken|20..26|14..157|class Broken {\n    void sibling() {\n        nothingDefined(2);\n    }\n\n    void broken() {\n        int y = );\n        nothingDefined(3);\n    }\n}",
+   "symbol|method|sibling|38..45|33..82|void sibling() {\n        nothingDefined(2);\n    }",
+   "symbol|method|broken|93..99|88..155|void broken() {\n        int y = );\n        nothingDefined(3);\n    }",
+   "site|calls.call|nothingDefined|58..72",
+   "site|calls.call.err|nothingDefined|131..145"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/Circle.java",
+   "needle": "extends ^Base",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "java.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Circle.java",
+   "needle": "implements ^Shape",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Shape.java:app.Shape"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/Circle.java",
+   "needle": "return ^areaOf(this)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "java.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Circle.java",
+   "needle": "Util.^helper(this.area())",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "java.name",
+   "targets": [
+    "app/Util.java:app.Util.helper",
+    "other/Legacy.java:other.Legacy.helper",
+    "other/Legacy.java:other.Legacy.helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Circle.java",
+   "needle": "this.^area()",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "java.name",
+   "targets": [
+    "app/Circle.java:app.Circle.area",
+    "app/Shape.java:app.Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Circle.java",
+   "needle": "            ^helper(1)",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Util.java:app.Util.helper",
+    "other/Legacy.java:other.Legacy.helper",
+    "other/Legacy.java:other.Legacy.helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Main.java",
+   "needle": "= new ^Circle();",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Circle.java:app.Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Main.java",
+   "needle": "c.^area();",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "java.name",
+   "targets": [
+    "app/Circle.java:app.Circle.area",
+    "app/Shape.java:app.Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/Main.java",
+   "needle": "System.out.^println",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "java.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Main.java",
+   "needle": "        new ^Circle().describe",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Circle.java:app.Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Main.java",
+   "needle": "new Circle().^describe()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Circle.java:app.Circle.describe"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/Main.java",
+   "needle": "        ^run();",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/Main.java:app.Main.run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/그래프.java",
+   "needle": "        ^값();",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "java.name",
+   "targets": [
+    "app/그래프.java:app.계산.값"
+   ]
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "negative",
+   "path": "app/Broken.java",
+   "needle": "        ^nothingDefined(2)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "java.name",
+   "targets": []
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "positive",
+   "path": "app/Broken.java",
+   "needle": "        ^nothingDefined(3)",
+   "status": "unresolved",
+   "reason": "parse_error",
+   "decider": "java.name",
+   "targets": []
+  }
+ ]
+}
