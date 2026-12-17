@@ -628,7 +628,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
     assert!(
         go.iter().all(|l| l
             .split('|')
-            .last()
+            .next_back()
             .unwrap()
             .split(" | ")
             .all(|t| t.starts_with("go/"))),
@@ -640,7 +640,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
     assert!(
         java.iter().all(|l| l
             .split('|')
-            .last()
+            .next_back()
             .unwrap()
             .split(" | ")
             .all(|t| t.starts_with("java/"))),
