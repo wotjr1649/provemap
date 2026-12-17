@@ -102,6 +102,23 @@ impl Rules for JavaRules {
         (!package.is_empty()).then_some(package)
     }
 
+    /// A `permits` list is a `type_list` as well, so the pinned `implements` pattern matches it; its names are no implemented interfaces.
+    fn name<'t>(
+        &self,
+        name: Node<'t>,
+        def: bool,
+        parent: Option<Node<'t>>,
+        text: &'t str,
+    ) -> Option<&'t str> {
+        if !def
+            && let Some(list) = parent.filter(|p| p.kind() == "type_list")
+            && list.parent().is_some_and(|p| p.kind() == "permits")
+        {
+            return None;
+        }
+        text.get(name.byte_range())
+    }
+
     /// The superclass of a class is an `extends` site; the type of a construction is a `type_ref`.
     fn ref_edge(
         &self,
