@@ -3,7 +3,7 @@
 #
 # Node types and field names are those of the pinned grammars' node-types.json:
 #   tree-sitter-rust        ae52483e9462d2f1f8e689650cf6191f3ce5df85 (tag v1.1.0): src/node-types.json
-#   tree-sitter-typescript  4ba61360f145c016381d31d869a762e1df71d473 (tag v5.0.0): typescript/src/node-types.json
+#   tree-sitter-typescript  ac33dd86a7d3b390d7e29ddd25bf22e8724e5604 (tag v5.1.0): typescript/src/node-types.json
 #                           and tsx/src/node-types.json (the [typescript] table serves both grammars)
 #
 # Classifying a Rust or TypeScript/TSX oracle site:
