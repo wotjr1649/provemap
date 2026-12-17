@@ -21,11 +21,12 @@ allow = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The three grammar repositories; Cargo.toml pins each by commit (`rev`), and CI checks the resolved commits.
+# The grammar repositories; Cargo.toml pins each by commit (`rev`), and CI checks the resolved commits.
 allow-git = [
     "https://github.com/wotjr1649/tree-sitter-rust",
     "https://github.com/wotjr1649/tree-sitter-typescript",
     "https://github.com/wotjr1649/tree-sitter-mssql",
+    "https://github.com/wotjr1649/tree-sitter-java",
 ]
 
 [bans]
