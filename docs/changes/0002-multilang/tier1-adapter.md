@@ -74,8 +74,10 @@ and a kind in the row's target kinds. Then, with a qualifier / without:
 Decider `<py|go|cs|java|js>.name`. The edge constructor of this module has no `Resolved` path. `no_such_target` means "no
 definition with this exact spelling in this partition"; it does not claim that no target exists (aliases, imports and
 dynamic code are not followed). Invalidation needs no new rule: a symbol change reaches the sites of the same partition that
-name it (rule 2); rules 3 to 5 return empty `Reach`. The conformance `mutation_rules` row marks the name rule `MustFail` and
-the others `NoOp` (the numbering is read from design 2.4 at implementation).
+name it (rule 2); rules 3 to 5 return empty `Reach`. The conformance `mutation_rules` row marks rules 1 and 2 `MustFail` and
+rules 3 to 6 `NoOp` (the numbering is read from design 2.4 at implementation). Rule 1 is `MustFail` because switching it off
+leaves a site without its edge after any edit of a file that holds a call (the matrix run showed it at seed 0, `rename-helper`), as for
+every other adapter.
 
 **Tier 1 is set and refused in four places.**
 1. `StaticQuery::tier()` returns the constant 1; it is not read from `Spec`, and the trait default of 2 is never the source
@@ -320,7 +322,7 @@ to a file stays `resolved` by the file rule (§1 rule 3). Tier 1 resolvers never
 | Fixtures | §2 symbols, sites, edges, spans; negative rows for each out-of-scope construct (no row, no edge); the constants and `super()` rows |
 | Malformed | §2 abnormal rows (F1, `.err` kind, sibling control, recovery equals full rebuild); unterminated `def`/string/bracket: no panic, facts under an ERROR dropped, others kept; over-limit file and parse timeout use the runner's `OverLimit` row |
 | Encoding | non-ASCII path and identifiers (§2), CRLF, BOM, lone `\r`; spans equal across variants after offset |
-| Limits | 20,000 nested scopes complete within the parse limit with no stack overflow; a candidate set above 10 gives `unresolved ambiguous_name` with the count |
+| Limits | 500 nested `def`s are all kept with their qualified names, and 20,000 nested calls complete within the parse limit with no stack overflow (20,000 nested scopes cannot be built: each level adds a column of indentation, so n levels take n²/2 bytes, over the 4 MiB file limit, and tree-sitter-python's indentation stack fails near 1,000 levels, where every definition lies under an ERROR; 2,500 nested `def`s are asserted to keep none); a candidate set above 10 gives `unresolved ambiguous_name` with the count |
 | Zero false resolutions | no `resolved` edge from or to a Tier 1 symbol in any fixture, seed or mixed run; the §1 controls pass; the §1 rule 3 tests pass; a source scan fails on `Status::Resolved` under `tier1/` |
 | Collisions | one fixture spells `Circle`, `helper`, `area` in Rust, TypeScript, Python, Markdown and (when added) each later language, in different folders; every code site's candidates stay in its own partition; a Markdown mention of `Circle` has all visible targets and is a candidate |
 | Markdown | `[x](app/shapes.py)`, `app/shapes.py:3`, a `.txt` and a `.yml` link are `resolved` and the update succeeds (§1 rule 3); `app/shapes.py#Circle` is `candidate`; `#Nope` is `unresolved` with reason R and absent from `drift`; a `.ts` `path#Name` is unchanged |
