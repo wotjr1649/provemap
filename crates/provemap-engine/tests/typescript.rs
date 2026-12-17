@@ -749,6 +749,267 @@ namespace N {
     g.resolves(("a.ts", "return ^x"), ("a.ts", "let ^x = 2"));
 }
 
+/// Review of 71b63ff, P2 (before it, pre-existing): the bodies of `declare global` in one file are one symbol table, so a
+/// lookup in one body reads the declarations of the others before the module's own, as `tsc` does (the `var x` of the
+/// first body, not the module's `const x`). A declaration of a global body is never a proof (F1 of the review of
+/// d26e75c: the TypeScript library may declare the name too), so the answer is a `candidate` among those found.
+#[test]
+fn a_lookup_in_one_declare_global_body_reads_the_other_bodies() {
+    let value = "export {};
+const x = 0;
+declare global {
+  var x: number;
+}
+declare global {
+  function f(): typeof x;
+}
+";
+    let ty = "export {};
+interface T { a: string }
+declare global {
+  interface T { b: number }
+}
+declare global {
+  var v: T;
+}
+";
+    for (name, path) in [("ts_gb_value", "a.ts"), ("tsx_gb_value", "a.tsx")] {
+        let g = Graph::new(name, &[(path, value)]);
+        g.is(
+            (path, "typeof ^x"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "var ^x")],
+        );
+    }
+    for (name, path) in [("ts_gb_type", "a.ts"), ("tsx_gb_type", "a.tsx")] {
+        let g = Graph::new(name, &[(path, ty)]);
+        g.is(
+            (path, "v: ^T"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "interface ^T { b")],
+        );
+    }
+}
+
+/// The same with an `ERROR` in the first body: it may have swallowed or reshaped a declaration the lookup reads, so the
+/// module's `const x` is not proven.
+#[test]
+fn a_lookup_through_declare_global_bodies_with_an_error_is_not_proven() {
+    let src = "export {};
+const x = 0;
+declare global {
+  const e = () => {}()
+  var x: number;
+}
+declare global {
+  function f(): typeof x;
+}
+";
+    for (name, path) in [("ts_gb_error", "a.ts"), ("tsx_gb_error", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "typeof ^x"));
+    }
+}
+
+/// Review of 71b63ff, P2 (before it, pre-existing): `tsc` answers every body of a merged namespace for a reference to
+/// it, so a reference is not `resolved` to just the first body (with or without an `ERROR` in a body).
+#[test]
+fn a_reference_to_a_namespace_declared_in_several_bodies_is_not_resolved_to_one() {
+    let plain = "export {};
+namespace N {
+  export let x = 2;
+}
+namespace N { export const y = 1; }
+export const u = N.x;
+";
+    let error = "export {};
+namespace N {
+  const e = () => {}()
+  export let x = 2;
+}
+namespace N { export const y = 1; }
+export const u = N.x;
+export const w = N.y;
+";
+    let heritage = "export {};
+class Base { m() {} }
+namespace N {
+  const e = () => {}()
+  export class Base { m() {} }
+}
+namespace N {
+  export class D extends Base {}
+}
+export function u(d: N.D) { d.m(); }
+";
+    for (name, path) in [("ts_nsb_plain", "a.ts"), ("tsx_nsb_plain", "a.tsx")] {
+        let g = Graph::new(name, &[(path, plain)]);
+        g.is(
+            (path, "u = ^N.x"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^N {\n  export let"),
+                (path, "namespace ^N { export"),
+            ],
+        );
+        // the member is still proven
+        g.resolves((path, "N.^x"), (path, "let ^x = 2"));
+    }
+    for (name, path) in [("ts_nsb_error", "a.ts"), ("tsx_nsb_error", "a.tsx")] {
+        let g = Graph::new(name, &[(path, error)]);
+        for site in ["u = ^N.x", "w = ^N.y"] {
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[
+                    (path, "namespace ^N {\n  const"),
+                    (path, "namespace ^N { export"),
+                ],
+            );
+        }
+    }
+    let g = Graph::new("ts_nsb_heritage", &[("a.ts", heritage)]);
+    g.is(
+        ("a.ts", "d: ^N.D"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[
+            ("a.ts", "namespace ^N {\n  const"),
+            ("a.ts", "namespace ^N {\n  export class D"),
+        ],
+    );
+}
+
+/// F1 (review of d26e75c): a name found in a `declare global` body, the same body or another, is not proven: the
+/// TypeScript library may also declare it (`Array`, `Window`), as for any other global.
+#[test]
+fn a_name_found_in_a_declare_global_body_is_not_proven() {
+    let cross = "export {};
+declare global {
+  interface Array<T> { zz(): void }
+}
+declare global {
+  var a: Array<number>;
+}
+";
+    let same = "export {};
+declare global {
+  interface Array<T> { zz(): void }
+  var a: Array<number>;
+}
+";
+    let window = "export {};
+declare global {
+  interface Window { zz: number }
+}
+declare global {
+  var w: Window;
+}
+";
+    for (name, src, site, target) in [
+        ("x1", cross, "a: ^Array", "interface ^Array"),
+        ("x2", same, "a: ^Array", "interface ^Array"),
+        ("x8", window, "w: ^Window", "interface ^Window"),
+    ] {
+        for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+            let g = Graph::new(&format!("{kind}_gl_{name}"), &[(path, src)]);
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[(path, target)],
+            );
+        }
+    }
+}
+
+/// F2 (review of d26e75c): a name that finds a namespace declared in several bodies of one merge group is not
+/// resolved to the body the lookup meets first, even when that is its own body (`tsc` answers every body).
+#[test]
+fn a_namespace_found_in_its_own_body_of_a_merged_group_is_not_resolved_to_one() {
+    let global = "export {};
+declare global {
+  namespace G { export const a = 1; }
+}
+declare global {
+  namespace G { export const b = 1; }
+  var q: typeof G.a;
+}
+";
+    let nested = "export {};
+namespace O { export namespace N { export const a = 1; } }
+namespace O {
+  export namespace N { export const b = 1; }
+  export const u = N.a;
+}
+export const v = O.N.b;
+";
+    for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+        let g = Graph::new(&format!("{kind}_gl_x7"), &[(path, global)]);
+        g.is(
+            (path, "typeof ^G.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^G { export const a"),
+                (path, "namespace ^G { export const b"),
+            ],
+        );
+        let g = Graph::new(&format!("{kind}_ns_x10"), &[(path, nested)]);
+        g.is(
+            (path, "u = ^N.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[
+                (path, "namespace ^N { export const a"),
+                (path, "namespace ^N { export const b"),
+            ],
+        );
+    }
+}
+
+/// F3 (review of f7d0eca, before it pre-existing): a name whose declarations are merged across several bodies, an enum
+/// declared twice or a class with a namespace, is not resolved to one of them (`tsc` answers every declaration).
+#[test]
+fn a_name_merged_across_several_declarations_is_not_resolved_to_one() {
+    let enums = "export {};
+enum E { A }
+enum E { B = 1 }
+export const u = E.A;
+export const v = E.B;
+";
+    let class = "export {};
+class C {}
+namespace C { export const a = 1; }
+export const u = C.a;
+export const v = new C();
+";
+    for (kind, path) in [("ts", "a.ts"), ("tsx", "a.tsx")] {
+        let g = Graph::new(&format!("{kind}_merge_x5"), &[(path, enums)]);
+        for site in ["u = ^E.A", "v = ^E.B"] {
+            g.is(
+                (path, site),
+                "candidate",
+                Some("ambiguous_name"),
+                &[(path, "enum ^E { A }"), (path, "enum ^E { B")],
+            );
+        }
+        let g = Graph::new(&format!("{kind}_merge_x6"), &[(path, class)]);
+        g.is(
+            (path, "u = ^C.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "class ^C {}"), (path, "namespace ^C {")],
+        );
+        // a call names what can be called: `new C()` stays the class
+        g.resolves((path, "new ^C()"), (path, "class ^C {}"));
+    }
+}
+
 /// M1 (review of af23be4): `import x = require()` follows the `export =` of a module whose file scope holds an
 /// `ERROR`; the swallowed declaration could be what `export =` names, so the edge is not proven.
 #[test]

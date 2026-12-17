@@ -32,6 +32,8 @@ pub(super) const DEEP_AT: u32 = u32::MAX;
 const MERGE_OPAQUE: u8 = 0;
 const MERGE_NS: u8 = 1;
 const MERGE_ENUM: u8 = 2;
+/// The bodies of `declare global` in one file: one symbol table, every declaration of it visible in the others.
+const MERGE_GLOBAL: u8 = 3;
 
 /// The meanings a declaration of a symbol kind gives its name.
 pub(super) fn meanings(kind: &str) -> u8 {
@@ -47,7 +49,8 @@ pub(super) fn meanings(kind: &str) -> u8 {
     }
 }
 
-/// A group of namespace or enum bodies: (`MERGE_NS` or `MERGE_ENUM`, the scope of the declarations, their name).
+/// A group of namespace, enum or `declare global` bodies: (`MERGE_NS`, `MERGE_ENUM` or `MERGE_GLOBAL`, the scope of the
+/// declarations, their name).
 type MergeKey = (u8, usize, String);
 
 #[derive(Clone)]
@@ -704,6 +707,7 @@ impl<'t> Ex<'t> {
                 if let Some(block) = named(n).into_iter().find(|c| c.kind() == "statement_block") {
                     let gs = self.open(block, sc, true);
                     self.scopes[gs].global = true;
+                    self.merge_global(gs);
                     let saved = (std::mem::take(&mut self.names), self.parent.take());
                     self.children1(block, gs, d);
                     (self.names, self.parent) = saved;
@@ -986,6 +990,13 @@ impl<'t> Ex<'t> {
     /// Registers a namespace or enum body with the other bodies of its name in scope `sc`.
     fn merge_body(&mut self, body: usize, how: u8, sc: usize, name: Node) {
         let key = (how, sc, self.text(name).to_string());
+        self.scopes[body].merge = Some(key.clone());
+        self.merged.entry(key).or_default().push(body);
+    }
+
+    /// Registers a `declare global` body with the other such bodies of the file.
+    fn merge_global(&mut self, body: usize) {
+        let key = (MERGE_GLOBAL, 0, String::new());
         self.scopes[body].merge = Some(key.clone());
         self.merged.entry(key).or_default().push(body);
     }
@@ -1375,6 +1386,7 @@ impl<'t> Ex<'t> {
             {
                 let gs = self.open(n, sc, true);
                 self.scopes[gs].global = true;
+                self.merge_global(gs);
                 if let Some(b) = body {
                     self.opens.insert(b.id(), gs);
                     let saved = (std::mem::take(&mut self.names), self.parent.take());
@@ -1802,16 +1814,33 @@ impl<'t> Ex<'t> {
         while let Some(i) = s {
             let scope = &self.scopes[i];
             deep |= scope.deep;
-            let found: Vec<u32> = scope
+            let own: Vec<&Decl> = scope
                 .decls
                 .get(name)
                 .into_iter()
                 .flatten()
                 .filter(|d| d.ns & ns != 0)
-                .map(|d| d.at)
                 .take(crate::settings::get().graph.typescript.max_declarations + 1)
                 .collect();
-            if !found.is_empty() {
+            if !own.is_empty() {
+                let mut found: Vec<u32> = own.iter().map(|d| d.at).collect();
+                if let Some(key) = &scope.merge {
+                    // the TypeScript library may declare the name a `declare global` body declares too
+                    deep |= key.0 == MERGE_GLOBAL;
+                    // a namespace of this body is also declared in the other bodies of the group, and tsc answers all
+                    if own.iter().any(|d| d.ns & NS != 0) {
+                        found.extend(
+                            self.merged_decls
+                                .get(key)
+                                .and_then(|m| m.get(name))
+                                .into_iter()
+                                .flatten()
+                                .filter(|(j, d)| *j != i && d.ns & ns & NS != 0)
+                                .map(|(_, d)| d.at)
+                                .take(crate::settings::get().graph.typescript.max_declarations + 1),
+                        );
+                    }
+                }
                 return (found, false, deep);
             }
             if let Some(b) = scope.shadow
@@ -1837,7 +1866,8 @@ impl<'t> Ex<'t> {
                     .take(crate::settings::get().graph.typescript.max_declarations + 1)
                     .collect();
                 if !found.is_empty() {
-                    return (found, false, deep);
+                    // the TypeScript library may declare the name a `declare global` body declares too
+                    return (found, false, deep || key.0 == MERGE_GLOBAL);
                 }
                 // other files may add to a body declared in the global scope or inside `declare module` or
                 // `namespace A.B`
@@ -1848,8 +1878,8 @@ impl<'t> Ex<'t> {
         (vec![], true, deep)
     }
 
-    /// Indexes once what each group of namespace or enum bodies makes visible in the others: the exports of a
-    /// namespace body, every member of an enum body.
+    /// Indexes once what each group of namespace, enum or `declare global` bodies makes visible in the others: the
+    /// exports of a namespace body, every member of an enum body, every declaration of a `declare global` body.
     fn index_merged(&mut self) {
         for (key, bodies) in &self.merged {
             if bodies.iter().any(|&j| self.scopes[j].deep) {

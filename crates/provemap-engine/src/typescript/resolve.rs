@@ -1695,12 +1695,18 @@ fn edge_of(
             defs = fits;
         }
     }
+    // (a call names what can be called, so a namespace beside a function or class does not split it)
+    let merging = defs
+        .iter()
+        .filter(|d| matches!(d.kind(), kind::NAMESPACE | kind::ENUM))
+        .count();
+    let split = merging > 1 || (merging == 1 && defs.len() > 1);
     let overloads = call && defs.iter().filter(|d| d.function_like()).count() > 1;
     // a call through a variable or parameter marked `indirect` reaches a signature declared elsewhere
     let indirect = call && defs.iter().any(|d| d.attributes.contains("\"indirect\""));
     let doubt = res
         .doubt
-        .or((overloads || indirect).then_some(Reason::AmbiguousName));
+        .or((overloads || indirect || split).then_some(Reason::AmbiguousName));
     let n = defs.len();
     let keys = |defs: Vec<Sym>| defs.into_iter().map(|d| d.key).collect::<Vec<_>>();
     match doubt {
