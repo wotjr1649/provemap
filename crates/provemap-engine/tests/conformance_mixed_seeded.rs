@@ -12,7 +12,7 @@ use conformance::typescript_adapter::TypeScriptAdapter;
 /// B2(d), B4 on the fixture: both languages' mutations in one script, every operation checked against a full build.
 #[test]
 fn mixed_incremental_equals_full() {
-    ops::seeds(
+    ops::seeds_parallel(
         &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_incremental",

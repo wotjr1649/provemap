@@ -12,22 +12,22 @@ use conformance::typescript_adapter::TypeScriptAdapter;
 
 #[test]
 fn markdown_incremental_equals_full() {
-    ops::seeds(&[&MarkdownAdapter], "markdown", "markdown_incremental").unwrap();
+    ops::seeds_parallel(&[&MarkdownAdapter], "markdown", "markdown_incremental").unwrap();
 }
 
 #[test]
 fn python_incremental_equals_full() {
-    ops::seeds(&[&PythonAdapter], "python", "python_incremental").unwrap();
+    ops::seeds_parallel(&[&PythonAdapter], "python", "python_incremental").unwrap();
 }
 
 #[test]
 fn rust_incremental_equals_full() {
-    ops::seeds(&[&RustAdapter], "rust", "rust_incremental").unwrap();
+    ops::seeds_parallel(&[&RustAdapter], "rust", "rust_incremental").unwrap();
 }
 
 #[test]
 fn typescript_incremental_equals_full() {
-    ops::seeds(
+    ops::seeds_parallel(
         &[&TypeScriptAdapter],
         "typescript",
         "typescript_incremental",
