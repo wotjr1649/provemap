@@ -62,16 +62,10 @@ fn mixed_mutation_matrix() {
     );
 }
 
-/// The Tier 1 fixture runs only the rules Python's own table marks `MustFail` (1 and 2): they have Python witnesses in it. Rules 3 to 5
-/// are Rust's and TypeScript's, already required to fail a seed by `rust_mutation_matrix`, `typescript_mutation_matrix` and
-/// `mixed_mutation_matrix`, so repeating them here (the three slowest lanes) only re-ran the same witnesses (deviation 8).
+/// The Tier 1 fixture runs Rust's matrix as well; Python's mutations in it carry their own partition.
 #[test]
 fn mixed_tier1_mutation_matrix() {
-    let rules: Vec<(u8, Rule)> = PythonAdapter
-        .mutation_rules()
-        .into_iter()
-        .filter(|(_, expect)| *expect == Rule::MustFail)
-        .collect();
+    let rules: Vec<(u8, Rule)> = RustAdapter.mutation_rules();
     ops::matrix(
         &[
             &RustAdapter,
