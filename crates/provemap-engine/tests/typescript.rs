@@ -999,14 +999,14 @@ export const v = new C();
             );
         }
         let g = Graph::new(&format!("{kind}_merge_x6"), &[(path, class)]);
-        for site in ["u = ^C.a", "new ^C()"] {
-            g.is(
-                (path, site),
-                "candidate",
-                Some("ambiguous_name"),
-                &[(path, "class ^C {}"), (path, "namespace ^C {")],
-            );
-        }
+        g.is(
+            (path, "u = ^C.a"),
+            "candidate",
+            Some("ambiguous_name"),
+            &[(path, "class ^C {}"), (path, "namespace ^C {")],
+        );
+        // a call names what can be called: `new C()` stays the class
+        g.resolves((path, "new ^C()"), (path, "class ^C {}"));
     }
 }
 

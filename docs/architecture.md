@@ -612,7 +612,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `resolved` (flow-sensitive narrowing is not modelled).
   - `candidate` with `ambiguous_name`: overloads the argument count leaves several of, and several overloads named by a
     decorator or a JSX tag name, which tsc chooses by arguments provemap does not count; a name that finds more than one
-    namespace declaration, or a namespace declaration of its own body that the other bodies of its merge group (the
+    namespace or enum declaration beside another declaration of the name (an enum declared twice, a class with a
+    namespace; not for a call, which names what can be called, so `new C()` is the class), or a namespace declaration of its own body that the other bodies of its merge group (the
     bodies of an enclosing namespace of that name, or the `declare global` bodies of the file) declare too (a namespace
     declared in several bodies, whose every body tsc answers: the targets are the declarations of all of them, not the
     first); a name two `export *` barrels
