@@ -349,19 +349,19 @@ lock. Go v0.25.0 (2025-08-29) and C# v0.24.0 (2026-11-18) are registry crates ov
 dependencies pinned by full commit (§3). Each needs the owner's decision naming source and pin before it is added, recorded in
 `status.md`.
 
-Open for the owner (each with the independent reviewer's recommendation, which does not decide it):
-1. The repo rule says each dependency *upgrade* is its own pull request; this plan adds Python with its adapter in one pull
-   request. *Recommendation:* allow it. An addition is not an upgrade, a dependency without its adapter is dead code, and the pull
+Decided by the owner on 2026-12-17, who accepted all five of the independent reviewer's recommendations (recorded as D-041 to D-045 in `docs/decisions.md`):
+1. (D-041) The repo rule says each dependency *upgrade* is its own pull request; this plan adds Python with its adapter in one pull
+   request. *Decision:* allow it. An addition is not an upgrade, a dependency without its adapter is dead code, and the pull
    request needs the owner's merge approval anyway; record the source and pin decision in `status.md` before the dependency commit
    and keep the dependency in a commit of its own.
-2. What a Tier 1 definition does to Markdown mentions. *Recommendation:* accept with the corrected premise of §3: nothing
+2. (D-042) What a Tier 1 definition does to Markdown mentions. *Decision:* accept with the corrected premise of §3: nothing
    `resolved` is demoted; candidate sets grow; a Tier 1 `path#Name` is at most `candidate`.
-3. The reason for `path#Name` into a Tier 1 file that lacks `Name`. *Recommendation:* a new reason code (`not_extracted`, unresolved,
+3. (D-043) The reason for `path#Name` into a Tier 1 file that lacks `Name`. *Decision:* a new reason code (`not_extracted`, unresolved,
    not listed by `drift`), not `external`, which already means "outside the indexed root" (packages, `node_modules`, other
    databases); the pull request changes architecture §6 anyway. Fallback if a new code is refused: `external` with its meaning
    widened in §6.
-4. The proof-view hook that keeps JavaScript paths visible to TypeScript. *Recommendation:* take the hook (`shares`, §3 item 3,
+4. (D-044) The proof-view hook that keeps JavaScript paths visible to TypeScript. *Decision:* take the hook (`shares`, §3 item 3,
    verified by `mixed-js`) rather than accept lost proofs, and add JavaScript last in the first batch.
-5. C# version. *Recommendation:* wait for v0.25.0 (7 days old on 2026-12-23). Python must pass first, so little schedule is lost, and
+5. (D-045) C# version. *Decision:* wait for v0.25.0 (7 days old on 2026-12-23). Python must pass first, so little schedule is lost, and
    starting on v0.24.0 would bring a separate upgrade pull request and a second engine-id change; the v0.25.0 `tags.scm` is not
    yet compared with §3's row and must be before adoption.
