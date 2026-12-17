@@ -22,6 +22,14 @@ impl Fixture {
                 .as_nanos()
         ));
         fs::create_dir(&dir).unwrap();
+        // The runner's TEMP is an 8.3 alias (RUNNER~1) and the settings opener refuses aliases (architecture §8): use the long spelling.
+        let dir = PathBuf::from(
+            fs::canonicalize(&dir)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim_start_matches(r"\\?\"),
+        );
         for sub in ["한글", ".provemap", "local", "한글/.git"] {
             fs::create_dir(dir.join(sub)).unwrap();
         }
