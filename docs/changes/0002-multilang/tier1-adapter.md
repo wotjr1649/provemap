@@ -2,7 +2,7 @@
 
 Status: **proposed design, revision 2 (after independent review of revision 1), not an approved record.** Part of
 revision 5 (owner approval of 2026-12-17; proposal SHA-256 `84a45b0b…0326fbc`). Design only: no product code, no
-dependency added. Base: `poc/grammar-bump` at `2464882` (`Extractor::tier`, `meta.partitions`, the S5-4 store guard, the
+dependency added. Base: `main` at `7841bcd` (`Extractor::tier`, `meta.partitions`, the S5-4 store guard, the
 conformance runner and the owner's F1 rule for TypeScript exist there).
 Expected answers below are derived from the upstream query text and grammar documentation and have **not been run**;
 the first fixture run that disagrees with a row is a defect in this contract, fixed by revising it, never by editing
@@ -40,11 +40,13 @@ such a file keeps the label, has no symbols and shows the language's tier in `st
    come from the enclosing `class_definition`/`function_definition` nodes that are themselves outside every ERROR.
 4. **Owner rule F1 (2026-12-17): a lexical lookup through a scope that contains an ERROR is never proven.** Tier 1 does no
    lexical lookup and proves nothing, so the rule holds by construction for what is proven; what it changes here is what a
-   *negative* answer may claim. A site whose scope chain (its own scope, each enclosing class or function, the file) has an
-   ERROR or missing node as a direct part is stored with the suffix `.err` on its site kind (`calls.call.err`). Resolution
+   *negative* answer may claim. An ERROR or missing node marks the innermost class, function or file scope that contains it
+   (blocks, `if`, `for`, `with` and the like are not Python scopes and are passed through). A site whose scope chain (its own
+   innermost class, function or file scope and each enclosing one) contains a marked scope is stored with the suffix `.err` on its site kind (`calls.call.err`). Resolution
    treats it like any site except that zero targets is `unresolved parse_error`, never `no_such_target`, because the
    definition that would answer it may be what the ERROR swallowed. An ERROR in a sibling or nested scope does not mark
-   sites that stay out of that scope (the TypeScript negative control, ported).
+   sites that stay out of that scope (the TypeScript negative control, ported). The rule covers only the site's own chain; a
+   name lookup is partition-wide, and §1's `no_such_target` already does not claim that no target exists.
 5. `Rules` fills what a tags file cannot say: the symbol kind (`class`/`function`/`method`/…), the qualified name and parent
    from enclosing scopes, a site's qualifier (from the parent node, since the queries do not capture receivers), the name
    when `@name` is not a plain identifier (C# `base_list` entries, JavaScript `new a.B()`: the last identifier or type name is
@@ -220,7 +222,7 @@ No site exists for `from … import`, `class Circle(Shape)`'s base, `@trace`, or
 
 **Abnormal-input rows** (owner rule F1, §1 rule 4). `broken.py` is read with the grammar's recovery, so its rows are stated
 as invariants after a precondition the test checks first by dumping the tree: `sibling` and `broken` are `function_definition`
-nodes outside every ERROR, and the ERROR of `y = )` lies inside `broken`'s body (if the grammar recovers otherwise, the
+nodes outside every ERROR, and the ERROR of `y = )` lies inside `broken`'s body with no class or function between, so `broken` is the marked scope (if the grammar recovers otherwise, the
 contract is revised, not the assertion). Then: `nothing_defined(2)` in `sibling` is `unresolved no_such_target` (an ERROR in
 a sibling scope does not mark it: the negative control); `nothing_defined(3)` in `broken` is `unresolved parse_error` (its
 scope contains the ERROR, so the absence of a definition is not claimed); both symbols exist; no fact inside the ERROR is
@@ -251,7 +253,7 @@ before the language counts.
 | Id (label) | Pin and source | Suffixes used: definitions / references | Gaps and rules |
 |---|---|---|---|
 | `go` | tree-sitter-go v0.25.0 `1547678a…`, registry crate | function, method, type / call, type | method qualified as `Recv.M` from the receiver type; the `type_spec` name also matches the reference pattern (drop it); package `var`/`const`/`import`/`package` patterns have no prefix and are ignored; struct and interface kinds from the `type` field |
-| `c#` | tree-sitter-c-sharp v0.24.0 `d4bbe181…`, registry crate (v0.25.0 `3db5b2b5…` only after 2026-12-23) | class, interface, method, module / class, interface, send | `reference.interface` and `reference.class` (from `base_list`, whose capture is the whole class) map to `extends`/`implements` rows and take the `@name` span; base-list names such as `List<T>` or `A.B` give the last type name and a qualifier; `namespace A.B` is not matched by the `identifier` pattern; struct, enum, record, constructor, property absent; file-scoped namespaces; unqualified method calls absent; duplicate `@module` pattern ignored |
+| `c#` | tree-sitter-c-sharp v0.25.0 `3db5b2b5…`, registry crate (usable from 2026-12-23, D-045; this row is written from the v0.24.0 `tags.scm` and is compared with v0.25.0's before adoption) | class, interface, method, module / class, interface, send | `reference.interface` and `reference.class` (from `base_list`, whose capture is the whole class) map to `extends`/`implements` rows and take the `@name` span; base-list names such as `List<T>` or `A.B` give the last type name and a qualifier; `namespace A.B` is not matched by the `identifier` pattern; struct, enum, record, constructor, property absent; file-scoped namespaces; unqualified method calls absent; duplicate `@module` pattern ignored |
 | `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; enum, record, constructor, field absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation` |
 | `javascript` | owner fork wotjr1649/tree-sitter-javascript v6.0.0 `e1604aa7…`, git rev | method, class, function, constant / call, class | `require` excluded by the query; `constructor` excluded by the query; `new a.B()` names `B` with qualifier `a`; member-call receiver from the parent; `export default`, destructuring, `module.exports` absent; one grammar serves `.js`, `.jsx`, `.mjs`, `.cjs` |
 
@@ -262,7 +264,7 @@ pinned source (a registry checksum, or the git commit), and a post-link check li
 misses when two differently named crates export one symbol. `cargo deny` gains the two fork URLs in `allow-git`.
 `tree-sitter-typescript` v5.0.0 compiles only its own `typescript` and `tsx` parsers, so it clashes with neither.
 
-**Build cost gate.** The C# `parser.c` at the pin is 38,255,133 bytes (Java 3.2 MB, JavaScript 3.9 MB, Python 3.4 MB, Go 1.6 MB).
+**Build cost gate.** The C# `parser.c` is 38,255,133 bytes (a v0.24.0 measurement; the gate measures again at the adopted pin) (Java 3.2 MB, JavaScript 3.9 MB, Python 3.4 MB, Go 1.6 MB).
 C# is the last language added in its batch and only after a single-language measurement on the target CI image: clean build
 time, incremental build time, `provemap.exe` size, and the `ci` wall time against the 10-minute budget, recorded in that
 pull request. A measurement over budget stops C# and returns the question to the owner.
@@ -336,8 +338,7 @@ to a file stays `resolved` by the file rule (§1 rule 3). Tier 1 resolvers never
 New: `crates/provemap-engine/src/tier1/` (`mod.rs`, `python.rs`), `tests/fixtures/python/`, `tests/fixtures/mixed-tier1/`,
 `tests/conformance/python_adapter.rs`, `tests/tier1.rs`. Changed: `Cargo.toml`, `crates/provemap-engine/Cargo.toml`, `Cargo.lock`,
 `src/lib.rs`, `src/data_dir.rs` (`COMPONENTS`), `src/index.rs` and `src/store.rs` (target guard; later the `shares` hook in
-`Foreign` and `partition_scope`), `src/markdown/mod.rs` (`mixed()`), `src/markdown/resolve.rs`, `src/model.rs` only if decision 3
-adds a reason code, `tests/detect.rs` (controls), `docs/architecture.md` (§3, §6, §7, §8), `docs/language-support.md`,
+`Foreign` and `partition_scope`), `src/markdown/mod.rs` (`mixed()`), `src/markdown/resolve.rs`, `src/model.rs` (the `not_extracted` reason code, D-043; the Python pull request tests it through `app/shapes.py#Nope`), `tests/detect.rs` (controls), `docs/architecture.md` (§3, §6, §7, §8), `docs/language-support.md`,
 `docs/development.md` (test table). Later: `deny.toml`, `typescript/mod.rs`, `typescript/resolve.rs`, `tests/fixtures/mixed-js/`, and
 `eval/` plus `crates/provemap-eval/` for corpora (separately authorized). The pull request touches `Cargo.toml`, `Cargo.lock` and
 `docs/architecture.md`, so it needs the owner's merge approval.
@@ -345,12 +346,12 @@ adds a reason code, `tests/detect.rs` (controls), `docs/architecture.md` (§3, �
 Dependency for Python: `tree-sitter-python = "=0.25.0"` from the registry (published 2025-09-11, MIT, depends only on
 `tree-sitter-language` 0.1, already locked, and the build dependency `cc`); the crate's `.cargo_vcs_info.json` commit must equal
 `293fdc02…`; `cargo deny check licenses sources bans` passes; every cargo command uses `--locked` except the one that updates the
-lock. Go v0.25.0 (2025-08-29) and C# v0.24.0 (2026-11-18) are registry crates over seven days old; Java and JavaScript are git
+lock. Go v0.25.0 (2025-08-29) is a registry crate over seven days old, and C# v0.25.0 is one from 2026-12-23 (D-045; v0.24.0 is not adopted); Java and JavaScript are git
 dependencies pinned by full commit (§3). Each needs the owner's decision naming source and pin before it is added, recorded in
 `status.md`.
 
 Decided by the owner on 2026-12-17, who accepted all five of the independent reviewer's recommendations (recorded as D-041 to D-045 in `docs/decisions.md`):
-1. (D-041) The repo rule says each dependency *upgrade* is its own pull request; this plan adds Python with its adapter in one pull
+1. (D-041) Since D-040 upgrades may share a pull request, and an addition was never an upgrade; this plan adds Python with its adapter in one pull
    request. *Decision:* allow it. An addition is not an upgrade, a dependency without its adapter is dead code, and the pull
    request needs the owner's merge approval anyway; record the source and pin decision in `status.md` before the dependency commit
    and keep the dependency in a commit of its own.
