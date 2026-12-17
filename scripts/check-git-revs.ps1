@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $commits = [ordered]@{
     'https://github.com/wotjr1649/tree-sitter-mssql'      = '2b9b2c787df238d47512e99ceda101e310968fc0'
     'https://github.com/wotjr1649/tree-sitter-rust'       = 'ae52483e9462d2f1f8e689650cf6191f3ce5df85'
-    'https://github.com/wotjr1649/tree-sitter-typescript' = '4ba61360f145c016381d31d869a762e1df71d473'
+    'https://github.com/wotjr1649/tree-sitter-typescript' = 'ac33dd86a7d3b390d7e29ddd25bf22e8724e5604'
 }
 # Dependency entries carry the requested rev; resolved packages add the commit they resolved to after '#'.
 $expected = @($commits.GetEnumerator() | ForEach-Object {

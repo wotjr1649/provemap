@@ -1802,8 +1802,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-typescript"
-version = "5.0.0"
-source = "git+https://github.com/wotjr1649/tree-sitter-typescript?rev=4ba61360f145c016381d31d869a762e1df71d473#4ba61360f145c016381d31d869a762e1df71d473"
+version = "5.1.0"
+source = "git+https://github.com/wotjr1649/tree-sitter-typescript?rev=ac33dd86a7d3b390d7e29ddd25bf22e8724e5604#ac33dd86a7d3b390d7e29ddd25bf22e8724e5604"
 dependencies = [
  "cc",
  "tree-sitter-language",
