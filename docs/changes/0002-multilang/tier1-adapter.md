@@ -308,7 +308,7 @@ including the path-qualified single-target case, so such an edge is at most `can
 `resolved`). Adding a Tier 1 definition never demotes an existing `resolved` mention: a bare `name()` is already always weak, a
 `path#Name` is bound to its file and Rust paths to the Rust resolver; the visible effect is a larger candidate set (more than 10
 targets is `unresolved ambiguous_name` with the count). `path#Name` into a Tier 1 file whose extractor lacks `Name` is
-`unresolved` with reason R and is not listed by `drift` (R is open decision 3: a new code `not_extracted` is recommended). A link
+`unresolved` with reason R and is not listed by `drift` (R is the new code `not_extracted`, D-043). A link
 to a file stays `resolved` by the file rule (§1 rule 3). Tier 1 resolvers never read Markdown or another language's symbols.
 
 ## 4. Verification (every addition; Python is the first)
