@@ -1757,6 +1757,29 @@ fn java_extends_implements_and_new_resolve_by_kind() {
     );
 }
 
+/// A `permits` list is a `type_list` too, so the pinned pattern for `implements` matches it; its names are not implemented
+/// interfaces and give no site (review of 9be4b56, F2).
+#[test]
+fn a_java_permits_list_gives_no_implements_site() {
+    let java = "sealed interface S permits A, B {}\nfinal class A implements S {}\nfinal class B implements S {}\nsealed class P permits Q {}\nfinal class Q extends P {}\ninterface J extends S, T {}\n";
+    let (_, sites) = extract_in(&JAVA, "S.java", java);
+    let got: Vec<(&str, &str)> = sites
+        .iter()
+        .map(|s| (s.kind.as_str(), s.name.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("implements.implementation", "S"),
+            ("implements.implementation", "S"),
+            ("extends.class", "P"),
+            ("implements.implementation", "S"),
+            ("implements.implementation", "T"),
+        ],
+        "only implements and an interface's extends lists are sites, not permits: {got:?}"
+    );
+}
+
 #[test]
 fn go_and_java_constructs_outside_the_contract_give_no_row_and_no_edge() {
     let go = "package a\n\nimport \"fmt\"\n\nvar v = 1\nconst c = 2\n\ntype K struct {\n\tfield Other\n}\n\ntype Al = Other\n\ntype I interface {\n\tM()\n}\n\nfunc f() {\n\tg := func() {}\n\tg()\n\tf()()\n\tfns[0]()\n\tgo h()\n\tdefer k()\n}\n";
