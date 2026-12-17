@@ -636,6 +636,135 @@ export const u = N.X;
     g.not_resolved(("a.ts", "N.^X;"));
 }
 
+/// H1 (review of af23be4): a lookup from one body of a merged namespace reads the other bodies' exports, so an `ERROR`
+/// in a sibling body (it may swallow or reshape an export) leaves the lookup unproven, as one through its own scope
+/// would. `tsc` binds `x` to `N.x`, the outer `const x` is not the answer.
+#[test]
+fn a_lexical_lookup_through_a_merged_body_with_an_error_is_not_proven() {
+    let src = "export {};
+const x = 0;
+namespace N {
+  const e = () => {}()
+  export let x = 2;
+}
+namespace N {
+  export function f() { return x; }
+}
+";
+    for (name, path) in [("ts_h1_n4b", "a.ts"), ("tsx_h1_n4b", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "return ^x"));
+    }
+}
+
+/// H1, a call: `tsc` calls `N.x`.
+#[test]
+fn a_call_through_a_merged_body_with_an_error_is_not_proven() {
+    let src = "export {};
+function x() {}
+namespace N {
+  const e = () => {}()
+  export function x() {}
+}
+namespace N {
+  export function f() { x(); }
+}
+";
+    for (name, path) in [("ts_h1_n4d", "a.ts"), ("tsx_h1_n4d", "a.tsx")] {
+        let g = Graph::new(name, &[(path, src)]);
+        g.not_resolved((path, "{ ^x(); }"));
+    }
+}
+
+/// H1, heritage: `tsc` extends `N.Base`.
+#[test]
+fn a_heritage_through_a_merged_body_with_an_error_is_not_proven() {
+    let src = "export {};
+class Base { m() {} }
+namespace N {
+  const e = () => {}()
+  export class Base { m() {} }
+}
+namespace N {
+  export class D extends Base {}
+}
+export function u(d: N.D) { d.m(); }
+";
+    let g = Graph::new("ts_h1_n20", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "extends ^Base"));
+}
+
+/// H1: the same rule for the other merges of one name in a scope: an enum, a function or class with a namespace, and
+/// a namespace inside another one.
+#[test]
+fn a_lookup_through_other_merged_bodies_with_an_error_is_not_proven() {
+    let ns = |head: &str| {
+        format!(
+            "export {{}};\nconst x = 0;\n{head}namespace N {{\n  const e = () => {{}}()\n  export let x = 2;\n}}\nnamespace N {{\n  export function f() {{ return x; }}\n}}\n"
+        )
+    };
+    let enum_src = "export {};
+const A = 0;
+enum E {
+  A = 1,
+  X = () => {}()
+}
+enum E { B = A }
+";
+    let nested = "export {};
+const x = 0;
+namespace M { namespace N {
+  const e = () => {}()
+  export let x = 2;
+}
+namespace N {
+  export function f() { return x; }
+} }
+";
+    for (name, src, needle) in [
+        ("ts_h1_enum", enum_src.to_string(), "B = ^A"),
+        ("ts_h1_fn_ns", ns("function N() {}\n"), "return ^x"),
+        ("ts_h1_class_ns", ns("class N {}\n"), "return ^x"),
+        ("ts_h1_nested_ns", nested.to_string(), "return ^x"),
+    ] {
+        let g = Graph::new(name, &[("a.ts", &src)]);
+        g.not_resolved(("a.ts", needle));
+    }
+}
+
+/// H1, control: a merged body without an `ERROR` in the group still proves the lookup.
+#[test]
+fn a_merged_body_lookup_without_an_error_stays_proven() {
+    let src = "export {};
+const x = 0;
+namespace N {
+  export let x = 2;
+}
+namespace N {
+  export function f() { return x; }
+}
+";
+    let g = Graph::new("ts_h1_control", &[("a.ts", src)]);
+    g.resolves(("a.ts", "return ^x"), ("a.ts", "let ^x = 2"));
+}
+
+/// M1 (review of af23be4): `import x = require()` follows the `export =` of a module whose file scope holds an
+/// `ERROR`; the swallowed declaration could be what `export =` names, so the edge is not proven.
+#[test]
+fn an_export_assignment_in_a_module_with_an_error_is_not_proven() {
+    let c = "const x = 1;
+const e = () => {}()
+let q = 2;
+export = x;
+";
+    let b = "import x = require('./c');
+export const y = x;
+";
+    let g = Graph::new("ts_m1_export_eq", &[("c.ts", c), ("b.ts", b)]);
+    g.not_resolved(("b.ts", "import ^x ="));
+    g.not_resolved(("b.ts", "= ^x;"));
+}
+
 // Regression tests: each wrong `resolved` edge A1 found on the development corpora, reduced.
 
 /// jotai `(atom: AnyAtom) => void`, swr `[key: string, delay: number]`: parameter names of function types and tuple
