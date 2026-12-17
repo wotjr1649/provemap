@@ -23,7 +23,7 @@ fn mixed_incremental_equals_full() {
 /// The Tier 1 fixture: Python beside Rust, TypeScript and Markdown (Markdown reads the Python names; Python stays below tier 2).
 #[test]
 fn mixed_tier1_incremental_equals_full() {
-    ops::seeds(
+    ops::seeds_parallel(
         &[
             &RustAdapter,
             &TypeScriptAdapter,

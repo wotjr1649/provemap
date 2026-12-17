@@ -351,18 +351,74 @@ pub fn run_seed(
 
 /// Row 4: 50 seeds with every rule enabled. Asserts that the adapters' own mutations ran.
 pub fn seeds(adapters: &[&dyn Adapter], fixture: &str, name: &str) -> Result<(), String> {
-    let mut coverage = BTreeMap::new();
+    run_seeds(adapters, fixture, name, 1)
+}
+
+/// Row 4 as `seeds`, the same seeds and checks, on one thread per core: every seed has its own tree and store, so the longest lane
+/// (the mixed Tier 1 fixture) fits the 60-second rule. Seeds are taken in order; after a failure no new seed starts and the error
+/// of the lowest failing seed is returned, with its seed number, as in `seeds`.
+pub fn seeds_parallel(adapters: &[&dyn Adapter], fixture: &str, name: &str) -> Result<(), String> {
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+    run_seeds(adapters, fixture, name, threads)
+}
+
+/// What one seeds thread did: its coverage, its operation count and its failure (seed, message).
+type SeedPart = (BTreeMap<String, usize>, usize, Option<(u64, String)>);
+
+fn run_seeds(
+    adapters: &[&dyn Adapter],
+    fixture: &str,
+    name: &str,
+    threads: usize,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    let (next, failed) = (AtomicU64::new(0), AtomicBool::new(false));
+    let parts: Vec<SeedPart> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut coverage = BTreeMap::new();
+                    let mut operations = 0;
+                    loop {
+                        let seed = next.fetch_add(1, SeqCst);
+                        if seed >= SEEDS || failed.load(SeqCst) {
+                            return (coverage, operations, None);
+                        }
+                        match run_seed(
+                            adapters,
+                            fixture,
+                            seed,
+                            Invalidation::default(),
+                            name,
+                            &mut coverage,
+                            None,
+                        ) {
+                            Ok(n) => operations += n,
+                            Err(e) => {
+                                failed.store(true, SeqCst);
+                                return (coverage, operations, Some((seed, e)));
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    if let Some((_, e)) = parts
+        .iter()
+        .filter_map(|p| p.2.clone())
+        .min_by_key(|(seed, _)| *seed)
+    {
+        return Err(e);
+    }
+    let mut coverage: BTreeMap<String, usize> = BTreeMap::new();
     let mut operations = 0;
-    for seed in 0..SEEDS {
-        operations += run_seed(
-            adapters,
-            fixture,
-            seed,
-            Invalidation::default(),
-            name,
-            &mut coverage,
-            None,
-        )?;
+    for (part, n, _) in parts {
+        operations += n;
+        for (kind, count) in part {
+            *coverage.entry(kind).or_default() += count;
+        }
     }
     eprintln!(
         "{name}: {SEEDS} seeds, {operations} operations, every dump equal to a full build\n{coverage:?}"
