@@ -384,6 +384,18 @@ fn associated_items_and_fields_resolve_from_known_types() {
     g.resolves((LIB, "Kind::^Small /*13*/"), (LIB, "^Small,"));
 }
 
+/// tree-sitter-rust 1.1.0 parses a macro named like a primitive type (`i32!(1)`) as a macro invocation; 1.0.0 did not.
+#[test]
+fn a_macro_named_like_a_primitive_type_resolves_to_its_definition() {
+    let src = "macro_rules! i32 { ($e:expr) => { $e }; }\n\
+        macro_rules! plain { ($e:expr) => { $e }; }\n\
+        pub fn m() -> i32 { plain!(1) + i32!(1) }\n";
+    let g = Graph::new("rust_prim_macro", &[(LIB, src)]);
+    g.resolves((LIB, "^i32!(1)"), (LIB, "macro_rules! ^i32"));
+    // the same edge kind as any other macro name
+    assert_eq!(g.site_kind(LIB, "^i32!(1)"), g.site_kind(LIB, "^plain!(1)"));
+}
+
 #[test]
 fn macros_cfg_and_orphan_files_are_not_proven() {
     let src = "macro_rules! double { ($e:expr) => { $e * 2 }; }\n\

@@ -1745,7 +1745,7 @@ dependencies = [
 [[package]]
 name = "tree-check"
 version = "0.0.0"
-source = "git+https://github.com/wotjr1649/tree-sitter-mssql?rev=7e3202b53790e41c3d46a8a7643cd1f809f3afb8#7e3202b53790e41c3d46a8a7643cd1f809f3afb8"
+source = "git+https://github.com/wotjr1649/tree-sitter-mssql?rev=2b9b2c787df238d47512e99ceda101e310968fc0#2b9b2c787df238d47512e99ceda101e310968fc0"
 dependencies = [
  "serde_json",
  "tree-sitter",
@@ -1773,8 +1773,8 @@ checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 
 [[package]]
 name = "tree-sitter-mssql"
-version = "2.9.0"
-source = "git+https://github.com/wotjr1649/tree-sitter-mssql?rev=7e3202b53790e41c3d46a8a7643cd1f809f3afb8#7e3202b53790e41c3d46a8a7643cd1f809f3afb8"
+version = "2.11.0"
+source = "git+https://github.com/wotjr1649/tree-sitter-mssql?rev=2b9b2c787df238d47512e99ceda101e310968fc0#2b9b2c787df238d47512e99ceda101e310968fc0"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -1782,8 +1782,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-rust"
-version = "1.0.0"
-source = "git+https://github.com/wotjr1649/tree-sitter-rust?rev=49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6#49ba3e8e70765bf6cc5e12db5bd4cbd5708bd1e6"
+version = "1.1.0"
+source = "git+https://github.com/wotjr1649/tree-sitter-rust?rev=ae52483e9462d2f1f8e689650cf6191f3ce5df85#ae52483e9462d2f1f8e689650cf6191f3ce5df85"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -1791,8 +1791,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-typescript"
-version = "3.1.0"
-source = "git+https://github.com/wotjr1649/tree-sitter-typescript?rev=c37edc69610d304fb2a11005ca9c4e52ad1f4863#c37edc69610d304fb2a11005ca9c4e52ad1f4863"
+version = "5.0.0"
+source = "git+https://github.com/wotjr1649/tree-sitter-typescript?rev=4ba61360f145c016381d31d869a762e1df71d473#4ba61360f145c016381d31d869a762e1df71d473"
 dependencies = [
  "cc",
  "tree-sitter-language",

@@ -105,6 +105,23 @@ impl Graph {
         assert_eq!(t, want, "{site:?}");
     }
 
+    /// The kind of the edge at a site (`implements`, `calls`, `references`, …).
+    fn site_kind(&self, path: &str, needle: &str) -> String {
+        let start = self.pos(path, needle);
+        Reader::open(&self.data)
+            .unwrap()
+            .read(|conn| {
+                completion(conn)?.require_ready()?;
+                Ok(conn.query_row(
+                    "SELECT kind FROM edges WHERE site_path = ?1 AND site_start = ?2",
+                    rusqlite::params![path, start as i64],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap()
+            .value
+    }
+
     /// Asserts that no edge at the site is `resolved` (there may be no edge at all).
     fn not_resolved(&self, site: (&str, &str)) {
         if let Some((status, reason, _, targets)) = self.try_edge(site.0, site.1) {
@@ -290,6 +307,119 @@ function unknown(o: any) { o.greet(); }
         Some("receiver_unknown"),
         &[("a.ts", "^greet() {}")],
     );
+}
+
+// Grammar upgrade (tree-sitter-typescript 3.1.0 to 5.0.0, rule D-040): one test per changed tree shape the extractor
+// reaches. Each source is valid input whose tree changed; the expected result is what the source means to `tsc`.
+
+/// 5.0.0 lists `generic_type` among the children of `implements_clause`; type arguments after a line break are still
+/// read there, as `tsc` does.
+#[test]
+fn implements_with_type_arguments_is_an_implements_edge() {
+    let src = "export interface B<T> { m(): T }
+export class A implements B<number> { m() { return 1; } }
+export class A2 implements B
+<number> { m() { return 2; } }
+export class A3 implements B { m(): never { throw 0; } }
+";
+    let g = Graph::new("ts_g5_implements", &[("a.ts", src)]);
+    for site in [
+        "implements ^B<number> {",
+        "implements ^B\n<number>",
+        "implements ^B {",
+    ] {
+        g.resolves(("a.ts", site), ("a.ts", "interface ^B<T>"));
+        assert_eq!(g.site_kind("a.ts", site), "implements", "{site}");
+    }
+}
+
+/// 4.0.0: a member name before a line-broken `(` is one method signature, not a property and a call signature.
+#[test]
+fn a_type_member_name_before_a_line_broken_parameter_list_is_a_method() {
+    let src = "export interface I {
+  a
+  (): void
+  readonly b
+  (): void
+}
+export interface J { a(): void }
+export class C implements I {
+  a() {}
+  b() {}
+  run() { this.a(); this.b(); }
+}
+";
+    let g = Graph::new("ts_g5_member_name_call", &[("a.ts", src)]);
+    g.resolves(("a.ts", "this.^a()"), ("a.ts", "^a() {}"));
+    g.resolves(("a.ts", "this.^b()"), ("a.ts", "^b() {}"));
+    assert_eq!(g.site_kind("a.ts", "this.^a()"), "calls");
+}
+
+/// 4.0.0 and 5.0.0: a block-bodied arrow ends before a line-broken `(`, `+` or `-`; the next line is a statement of its
+/// own, not a call of the arrow or an operand.
+#[test]
+fn a_block_arrow_ends_before_a_line_broken_call_or_sign() {
+    let src = "export function f1() {}
+export const n = 1;
+export const x = () => {}
+(f1);
+export const y = () => {}
++ n;
+export const z = () => {}
+- n;
+";
+    let g = Graph::new("ts_g5_block_arrow", &[("a.ts", src)]);
+    g.resolves(("a.ts", "(^f1)"), ("a.ts", "function ^f1"));
+    assert_eq!(g.site_kind("a.ts", "(^f1)"), "references");
+    g.resolves(("a.ts", "+ ^n;"), ("a.ts", "const ^n = 1"));
+    g.resolves(("a.ts", "- ^n;"), ("a.ts", "const ^n = 1"));
+}
+
+/// 4.0.0: `async` and a line break in a class body is a field, so `in` on the next line is a method of its own.
+#[test]
+fn async_and_a_line_break_in_a_class_body_is_a_field() {
+    let src = "export class C {
+  async
+  in() {}
+  static async
+  instanceof() {}
+  run() { this.in(); this.instanceof(); return [this.async, C.async]; }
+}
+";
+    let g = Graph::new("ts_g5_async_field", &[("a.ts", src)]);
+    g.resolves(("a.ts", "this.^in()"), ("a.ts", "^in() {}"));
+    g.resolves(("a.ts", "this.^instanceof()"), ("a.ts", "^instanceof() {}"));
+    g.resolves(("a.ts", "this.^async,"), ("a.ts", "  ^async\n  in()"));
+    g.resolves(("a.ts", "C.^async]"), ("a.ts", "static ^async"));
+}
+
+/// 4.0.0: a line-broken `[` or `(` after the type of `as` or `satisfies` starts a new statement, so its names are
+/// values, not parts of a type.
+#[test]
+fn a_line_broken_bracket_after_an_assertion_type_starts_a_statement() {
+    let src = "export const b = 1;
+export function g() {}
+export const v = 1 as number
+[b];
+export const w = 2 satisfies number
+(g);
+";
+    let g = Graph::new("ts_g5_as_newline", &[("a.ts", src)]);
+    g.resolves(("a.ts", "[^b]"), ("a.ts", "const ^b = 1"));
+    g.resolves(("a.ts", "(^g)"), ("a.ts", "function ^g"));
+}
+
+/// 5.0.0: a block-bodied arrow that `tsc` rejects as an operand (`x = () => {}();`) is an `ERROR` node. Names in it are
+/// not proven; the code after it is parsed and keeps its edges.
+#[test]
+fn a_block_arrow_as_an_operand_is_an_error_and_proves_nothing() {
+    let src = "export function f1() {}
+export const e = () => { f1(); }();
+export function f2() { f1(); }
+";
+    let g = Graph::new("ts_g5_arrow_operand", &[("a.ts", src)]);
+    g.not_resolved(("a.ts", "=> { ^f1(); }"));
+    g.resolves(("a.ts", "f2() { ^f1(); }"), ("a.ts", "function ^f1"));
 }
 
 // Regression tests: each wrong `resolved` edge A1 found on the development corpora, reduced.
