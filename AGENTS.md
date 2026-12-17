@@ -52,9 +52,9 @@ MCP (stdio). These rules hold for every change; other documents may add detail b
 ## Engineering
 
 - Registry dependencies use versions published at least 7 days before they are added or bumped, and `Cargo.lock`
-  (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a release tag. Each
-  upgrade is its own pull request, recorded in the `status.md` of the change you work on, or in the pull-request
-  description when the task belongs to no change. A direct dependency not named in an approved plan, or a licence `cargo deny` rejects,
+  (committed) fixes the exact versions; git dependencies are pinned by the full commit SHA of a release tag. Upgrades
+  may share one pull request that lists each upgrade with its old and new version (D-040), recorded in the
+  `status.md` of the change you work on, or in the pull-request description when the task belongs to no change. A direct dependency not named in an approved plan, or a licence `cargo deny` rejects,
   is a question for the owner. Every cargo build, run and test uses `--locked`,
   except the command that creates or updates `Cargo.lock` on purpose.
 - Bind every measured claim (precision, latency, equality with a full rebuild) to the commit, inputs, tool versions
