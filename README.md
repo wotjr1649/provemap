@@ -3,8 +3,29 @@
 Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
 relations are resolved, candidate or unresolved, never guessed.
 
-> **Status: design.** Nothing is usable yet. The first milestone is the proof of concept in
-> [docs/changes/0001-poc](docs/changes/0001-poc/).
+> **Windows development build** — [S7](docs/changes/0002-multilang/) includes the CLI and four MCP tools.
+> Host acceptance is still open.
+
+## Try it on Windows
+
+Build with `cargo build --locked --release -p provemap`. From the checkout in PowerShell, use a project you intend to index.
+
+```powershell
+$exe = Resolve-Path .\target\release\provemap.exe
+& $exe index --root 'D:\work\example'
+& $exe status --root 'D:\work\example'
+& $exe serve --root 'D:\work\example'
+```
+
+`serve` waits for an MCP client on stdin. Use `explore` for a symbol or a Markdown path with an anchor,
+`relations` for its incoming and outgoing edges, `drift` for broken document references and `status` for health.
+Without `--root` the commands find the nearest enclosing Git worktree. Index data stays under local application data.
+Use `index --full` to rebuild the selected graph with a new epoch. Existing cursors will expire.
+
+`host-config codex` prints two separate snippets for manual configuration. For a local Claude Code plugin,
+`pwsh -File scripts/stage-plugin.ps1` copies a release binary into the ignored plugin directory and refuses
+to overwrite a previous copy. Load that directory with `--plugin-dir` only when you intend to start the host.
+The build does not install the plugin or change host settings. See [settings and response limits](docs/architecture.md#8-mcp-surface).
 
 ## Why
 
@@ -33,6 +54,7 @@ it keeps current as files are saved, and serves it over MCP (stdio).
 
 | Document | Contents |
 |---|---|
+| [docs/language-support.md](docs/language-support.md) | Graph support, detection tiers and parser versions by language |
 | [docs/architecture.md](docs/architecture.md) | Components and contracts |
 | [docs/decisions.md](docs/decisions.md) | Decision log with authority and revisit conditions |
 | [docs/feature-ledger.md](docs/feature-ledger.md) | What is taken from prior art, built new, deferred or skipped, and how that is decided |

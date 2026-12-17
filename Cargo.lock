@@ -1144,6 +1144,7 @@ dependencies = [
  "rayon",
  "regex",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",

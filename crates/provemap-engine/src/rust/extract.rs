@@ -3,7 +3,7 @@
 //! blocks) are resolved here and travel in the qualifier as the bound symbol's name start.
 
 use super::{Qual, is_crate_root, kind, module_prefix};
-use crate::index::{Extraction, PARSE_LIMIT, parse};
+use crate::index::{Extraction, parse};
 use crate::model::{EdgeKind, Site, Span, Symbol};
 use std::collections::HashSet;
 use tree_sitter::Node;
@@ -111,7 +111,11 @@ struct Seg<'t> {
 }
 
 pub(super) fn extract(path: &str, text: &str) -> Extraction {
-    let tree = parse(tree_sitter_rust::LANGUAGE.into(), text, PARSE_LIMIT)?;
+    let tree = parse(
+        tree_sitter_rust::LANGUAGE.into(),
+        text,
+        crate::settings::parse_timeout(),
+    )?;
     let mut ex = Ex {
         src: text,
         path,
@@ -568,7 +572,7 @@ impl<'a> Ex<'a> {
 
     /// Counts one level of nesting; false (and nothing is walked) beyond `MAX_DEPTH`.
     fn descend(&mut self, n: Node) -> bool {
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= crate::settings::get().graph.rust.extract_depth {
             self.cut(n);
             return false;
         }
@@ -990,7 +994,7 @@ impl<'a> Ex<'a> {
     /// types.
     fn emit_path(&mut self, segs: &[Seg], ns: Ns, role: Option<&str>, from: usize) {
         // each site carries the segments before it: a path longer than any real one would cost quadratic space
-        if segs.len() > MAX_LINKS as usize {
+        if segs.len() > crate::settings::get().graph.rust.extract_max_links as usize {
             return;
         }
         let q = self.path_qual(segs, ns);
@@ -1023,7 +1027,7 @@ impl<'a> Ex<'a> {
     }
 
     fn type_path_in(&self, t: Node, links: u32) -> Option<Vec<String>> {
-        if links > MAX_LINKS {
+        if links > crate::settings::get().graph.rust.extract_max_links {
             return None;
         }
         let t = strip_refs_only(t);
@@ -1109,7 +1113,7 @@ impl<'a> Ex<'a> {
     }
 
     fn receiver_in(&self, v: Node, links: u32) -> Option<(Vec<String>, Vec<String>)> {
-        if links > MAX_LINKS {
+        if links > crate::settings::get().graph.rust.extract_max_links {
             return None;
         }
         match v.kind() {
@@ -1254,7 +1258,7 @@ impl<'a> Ex<'a> {
             }];
             let mut j = i;
             while j >= 2
-                && segs.len() <= MAX_LINKS as usize
+                && segs.len() <= crate::settings::get().graph.rust.extract_max_links as usize
                 && text(j - 1) == "::"
                 && matches!(
                     toks[j - 2].kind(),
@@ -1286,7 +1290,9 @@ impl<'a> Ex<'a> {
                 "::" => (Ns::Type, role::TYPE),
                 _ => (Ns::Any, role::ANY),
             };
-            if name != "Self" && segs.len() <= MAX_LINKS as usize {
+            if name != "Self"
+                && segs.len() <= crate::settings::get().graph.rust.extract_max_links as usize
+            {
                 let mut q = self.path_qual(&segs, ns);
                 q.path = segs[..segs.len() - 1]
                     .iter()
@@ -2346,7 +2352,8 @@ impl<'a> Ex<'a> {
     }
 
     fn use_sites(&mut self, segs: &[Seg], from: usize, terminal: bool) {
-        if self.prebind || segs.len() > MAX_LINKS as usize {
+        if self.prebind || segs.len() > crate::settings::get().graph.rust.extract_max_links as usize
+        {
             return;
         }
         let lex = self.lexical(segs);

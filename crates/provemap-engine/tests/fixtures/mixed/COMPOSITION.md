@@ -1,10 +1,11 @@
 # Mixed fixture composition
 
-The mixed tree is the Rust fixture at its root and the TypeScript fixture under `web/`, plus the files that exist only to put the two
-languages next to each other. It holds no Markdown file (the Markdown partition is not part of this step). The list below is the
+The mixed tree combines the Rust and Markdown fixtures at the root with the TypeScript fixture under `web/` and cross-language cases. The list below is the
 exact set of files a test installs (`Cargo.toml.fixture` is installed as `Cargo.toml`); `cases.json`, `mutations.json`, `parse/` and this
 file are not installed. A test fails when the tree and this list differ.
 
+- `guide.md` — document links and physical line references
+- `target.md` — heading and line target
 - `.gitignore` — ignore rule: `dist/` (the ignore-edit operations rewrite it)
 - `Cargo.toml` — Rust package manifest (workspace member list names `crates/extra`)
 - `crates/extra/Cargo.toml` — second Rust package: same module names as the first, for ambiguity guards

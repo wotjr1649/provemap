@@ -1,9 +1,7 @@
 //! Discovery (docs/architecture.md §3, step 1): which files under the root are indexed. The walk and the check of a
 //! single path apply the same rules, so an update by path agrees with a full walk.
 
-use crate::confine::{
-    MAX_FILE, ReadError, Refusal, Root, check_component, check_rel, fold_case, mtime_ns,
-};
+use crate::confine::{ReadError, Refusal, Root, check_component, check_rel, fold_case, mtime_ns};
 use crate::data_name::is_data_name;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -73,7 +71,10 @@ impl<'a> Rules<'a> {
                     let text = String::from_utf8_lossy(&f.bytes);
                     (
                         Self::load(root, "", &text),
-                        Some((f.size <= EXCLUDE_TEXT_BYTES).then(|| text.into_owned())),
+                        Some(
+                            (f.size <= crate::settings::get().graph.inputs.exclude_text_bytes)
+                                .then(|| text.into_owned()),
+                        ),
                         false,
                     )
                 }
@@ -345,7 +346,9 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
                     skipped.push((rel, r))
                 }
                 Admission::Admitted if is_dir => stack.push(rel),
-                Admission::Admitted if meta.len() > MAX_FILE => {
+                Admission::Admitted
+                    if meta.len() > crate::settings::get().graph.inputs.max_file_bytes =>
+                {
                     if ambient_source(&name) {
                         hidden.push((rel.clone(), Hidden::Ignored(false)));
                     }

@@ -136,6 +136,13 @@ pub fn operate(
         .iter()
         .filter(|f| !inputs.contains(f) && !f.ends_with(".gitignore"))
         .collect();
+    // Deleting the last movable file is legal, including for a one-document fixture.
+    // Give the next edit a file again without changing the seed or shortening the script.
+    if movable.is_empty() {
+        let path = "added/empty";
+        put(root, path, "");
+        return (format!("add {path}"), vec![path.into()]);
+    }
     let nothing = || ("nothing".to_string(), vec![]);
     match rng.below(15) {
         12..=14 => {

@@ -1,0 +1,472 @@
+#![cfg(windows)]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "provemap s7 {} {} {}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed), // parallel tests in one process can read the same clock value
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        // The runner's TEMP is an 8.3 alias (RUNNER~1) and the settings opener refuses aliases (architecture §8): use the long spelling.
+        let dir = PathBuf::from(
+            fs::canonicalize(&dir)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .trim_start_matches(r"\\?\"),
+        );
+        for sub in ["한글", ".provemap", "local", "한글/.git"] {
+            fs::create_dir(dir.join(sub)).unwrap();
+        }
+        let f = Self(dir);
+        f.put(
+            "guide.md",
+            "# Guide\r\n[ok](target.md#start)\r\n[missing](absent.md)\r\n",
+        );
+        f.put("target.md", "# Start\r\n");
+        f.put("main.rs", "pub fn hello() {}\r\n");
+        f.put("src.ts", "export function helloDoc() {}\r\n");
+        f
+    }
+    fn put(&self, path: &str, text: &str) {
+        fs::write(self.0.join("한글").join(path), text).unwrap();
+    }
+    fn settings(&self, raw: &str) {
+        fs::write(self.0.join(".provemap/settings.json"), raw).unwrap();
+    }
+    fn cmd(&self, action: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_provemap"));
+        c.current_dir(self.0.join("한글"))
+            .env("LOCALAPPDATA", self.0.join("local"))
+            .env("PROVEMAP_HOME", self.0.join(".provemap"))
+            .arg(action);
+        c
+    }
+    fn run(&self, action: &str) -> Value {
+        let output = self.cmd(action).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{action} {:?} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+}
+struct Server {
+    child: Child,
+    rx: Receiver<String>,
+    modern: bool,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Server {
+    fn launch(f: &Fixture, modern: bool) -> Self {
+        let mut child = f
+            .cmd("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut s = Self { child, rx, modern };
+        if !modern {
+            let r=s.rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}));
+            assert_eq!(r["protocolVersion"], "2025-11-25");
+            writeln!(
+                s.child.stdin.as_mut().unwrap(),
+                "{}",
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+            )
+            .unwrap();
+        }
+        s
+    }
+    fn rpc(&mut self, method: &str, mut params: Value) -> Value {
+        if self.modern {
+            params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}});
+        }
+        writeln!(
+            self.child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+        )
+        .unwrap();
+        loop {
+            let line = self
+                .rx
+                .recv_timeout(Duration::from_secs(15))
+                .expect("MCP reply");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v.get("id").is_some() {
+                assert!(v.get("error").is_none(), "{v}");
+                return v["result"].clone();
+            }
+        }
+    }
+    fn call(&mut self, name: &str, args: Value) -> Value {
+        let r = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+        assert_ne!(r["isError"], true, "{r}");
+        let a = &r["structuredContent"];
+        assert_eq!(
+            serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *a
+        );
+        assert!(a["db_epoch"].is_string() && a["graph_version"].is_number());
+        a.clone()
+    }
+    fn ready(&mut self) -> Value {
+        for _ in 0..120 {
+            let a = self.call("status", json!({}));
+            if a["index_state"] == "ready" {
+                return a;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        panic!("not ready")
+    }
+}
+#[test]
+fn settings_and_placement() {
+    let f = Fixture::new();
+    assert!(!f.cmd("status").output().unwrap().status.success());
+    for bad in [
+        r#"{"graph":{"other":1}}"#,
+        r#"{"watch":{"quick_ms":0}}"#,
+        r#"{"$schema":"","$schema":""}"#,
+        r#"{"answers":{"max_wait_ms":3,"max_wait_ms":5}}"#,
+        r#"{"graph":{"inputs":{"max_file_bytes":4194305}}}"#,
+        r#"{"answers":{"max_limit":3}}"#,
+    ] {
+        f.settings(bad);
+        assert!(!f.cmd("index").output().unwrap().status.success(), "{bad}");
+    }
+    assert!(!f.0.join("local/provemap").exists());
+    f.settings("{}");
+    let a = f.run("index");
+    assert_eq!(a["index_state"], "ready");
+    f.settings(r#"{"watch":{"quick_ms":30}}"#);
+    assert_eq!(a["db_epoch"], f.run("status")["db_epoch"]);
+    f.settings(r#"{"graph":{"inputs":{"max_file_bytes":12}}}"#);
+    let b = f.run("index");
+    assert_ne!(a["db_epoch"], b["db_epoch"]);
+    assert!(b["skipped"]["count"].as_u64().unwrap() > 0);
+    f.put("another.md", "# Changed");
+    f.settings("{}");
+    let a2 = f.run("index");
+    assert_eq!(a["db_epoch"], a2["db_epoch"]);
+    assert_eq!(a2["files"], a["files"].as_u64().unwrap() + 1);
+    let h = f
+        .cmd("hook")
+        .arg("SessionStart")
+        .arg("--root")
+        .arg(f.0.join("한글"))
+        .output()
+        .unwrap();
+    assert!(h.status.success(), "{h:?}");
+    let line = String::from_utf8(h.stdout).unwrap();
+    assert!(line.is_ascii() && line.starts_with("provemap version ") && line.len() < 1000);
+}
+#[test]
+fn both_protocols() {
+    let f = Fixture::new();
+    for modern in [false, true] {
+        let mut s = Server::launch(&f, modern);
+        let list = s.rpc("tools/list", json!({}));
+        let tools = list["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        assert!(
+            tools
+                .iter()
+                .all(|t| t["annotations"]["readOnlyHint"] == true)
+        );
+        let status = s.ready();
+        assert_eq!(status["languages"].as_array().unwrap().len(), 3);
+        let a = s.call("explore", json!({"query":"target.md#start"}));
+        assert_eq!(a["items"][0]["kind"], "anchor", "{a}");
+        let r = s.call(
+            "relations",
+            json!({"target":"target.md#start","direction":"in"}),
+        );
+        assert_eq!(r["edges"][0]["status"], "resolved", "{r}");
+        let d = s.call("drift", json!({}));
+        assert_eq!(d["items"][0]["reason"], "missing_file", "{d}");
+        let h = s.call(
+            "explore",
+            json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":500}),
+        );
+        assert_eq!(h["reached"], true);
+        assert_eq!(h["items"][0]["name"], "hello");
+        assert!(h["items"][0]["snippet"].is_string());
+        let err = s.rpc(
+            "tools/call",
+            json!({"name":"relations","arguments":{"target":"main.rs","depth":4}}),
+        );
+        assert_eq!(err["isError"], true);
+    }
+}
+
+#[test]
+fn writer_handover() {
+    let f = Fixture::new();
+    let mut w = Server::launch(&f, false);
+    let a = w.ready();
+    assert_eq!(a["writer"], "local");
+    let mut follower = Server::launch(&f, false);
+    assert_eq!(follower.ready()["writer"], "reader");
+    let start = std::time::Instant::now();
+    drop(w);
+    f.put("saved.ts", "export function newlySaved() {}");
+    loop {
+        let next = follower.call("status", json!({}));
+        assert_eq!(next["db_epoch"], a["db_epoch"]);
+        assert!(
+            start.elapsed() <= Duration::from_secs(3),
+            "lease takeover exceeded 3 seconds"
+        );
+        if next["writer"] == "local" {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let result = follower.call(
+        "explore",
+        json!({"query":"newlySaved","fresh_paths":["saved.ts"],"wait_ms":2000}),
+    );
+    assert_eq!(result["reached"], true, "{result}");
+    assert!(result["graph_version"].as_u64() > a["graph_version"].as_u64());
+    assert_eq!(result["items"][0]["name"], "newlySaved");
+}
+
+#[test]
+fn pagination_and_freshness() {
+    let f = Fixture::new();
+    f.settings(r#"{"answers":{"explore_items":1,"rehash_files":1}}"#);
+    let mut s = Server::launch(&f, false);
+    let v = s.ready();
+    let first = s.call("explore", json!({"query":"hello"}));
+    assert!(first["truncated"].as_bool().unwrap());
+    let cursor = &first["cursor"];
+    let second = s.call("explore", json!({"query":"hello","cursor":cursor}));
+    assert_ne!(second["items"][0]["key"], first["items"][0]["key"]);
+    let line = s.call(
+        "relations",
+        json!({"target":"guide.md:2","direction":"out"}),
+    );
+    assert_eq!(line["edges"].as_array().unwrap().len(), 1, "{line}");
+    assert_eq!(line["edges"][0]["from"]["span"]["start_line"], 2);
+    assert_eq!(line["unchecked"]["count"], 1);
+    for args in [
+        json!({"query":"other","cursor":cursor}),
+        json!({"query":"hello","budget_tokens":1}),
+        json!({"query":"abc","wait_ms":2001}),
+        json!({"query":"abc","fresh_paths":vec!["x";17]}),
+        json!({"query":"q".repeat(257)}),
+        json!({"query":"q","budget_tokens":16001}),
+    ] {
+        let r = s.rpc("tools/call", json!({"name":"explore","arguments":args}));
+        assert_eq!(r["isError"], true, "{r}");
+    }
+    f.put("main.rs", "pub fn hello() { /* \u{202e} */ }");
+    let after=s.call("explore",json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":2000,"min_version":{"db_epoch":v["db_epoch"],"graph_version":v["graph_version"].as_u64().unwrap()+1}}));
+    assert_eq!(after["reached"], true, "{after}");
+    let snippet = after["items"][0]["snippet"].as_str().unwrap();
+    assert!(
+        snippet.contains("\\u{202E}") && !snippet.contains('\u{202e}'),
+        "{after}"
+    );
+    let expired = s.rpc(
+        "tools/call",
+        json!({"name":"explore","arguments":{"query":"hello","cursor":cursor}}),
+    );
+    assert_eq!(expired["isError"], true);
+}
+
+#[test]
+fn escaped_keys_round_trip() {
+    let f = Fixture::new();
+    f.put(
+        "a\u{200b}b.md",
+        "# Name\n[missing](missing.md)\n\n<a id=\"literal\\u{200B}\"></a>\n",
+    );
+    f.put("ref.md", "[other](a\u{200b}b.md#name)\n");
+    let mut s = Server::launch(&f, false);
+    s.ready();
+    let item = s.call("explore", json!({"query":"a\u{200b}b.md"}))["items"][0].clone();
+    assert_eq!(item["key"]["path"], "a\\u{200B}b.md");
+    let r = s.call("relations", json!({"target":item["key"],"direction":"out"}));
+    assert_eq!(r["target_resolution"]["status"], "resolved", "{r}");
+    assert_eq!(r["edges"][0]["reason"], "missing_file");
+    let link = s.call("relations", json!({"target":"ref.md","direction":"out"}));
+    let key = &link["edges"][0]["to"]["key"];
+    assert_eq!(key["path"], "a\\u{200B}b.md", "{link}");
+    let back = s.call("relations", json!({"target":key,"direction":"in"}));
+    assert_eq!(back["edges"][0]["from"]["path"], "ref.md");
+    let anchor = s.call("explore", json!({"query":"a\u{200b}b.md#literal\\u{200B}"}));
+    let literal = &anchor["items"][0]["key"];
+    assert_eq!(
+        literal["qualified_name"], "literal\\u{5C}u{200B}",
+        "{anchor}"
+    );
+    let back = s.call("relations", json!({"target":literal}));
+    assert_eq!(back["target_resolution"]["status"], "resolved");
+}
+
+#[test]
+fn settings_origin_and_root_refusals() {
+    let f = Fixture::new();
+    let project = f.0.join("한글");
+    let sentinel = "PRIVATE-INVALID-INPUT";
+    f.settings(sentinel);
+    let o = f.cmd("index").output().unwrap();
+    assert!(!o.status.success());
+    assert!(!String::from_utf8_lossy(&o.stderr).contains(sentinel));
+    f.settings(&" ".repeat(65537));
+    assert!(!f.cmd("index").output().unwrap().status.success());
+    f.settings("{}");
+    for dir in [project.clone(), project.join("outside")] {
+        assert!(
+            !f.cmd("index")
+                .env("PROVEMAP_HOME", dir)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    assert!(
+        !f.cmd("index")
+            .env("USERPROFILE", &project)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !f.cmd("index")
+            .current_dir(&f.0)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !f.cmd("index")
+            .args(["--root", "C:\\"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!f.0.join("local/provemap").exists());
+    let out = f.cmd("host-config").arg("codex").output().unwrap();
+    assert!(out.status.success());
+    let result = String::from_utf8(out.stdout).unwrap();
+    let (config, hooks) = result.split_once("# hooks.json").unwrap();
+    assert!(config.contains("[mcp_servers.provemap]"));
+    let v: Value = serde_json::from_str(hooks).unwrap();
+    assert!(
+        v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains("hook UserPromptSubmit")
+    );
+}
+
+#[test]
+fn full_rebuild_and_contention() {
+    let f = Fixture::new();
+    let first = f.run("index");
+    let out = f.cmd("index").arg("--full").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let rebuilt: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(first["db_epoch"], rebuilt["db_epoch"]);
+    let mut writer = Server::launch(&f, false);
+    let active = writer.ready();
+    let busy = f.cmd("index").output().unwrap();
+    assert_eq!(busy.status.code(), Some(3));
+    let status: Value = serde_json::from_slice(&busy.stdout).unwrap();
+    assert_eq!(status["db_epoch"], active["db_epoch"]);
+}
+
+#[test]
+fn unchecked_spans_and_settings_diagnostics() {
+    let f = Fixture::new();
+    for (setting, expected) in [
+        (r#"{"answers":{"max_depth":-1}}"#, "max_depth"),
+        (r#"{"answers":{"max_depth":1.5}}"#, "max_depth"),
+        (
+            r#"{"answers":{"max_depth":9999999999999999999999}}"#,
+            "max_depth",
+        ),
+        (r#"{"answers":{"max_depth":4}}"#, "max_depth"),
+        (
+            r#"{"answers":{"max_depth":1,"max_depth":2}}"#,
+            "duplicate key max_depth",
+        ),
+        (r#"{"PRIVATE-FIELD":4}"#, "unknown key"),
+    ] {
+        f.settings(setting);
+        let err = f.cmd("index").output().unwrap();
+        assert!(!err.status.success());
+        let text = String::from_utf8(err.stderr).unwrap();
+        assert!(
+            text.contains(expected) && !text.contains("PRIVATE-FIELD"),
+            "{text}"
+        );
+    }
+    f.settings(r#"{"answers":{"rehash_bytes":1}}"#);
+    f.put("main.rs", "\r\n\rpub fn sample() {}\n");
+    let mut s = Server::launch(&f, false);
+    s.ready();
+    let page = s.call("explore", json!({"query":"sample"}));
+    assert_eq!(page["unchecked"]["count"], 1);
+    assert_eq!(page["items"][0]["span"]["start_line"], 3);
+    assert_eq!(page["items"][0]["span"]["end_line"], 3);
+    assert!(page["items"][0].get("snippet").is_none());
+    let page = s.call(
+        "relations",
+        json!({"target":"guide.md:2","direction":"out"}),
+    );
+    assert_eq!(page["edges"][0]["from"]["span"]["start_line"], 2);
+}

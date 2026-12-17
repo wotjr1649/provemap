@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/provemap.exe",
+            "args": [
+              "hook",
+              "SessionStart",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}"
+            ]
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/provemap.exe",
+            "args": [
+              "hook",
+              "UserPromptSubmit",
+              "--root",
+              "${CLAUDE_PROJECT_DIR}"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

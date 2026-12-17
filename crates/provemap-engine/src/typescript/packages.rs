@@ -89,10 +89,18 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String
         if package && name.to_ascii_lowercase().ends_with(".json") {
             files += 1;
             bytes += len;
-            if files > MAX_FILES || bytes > MAX_BYTES {
+            if files > crate::settings::get().graph.typescript.ambient_max_files
+                || bytes > crate::settings::get().graph.typescript.ambient_max_bytes
+            {
                 return Err(ScanError::Unknown);
             }
-            let f = root.read_up_to(rel, MAX_FILE_BYTES)?;
+            let f = root.read_up_to(
+                rel,
+                crate::settings::get()
+                    .graph
+                    .typescript
+                    .ambient_max_file_bytes,
+            )?;
             // tsc decodes UTF-16, whose keys no byte search sees
             if f.bytes.starts_with(&[0xFF, 0xFE]) || f.bytes.starts_with(&[0xFE, 0xFF]) {
                 return Err(ScanError::Unknown);
@@ -128,11 +136,19 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String
         }
         files += 1;
         bytes += len;
-        if files > MAX_FILES || bytes > MAX_BYTES {
+        if files > crate::settings::get().graph.typescript.ambient_max_files
+            || bytes > crate::settings::get().graph.typescript.ambient_max_bytes
+        {
             return Err(ScanError::Unknown);
         }
         let file = match root
-            .read_up_to(rel, MAX_FILE_BYTES)
+            .read_up_to(
+                rel,
+                crate::settings::get()
+                    .graph
+                    .typescript
+                    .ambient_max_file_bytes,
+            )
             .map_err(ScanError::from)
         {
             Ok(file) => Some(file),
@@ -157,7 +173,15 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String
             ambient_names(&text, kind)
         })();
         // a bound checked per file too, so that one file cannot hold the scan past it
-        if start.elapsed() > MAX_TIME {
+        if start.elapsed()
+            > Duration::from_millis(
+                crate::settings::get()
+                    .graph
+                    .typescript
+                    .ambient_timeout_ms
+                    .into(),
+            )
+        {
             return Err(ScanError::Unknown);
         }
         match lexed {
@@ -184,7 +208,16 @@ pub(super) fn scan(root: &Root, dir: &str, base: bool) -> Result<BTreeSet<String
         for e in std::fs::read_dir(root.path().join(&d))? {
             let e = e?;
             entries += 1;
-            if entries > MAX_ENTRIES || start.elapsed() > MAX_TIME {
+            if entries > crate::settings::get().graph.typescript.ambient_max_entries
+                || start.elapsed()
+                    > Duration::from_millis(
+                        crate::settings::get()
+                            .graph
+                            .typescript
+                            .ambient_timeout_ms
+                            .into(),
+                    )
+            {
                 return Err(ScanError::Unknown);
             }
             let name = e

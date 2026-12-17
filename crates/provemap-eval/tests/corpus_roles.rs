@@ -448,6 +448,7 @@ fn every_command_is_classified() {
         .chain([
             "fetch".to_owned(),
             "history-replay".to_owned(),
+            "markdown-replay".to_owned(),
             GOLDEN_TS.0.to_owned(),
         ])
         .collect();
@@ -458,6 +459,18 @@ fn every_command_is_classified() {
         want,
         "an unclassified top-level command"
     );
+    // This offline command takes its complete pin list from the sealed development fixture.
+    for arg in [
+        "markdown-held",
+        "markdown-docs",
+        "--held-out-approved",
+        "--corpora",
+        "--pin",
+    ] {
+        let out = fx.run(&["markdown-replay".into(), arg.into()]);
+        assert_eq!(out.status.code(), Some(2), "accepted input override {arg}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unexpected argument"));
+    }
     let want_nested: BTreeSet<String> = ["session", "probe", "help"]
         .map(String::from)
         .into_iter()

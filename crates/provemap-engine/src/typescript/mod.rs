@@ -448,7 +448,8 @@ pub(crate) const EXTENDABLE_JSON_BYTES: usize = 64 << 10;
 /// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).
 fn config_symbol(path: &str, text: &str) -> Symbol {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let keep = !name.ends_with(".gitignore") || text.len() <= IGNORE_TEXT_BYTES;
+    let keep = !name.ends_with(".gitignore")
+        || text.len() <= crate::settings::get().graph.typescript.ignore_text_bytes;
     Symbol {
         kind: kind::CONFIG.into(),
         name: name.into(),
@@ -468,7 +469,12 @@ fn config_symbol(path: &str, text: &str) -> Symbol {
 /// A `.json` file a `tsconfig` may extend whatever its name: an object of at most 64 KiB (a larger one, never seen
 /// extended, is not read, so a config extending it is not proven).
 fn extendable(text: &str) -> bool {
-    text.len() <= EXTENDABLE_JSON_BYTES && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
+    text.len()
+        <= crate::settings::get()
+            .graph
+            .typescript
+            .extendable_json_bytes
+        && modules::parse_jsonc(text).is_some_and(|j| j.is_object())
 }
 
 /// `package.json`, `tsconfig*.json` and `jsconfig*.json`: the files module resolution reads.

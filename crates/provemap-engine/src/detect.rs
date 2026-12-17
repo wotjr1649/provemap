@@ -159,7 +159,11 @@ pub fn detect_with(path: &str, text: &str, off: Option<Switch>) -> &'static str 
 
 /// The longest prefix of at most [HEAD_BYTES] bytes that ends at a char boundary.
 fn head(text: &str) -> &str {
-    let mut n = HEAD_BYTES.min(text.len());
+    let mut n = crate::settings::get()
+        .graph
+        .detect
+        .head_bytes
+        .min(text.len());
     while !text.is_char_boundary(n) {
         n -= 1;
     }

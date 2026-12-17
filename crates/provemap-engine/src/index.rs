@@ -4,7 +4,8 @@
 use crate::confine::{FileRead, ReadError, Refusal, Root, check_rel, fold_case};
 use crate::discover::{Admission, Hidden, Rules, ambient_source, discover_with_rules, maybe_dir};
 use crate::model::{
-    Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol, SymbolKey,
+    Anchor, Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol,
+    SymbolKey,
 };
 use crate::store::{
     self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
@@ -144,6 +145,14 @@ mod tests {
 /// ([Extractor::language] of the other members).
 pub type Foreign = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// The facts produced by one pass over a decoded file.
+#[derive(Default)]
+pub struct Extracted {
+    pub symbols: Vec<Symbol>,
+    pub sites: Vec<Site>,
+    pub anchors: Vec<Anchor>,
+}
+
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
 pub trait Extractor: Sync {
     /// The partition this extractor owns: the language id its `files`, `symbols` and `sites` rows carry (architecture §5).
@@ -162,6 +171,19 @@ pub trait Extractor: Sync {
     /// Definitions and reference sites: a pure function of the language, the root-relative path and the text
     /// (architecture §3 step 4).
     fn extract(&self, language: &str, path: &str, text: &str) -> Extraction;
+    fn extract_all(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> Result<Extracted, ExtractionError> {
+        self.extract(language, path, text)
+            .map(|(symbols, sites)| Extracted {
+                symbols,
+                sites,
+                anchors: vec![],
+            })
+    }
     /// Discard resolution caches after the transaction whose facts populated them rolls back.
     fn reset_resolution_cache(&self) {}
     /// The edge of one site, from the graph as it is inside the write transaction.
@@ -176,6 +198,19 @@ pub trait Extractor: Sync {
         _foreign: &Foreign,
     ) -> store::Result<Edge> {
         self.resolve(conn, site)
+    }
+    /// A conditional site stays in the graph when its rule currently emits no edge.
+    fn resolve_site(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        foreign: Option<&Foreign>,
+    ) -> store::Result<Option<Edge>> {
+        match foreign {
+            Some(other) => self.resolve_in(conn, site, other),
+            None => self.resolve(conn, site),
+        }
+        .map(Some)
     }
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
     /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
@@ -264,9 +299,9 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
-    /// Members are ordered by name; two members of one name are a programming error.
+    /// Fixed owners precede Markdown, then members are ordered by name; two members of one name are a programming error.
     pub fn new(mut members: Vec<Box<dyn Extractor + Send>>) -> Dispatch {
-        members.sort_by_key(|m| m.name());
+        members.sort_by_key(|m| (m.name() == "markdown", m.name()));
         assert!(
             members.windows(2).all(|w| w[0].name() != w[1].name()),
             "two members own the same partition"
@@ -339,19 +374,39 @@ impl Extractor for Dispatch {
             None => Ok((vec![], vec![])),
         }
     }
+    fn extract_all(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> Result<Extracted, ExtractionError> {
+        match self.owner_member(path) {
+            Some(m) => m.extract_all(language, path, text),
+            None => Ok(Extracted::default()),
+        }
+    }
     fn reset_resolution_cache(&self) {
         for m in &self.members {
             m.reset_resolution_cache();
         }
     }
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+        self.resolve_site(conn, site, None)?
+            .ok_or_else(|| StoreError::Invalid("inactive site has no edge".into()))
+    }
+    fn resolve_site(
+        &self,
+        conn: &Connection,
+        site: &SiteRow,
+        _: Option<&Foreign>,
+    ) -> store::Result<Option<Edge>> {
         match self
             .members
             .iter()
             .zip(&self.foreign)
             .find(|(m, _)| m.language(&site.key.path).is_some())
         {
-            Some((m, foreign)) => m.resolve_in(conn, site, foreign),
+            Some((m, foreign)) => m.resolve_site(conn, site, Some(foreign)),
             None => Err(StoreError::Invalid(format!(
                 "no partition owns the file of the site in {}",
                 site.key.path
@@ -564,7 +619,10 @@ pub(crate) const BINARY_PROBE_BYTES: usize = 8192;
 /// A NUL byte in the first 8 KiB, unless the file starts with a UTF-16 byte order mark.
 fn is_binary(bytes: &[u8]) -> bool {
     !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
-        && bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0)
+        && bytes[..bytes
+            .len()
+            .min(crate::settings::get().graph.inputs.binary_probe_bytes)]
+            .contains(&0)
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -706,10 +764,10 @@ impl<E: Extractor> Indexer<E> {
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .saturating_sub(1)
-            .clamp(1, 8);
+            .clamp(1, crate::settings::get().workers.max_threads);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
-            .stack_size(16 << 20)
+            .stack_size(crate::settings::get().workers.stack_bytes)
             .thread_name(|i| format!("provemap-extract-{i}"))
             .build()
             .ok();
@@ -722,7 +780,7 @@ impl<E: Extractor> Indexer<E> {
             workers: None,
             packages: None,
             pool,
-            batch_bytes: 64 << 20,
+            batch_bytes: crate::settings::get().workers.read_batch_bytes,
             read_stats: HashMap::new(),
             discovery_observed: false,
             checkpoint_owed: None,
@@ -1078,6 +1136,9 @@ impl<E: Extractor> Indexer<E> {
             })
             .collect();
         let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
+        if full {
+            self.writer.record_sweep(&report.skipped)?;
+        }
         self.read_stats = stats;
         if let Some(packages) = packages {
             self.packages = Some(packages);
@@ -1555,7 +1616,7 @@ impl<E: Extractor> Indexer<E> {
         let custom = match self.workers {
             Some(n) if n > 1 => rayon::ThreadPoolBuilder::new()
                 .num_threads(n)
-                .stack_size(16 << 20)
+                .stack_size(crate::settings::get().workers.stack_bytes)
                 .build()
                 .ok(),
             _ => None,
@@ -1593,18 +1654,24 @@ impl<E: Extractor> Indexer<E> {
 
     fn facts(extractor: &E, f: FileRead, hash: String) -> store::Result<FileFacts> {
         let language = extractor.language(&f.rel);
-        let owner = extractor.owner(&f.rel);
+        let mut owner = extractor.owner(&f.rel);
         let label: String;
-        let (encoding, parse_status, symbols, sites) = match decode(&f.bytes) {
+        let mut lines = Vec::new();
+        let (encoding, parse_status) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
+                // Path routing is conservative. Only the detector may grant Markdown ownership.
+                lines = physical_lines(&text);
+                owner = owner.filter(|o| {
+                    *o != "markdown" || crate::detect::detect(&f.rel, &text) == "markdown"
+                });
                 let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    language.map_or_else(
-                        || Ok((vec![], vec![])),
-                        |l| extractor.extract(l, &f.rel, &text),
+                    language.filter(|_| owner.is_some()).map_or_else(
+                        || Ok(Extracted::default()),
+                        |l| extractor.extract_all(l, &f.rel, &text),
                     )
                 }));
                 let failure = match extracted {
-                    Ok(Ok((symbols, sites))) => {
+                    Ok(Ok(facts)) => {
                         let label = Self::label(&f.rel, owner, &text);
                         return Ok(Self::file_facts(
                             f,
@@ -1613,8 +1680,8 @@ impl<E: Extractor> Indexer<E> {
                             owner.is_some(),
                             encoding,
                             "ok",
-                            symbols,
-                            sites,
+                            facts,
+                            lines,
                         ));
                     }
                     Ok(Err(ExtractionError::Timeout)) => InputFailure::ParseTimeout,
@@ -1630,12 +1697,13 @@ impl<E: Extractor> Indexer<E> {
                     }
                 };
                 label = Self::label(&f.rel, owner, &text);
-                (encoding, failure.parse_status(), vec![], vec![])
+                (encoding, failure.parse_status())
             }
             // the path alone decides: there is no text to read (S5-1)
             Decoded::Unsupported => {
+                owner = owner.filter(|o| *o != "markdown");
                 label = Self::label(&f.rel, owner, "");
-                ("unknown", "unsupported_encoding", vec![], vec![])
+                ("unknown", "unsupported_encoding")
             }
         };
         Ok(Self::file_facts(
@@ -1645,8 +1713,8 @@ impl<E: Extractor> Indexer<E> {
             owner.is_some(),
             encoding,
             parse_status,
-            symbols,
-            sites,
+            Extracted::default(),
+            lines,
         ))
     }
 
@@ -1665,8 +1733,8 @@ impl<E: Extractor> Indexer<E> {
         owned: bool,
         encoding: &str,
         parse_status: &str,
-        symbols: Vec<Symbol>,
-        sites: Vec<Site>,
+        facts: Extracted,
+        line_ends: Vec<u8>,
     ) -> FileFacts {
         FileFacts {
             file: FileRecord {
@@ -1676,13 +1744,15 @@ impl<E: Extractor> Indexer<E> {
                 encoding: encoding.to_string(),
                 size: f.size,
                 mtime_ns: f.mtime_ns,
+                line_count: (line_ends.len() / 4) as u32,
+                line_ends,
                 hash,
                 parse_status: parse_status.to_string(),
                 error_ranges: vec![],
             },
-            symbols,
-            sites,
-            anchors: vec![],
+            symbols: facts.symbols,
+            sites: facts.sites,
+            anchors: facts.anchors,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1784,6 +1854,41 @@ impl<E: Extractor> Indexer<E> {
         let members = members_of(&self.extractor);
         let owner = |p: &str| self.extractor.owner(p);
         let mut sites: BTreeMap<SiteKey, SiteRow> = BTreeMap::new();
+        if members.iter().any(|m| m.name() == "markdown") && !proof_changed && !paths.is_empty() {
+            // Reach conditional uses as well as proven ones. Rule 6 alone misses absent targets.
+            let mut looked_up = std::collections::HashSet::new();
+            if rules.paths {
+                looked_up.extend(paths.iter().map(|p| fold_case(p)));
+                for p in &files {
+                    if let Some((root, _)) = p.split_once('/') {
+                        looked_up.insert(format!("{}/", fold_case(root)));
+                    }
+                }
+            }
+            let mut names = BTreeSet::new();
+            if rules.names {
+                for delta in &changed {
+                    for sym in delta.before.into_iter().chain(delta.after) {
+                        names.insert(sym.0.as_str());
+                    }
+                }
+            }
+            // Rust proof reads both module declarations and the presence of competing module files.
+            let rust_context = (rules.names
+                && changed.iter().any(|d| owner(&d.key.path) == Some("rust")))
+                || (rules.paths && files.iter().any(|p| owner(p) == Some("rust")));
+            let mut docs = BTreeMap::new();
+            load_sites(
+                conn,
+                "SELECT path,start,end,kind,name,qualifier FROM sites WHERE language='markdown'",
+                [],
+                &mut docs,
+            )?;
+            sites.extend(docs.into_iter().filter(|(key, s)| {
+                !changes.contains_key(&key.path)
+                    && crate::markdown::affected(s, &looked_up, &names, rust_context)
+            }));
+        }
         if rules.changed_files {
             for p in &paths {
                 load_sites(
@@ -1858,6 +1963,8 @@ impl<E: Extractor> Indexer<E> {
         let proof_pending = !new.failed_inputs.is_empty() || new.rehash_owed.is_some();
         let mut edges = Vec::with_capacity(sites.len());
         for site in sites.values() {
+            let partition = owner(&site.key.path).unwrap_or("").to_string();
+            *report.resolved_by_partition.entry(partition).or_default() += 1;
             let edge = if proof_pending {
                 let kind = site
                     .key
@@ -1876,7 +1983,13 @@ impl<E: Extractor> Indexer<E> {
                     targets: vec![],
                 }
             } else {
-                self.extractor.resolve(tx.conn(), site)?
+                match self.extractor.resolve_site(tx.conn(), site, None)? {
+                    Some(edge) => edge,
+                    None => {
+                        tx.silence(&site.key)?;
+                        continue;
+                    }
+                }
             };
             edges.push(edge);
         }
@@ -1895,11 +2008,7 @@ impl<E: Extractor> Indexer<E> {
         }
         report.version = Some(tx.publish()?);
         report.changed = paths;
-        report.resolved = edges.len();
-        for edge in &edges {
-            let partition = owner(&edge.site.path).unwrap_or("").to_string();
-            *report.resolved_by_partition.entry(partition).or_default() += 1;
-        }
+        report.resolved = sites.len();
         Ok(report)
     }
 }
@@ -1981,6 +2090,25 @@ fn sites_named(
         }
     }
     Ok(())
+}
+
+fn physical_lines(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut ends = Vec::new();
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'\n' || (c == b'\r' && b.get(i + 1) != Some(&b'\n')) {
+            let width = if c == b'\n' && i > 0 && b[i - 1] == b'\r' {
+                2
+            } else {
+                1
+            };
+            ends.extend_from_slice(&((((i + 1) as u32) << 2) | width).to_le_bytes());
+        }
+    }
+    if !text.is_empty() && !text.ends_with(['\n', '\r']) {
+        ends.extend_from_slice(&((text.len() as u32) << 2).to_le_bytes());
+    }
+    ends
 }
 
 fn load_sites<P: rusqlite::Params>(

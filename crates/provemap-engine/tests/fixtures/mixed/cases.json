@@ -1,6 +1,7 @@
 {
  "parse": [],
  "extract": {
+  "guide.md": {"symbols":[],"sites":["code|target.md:2|","code|target.md:8|","link|missing.md|","link|target.md#start|"]},
   ".gitignore": {
    "symbols": [
     "config|.gitignore|.gitignore|:"
@@ -530,6 +531,7 @@
   }
  },
  "extract_spans": {
+  "guide.md": ["site|link|target.md#start|9..33|[Start](target.md#start)","site|link|missing.md|35..53|[Lost](missing.md)","site|code|target.md:2|55..68|`target.md:2`","site|code|target.md:8|70..83|`target.md:8`"],
   ".gitignore": [
    "symbol|config|.gitignore|0..0|0..6|<whole file>"
   ],
@@ -928,6 +930,10 @@
   ]
  },
  "resolve": [
+  {"rule":"link","polarity":"positive","path":"guide.md","needle":"^[Start](target.md#start)","status":"resolved","reason":null,"decider":"md.link","targets":["target.md:start"]},
+  {"rule":"link","polarity":"negative","path":"guide.md","needle":"^[Lost](missing.md)","status":"unresolved","reason":"missing_file","decider":"md.link","targets":[]},
+  {"rule":"line","polarity":"positive","path":"guide.md","needle":"^`target.md:2`","status":"resolved","reason":null,"decider":"md.path","targets":["target.md:target.md"]},
+  {"rule":"line","polarity":"negative","path":"guide.md","needle":"^`target.md:8`","status":"unresolved","reason":"line_out_of_range","decider":"md.path","targets":[]},
   {
    "rule": "N3",
    "polarity": "guard",

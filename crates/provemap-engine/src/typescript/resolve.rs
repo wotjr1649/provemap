@@ -5,7 +5,7 @@
 //! declaration (several declarations of one merged symbol count as one, except overloads, whose call tsc decides by the
 //! arguments); a member of any other receiver is `candidate` among the members of that name.
 
-use super::extract::{MAX_DECLS, NS, TYPE, VALUE, meanings};
+use super::extract::{NS, TYPE, VALUE, meanings};
 use super::modules::{IndexFs, Modules, bare};
 use super::{Qual, kind, role, vis};
 use crate::index::{Foreign, SiteRow};
@@ -390,7 +390,9 @@ impl R<'_> {
     fn tick(&mut self) -> bool {
         self.work += 1;
         self.peak = self.peak.max(self.nesting);
-        if self.work > MAX_WORK || self.nesting > MAX_NESTING {
+        if self.work > crate::settings::get().graph.typescript.resolve_max_work
+            || self.nesting > crate::settings::get().graph.typescript.resolve_max_nesting
+        {
             self.cut = true;
             return false;
         }
@@ -459,7 +461,7 @@ impl R<'_> {
         let Some((first, rest)) = segs.split_first() else {
             return Ok(Res::none(Reason::NoSuchTarget));
         };
-        if at.len() > MAX_DECLS {
+        if at.len() > crate::settings::get().graph.typescript.max_declarations {
             self.cut = true;
             return Ok(Res::none(Reason::AmbiguousName));
         }
@@ -534,7 +536,10 @@ impl R<'_> {
             // depend on what the sites resolved before it left here
             self.work += cost;
             self.peak = self.peak.max(self.nesting + depth);
-            if self.work > MAX_WORK || self.nesting + depth > MAX_NESTING {
+            if self.work > crate::settings::get().graph.typescript.resolve_max_work
+                || self.nesting + depth
+                    > crate::settings::get().graph.typescript.resolve_max_nesting
+            {
                 self.cut = true;
                 return Ok(Res::none(Reason::AmbiguousName));
             }
@@ -642,7 +647,7 @@ impl R<'_> {
                 if at.is_empty() {
                     return Ok(Res::none(Reason::NoSuchTarget));
                 }
-                if at.len() > MAX_DECLS {
+                if at.len() > crate::settings::get().graph.typescript.max_declarations {
                     self.cut = true;
                     return Ok(Res::none(Reason::AmbiguousName));
                 }
@@ -970,7 +975,7 @@ impl R<'_> {
                     continue;
                 }
                 work += 1;
-                if work > MAX_WORK {
+                if work > crate::settings::get().graph.typescript.resolve_max_work {
                     found = None;
                     break 'decls;
                 }
@@ -1342,7 +1347,7 @@ impl R<'_> {
                     } else {
                         let mut res = Res::default();
                         let (mut imported, mut local) = (false, false);
-                        if q.at.len() > MAX_DECLS {
+                        if q.at.len() > crate::settings::get().graph.typescript.max_declarations {
                             self.cut = true;
                         } else {
                             for &a in &q.at {
@@ -1686,9 +1691,12 @@ fn edge_of(
         },
         Some(reason)
             if n <= if reason == Reason::ReceiverUnknown {
-                MAX_NAME_CANDIDATES
+                crate::settings::get()
+                    .graph
+                    .typescript
+                    .receiver_unknown_max_candidates
             } else {
-                MAX_CANDIDATES
+                crate::settings::get().graph.typescript.max_candidates
             } =>
         {
             Edge {

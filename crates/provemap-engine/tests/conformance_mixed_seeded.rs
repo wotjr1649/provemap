@@ -3,6 +3,7 @@
 mod common;
 mod conformance;
 
+use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
@@ -11,7 +12,7 @@ use conformance::typescript_adapter::TypeScriptAdapter;
 #[test]
 fn mixed_incremental_equals_full() {
     ops::seeds(
-        &[&RustAdapter, &TypeScriptAdapter],
+        &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_incremental",
     )

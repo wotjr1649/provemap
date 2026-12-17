@@ -1,0 +1,10 @@
+{
+  "provemap": {
+    "command": "${CLAUDE_PLUGIN_ROOT}/bin/provemap.exe",
+    "args": [
+      "serve",
+      "--root",
+      "${CLAUDE_PROJECT_DIR}"
+    ]
+  }
+}

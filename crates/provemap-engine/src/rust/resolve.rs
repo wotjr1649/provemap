@@ -326,7 +326,7 @@ pub(crate) const MODULE_VISIBILITY_STEPS: usize = 64;
 /// The most steps the textual scope of a macro is followed.
 pub(crate) const MACRO_SCOPE_STEPS: usize = 64;
 
-pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
+pub(crate) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
     let (edge, r) = site
         .key
         .kind
@@ -418,7 +418,9 @@ pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
     }
     // a lookup cut short by the work bound may have skipped a rival (an impl whose self type it could not resolve);
     // a visibility the rules could not decide may hide one
-    if edge.status == Status::Resolved && (rs.work.get() > MAX_WORK || rs.unsure.get()) {
+    if edge.status == Status::Resolved
+        && (rs.work.get() > crate::settings::get().graph.rust.resolve_max_work || rs.unsure.get())
+    {
         edge.status = Status::Candidate;
         edge.reason = Some(Reason::AmbiguousName);
     }
@@ -433,7 +435,7 @@ pub(super) fn resolve(conn: &Connection, site: &SiteRow) -> store::Result<Edge> 
 impl R<'_> {
     fn deeper(&self) -> bool {
         self.work.set(self.work.get() + 1);
-        self.work.get() > MAX_WORK
+        self.work.get() > crate::settings::get().graph.rust.resolve_max_work
     }
 
     /// Follows a use or glob symbol's path, unless that symbol is already being followed. A use under a cfg condition
@@ -549,7 +551,7 @@ impl R<'_> {
                 targets: keys,
                 ..base
             },
-            1..=MAX_CANDIDATES => Edge {
+            n if n <= crate::settings::get().graph.rust.max_candidates => Edge {
                 status: Status::Candidate,
                 reason: Some(
                     if cfg && res.doubt.is_none() && n == 1 && !external && !unknown {
@@ -647,7 +649,7 @@ impl R<'_> {
         }
         let mut ctx = FileCtx::default();
         let mut f = file.to_string();
-        for _ in 0..CRATE_CONTEXT_STEPS {
+        for _ in 0..crate::settings::get().graph.rust.crate_context_steps {
             if self.is_root(&f)? {
                 ctx.edition_2015 = self.edition(&f)?.map(|e| e == "2015");
                 ctx.root = Some(f);
@@ -729,7 +731,7 @@ impl R<'_> {
 
     fn is_within(&self, m: &Module, ancestor: &Module) -> store::Result<bool> {
         let mut cur = Some(m.clone());
-        for _ in 0..MODULE_VISIBILITY_STEPS {
+        for _ in 0..crate::settings::get().graph.rust.module_visibility_steps {
             match cur {
                 Some(c) if &c == ancestor => return Ok(true),
                 Some(c) => cur = self.parent(&c)?,
@@ -913,7 +915,7 @@ impl R<'_> {
 
     /// Runs one nested lookup; beyond `MAX_NESTING` it finds nothing and the site is not proven.
     fn nested(&self, f: impl FnOnce() -> store::Result<Res>) -> store::Result<Res> {
-        if self.nesting.get() >= MAX_NESTING {
+        if self.nesting.get() >= crate::settings::get().graph.rust.resolve_max_nesting {
             return Ok(Res {
                 defs: vec![],
                 doubt: Some(Reason::NoSuchTarget),
@@ -1651,7 +1653,7 @@ impl R<'_> {
         let mut points: Vec<(String, u32)> = vec![];
         let (mut file, mut chain, mut before) = (from.file.clone(), from.chain.clone(), at);
         let mut pick = None;
-        for _ in 0..MACRO_SCOPE_STEPS {
+        for _ in 0..crate::settings::get().graph.rust.macro_scope_steps {
             if q.at.is_some() {
                 break;
             }

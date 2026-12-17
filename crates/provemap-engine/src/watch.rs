@@ -14,9 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// How often the loop looks at its stop flag while it waits.
-const STOP_POLL: Duration = Duration::from_millis(100);
-
 /// The debounce and sweep timing of §4.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
@@ -35,11 +32,11 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Timing {
-            quick: Duration::from_millis(50),
-            few: 8,
-            quiet: Duration::from_millis(300),
-            max_delay: Duration::from_millis(1000),
-            sweep_every: Duration::from_secs(10),
+            quick: Duration::from_millis(crate::settings::get().watch.quick_ms),
+            few: crate::settings::get().watch.quick_path_count,
+            quiet: Duration::from_millis(crate::settings::get().watch.quiet_ms),
+            max_delay: Duration::from_millis(crate::settings::get().watch.max_delay_ms),
+            sweep_every: Duration::from_millis(crate::settings::get().watch.sweep_interval_ms),
         }
     }
 }
@@ -461,6 +458,35 @@ pub fn run<E: Extractor>(
     run_with(ix, events, timing, stop, &mut || Coverage::INTACT)
 }
 
+fn classify_event(
+    ix: &mut Indexer<impl Extractor>,
+    rules: &mut Rules<'_>,
+    path: &Path,
+    kind: &EventKind,
+    modified: bool,
+) -> store::Result<Option<Signal>> {
+    // A delete hint is not proof of absence. Reconcile from discovery after debounce.
+    if matches!(kind, EventKind::Remove(_))
+        && let Ok(rel) = ix.root().rel_of(path)
+        && !rel.contains('~')
+        && !rel.split('/').any(|p| {
+            crate::data_name::is_data_component(p)
+                || matches!(
+                    fold_case(p).as_str(),
+                    ".GIT" | ".GITIGNORE" | "NODE_MODULES"
+                )
+        })
+    {
+        match ix.writer().indexed_subtree(&rel) {
+            Ok(true) => return Ok(Some(Signal::Packages)),
+            Err(e) if e.is_busy() => return Ok(Some(Signal::Packages)),
+            Err(e) => return Err(e),
+            Ok(false) => (),
+        }
+    }
+    Ok(classify(ix.root(), rules, path, modified))
+}
+
 /// [`run`], checking watch coverage before work. A registration cannot report edits made before it was installed.
 fn run_with<E: Extractor>(
     ix: &mut Indexer<E>,
@@ -485,7 +511,7 @@ fn run_with<E: Extractor>(
                 .due(timing)
                 .unwrap_or(schedule.next_sweep)
                 .min(schedule.next_sweep)
-                .min(now + STOP_POLL);
+                .min(now + Duration::from_millis(crate::settings::get().watch.stop_poll_ms));
             match events.recv_timeout(next.saturating_duration_since(now)) {
                 Ok(Ok(event)) if !event.need_rescan() => {
                     // a content or metadata change, not a rename
@@ -497,7 +523,7 @@ fn run_with<E: Extractor>(
                     );
                     for p in &event.paths {
                         let signal = match &mut rules {
-                            Some(rules) => classify(&root, rules, p, modified),
+                            Some(rules) => classify_event(ix, rules, p, &event.kind, modified)?,
                             None => ancestor(root.path(), p, modified),
                         };
                         if let Some(signal) = signal {
@@ -558,6 +584,80 @@ mod tests {
     use super::*;
     use crate::store::{Reader, Writer, completion};
     use crate::typescript::TypeScript;
+
+    #[test]
+    fn removal_of_an_indexed_subtree_schedules_discovery_without_probing_it() {
+        let base = std::env::temp_dir().join(format!(
+            "provemap-delete-hint-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = base.join("root");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/a.toy"), "def x\n").unwrap();
+        let root = Root::new(&dir).unwrap();
+        // Watcher events carry the root's final spelling, not TEMP's (an 8.3 alias on the CI runner).
+        let dir = root.path().to_path_buf();
+        let writer = Writer::open(&base.join("data")).unwrap().unwrap();
+        let mut ix = Indexer::new(root.clone(), writer, crate::toy::Toy);
+        ix.sweep().unwrap();
+        std::fs::remove_dir_all(dir.join("sub")).unwrap();
+        let mut rules = Rules::new(&root);
+        let kind = EventKind::Remove(notify::event::RemoveKind::Any);
+        let mut pending = Pending::default();
+        for path in ["sub", "sub/a.toy"] {
+            let signal =
+                classify_event(&mut ix, &mut rules, &dir.join(path), &kind, false).unwrap();
+            assert_eq!(signal, Some(Signal::Packages));
+            pending.add(signal.unwrap(), Instant::now());
+        }
+        assert!(pending.sweep && pending.packages && pending.paths.is_empty());
+        #[cfg(windows)]
+        assert_eq!(
+            classify_event(&mut ix, &mut rules, &dir.join("SUB/A.TOY"), &kind, false).unwrap(),
+            Some(Signal::Packages)
+        );
+        for path in [
+            ".git/HEAD",
+            ".gitignore",
+            "node_modules/.cache/a",
+            "untracked.toy",
+        ] {
+            let abs = dir.join(path);
+            assert_eq!(
+                classify_event(&mut ix, &mut rules, &abs, &kind, false).unwrap(),
+                classify(&root, &mut rules, &abs, false)
+            );
+        }
+        let rename = EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::From));
+        let abs = dir.join("sub");
+        assert_eq!(
+            classify_event(&mut ix, &mut rules, &abs, &rename, false).unwrap(),
+            classify(&root, &mut rules, &abs, false)
+        );
+        assert_ne!(
+            classify_event(&mut ix, &mut rules, &dir.join("su"), &kind, false).unwrap(),
+            Some(Signal::Packages)
+        );
+        assert_eq!(
+            classify_event(
+                &mut ix,
+                &mut rules,
+                &dir.join(".provemap/graph.db"),
+                &kind,
+                false
+            )
+            .unwrap(),
+            None
+        );
+        ix.sweep().unwrap();
+        assert!(ix.writer().files().unwrap().is_empty());
+        drop(ix);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[cfg(windows)]
     mod coverage {

@@ -46,6 +46,8 @@ pub fn file(path: &str, hash: &str) -> FileRecord {
         owned: true,
         encoding: "utf-8".into(),
         size: 100,
+        line_count: 1,
+        line_ends: vec![],
         mtime_ns: 0,
         hash: hash.into(),
         parse_status: "ok".into(),

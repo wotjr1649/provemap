@@ -5,6 +5,7 @@
 
 pub mod adapter;
 pub mod b5;
+pub mod markdown_adapter;
 pub mod ops;
 pub mod rows;
 pub mod rust_adapter;

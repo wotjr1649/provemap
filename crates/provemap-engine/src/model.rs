@@ -71,6 +71,10 @@ pub struct FileRecord {
     pub encoding: String,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Physical lines of decoded text. A terminal newline does not add an empty line.
+    pub line_count: u32,
+    /// Exclusive decoded byte end and newline width per physical line (see index::physical_lines).
+    pub line_ends: Vec<u8>,
     /// BLAKE3 of the file bytes, lowercase hex.
     pub hash: String,
     pub parse_status: String,

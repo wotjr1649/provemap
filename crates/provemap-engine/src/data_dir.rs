@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The schema of graph.db; part of the engine id.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// A graph-content limit's default as an identity value; a limit past `u32::MAX` fails the build.
 const fn limit(value: u64) -> u32 {
@@ -32,6 +32,9 @@ pub const COMPONENTS: &[(&str, u32)] = &[
     ("resolver.rust", crate::rust::RESOLVER_VERSION),
     ("extractor.typescript", crate::typescript::EXTRACTOR_VERSION),
     ("resolver.typescript", crate::typescript::RESOLVER_VERSION),
+    ("extractor.markdown", crate::markdown::EXTRACTOR_VERSION),
+    ("resolver.markdown", crate::markdown::RESOLVER_VERSION),
+    ("graph.markdown.max_candidates", 10),
     (
         "graph.inputs.max_file_bytes",
         limit(crate::confine::MAX_FILE),
@@ -409,7 +412,7 @@ impl Hooks<'static> {
         Hooks {
             at: &no_at,
             probe: &no_probe,
-            window: INIT_WINDOW,
+            window: crate::settings::reset_wait(),
             env: &real_env,
         }
     }

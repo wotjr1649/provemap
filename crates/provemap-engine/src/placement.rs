@@ -22,7 +22,6 @@ use crate::git_index::{MAX_INDEX_BYTES, first_component_tracked};
 #[cfg(windows)]
 use crate::pin::{CreateError, Pin, PinError};
 #[cfg(windows)]
-use crate::store::POLL;
 #[cfg(windows)]
 use std::io::{self, Write};
 #[cfg(windows)]
@@ -130,7 +129,7 @@ fn retrying(
                     ),
                 ));
             }
-            Err(Step::Busy) => std::thread::sleep(POLL),
+            Err(Step::Busy) => std::thread::sleep(crate::settings::poll()),
         }
     }
 }

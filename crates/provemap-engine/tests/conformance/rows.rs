@@ -4,8 +4,12 @@ use super::adapter::{Adapter, Cases, Expected, Outcome, ResolveCase, cases, fixt
 use super::ops::{files as tree_files, full_dump, indexer, install};
 use crate::common::{put, tmp};
 use provemap_engine::confine::MAX_FILE;
+use provemap_engine::confine::Root;
 use provemap_engine::index::{Decoded, decode};
-use provemap_engine::store::Reader;
+use provemap_engine::query::{line_span, page};
+use provemap_engine::store::{self, Reader};
+use rusqlite::OptionalExtension;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -327,9 +331,10 @@ fn expected_spans(
                     [n[0], n[1], i[0], i[1]],
                 ));
             }
-            ["site", kind, name, r] => {
+            ["site", kind, name, r, raw @ ..] if raw.len() <= 1 => {
                 let r = range(r).ok_or_else(bad)?;
-                if slice(r).as_deref() != Some(*name) {
+                // The spelling of a delimited use includes more than its lookup name.
+                if slice(r).as_deref() != Some(raw.first().copied().unwrap_or(name)) {
                     return Err(bad());
                 }
                 out.push((
@@ -677,11 +682,6 @@ pub fn resolve(adapter: &dyn Adapter) -> Outcome {
     }
 }
 
-/// Row 6: the query tools are built in S7.
-pub fn query() -> Outcome {
-    Outcome::Pending("S7")
-}
-
 /// The files of the mixed fixture, as a tree has them, equal the list in COMPOSITION.md, and each adapter's inputs are among them.
 pub fn composition(adapters: &[&dyn Adapter]) -> Outcome {
     let base = tmp("conformance/composition");
@@ -828,4 +828,960 @@ pub fn partitions_alone(adapters: &[&dyn Adapter]) -> Outcome {
     }
     let _ = full_dump;
     Outcome::Pass
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Row 6: query (architecture §8, B6), through provemap_engine::query::page on the same snapshot the other rows read.
+
+fn ask(
+    data: &Path,
+    tool: &str,
+    args: &Value,
+    offset: usize,
+    limit: usize,
+) -> Result<Value, String> {
+    Reader::open(data)
+        .map_err(|e| e.to_string())?
+        .read(|c| page(c, tool, args, offset, limit))
+        .map(|a| a.value)
+        .map_err(|e| format!("{tool} {args} offset {offset} limit {limit}: {e}"))
+}
+
+/// Every row of a tool in page order, in pages of `size`; `_more` must be true exactly when a row follows the page.
+fn all_pages(
+    data: &Path,
+    tool: &str,
+    args: &Value,
+    field: &str,
+    size: usize,
+) -> Result<Vec<Value>, String> {
+    let (mut out, mut offset) = (vec![], 0);
+    loop {
+        let v = ask(data, tool, args, offset, size)?;
+        let rows = v[field]
+            .as_array()
+            .ok_or_else(|| format!("{tool} {args}: no {field}"))?
+            .clone();
+        let more = v["_more"]
+            .as_bool()
+            .ok_or_else(|| format!("{tool} {args}: _more is not a boolean"))?;
+        if rows.len() > size || (more && rows.len() != size) {
+            return Err(format!(
+                "{tool} {args}: {} rows in a page of {size}, _more {more}",
+                rows.len()
+            ));
+        }
+        offset += rows.len();
+        out.extend(rows);
+        if !more {
+            return Ok(out);
+        }
+    }
+}
+
+fn paths_in(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                match x {
+                    Value::String(s) if k == "path" => {
+                        out.insert(s.clone());
+                    }
+                    _ if k == "_hashes" || k == "_sizes" => {}
+                    _ => paths_in(x, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| paths_in(x, out)),
+        _ => {}
+    }
+}
+
+/// `_hashes` and `_sizes` hold exactly the files the result points into, with the indexed hash and size.
+fn check_provenance(data: &Path, v: &Value) -> Result<(), String> {
+    let mut paths = BTreeSet::new();
+    paths_in(v, &mut paths);
+    let db: BTreeMap<String, (String, i64)> = read(data, |c| {
+        let mut s = c.prepare("SELECT path, hash, size FROM files")?;
+        s.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect::<rusqlite::Result<_>>()
+    });
+    let (hashes, sizes) = (
+        v["_hashes"].as_object().ok_or("no _hashes")?,
+        v["_sizes"].as_object().ok_or("no _sizes")?,
+    );
+    if hashes.keys().collect::<BTreeSet<_>>() != paths.iter().collect()
+        || sizes.keys().collect::<BTreeSet<_>>() != paths.iter().collect()
+    {
+        return Err(format!(
+            "_hashes {:?} and _sizes {:?} are not the paths {paths:?}",
+            hashes.keys(),
+            sizes.keys()
+        ));
+    }
+    for p in &paths {
+        let (hash, size) = db.get(p).ok_or_else(|| format!("{p} is no indexed file"))?;
+        if hashes[p] != json!(hash) || sizes[p] != json!(size) {
+            return Err(format!(
+                "{p}: _hashes {} _sizes {} against indexed {hash} {size}",
+                hashes[p], sizes[p]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn tally(edges: &[Value]) -> [i64; 3] {
+    let mut t = [0; 3];
+    for e in edges {
+        match e["status"].as_str() {
+            Some("resolved") => t[0] += 1,
+            Some("candidate") => t[1] += 1,
+            _ => t[2] += 1,
+        }
+    }
+    t
+}
+
+fn target_strings(edge: &Value) -> Vec<String> {
+    let one = |t: &Value| {
+        format!(
+            "{}:{}",
+            t["key"]["path"].as_str().unwrap_or(""),
+            t["key"]["qualified_name"].as_str().unwrap_or("")
+        )
+    };
+    let mut out: Vec<String> = match edge["status"].as_str() {
+        Some("resolved") => vec![one(&edge["to"])],
+        Some("candidate") => edge["candidates"]
+            .as_array()
+            .map(|a| a.iter().map(one).collect())
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    out.sort();
+    out
+}
+
+/// `explore` finds `key` by its own name form, ranks exact qualified-name matches before every other match, and its counts agree
+/// with the edges `relations` lists.
+fn check_explore(data: &Path, key: &Value) -> Result<(), String> {
+    let (path, kind, qn) = (
+        key["path"].as_str().unwrap(),
+        key["kind"].as_str().unwrap(),
+        key["qualified_name"].as_str().unwrap(),
+    );
+    let query = match kind {
+        "@line" => return Ok(()),
+        "@anchor" => format!("{path}#{qn}"),
+        _ => qn.to_string(),
+    };
+    let items = all_pages(data, "explore", &json!({"query": query}), "items", 7)?;
+    let at = items
+        .iter()
+        .position(|i| i["key"] == *key)
+        .ok_or_else(|| format!("explore {query:?} does not return {key}"))?;
+    if kind.starts_with('@') {
+        if at != 0 {
+            return Err(format!(
+                "explore {query:?} returns {key} at {at}, not first"
+            ));
+        }
+    } else {
+        let exact = |i: &Value| {
+            i["qualified_name"] == json!(qn)
+                && i["kind"] != json!("anchor")
+                && i["kind"] != json!("file")
+        };
+        let first_other = items.iter().position(|i| !exact(i)).unwrap_or(items.len());
+        if items.iter().skip(first_other).any(exact) {
+            return Err(format!(
+                "explore {query:?}: an exact qualified-name match ranks after another match"
+            ));
+        }
+    }
+    let item = &items[at];
+    let out = all_pages(
+        data,
+        "relations",
+        &json!({"target": key, "direction": "out"}),
+        "edges",
+        50,
+    )?;
+    let inn = all_pages(
+        data,
+        "relations",
+        &json!({"target": key, "direction": "in"}),
+        "edges",
+        50,
+    )?;
+    let want_out = if kind == "@anchor" || kind == "@line" {
+        [0; 3]
+    } else {
+        tally(&out)
+    };
+    let got_out = ["resolved", "candidate", "unresolved"]
+        .map(|s| item["edge_counts"][s].as_i64().unwrap_or(-1));
+    let t = tally(&inn);
+    let got_in = ["resolved", "candidate"].map(|s| item["in_counts"][s].as_i64().unwrap_or(-1));
+    if got_out != want_out || got_in != [t[0], t[1]] {
+        return Err(format!(
+            "{key}: counts out {got_out:?} in {got_in:?} against edges out {want_out:?} in {:?}",
+            [t[0], t[1]]
+        ));
+    }
+    Ok(())
+}
+
+/// The cases of `cases` through the query tools, and the graph-wide properties of the tools on this snapshot.
+fn check_query(root: &Path, data: &Path, cases: &[ResolveCase]) -> Result<(), String> {
+    let mut by_file: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut keys: BTreeMap<String, Value> = BTreeMap::new();
+    for case in cases {
+        let who = format!(
+            "{} {} {} {:?}",
+            case.rule, case.polarity, case.path, case.needle
+        );
+        let text =
+            std::fs::read_to_string(root.join(&case.path)).map_err(|e| format!("{who}: {e}"))?;
+        let start = locate(&text, &case.needle).map_err(|e| format!("{who}: {e}"))? as i64;
+        if !by_file.contains_key(&case.path) {
+            let edges = all_pages(
+                data,
+                "relations",
+                &json!({"target": case.path, "direction": "out"}),
+                "edges",
+                50,
+            )?;
+            by_file.insert(case.path.clone(), edges);
+        }
+        let found: Vec<&Value> = by_file[&case.path]
+            .iter()
+            .filter(|e| e["from"]["span"]["start_byte"] == json!(start))
+            .collect();
+        let [edge] = found.as_slice() else {
+            return Err(format!(
+                "{who}: relations lists {} edges at the site",
+                found.len()
+            ));
+        };
+        if edge["status"] != json!(case.status)
+            || edge["reason"] != json!(case.reason)
+            || edge["decider"] != json!(case.decider)
+            || target_strings(edge) != case.targets
+        {
+            return Err(format!(
+                "{who}: relations gives {} {} by {} to {:?}",
+                edge["status"],
+                edge["reason"],
+                edge["decider"],
+                target_strings(edge)
+            ));
+        }
+        let target_keys: Vec<Value> = match case.status.as_str() {
+            "resolved" => vec![edge["to"]["key"].clone()],
+            "candidate" => edge["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["key"].clone())
+                .collect(),
+            _ => vec![],
+        };
+        for key in target_keys {
+            // the same edge is listed from the other end, through the key as the tool printed it
+            let inn = all_pages(
+                data,
+                "relations",
+                &json!({"target": key, "direction": "in"}),
+                "edges",
+                50,
+            )?;
+            if !inn.iter().any(|e| {
+                e["from"]["path"] == json!(case.path)
+                    && e["from"]["span"]["start_byte"] == json!(start)
+            }) {
+                return Err(format!(
+                    "{who}: relations in of {key} does not list the site"
+                ));
+            }
+            keys.insert(key.to_string(), key);
+        }
+    }
+    for key in keys.values() {
+        check_explore(data, key)?;
+    }
+    // a file's edges: pages of one row equal one large page; the same call twice is byte-identical; provenance of every kind of result
+    for (path, edges) in &by_file {
+        let args = json!({"target": path, "direction": "out"});
+        if all_pages(data, "relations", &args, "edges", 1)? != *edges {
+            return Err(format!(
+                "relations of {path}: pages of 1 differ from pages of 50"
+            ));
+        }
+        let a = ask(data, "relations", &args, 0, 50)?;
+        let b = ask(data, "relations", &args, 0, 50)?;
+        if serde_json::to_vec(&a).unwrap() != serde_json::to_vec(&b).unwrap() {
+            return Err(format!("relations of {path}: two identical calls differ"));
+        }
+        check_provenance(data, &a)?;
+    }
+    for key in keys.values() {
+        check_provenance(
+            data,
+            &ask(data, "relations", &json!({"target": key}), 0, 50)?,
+        )?;
+    }
+    check_graph_wide(data)
+}
+
+fn check_graph_wide(data: &Path) -> Result<(), String> {
+    // targets that do not resolve to one node
+    let missing = ask(
+        data,
+        "relations",
+        &json!({"target": "no/such/file.zz"}),
+        0,
+        10,
+    )?;
+    if missing["target_resolution"]["status"] != json!("not_found")
+        || missing["edges"] != json!([])
+        || missing["_more"] != json!(false)
+    {
+        return Err(format!(
+            "an unknown target gives {}",
+            missing["target_resolution"]
+        ));
+    }
+    let files: Vec<(String, i64)> = read(data, |c| {
+        let mut s = c.prepare("SELECT path, line_count FROM files ORDER BY path")?;
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()
+    });
+    for (path, lines) in files.iter().take(3) {
+        let past = ask(
+            data,
+            "relations",
+            &json!({"target": format!("{path}:{}", lines + 1)}),
+            0,
+            10,
+        )?;
+        if past["target_resolution"]["reason"] != json!("line_out_of_range") {
+            return Err(format!(
+                "{path}:{} gives {}",
+                lines + 1,
+                past["target_resolution"]
+            ));
+        }
+        if *lines >= 1 {
+            let line = ask(
+                data,
+                "relations",
+                &json!({"target": format!("{path}:1")}),
+                0,
+                10,
+            )?;
+            if line["target_resolution"]["key"]["kind"] != json!("@line") {
+                return Err(format!("{path}:1 gives {}", line["target_resolution"]));
+            }
+        }
+        let upper = path.to_uppercase();
+        if upper != *path {
+            let folded = ask(data, "relations", &json!({"target": upper}), 0, 10)?;
+            if folded["target_resolution"]["key"]["qualified_name"] != json!(path)
+                || folded["target_resolution"]["case_insensitive"] != json!(true)
+            {
+                return Err(format!("{upper} gives {}", folded["target_resolution"]));
+            }
+        }
+    }
+    // a qualified name shared by several definitions is ambiguous, lists them, and has no edges
+    let shared: Option<String> = read(data, |c| {
+        c.query_row(
+            "SELECT qualified_name FROM symbols GROUP BY qualified_name HAVING count(*) > 1 ORDER BY qualified_name LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+    });
+    if let Some(name) = shared {
+        let v = ask(data, "relations", &json!({"target": name}), 0, 10)?;
+        let r = &v["target_resolution"];
+        if r["status"] != json!("ambiguous")
+            || r["key"] != Value::Null
+            || r["candidates"].as_array().is_none_or(|a| a.len() < 2)
+            || v["edges"] != json!([])
+        {
+            return Err(format!("the shared name {name:?} gives {r}"));
+        }
+        check_provenance(data, &v)?;
+    }
+    // explore: quotes and short queries are plain text; a language filter that matches nothing returns nothing
+    for q in ["x\"y", "ab", "a b c", "한글"] {
+        all_pages(data, "explore", &json!({"query": q}), "items", 20)?;
+    }
+    let language: Option<String> = read(data, |c| {
+        c.query_row(
+            "SELECT language FROM symbols ORDER BY path, name_start LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+    });
+    if let Some(language) = language {
+        let name: String = read(data, |c| {
+            c.query_row(
+                "SELECT name FROM symbols WHERE language = ?1 ORDER BY path, name_start LIMIT 1",
+                [&language],
+                |r| r.get(0),
+            )
+        });
+        let all = all_pages(data, "explore", &json!({"query": name}), "items", 20)?;
+        let only = all_pages(
+            data,
+            "explore",
+            &json!({"query": name, "languages": [language]}),
+            "items",
+            20,
+        )?;
+        let none = all_pages(
+            data,
+            "explore",
+            &json!({"query": name, "languages": ["no-such-language"]}),
+            "items",
+            20,
+        )?;
+        if only.is_empty()
+            || !none.is_empty()
+            || only.iter().any(|i| i["language"] != json!(language))
+            || only.len() > all.len()
+        {
+            return Err(format!(
+                "the language filter on {name:?}: {} of {} items for {language}, {} for no-such-language",
+                only.len(),
+                all.len(),
+                none.len()
+            ));
+        }
+        if all_pages(data, "explore", &json!({"query": name}), "items", 1)? != all {
+            return Err(format!(
+                "explore {name:?}: pages of 1 differ from pages of 20"
+            ));
+        }
+        check_provenance(data, &ask(data, "explore", &json!({"query": name}), 0, 20)?)?;
+    }
+    // status agrees with the tables it summarises
+    let s = ask(data, "status", &json!({}), 0, 1)?;
+    let (languages, edges, nfiles) = read(data, |c| {
+        Ok((
+            store::language_status(c)
+                .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))?,
+            c.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))?,
+            c.query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0))?,
+        ))
+    });
+    let listed: Vec<(String, u64)> = s["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["language"].as_str().unwrap().to_string(),
+                l["files"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let want: Vec<(String, u64)> = languages
+        .languages
+        .iter()
+        .map(|l| (l.language.clone(), l.files))
+        .collect();
+    let counts = &s["edge_counts"];
+    let sum: i64 = ["resolved", "candidate", "unresolved"]
+        .iter()
+        .map(|k| counts[k].as_i64().unwrap_or(-1))
+        .sum();
+    if listed != want
+        || sum != edges
+        || s["files"] != json!(nfiles)
+        || s["index_state"] != json!(languages.index_state)
+        || s["_hashes"] != json!({})
+        || s["_more"] != json!(false)
+    {
+        return Err(format!(
+            "status {s} against {languages:?}, {edges} edges, {nfiles} files"
+        ));
+    }
+    Ok(())
+}
+
+/// `drift` is `markdown::drift` paged and filtered; the document cases that cannot be reached are exactly its rows.
+fn check_drift(data: &Path, cases: &[ResolveCase], root: &Path) -> Result<(), String> {
+    let all = all_pages(data, "drift", &json!({}), "items", 1000)?;
+    let line = |i: &Value| {
+        format!(
+            "{}|{}|{}|{}",
+            i["path"], i["span"]["start_byte"], i["span"]["end_byte"], i["reason"]
+        )
+    };
+    let want: Vec<String> = read(data, |c| {
+        provemap_engine::markdown::drift(c)
+            .map(|v| {
+                v.into_iter()
+                    .map(|(k, r)| {
+                        format!(
+                            "{:?}|{}|{}|{:?}",
+                            k.path,
+                            k.span.start,
+                            k.span.end,
+                            r.as_str()
+                        )
+                    })
+                    .collect()
+            })
+            .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))
+    });
+    if all.iter().map(line).collect::<Vec<_>>() != want {
+        return Err(format!(
+            "drift lists {:?} where markdown::drift gives {want:?}",
+            all.iter().map(line).collect::<Vec<_>>()
+        ));
+    }
+    if all_pages(data, "drift", &json!({}), "items", 1)? != all {
+        return Err("drift: pages of 1 differ from one page".into());
+    }
+    check_provenance(data, &ask(data, "drift", &json!({}), 0, 1000)?)?;
+    let reasons = [
+        "missing_file",
+        "missing_anchor",
+        "case_mismatch",
+        "line_out_of_range",
+        "no_such_target",
+    ];
+    for case in cases {
+        let text = std::fs::read_to_string(root.join(&case.path)).map_err(|e| e.to_string())?;
+        let start = locate(&text, &case.needle)? as i64;
+        let listed = all
+            .iter()
+            .any(|i| i["path"] == json!(case.path) && i["span"]["start_byte"] == json!(start));
+        let expected = case.status == "unresolved"
+            && case.decider.starts_with("md.")
+            && case.reason.as_deref().is_some_and(|r| reasons.contains(&r));
+        if listed != expected {
+            return Err(format!(
+                "{} {:?}: drift lists it {listed}, expected {expected}",
+                case.path, case.needle
+            ));
+        }
+    }
+    for item in all.iter().take(1) {
+        let (path, reason) = (
+            item["path"].as_str().unwrap(),
+            item["reason"].as_str().unwrap(),
+        );
+        let mut scopes = vec![json!([path]), json!([path.to_uppercase()])];
+        if let Some((folder, _)) = path.rsplit_once('/') {
+            scopes.push(json!([format!("{folder}/")]));
+        }
+        for paths in scopes {
+            let some = all_pages(
+                data,
+                "drift",
+                &json!({"paths": paths, "reasons": [reason]}),
+                "items",
+                5,
+            )?;
+            if !some.contains(item) || some.iter().any(|i| i["reason"] != json!(reason)) {
+                return Err(format!(
+                    "drift with paths {paths} and reason {reason} does not list {item}"
+                ));
+            }
+        }
+        let other = ["a-folder-that-does-not-exist"];
+        if !all_pages(data, "drift", &json!({"paths": other}), "items", 5)?.is_empty() {
+            return Err("drift of an unknown folder is not empty".into());
+        }
+    }
+    Ok(())
+}
+
+fn query_row(
+    base: &Path,
+    adapters: &[&dyn Adapter],
+    fixture: &str,
+    cases: Vec<ResolveCase>,
+) -> Outcome {
+    let (root, data) = (base.join("root"), base.join("data"));
+    install(fixture, &root);
+    let mut ix = indexer(adapters, &root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    match check_query(&root, &data, &cases)
+        .and_then(|()| check_drift(&data, &cases, &root))
+        .and_then(|()| check_line_span(&root, &data, &cases))
+    {
+        Ok(()) => Outcome::Pass,
+        Err(e) => fail(e),
+    }
+}
+
+/// Row 6: the query tools answer the adapter's recorded resolve cases from the graph its fixture builds, and agree with themselves.
+pub fn query(adapter: &dyn Adapter) -> Outcome {
+    let base = tmp(&format!("conformance/query_{}", adapter.name()));
+    query_row(
+        &base,
+        &dir_of(adapter),
+        adapter.fixture(),
+        cases(adapter.fixture()).resolve,
+    )
+}
+
+/// Row 6 on the mixed tree.
+pub fn mixed_query(adapters: &[&dyn Adapter]) -> Outcome {
+    let base = tmp("conformance/mixed_query");
+    match query_row(&base, adapters, "mixed", cases("mixed").resolve) {
+        Outcome::Pass => {}
+        other => return other,
+    }
+    match check_duplicate_anchor(adapters).and_then(|()| check_short_names_and_traversal(adapters))
+    {
+        Ok(()) => Outcome::Pass,
+        Err(e) => fail(e),
+    }
+}
+
+/// `line_span` reads a file only within its budget and only while it is what the index holds, and the span it gives is the line
+/// `relations` then uses for the line's outgoing edges.
+fn check_line_span(root: &Path, data: &Path, cases: &[ResolveCase]) -> Result<(), String> {
+    let confined = Root::new(root).map_err(|e| e.to_string())?;
+    let span_of = |target: &str, max: u64| -> Result<Option<(String, String, Value)>, String> {
+        Reader::open(data)
+            .map_err(|e| e.to_string())?
+            .read(|c| line_span(c, &confined, &json!({"target": target}), max))
+            .map(|a| a.value)
+            .map_err(|e| format!("line_span {target}: {e}"))
+    };
+    let mut first: Option<(String, i64)> = None;
+    for case in cases {
+        let who = format!("{} {:?}", case.path, case.needle);
+        let bytes = std::fs::read(root.join(&case.path)).map_err(|e| format!("{who}: {e}"))?;
+        let Decoded::Text { text, .. } = decode(&bytes) else {
+            continue;
+        };
+        let start = locate(&text, &case.needle).map_err(|e| format!("{who}: {e}"))? as i64;
+        let line = text[..start as usize].matches('\n').count() + 1;
+        let target = format!("{}:{line}", case.path);
+        let Some((path, got, span)) = span_of(&target, u64::MAX)? else {
+            return Err(format!("{who}: line_span gives nothing for {target}"));
+        };
+        let (s, e) = (
+            span["start_byte"].as_i64().unwrap(),
+            span["end_byte"].as_i64().unwrap(),
+        );
+        if path != case.path
+            || got != text
+            || Some(&text[s as usize..e as usize]) != text.lines().nth(line - 1)
+        {
+            return Err(format!("{who}: line_span of {target} gives {path} {span}"));
+        }
+        // relations with the span lists the line's own edges, and without it nothing leaves the line
+        let args = json!({"target": target, "direction": "out"});
+        let without = all_pages(data, "relations", &args, "edges", 50)?;
+        let args = json!({"target": target, "direction": "out", "line_span": span});
+        let with = all_pages(data, "relations", &args, "edges", 50)?;
+        let at = |edges: &[Value]| {
+            edges
+                .iter()
+                .any(|x| x["from"]["span"]["start_byte"] == json!(start))
+        };
+        if !at(&with)
+            || with.iter().any(|x| {
+                x["from"]["path"] != json!(case.path)
+                    || x["from"]["span"]["start_byte"].as_i64().unwrap() >= e.max(s + 1)
+                    || x["from"]["span"]["end_byte"].as_i64().unwrap() <= s
+            })
+        {
+            return Err(format!(
+                "{who}: relations out of {target} within {span} lists {} edges, the case's site among them: {}",
+                with.len(),
+                at(&with)
+            ));
+        }
+        if at(&without) {
+            return Err(format!(
+                "{who}: relations out of {target} without a line span lists the line's edges"
+            ));
+        }
+        let size: i64 = read(data, |c| {
+            c.query_row(
+                "SELECT size FROM files WHERE path = ?1",
+                [&case.path],
+                |r| r.get(0),
+            )
+        });
+        if span_of(&target, size as u64 - 1)?.is_some() || span_of(&target, size as u64)?.is_none()
+        {
+            return Err(format!(
+                "{who}: line_span does not stop at its byte budget of {size}"
+            ));
+        }
+        first.get_or_insert((case.path.clone(), line as i64));
+    }
+    // a path that is no line, and a line past the end, give nothing
+    if span_of("no/such/file.zz:1", u64::MAX)?.is_some()
+        || span_of(&cases[0].path, u64::MAX)?.is_some()
+    {
+        return Err("line_span gives a span for a target that is no line".into());
+    }
+    // a file that changed since it was indexed is not read as the index has it (same size, so only the hash can tell)
+    if let Some((path, line)) = first {
+        let abs = root.join(&path);
+        let mut bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
+        let at = bytes
+            .iter()
+            .position(|b| b.is_ascii_alphabetic())
+            .ok_or("no letter to change")?;
+        bytes[at] = if bytes[at] == b'z' { b'y' } else { b'z' };
+        std::fs::write(&abs, bytes).map_err(|e| e.to_string())?;
+        if span_of(&format!("{path}:{line}"), u64::MAX)?.is_some() {
+            return Err(format!(
+                "line_span reads {path} although its hash is no longer the indexed one"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A heading id that occurs twice in one document names no single anchor: neither the text form nor the key form of the target may
+/// resolve, and no edge may be listed for it (the resolver itself gives such a link `ambiguous_name`).
+fn check_duplicate_anchor(adapters: &[&dyn Adapter]) -> Result<(), String> {
+    let base = tmp("conformance/duplicate_anchor");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "dup.md",
+        "# Title\n\n<a id=\"dup\"></a> first\n\n<a id=\"dup\"></a> second\n\n<a id=\"only\"></a> third\n",
+    );
+    put(
+        &root,
+        "ref.md",
+        "[twice](dup.md#dup)\n\n[once](dup.md#only)\n",
+    );
+    let mut ix = indexer(adapters, &root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let key = |anchor: &str| json!({"path": "dup.md", "kind": "@anchor", "qualified_name": anchor, "ordinal": 0});
+    let mut errors = vec![];
+    for (form, target) in [("text", json!("dup.md#dup")), ("key", key("dup"))] {
+        let v = ask(&data, "relations", &json!({"target": target}), 0, 10)?;
+        let r = &v["target_resolution"];
+        if r["status"] != json!("ambiguous")
+            || r["key"] != Value::Null
+            || r["candidate_count"] != json!(2)
+            || v["edges"] != json!([])
+        {
+            errors.push(format!(
+                "the {form} target of a twice-defined anchor gives {r} and {} edges",
+                v["edges"]
+            ));
+        }
+        check_provenance(&data, &v)?;
+    }
+    let v = ask(&data, "relations", &json!({"target": "dup.md#only"}), 0, 10)?;
+    if v["target_resolution"]["status"] != json!("resolved")
+        || v["edges"].as_array().is_none_or(|e| e.len() != 1)
+    {
+        errors.push(format!(
+            "the once-defined anchor gives {}",
+            v["target_resolution"]
+        ));
+    }
+    let out = all_pages(
+        &data,
+        "relations",
+        &json!({"target": "ref.md", "direction": "out"}),
+        "edges",
+        10,
+    )?;
+    for e in &out {
+        let twice = e["from"]["name"] == json!("dup.md#dup");
+        if twice && e["status"] == json!("resolved") {
+            errors.push(format!(
+                "a link to the twice-defined anchor is listed as resolved: {e}"
+            ));
+        }
+        if !twice && e["to"]["span"].is_null() {
+            errors.push(format!(
+                "the target of a once-defined anchor has no span: {e}"
+            ));
+        }
+    }
+
+    // a key that is no key the graph can hold names nothing, whatever rows its path and name would match
+    let keyed = |path: &str, kind: &str, name: &str, ordinal: i64| json!({"path": path, "kind": kind, "qualified_name": name, "ordinal": ordinal});
+    let bad = [
+        (
+            "anchor with ordinal 1",
+            keyed("dup.md", "@anchor", "only", 1),
+        ),
+        (
+            "anchor with ordinal -1",
+            keyed("dup.md", "@anchor", "only", -1),
+        ),
+        (
+            "file named by another path",
+            keyed("dup.md", "@file", "ref.md", 0),
+        ),
+        ("file with ordinal 1", keyed("dup.md", "@file", "dup.md", 1)),
+        (
+            "line named by another path",
+            keyed("dup.md", "@line", "ref.md", 1),
+        ),
+        ("line 0", keyed("dup.md", "@line", "dup.md", 0)),
+        ("line past the end", keyed("dup.md", "@line", "dup.md", 99)),
+        (
+            "symbol key of no symbol",
+            keyed("dup.md", "fn", "dup.md", 0),
+        ),
+    ];
+    for (what, key) in bad {
+        for (form, target) in [
+            ("object", key.clone()),
+            ("json text", json!(key.to_string())),
+        ] {
+            let v = ask(&data, "relations", &json!({"target": target}), 0, 10)?;
+            if v["target_resolution"]["status"] != json!("not_found")
+                || v["target_resolution"]["key"] != Value::Null
+                || v["edges"] != json!([])
+            {
+                errors.push(format!("{what} ({form}) gives {}", v["target_resolution"]));
+            }
+        }
+    }
+    for (what, key) in [
+        ("file", keyed("dup.md", "@file", "dup.md", 0)),
+        ("line", keyed("dup.md", "@line", "dup.md", 1)),
+        ("anchor", keyed("dup.md", "@anchor", "only", 0)),
+    ] {
+        let v = ask(&data, "relations", &json!({"target": key}), 0, 10)?;
+        if v["target_resolution"]["status"] != json!("resolved")
+            || v["target_resolution"]["key"] != key
+        {
+            errors.push(format!(
+                "the well-formed {what} key gives {}",
+                v["target_resolution"]
+            ));
+        }
+    }
+    if ask(
+        &data,
+        "relations",
+        &json!({"target": {"path": "dup.md", "kind": "@file"}}),
+        0,
+        10,
+    )
+    .is_ok()
+    {
+        errors.push("a key without qualified_name and ordinal is not refused".into());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// A heading name shorter than three characters is found by exact and prefix lookup (trigram search needs three), and a site that
+/// a traversal reaches from both ends is listed once while the traversal still goes on from every endpoint it has.
+fn check_short_names_and_traversal(adapters: &[&dyn Adapter]) -> Result<(), String> {
+    let base = tmp("conformance/short_and_traversal");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "short.md", "# Hi\n\n# Hippo\n\n# Zoo\n");
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    put(&root, "src/lib.rs", "pub mod a;\npub mod b;\n");
+    put(&root, "src/a.rs", "pub fn foo() {}\n");
+    put(&root, "src/b.rs", "pub fn foo() {}\n");
+    put(&root, "doc.md", "`foo()`\n");
+    put(&root, "c.md", "`src/b.rs#foo`\n");
+    let mut ix = indexer(adapters, &root, &data);
+    ix.sweep().unwrap();
+    drop(ix);
+    let mut errors = vec![];
+    for (query, want) in [
+        ("Hi", vec!["Hi", "Hippo"]),
+        ("H", vec!["Hi", "Hippo"]),
+        ("Z", vec!["Zoo"]),
+        ("Hip", vec!["Hippo"]),
+    ] {
+        let items = all_pages(&data, "explore", &json!({"query": query}), "items", 20)?;
+        let names: Vec<&str> = items
+            .iter()
+            .filter(|i| i["kind"] == json!("anchor") && i["path"] == json!("short.md"))
+            .filter_map(|i| i["name"].as_str())
+            .collect();
+        if names != want {
+            errors.push(format!(
+                "explore {query:?} finds the headings {names:?}, not {want:?}"
+            ));
+        }
+        if all_pages(&data, "explore", &json!({"query": query}), "items", 1)? != items {
+            errors.push(format!(
+                "explore {query:?}: pages of 1 differ from pages of 20"
+            ));
+        }
+    }
+    let items = all_pages(&data, "explore", &json!({"query": "foo"}), "items", 20)?;
+    let Some(root_fn) = items
+        .iter()
+        .find(|i| i["kind"] == json!("fn") && i["path"] == json!("src/a.rs"))
+    else {
+        return Err(format!("explore \"foo\" does not find src/a.rs: {items:?}"));
+    };
+    let args = json!({"target": root_fn["key"], "direction": "both", "depth": 3});
+    let all = all_pages(&data, "relations", &args, "edges", 50)?;
+    let site = |e: &Value| {
+        format!(
+            "{}|{}|{}|{}",
+            e["from"]["path"],
+            e["from"]["span"]["start_byte"],
+            e["from"]["span"]["end_byte"],
+            e["from"]["site_kind"]
+        )
+    };
+    let sites: BTreeSet<String> = all.iter().map(site).collect();
+    if sites.len() != all.len() {
+        errors.push(format!(
+            "relations lists a site twice: {} edges, {} sites",
+            all.len(),
+            sites.len()
+        ));
+    }
+    // doc.md reaches both `foo`s as one candidate edge; c.md reaches only the second, two steps from the target
+    if !all
+        .iter()
+        .any(|e| e["from"]["path"] == json!("doc.md") && e["status"] == json!("candidate"))
+    {
+        errors.push(format!(
+            "the candidate mention in doc.md is not listed: {all:?}"
+        ));
+    }
+    if !all.iter().any(|e| e["from"]["path"] == json!("c.md")) {
+        errors.push("the link from c.md to the other candidate is not reached at depth 3".into());
+    }
+    for size in [1, 2, 3] {
+        if all_pages(&data, "relations", &args, "edges", size)? != all {
+            errors.push(format!(
+                "relations: pages of {size} differ from pages of 50"
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
