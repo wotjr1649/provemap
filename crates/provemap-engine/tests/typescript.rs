@@ -422,6 +422,30 @@ export function f2() { f1(); }
     g.resolves(("a.ts", "f2() { ^f1(); }"), ("a.ts", "function ^f1"));
 }
 
+/// F1 (review of 588df02, 2026-12-17): with no newline-terminated statement after it, a block-bodied arrow operand
+/// (`() => {}()`, which `tsc` rejects) makes typescript v5.0.0 recover with an ERROR that also covers the next line's
+/// `let f1 = 2;`. The shadowing declaration is then missing and `return f1` was proven to be the outer
+/// `const f1`. Under v3.1.0 (44b6efb) it resolves to the local `let f1`.
+const F1_SOURCE: &str = "const f1 = 1;
+export function g2() {
+  const e = () => {}()
+  let f1 = 2;
+  return f1;
+}
+";
+
+#[test]
+fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_ts() {
+    let g = Graph::new("ts_f1_arrow_swallow", &[("a.ts", F1_SOURCE)]);
+    g.resolves(("a.ts", "return ^f1"), ("a.ts", "let ^f1"));
+}
+
+#[test]
+fn f1_a_block_arrow_operand_without_a_newline_keeps_the_next_declaration_tsx() {
+    let g = Graph::new("tsx_f1_arrow_swallow", &[("a.tsx", F1_SOURCE)]);
+    g.resolves(("a.tsx", "return ^f1"), ("a.tsx", "let ^f1"));
+}
+
 // Regression tests: each wrong `resolved` edge A1 found on the development corpora, reduced.
 
 /// jotai `(atom: AnyAtom) => void`, swr `[key: string, delay: number]`: parameter names of function types and tuple
