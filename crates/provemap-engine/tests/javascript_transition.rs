@@ -386,9 +386,12 @@ fn shares_implies_that_another_member_owns_the_path() {
         "a.rs",
         "a.py",
         ".gitignore",
-        "a.es6",
     ] {
         assert!(!ts.shares(p), "{p}");
+    }
+    // every path the detector gives JavaScript (review F1), not only the four extensions TypeScript used to claim
+    for p in ["a.es6", "a.jsm", "A.JS", "dir/b.mjs"] {
+        assert!(ts.shares(p), "{p}");
     }
     for m in &members {
         if m.name() != "typescript" {

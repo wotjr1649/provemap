@@ -310,7 +310,10 @@ fn no_tier1_source_names_a_resolved_status() {
             );
         }
     }
-    assert!(scanned >= 4, "python, go and java are scanned: {scanned}");
+    assert!(
+        scanned >= 5,
+        "mod, python, go, java and javascript are scanned: {scanned}"
+    );
 }
 
 /// A test-only resolver of the target kind: it owns '.ptr' files, each holding a site that names Circle, and resolves it to

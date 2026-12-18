@@ -167,7 +167,12 @@ impl Rules for JavaScriptRules {
         Some(parts.join("."))
     }
 
+    /// Only the four extensions the TypeScript extractor read them from before the transition (a `.es6` file never had them).
     fn side_symbols(&self, path: &str, text: &str) -> Vec<Symbol> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !SPEC.extensions.iter().any(|e| name.ends_with(e)) {
+            return vec![];
+        }
         let mut symbols = crate::typescript::javascript_symbols(path, text);
         symbols.extend(crate::typescript::reference_symbols(path, text, true));
         symbols

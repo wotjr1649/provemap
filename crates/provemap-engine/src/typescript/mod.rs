@@ -57,9 +57,11 @@ impl Extractor for TypeScript {
     }
 
     /// The JavaScript files the `javascript` partition owns are ordinary files to this resolver, and their changes reach it (tier-1
-    /// adapter contract §3, JavaScript ownership transition, step 3).
+    /// adapter contract §3, JavaScript ownership transition, step 3). That is every path the detector gives JavaScript, not only the four
+    /// extensions TypeScript used to claim: the `javascript` member owns them all, and a `./x.es6` import must stay as on the base, a file
+    /// this resolver reads as an ordinary one.
     fn shares(&self, path: &str) -> bool {
-        is_javascript_path(path)
+        crate::detect::detect(path, "") == "javascript"
     }
 
     fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
@@ -170,16 +172,6 @@ impl Extractor for TypeScript {
             ..Reach::default()
         })
     }
-}
-
-/// The four extensions TypeScript stopped claiming to the `javascript` partition, in any case (`allowJs` makes them ordinary files of its programs).
-fn is_javascript_path(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    // the detector reads an extension in any case, and so does a probe of a spelling that differs only in case
-    [".js", ".jsx", ".mjs", ".cjs"].iter().any(|e| {
-        let (n, e) = (name.as_bytes(), e.as_bytes());
-        n.len() >= e.len() && n[n.len() - e.len()..].eq_ignore_ascii_case(e)
-    })
 }
 
 /// Symbol kinds.
