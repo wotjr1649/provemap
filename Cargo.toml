@@ -19,6 +19,7 @@ tree-sitter-typescript = { git = "https://github.com/wotjr1649/tree-sitter-types
 tree-sitter-python = "=0.25.0"
 tree-sitter-go = "=0.25.0"
 tree-sitter-java = { git = "https://github.com/wotjr1649/tree-sitter-java", rev = "e4705f1491030829f80bd0792acbe31a2e0d0c2f" }
+tree-sitter-javascript = { git = "https://github.com/wotjr1649/tree-sitter-javascript", rev = "63a6eb56334b0f7a9045426e49986db1708a21b6" }
 tree-sitter-mssql = { git = "https://github.com/wotjr1649/tree-sitter-mssql", rev = "2b9b2c787df238d47512e99ceda101e310968fc0" }
 tree-check = { git = "https://github.com/wotjr1649/tree-sitter-mssql", rev = "2b9b2c787df238d47512e99ceda101e310968fc0" }
 comrak = { version = "=1.2.0", default-features = false }
