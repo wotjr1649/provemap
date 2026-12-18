@@ -564,6 +564,10 @@ fn collision_files() -> Vec<(&'static str, &'static str)> {
             "package shapes;\n\npublic class Circle {\n    public void area() {}\n\n    public static void helper() {}\n\n    public static void run(Circle c) {\n        helper();\n        c.area();\n    }\n}\n",
         ),
         (
+            "js/shapes.js",
+            "export class Circle {\n  area() {\n    return 1;\n  }\n}\n\nexport function helper() {}\n\nexport function run(c) {\n  helper();\n  c.area();\n}\n",
+        ),
+        (
             "docs/guide.md",
             "# Guide\n\nSee `Circle()` and `helper()`.\n",
         ),
@@ -608,6 +612,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "src/lib.rs:Circle",
         "go/shapes.go:Circle",
         "java/shapes/Circle.java:shapes.Circle",
+        "js/shapes.js:Circle",
     ] {
         assert!(circle.contains(t), "{t} missing from {circle}");
     }
@@ -618,9 +623,23 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "src/lib.rs:helper",
         "go/shapes.go:helper",
         "java/shapes/Circle.java:shapes.Circle.helper",
+        "js/shapes.js:helper",
     ] {
         assert!(helper.contains(t), "{t} missing from {helper}");
     }
+    // the JavaScript sites name their own partition only: helper() and the qualified c.area()
+    let js = edges_of(&data, "js/shapes.js");
+    assert_eq!(js.len(), 2, "{js:?}");
+    assert!(js.iter().all(|l| l.contains("|js.name|")), "{js:?}");
+    assert!(
+        js.iter().all(|l| l
+            .split('|')
+            .next_back()
+            .unwrap()
+            .split(" | ")
+            .all(|t| t.starts_with("js/"))),
+        "{js:?}"
+    );
     // the Go and Java sites name their own partition only: the call helper() and the qualified call c.area(), and in Go the type names
     let go = edges_of(&data, "go/shapes.go");
     assert_eq!(go.len(), 4, "{go:?}");
@@ -646,7 +665,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
             .all(|t| t.starts_with("java/"))),
         "{java:?}"
     );
-    for id in ["python", "go", "java"] {
+    for id in ["python", "go", "java", "javascript"] {
         assert_eq!(
             count(
                 &data,
@@ -1352,7 +1371,7 @@ fn go_and_java_are_tier_one_recorded_in_the_partitions_and_never_prove() {
             l.id
         );
     }
-    assert_eq!(tier1::IDS, ["go", "java", "python"]);
+    assert_eq!(tier1::IDS, ["go", "java", "javascript", "python"]);
 }
 
 #[test]

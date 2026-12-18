@@ -469,8 +469,12 @@ fn without(rule: u8) -> Invalidation {
             paths: false,
             ..all
         },
-        _ => Invalidation {
+        6 => Invalidation {
             targets: false,
+            ..all
+        },
+        _ => Invalidation {
+            shares: false,
             ..all
         },
     }

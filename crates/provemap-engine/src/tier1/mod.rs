@@ -4,6 +4,7 @@
 
 pub mod go;
 pub mod java;
+pub mod javascript;
 pub mod python;
 
 use crate::index::{Extracted, Extraction, ExtractionError, Extractor, SiteRow};
@@ -15,9 +16,9 @@ use std::time::Duration;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
 /// The Tier 1 languages, in one list for every reader that treats them as weak (the Markdown resolver, the target guard).
-pub const SPECS: &[&Spec] = &[&go::SPEC, &java::SPEC, &python::SPEC];
+pub const SPECS: &[&Spec] = &[&go::SPEC, &java::SPEC, &javascript::SPEC, &python::SPEC];
 /// Their partition ids.
-pub const IDS: &[&str] = &["go", "java", "python"];
+pub const IDS: &[&str] = &["go", "java", "javascript", "python"];
 
 /// The grammar parse limit of every extraction (`graph.parse_timeout_ms`).
 const PARSE_LIMIT: Duration = Duration::from_secs(10);

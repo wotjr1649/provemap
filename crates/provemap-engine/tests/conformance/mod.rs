@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod b5;
 pub mod go_adapter;
 pub mod java_adapter;
+pub mod javascript_adapter;
 pub mod markdown_adapter;
 pub mod ops;
 pub mod python_adapter;

@@ -1,0 +1,410 @@
+{
+ "parse": [
+  {
+   "name": "valid",
+   "path": "parse/valid.js",
+   "symbols": [
+    "class|Box|Box|:",
+    "class|Maker|Maker|:",
+    "method|Box.open|open|class:Box",
+    "method|Maker.make|make|class:Maker"
+   ],
+   "sites": [
+    "calls.call|open|",
+    "type_ref.class|Box|"
+   ],
+   "spans": [
+    "symbol|class|Box|6..9|0..42|class Box {\n  open() {\n    return 1;\n  }\n}",
+    "symbol|method|open|14..18|14..40|open() {\n    return 1;\n  }",
+    "symbol|class|Maker|50..55|44..103|class Maker {\n  make() {\n    return new Box().open();\n  }\n}",
+    "symbol|method|make|60..64|60..101|make() {\n    return new Box().open();\n  }",
+    "site|type_ref.class|Box|84..87",
+    "site|calls.call|open|90..94"
+   ]
+  },
+  {
+   "name": "error",
+   "path": "parse/error.js",
+   "symbols": [
+    "class|A|A|:",
+    "method|A.bad|bad|class:A",
+    "method|A.good|good|class:A"
+   ],
+   "sites": [
+    "calls.call.err|good|"
+   ],
+   "spans": [
+    "symbol|class|A|6..7|0..67|class A {\n  good() {}\n\n  bad() {\n    const y = );\n    good();\n  }\n}",
+    "symbol|method|good|12..16|12..21|good() {}",
+    "symbol|method|bad|25..28|25..65|bad() {\n    const y = );\n    good();\n  }",
+    "site|calls.call.err|good|54..58"
+   ]
+  },
+  {
+   "name": "nonascii",
+   "path": "parse/nonascii.js",
+   "symbols": [
+    "class|A|A|:",
+    "method|A.après|après|class:A",
+    "method|A.naïve|naïve|class:A"
+   ],
+   "sites": [
+    "calls.call|naïve|"
+   ],
+   "spans": [
+    "symbol|class|A|6..7|0..57|class A {\n  naïve() {}\n\n  après() {\n    naïve();\n  }\n}",
+    "symbol|method|naïve|12..18|12..23|naïve() {}",
+    "symbol|method|après|27..33|27..55|après() {\n    naïve();\n  }",
+    "site|calls.call|naïve|42..48"
+   ]
+  },
+  {
+   "name": "lone_cr",
+   "path": "parse/lone_cr.js",
+   "symbols": [
+    "class|A|A|:",
+    "method|A.a|a|class:A",
+    "method|A.b|b|class:A"
+   ],
+   "sites": [
+    "calls.call|b|"
+   ],
+   "spans": [
+    "symbol|class|A|6..7|0..41|class A {\r  a() {\r    b();\r  }\r  b() {}\r}",
+    "symbol|method|a|12..13|12..30|a() {\r    b();\r  }",
+    "symbol|method|b|33..34|33..39|b() {}",
+    "site|calls.call|b|22..23"
+   ]
+  }
+ ],
+ "extract": {
+  "app/shapes.js": {
+   "symbols": [
+    "class|Circle|Circle|:",
+    "class|Shape|Shape|:",
+    "function|helper.inner|inner|function:helper",
+    "function|helper|helper|:",
+    "function|make|make|:",
+    "method|Circle.area|area|class:Circle",
+    "method|Shape.area|area|class:Shape",
+    "method|Shape.describe|describe|class:Shape"
+   ],
+   "sites": [
+    "calls.call|areaOf|",
+    "calls.call|area|this",
+    "calls.call|helper|",
+    "calls.call|inner|",
+    "type_ref.class|Circle|"
+   ]
+  },
+  "other/legacy.js": {
+   "symbols": [
+    "function|helper|helper|:",
+    "function|helper|helper|:#1"
+   ],
+   "sites": []
+  },
+  "app/main.js": {
+   "symbols": [
+    "function|run|run|:",
+    "function|traced|traced|:"
+   ],
+   "sites": [
+    "calls.call|area|c",
+    "calls.call|h|",
+    "calls.call|log|console",
+    "calls.call|run|",
+    "calls.call|run|",
+    "type_ref.class|Circle|"
+   ]
+  },
+  "app/objects.js": {
+   "symbols": [
+    "class|Inner|Inner|:",
+    "function|reset|reset|:",
+    "function|start|start|:",
+    "function|stop|stop|:",
+    "method|Inner.go|go|class:Inner"
+   ],
+   "sites": []
+  },
+  "app/view.jsx": {
+   "symbols": [
+    "function|View|View|:",
+    "function|helper|helper|:"
+   ],
+   "sites": [
+    "calls.call|helper|"
+   ]
+  },
+  "app/mod.mjs": {
+   "symbols": [
+    "function|fromMod|fromMod|:"
+   ],
+   "sites": []
+  },
+  "app/old.cjs": {
+   "symbols": [
+    "function|fromOld|fromOld|:"
+   ],
+   "sites": []
+  },
+  "app/broken.js": {
+   "symbols": [
+    "function|broken|broken|:",
+    "function|sibling|sibling|:"
+   ],
+   "sites": [
+    "calls.call.err|nothingDefined|",
+    "calls.call|nothingDefined|"
+   ]
+  },
+  "app/그래프.js": {
+   "symbols": [
+    "function|계산|계산|:"
+   ],
+   "sites": [
+    "calls.call|계산|"
+   ]
+  }
+ },
+ "extract_spans": {
+  "app/shapes.js": [
+   "symbol|class|Shape|13..18|7..103|class Shape {\n  area() {\n    return 0;\n  }\n\n  describe() {\n    return helper(this.area());\n  }\n}",
+   "symbol|method|area|23..27|23..49|area() {\n    return 0;\n  }",
+   "symbol|method|describe|53..61|53..101|describe() {\n    return helper(this.area());\n  }",
+   "symbol|class|Circle|118..124|112..218|class Circle extends Shape {\n  constructor() {\n    super();\n  }\n\n  area() {\n    return areaOf(this);\n  }\n}",
+   "symbol|method|area|179..183|179..216|area() {\n    return areaOf(this);\n  }",
+   "symbol|function|helper|236..242|227..308|function helper(x) {\n  function inner(y) {\n    return y;\n  }\n  return inner(x);\n}",
+   "symbol|function|inner|259..264|250..287|function inner(y) {\n    return y;\n  }",
+   "symbol|function|make|323..327|323..348|make = () => new Circle()",
+   "site|calls.call|helper|77..83",
+   "site|calls.call|area|89..93",
+   "site|calls.call|areaOf|199..205",
+   "site|calls.call|inner|297..302",
+   "site|type_ref.class|Circle|340..346"
+  ],
+  "other/legacy.js": [
+   "symbol|function|helper|16..22|7..48|function helper(x, y) {\n  return x + y;\n}",
+   "symbol|function|helper|66..72|57..91|function helper(x) {\n  return x;\n}"
+  ],
+  "app/main.js": [
+   "symbol|function|run|61..64|52..152|function run() {\n  const c = new Circle();\n  c.area();\n  h(1);\n  c[\"area\"]();\n  console.log(\"ok\");\n}",
+   "symbol|function|traced|160..166|160..187|traced = () => {\n  run();\n}",
+   "site|type_ref.class|Circle|85..91",
+   "site|calls.call|area|99..103",
+   "site|calls.call|h|109..110",
+   "site|calls.call|log|140..143",
+   "site|calls.call|run|179..182",
+   "site|calls.call|run|190..193"
+  ],
+  "app/objects.js": [
+   "symbol|function|start|16..21|16..31|start: () => {}",
+   "symbol|function|stop|35..39|35..55|stop: function () {}",
+   "symbol|function|reset|77..82|73..99|api.reset = function () {}",
+   "symbol|class|Inner|122..127|116..141|class Inner {\n  go() {}\n}",
+   "symbol|method|go|132..134|132..139|go() {}"
+  ],
+  "app/view.jsx": [
+   "symbol|function|View|13..17|13..47|View = () => <div>{helper()}</div>",
+   "symbol|function|helper|59..65|50..83|function helper() {\n  return 1;\n}",
+   "site|calls.call|helper|32..38"
+  ],
+  "app/mod.mjs": [
+   "symbol|function|fromMod|37..44|28..62|function fromMod() {\n  return m;\n}"
+  ],
+  "app/old.cjs": [
+   "symbol|function|fromOld|9..16|0..53|function fromOld() {\n  return require(\"./mod.mjs\");\n}"
+  ],
+  "app/broken.js": [
+   "symbol|function|sibling|9..16|0..50|function sibling() {\n  return nothingDefined(2);\n}",
+   "symbol|function|broken|61..67|52..116|function broken() {\n  const y = );\n  return nothingDefined(3);\n}",
+   "site|calls.call|nothingDefined|30..44",
+   "site|calls.call.err|nothingDefined|96..110"
+  ],
+  "app/그래프.js": [
+   "symbol|function|계산|16..22|7..57|function 계산(값) {\n  return 계산(값 - 1);\n}",
+   "site|calls.call|계산|39..45"
+  ]
+ },
+ "resolve": [
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.js",
+   "needle": "return ^helper(this.area())",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:helper",
+    "app/view.jsx:helper",
+    "other/legacy.js:helper",
+    "other/legacy.js:helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.js",
+   "needle": "this.^area()",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:Circle.area",
+    "app/shapes.js:Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/shapes.js",
+   "needle": "return ^areaOf(this)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "js.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.js",
+   "needle": "return ^inner(x)",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:helper.inner"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/shapes.js",
+   "needle": "=> new ^Circle()",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.js",
+   "needle": "new ^Circle();",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:Circle"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.js",
+   "needle": "c.^area();",
+   "status": "candidate",
+   "reason": "receiver_unknown",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:Circle.area",
+    "app/shapes.js:Shape.area"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.js",
+   "needle": "  ^h(1);",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "js.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "negative",
+   "path": "app/main.js",
+   "needle": "console.^log",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "js.name",
+   "targets": []
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.js",
+   "needle": "  ^run();\n};",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/main.js:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/main.js",
+   "needle": "\n^run();\n",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/main.js:run"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/view.jsx",
+   "needle": "{^helper()}",
+   "status": "candidate",
+   "reason": "ambiguous_name",
+   "decider": "js.name",
+   "targets": [
+    "app/shapes.js:helper",
+    "app/view.jsx:helper",
+    "other/legacy.js:helper",
+    "other/legacy.js:helper"
+   ]
+  },
+  {
+   "rule": "name",
+   "polarity": "positive",
+   "path": "app/그래프.js",
+   "needle": "return ^계산(값 - 1)",
+   "status": "candidate",
+   "reason": "short_name",
+   "decider": "js.name",
+   "targets": [
+    "app/그래프.js:계산"
+   ]
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "negative",
+   "path": "app/broken.js",
+   "needle": "return ^nothingDefined(2)",
+   "status": "unresolved",
+   "reason": "no_such_target",
+   "decider": "js.name",
+   "targets": []
+  },
+  {
+   "rule": "parse_error",
+   "polarity": "positive",
+   "path": "app/broken.js",
+   "needle": "return ^nothingDefined(3)",
+   "status": "unresolved",
+   "reason": "parse_error",
+   "decider": "js.name",
+   "targets": []
+  }
+ ]
+}

@@ -5,6 +5,7 @@
 use super::adapter::Adapter;
 use super::go_adapter::GoAdapter;
 use super::java_adapter::JavaAdapter;
+use super::javascript_adapter::JavaScriptAdapter;
 use super::markdown_adapter::MarkdownAdapter;
 use super::ops::{Rng, install, operate, script_inputs};
 use super::python_adapter::PythonAdapter;
@@ -27,13 +28,14 @@ impl Drop for Top {
     }
 }
 
-/// The members of the original mixed fixture, and with Go, Java and Python those of the Tier 1 one.
+/// The members of the original mixed fixture, and with Go, Java, JavaScript and Python those of the Tier 1 one.
 fn adapters(tier1: bool) -> Vec<&'static dyn Adapter> {
     let mut all: Vec<&'static dyn Adapter> =
         vec![&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter];
     if tier1 {
         all.push(&GoAdapter);
         all.push(&JavaAdapter);
+        all.push(&JavaScriptAdapter);
         all.push(&PythonAdapter);
     }
     all

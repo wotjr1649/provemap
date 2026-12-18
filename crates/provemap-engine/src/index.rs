@@ -165,6 +165,11 @@ pub trait Extractor: Sync {
     fn tier(&self) -> u8 {
         2
     }
+    /// Whether a path another partition owns is one this extractor's proofs read as an ordinary file and whose changes reach it
+    /// (tier-1 adapter contract §3, JavaScript ownership transition, step 3). Default: no.
+    fn shares(&self, _path: &str) -> bool {
+        false
+    }
     /// The dialect of a path inside this extractor's language (`tsx`, `cargo`, `json`...), or `None` for a file it does not
     /// own. It selects the extraction in [Extractor::extract] and is not stored.
     fn language(&self, path: &str) -> Option<&'static str>;
@@ -509,6 +514,9 @@ pub struct Invalidation {
     pub paths: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
+    /// Step 3 of the JavaScript transition: a partition is reached by the changes of the paths it shares ([Extractor::shares]) as by
+    /// those it owns (the scope filter, and so the name set).
+    pub shares: bool,
 }
 
 impl Default for Invalidation {
@@ -520,6 +528,7 @@ impl Default for Invalidation {
             inputs: true,
             paths: true,
             targets: true,
+            shares: true,
         }
     }
 }

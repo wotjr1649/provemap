@@ -6,6 +6,7 @@
 mod common;
 
 use common::{indexer_with, put, tmp};
+use provemap_engine::index::Extractor;
 use provemap_engine::markdown::mixed;
 use provemap_engine::store::Reader;
 use rusqlite::types::Value as Sql;
@@ -20,10 +21,16 @@ fn install(root: &Path) {
     fn walk(from: &Path, to: &Path, rel: &str) {
         for e in std::fs::read_dir(from.join(rel)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().to_string();
-            if rel.is_empty() && ["mutations.json", "expected-typescript-edges.txt"].contains(&name.as_str()) {
+            if rel.is_empty()
+                && ["mutations.json", "expected-typescript-edges.txt"].contains(&name.as_str())
+            {
                 continue;
             }
-            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let r = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
             if from.join(&r).is_dir() {
                 walk(from, to, &r);
             } else {
@@ -90,8 +97,14 @@ use Op::{Delete, Rename, Write};
 /// the two directives that count only under allowJs.
 fn steps() -> Vec<(&'static str, Vec<Op>)> {
     vec![
-        ("add-js", vec![Write("web/src/late.mjs", "export const late = 1;\n")]),
-        ("rename-js", vec![Rename("web/src/jslib.js", "web/src/jslib2.js")]),
+        (
+            "add-js",
+            vec![Write("web/src/late.mjs", "export const late = 1;\n")],
+        ),
+        (
+            "rename-js",
+            vec![Rename("web/src/jslib.js", "web/src/jslib2.js")],
+        ),
         ("delete-jsx", vec![Delete("web/src/view.jsx")]),
         ("delete-cjs", vec![Delete("web/src/legacy.cjs")]),
         (
@@ -110,7 +123,10 @@ fn steps() -> Vec<(&'static str, Vec<Op>)> {
         ),
         (
             "jspath-off",
-            vec![Write("web/src/refs.js", "// no directive yet\nexport const refs = 1;\n")],
+            vec![Write(
+                "web/src/refs.js",
+                "// no directive yet\nexport const refs = 1;\n",
+            )],
         ),
         (
             "jsspec-on",
@@ -134,7 +150,10 @@ fn steps() -> Vec<(&'static str, Vec<Op>)> {
                 "declare module \"aliased\" {}\ndeclare module \"ambient_name\" {}\n",
             )],
         ),
-        ("rename-js-back", vec![Rename("web/src/jslib2.js", "web/src/jslib.js")]),
+        (
+            "rename-js-back",
+            vec![Rename("web/src/jslib2.js", "web/src/jslib.js")],
+        ),
     ]
 }
 
@@ -165,8 +184,9 @@ fn full_build(root: &Path, data: &Path) {
     ix.sweep().unwrap();
 }
 
-/// What a run produces: a section per state, the build then each edit, in the file's notation.
-fn sections(name: &str) -> Vec<(&'static str, String)> {
+/// Walks the build and each edit of the contract, calling `at` with the state's name and its data directory (incremental graph), after
+/// checking it against a full rebuild of the same tree; what a run produces is a section per state in the file's notation.
+fn walk(name: &str, mut at: impl FnMut(&str, &Path)) -> Vec<(&'static str, String)> {
     let base = tmp(&format!("mixed_js/{name}"));
     let (root, data, full) = (base.join("root"), base.join("data"), base.join("full"));
     install(&root);
@@ -176,18 +196,31 @@ fn sections(name: &str) -> Vec<(&'static str, String)> {
     {
         let fresh = base.join("fresh");
         full_build(&root, &fresh);
-        assert_eq!(out[0].1, typescript_edges(&fresh), "initial: the build twice");
+        assert_eq!(
+            out[0].1,
+            typescript_edges(&fresh),
+            "initial: the build twice"
+        );
     }
+    at("initial", &data);
     for (step, ops) in steps() {
         let paths = apply(&root, &ops);
         ix.update(&paths).unwrap();
         let incremental = typescript_edges(&data);
         full_build(&root, &full);
         let rebuilt = typescript_edges(&full);
-        assert_eq!(incremental, rebuilt, "{step}: incremental differs from a full rebuild");
+        assert_eq!(
+            incremental, rebuilt,
+            "{step}: incremental differs from a full rebuild"
+        );
+        at(step, &data);
         out.push((step, incremental));
     }
     out
+}
+
+fn sections(name: &str) -> Vec<(&'static str, String)> {
+    walk(name, |_, _| {})
 }
 
 fn expected() -> Vec<(String, String)> {
@@ -199,7 +232,10 @@ fn expected() -> Vec<(String, String)> {
         if let Some(name) = line.strip_prefix("## ") {
             out.push((name.trim_end().to_string(), String::new()));
         } else {
-            out.last_mut().expect("a section header first").1.push_str(line);
+            out.last_mut()
+                .expect("a section header first")
+                .1
+                .push_str(line);
         }
     }
     out
@@ -215,7 +251,10 @@ fn typescript_edges_equal_the_pre_transition_engine_after_every_edit() {
         "the sections of the file and of the run"
     );
     for ((name, edges), (_, want)) in got.iter().zip(&expected) {
-        assert_eq!(edges, want, "{name}: the TypeScript-partition edges differ from the pre-transition engine");
+        assert_eq!(
+            edges, want,
+            "{name}: the TypeScript-partition edges differ from the pre-transition engine"
+        );
     }
     assert!(
         expected.iter().all(|(_, e)| !e.is_empty()),
@@ -233,4 +272,281 @@ fn record_expected_typescript_edges_on_the_pre_transition_engine() {
         text.push_str(&format!("## {name}\n{edges}"));
     }
     std::fs::write(fixture_dir().join("expected-typescript-edges.txt"), text).unwrap();
+}
+
+// ================================================================ the ownership, the hook and the status
+
+/// Every path of the detection manifest, with the four extensions in other places added.
+fn manifest_paths() -> Vec<String> {
+    let text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/detect/manifest.json"),
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut paths: Vec<String> = json["entries"]
+        .as_array()
+        .expect("a list of entries")
+        .iter()
+        .map(|c| c["path"].as_str().unwrap().to_string())
+        .collect();
+    for p in [
+        "a.js",
+        "a.jsx",
+        "a.mjs",
+        "a.cjs",
+        "sub/dir/b.js",
+        "x/y/z.mjs",
+        "app/그래프.cjs",
+        "A.JS",
+        "a.d.ts",
+        "a.ts",
+        "a.tsx",
+        "a.mts",
+        "a.cts",
+        "a.json",
+        "tsconfig.json",
+        ".gitignore",
+        "a.md",
+        "a.rs",
+        "a.py",
+        "a.go",
+        "A.java",
+    ] {
+        paths.push(p.to_string());
+    }
+    paths
+}
+
+/// Step 1: at most one member claims a path, over every path of the manifest, and the four extensions go to javascript.
+#[test]
+fn at_most_one_member_claims_every_path() {
+    let d = mixed();
+    let members = d.members();
+    for p in manifest_paths() {
+        let claimants: Vec<&str> = members
+            .iter()
+            .filter(|m| m.language(&p).is_some())
+            .map(|m| m.name())
+            .collect();
+        assert!(claimants.len() <= 1, "{p}: claimed by {claimants:?}");
+    }
+    let ts = provemap_engine::typescript::TypeScript::default();
+    for p in [
+        "a.js",
+        "a.jsx",
+        "a.mjs",
+        "a.cjs",
+        "sub/dir/b.js",
+        "app/그래프.cjs",
+    ] {
+        assert_eq!(ts.language(p), None, "{p}: TypeScript stops claiming it");
+        let owners: Vec<&str> = members
+            .iter()
+            .filter(|m| m.language(p).is_some())
+            .map(|m| m.name())
+            .collect();
+        assert_eq!(owners, ["javascript"], "{p}");
+    }
+    for (p, lang) in [
+        ("a.ts", "typescript"),
+        ("a.tsx", "tsx"),
+        ("a.mts", "typescript"),
+        ("a.cts", "typescript"),
+        ("a.json", "json"),
+        (".gitignore", "gitignore"),
+    ] {
+        assert_eq!(ts.language(p), Some(lang), "{p}");
+    }
+}
+
+/// Step 3: `shares(p)` implies that another member owns `p`, and TypeScript shares exactly the four extensions.
+#[test]
+fn shares_implies_that_another_member_owns_the_path() {
+    let d = mixed();
+    let members = d.members();
+    let mut shared = 0;
+    for p in manifest_paths() {
+        for m in &members {
+            if m.shares(&p) {
+                shared += 1;
+                assert!(
+                    members
+                        .iter()
+                        .any(|o| o.name() != m.name() && o.language(&p).is_some()),
+                    "{}: shares {p}, which no other member owns",
+                    m.name()
+                );
+                assert_eq!(m.language(&p), None, "{}: shares {p} and owns it", m.name());
+            }
+        }
+    }
+    assert!(
+        shared >= 8,
+        "the manifest holds the four extensions at least twice: {shared}"
+    );
+    let ts = provemap_engine::typescript::TypeScript::default();
+    for p in ["a.js", "a.jsx", "a.mjs", "a.cjs", "dir/b.js"] {
+        assert!(ts.shares(p), "{p}");
+    }
+    for p in [
+        "a.ts",
+        "a.tsx",
+        "a.json",
+        "a.md",
+        "a.rs",
+        "a.py",
+        ".gitignore",
+        "a.es6",
+    ] {
+        assert!(!ts.shares(p), "{p}");
+    }
+    for m in &members {
+        if m.name() != "typescript" {
+            assert!(!m.shares("a.js"), "{} shares nothing", m.name());
+        }
+    }
+}
+
+fn files_by_language(data: &Path) -> Vec<(String, i64)> {
+    query(
+        data,
+        "SELECT language, count(*) FROM files GROUP BY language ORDER BY language",
+    )
+    .into_iter()
+    .map(|r| (r[0].clone(), r[1].parse().unwrap()))
+    .collect()
+}
+
+/// Step 4: the status counts the four extensions under javascript (tier 1) and no longer under typescript.
+#[test]
+fn status_counts_the_javascript_files_under_javascript() {
+    let base = tmp("mixed_js/status");
+    let (root, data) = (base.join("root"), base.join("data"));
+    install(&root);
+    let mut ix = indexer_with(&root, &data, mixed());
+    ix.sweep().unwrap();
+    drop(ix);
+    let by = files_by_language(&data);
+    let n = |l: &str| by.iter().find(|(x, _)| x == l).map_or(0, |(_, n)| *n);
+    // web/src: types.js jslib.js view.jsx mod.mjs legacy.cjs refs.js specs.js jsuser.js 그래프.js, and js/app/그래프.js
+    assert_eq!(n("javascript"), 10, "{by:?}");
+    // lib.ts util.ts use-js.ts global-name.ts inside.ts, package.json and tsconfig.json
+    assert_eq!(n("typescript"), 7, "{by:?}");
+    let status = Reader::open(&data)
+        .unwrap()
+        .read(|c| provemap_engine::query::page(c, "status", &serde_json::json!({}), 0, 50))
+        .unwrap()
+        .value;
+    let row = |id: &str| {
+        status["languages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["language"] == id)
+            .unwrap_or_else(|| panic!("no {id} row"))
+            .clone()
+    };
+    assert_eq!(
+        (
+            row("javascript")["tier"].as_i64(),
+            row("javascript")["files"].as_i64()
+        ),
+        (Some(1), Some(10))
+    );
+    assert_eq!(
+        (
+            row("typescript")["tier"].as_i64(),
+            row("typescript")["files"].as_i64()
+        ),
+        (Some(2), Some(7))
+    );
+    assert_eq!(status["partitions"]["javascript"], serde_json::json!(1));
+    assert_eq!(status["partitions"]["typescript"], serde_json::json!(2));
+}
+
+/// Step 2: the javascript partition emits the two side inputs the TypeScript resolver reads, with the kinds and attributes TypeScript
+/// gave them.
+#[test]
+fn the_javascript_extractor_emits_the_ambient_modules_and_the_references() {
+    let x = provemap_engine::tier1::javascript::extractor();
+    let text = "declare module \"aliased\" {}\ndeclare module \"other\" {}\n";
+    let (syms, _) = x.extract("javascript", "web/src/types.js", text).unwrap();
+    let ambient: Vec<_> = syms.iter().filter(|s| s.kind == "ambient_module").collect();
+    assert_eq!(
+        ambient
+            .iter()
+            .map(|s| s.qualified_name.as_str())
+            .collect::<Vec<_>>(),
+        ["aliased", "other"]
+    );
+    for s in &ambient {
+        assert_eq!(
+            (
+                s.name_span.start,
+                s.name_span.end,
+                s.item_span.start,
+                s.item_span.end
+            ),
+            (0, 0, 0, text.len() as u32)
+        );
+        assert_eq!(
+            (
+                s.signature.as_deref(),
+                s.visibility.as_deref(),
+                s.attributes.is_empty(),
+                s.parent
+            ),
+            (None, Some("global"), true, None)
+        );
+    }
+    let text = "/// <reference path=\"../../../outside/types.d.ts\" />\n/// <reference types=\"node\" />\nimport \"../../../outside\";\nexport const refs = 1;\n";
+    let (syms, _) = x.extract("javascript", "web/src/refs.js", text).unwrap();
+    let refs: Vec<(String, String)> = syms
+        .iter()
+        .filter(|s| s.kind == "reference")
+        .map(|s| (s.name.clone(), s.signature.clone().unwrap()))
+        .collect();
+    assert_eq!(
+        refs,
+        [
+            (
+                "../../../outside/types.d.ts".to_string(),
+                "jspath".to_string()
+            ),
+            ("node".to_string(), "jstypes".to_string()),
+            ("../../../outside".to_string(), "jsspec".to_string()),
+        ]
+    );
+    // a file that declares none gives neither kind
+    let (syms, _) = x
+        .extract("javascript", "a.js", "export const a = 1;\n")
+        .unwrap();
+    assert!(
+        syms.iter()
+            .all(|s| s.kind != "ambient_module" && s.kind != "reference"),
+        "{syms:?}"
+    );
+}
+
+/// Step 6: no stored TypeScript edge, resolved or not, has a target owned by javascript, in the build and after every edit of the
+/// fixture (the resolver uses an ambient module only to withhold proofs). If a run shows such an edge, the contract is revised before code.
+#[test]
+fn no_typescript_edge_targets_a_javascript_symbol() {
+    let mut checked = 0;
+    walk("targets", |state, data| {
+        let hits = query(
+            data,
+            "SELECT e.site_path, e.site_start, t.path, t.kind, t.qualified_name FROM edges e
+             JOIN sites s ON s.path = e.site_path AND s.start = e.site_start AND s.end = e.site_end AND s.kind = e.site_kind
+             JOIN edge_targets t ON t.site_path = e.site_path AND t.site_start = e.site_start AND t.site_end = e.site_end AND t.site_kind = e.site_kind
+             JOIN files f ON f.path = t.path
+             WHERE s.language = 'typescript' AND f.language = 'javascript'",
+        );
+        assert!(
+            hits.is_empty(),
+            "{state}: a TypeScript edge targets a JavaScript symbol: {hits:?}"
+        );
+        checked += 1;
+    });
+    assert_eq!(checked, steps().len() + 1);
 }

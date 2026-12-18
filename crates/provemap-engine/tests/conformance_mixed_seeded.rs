@@ -5,6 +5,7 @@ mod conformance;
 
 use conformance::go_adapter::GoAdapter;
 use conformance::java_adapter::JavaAdapter;
+use conformance::javascript_adapter::JavaScriptAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::python_adapter::PythonAdapter;
@@ -22,7 +23,7 @@ fn mixed_incremental_equals_full() {
     .unwrap();
 }
 
-/// The Tier 1 fixture: Go, Java and Python beside Rust, TypeScript and Markdown (Markdown reads their names; they stay below tier 2).
+/// The Tier 1 fixture: Go, Java, JavaScript and Python beside Rust, TypeScript and Markdown (Markdown reads their names; they stay below tier 2).
 #[test]
 fn mixed_tier1_incremental_equals_full() {
     ops::seeds_parallel(
@@ -32,10 +33,28 @@ fn mixed_tier1_incremental_equals_full() {
             &MarkdownAdapter,
             &GoAdapter,
             &JavaAdapter,
+            &JavaScriptAdapter,
             &PythonAdapter,
         ],
         "mixed-tier1",
         "mixed_tier1_incremental",
+    )
+    .unwrap();
+}
+
+/// The JavaScript transition fixture: JavaScript beside Rust, TypeScript and Markdown, where the TypeScript resolver reads the ambient
+/// modules and the references of JavaScript files (tier-1 adapter contract §3, "JavaScript ownership transition").
+#[test]
+fn mixed_js_incremental_equals_full() {
+    ops::seeds_parallel(
+        &[
+            &RustAdapter,
+            &TypeScriptAdapter,
+            &MarkdownAdapter,
+            &JavaScriptAdapter,
+        ],
+        "mixed-js",
+        "mixed_js_incremental",
     )
     .unwrap();
 }
