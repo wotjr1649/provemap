@@ -202,7 +202,7 @@ impl StaticQuery {
         let names = self.query.capture_names();
         let mut cursor = QueryCursor::new();
         let mut facts: Vec<Fact> = vec![];
-        let mut matches = cursor.matches(&self.query, root, text.as_bytes());
+        let mut matches = cursor.matches(self.query, root, text.as_bytes());
         while let Some(m) = matches.next() {
             let (mut name, mut item) = (None, None);
             let mut clash = false;
