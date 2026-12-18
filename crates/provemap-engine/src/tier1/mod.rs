@@ -133,20 +133,35 @@ pub trait Rules: Sync {
 /// The shared extractor of every Tier 1 language.
 pub struct StaticQuery {
     spec: &'static Spec,
-    query: Query,
+    query: &'static Query,
+}
+
+/// The compiled query of each language, built on first use and kept for the process: compiling the JavaScript tags takes about 80 ms and
+/// an extractor is made for every indexer, so a test that builds hundreds of them would spend most of its time here. The product builds
+/// each once per run either way.
+fn compiled(spec: &'static Spec) -> &'static Query {
+    static CACHE: std::sync::Mutex<Vec<(&'static str, &'static Query)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, query)) = cache.iter().find(|(id, _)| *id == spec.id) {
+        return query;
+    }
+    let query: &'static Query = Box::leak(Box::new(spec.query()));
+    cache.push((spec.id, query));
+    query
 }
 
 impl StaticQuery {
     pub fn new(spec: &'static Spec) -> Self {
         StaticQuery {
             spec,
-            query: spec.query(),
+            query: compiled(spec),
         }
     }
 
     /// The compiled query this extractor runs.
     pub fn query(&self) -> &Query {
-        &self.query
+        self.query
     }
 }
 
