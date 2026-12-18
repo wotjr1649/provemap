@@ -143,6 +143,11 @@ impl StaticQuery {
             query: spec.query(),
         }
     }
+
+    /// The compiled query this extractor runs.
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
 }
 
 /// A scope found by the walk: its qualified name, its parent scope and whether an ERROR or missing node lies in it.

@@ -294,6 +294,35 @@ fn the_compiled_query_has_no_predicate_the_adapter_ignores_wrongly() {
 
 // ================================================================ the zero-false-resolution controls
 
+/// The compiled query is built once per process and language: an extractor made for each indexer (a test builds hundreds) reuses it, and it
+/// is the same query as a fresh compile of the Spec (the 60-second rule: the JavaScript compile alone is about 80 ms).
+#[test]
+fn every_extractor_of_a_language_reuses_one_compiled_query() {
+    for spec in tier1::SPECS {
+        let (a, b) = (tier1::StaticQuery::new(spec), tier1::StaticQuery::new(spec));
+        assert!(std::ptr::eq(a.query(), b.query()), "{}", spec.id);
+        let fresh = spec.query();
+        assert_eq!(
+            a.query().capture_names(),
+            fresh.capture_names(),
+            "{}",
+            spec.id
+        );
+        assert_eq!(
+            a.query().pattern_count(),
+            fresh.pattern_count(),
+            "{}",
+            spec.id
+        );
+    }
+    // another language has its own
+    let (py, go) = (
+        tier1::StaticQuery::new(&tier1::python::SPEC),
+        tier1::StaticQuery::new(&tier1::go::SPEC),
+    );
+    assert!(!std::ptr::eq(py.query(), go.query()));
+}
+
 #[test]
 fn no_tier1_source_names_a_resolved_status() {
     let mut scanned = 0;
