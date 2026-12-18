@@ -20,7 +20,7 @@ one `Spec`, one `Rules` file and its fixture; the runner, store, dispatch and MC
 transition in §3 is the one exception and is its own step). A hook a row needs that `Rules` lacks is added to `Rules` once,
 with a default that changes nothing, so that the languages already there keep their output.
 
-**What a language may supply (`Rules`).** Every hook but `symbol_kind` has a default; a language overrides only what its rows say.
+**What a language may supply (`Rules`).** `scope_name`, `symbol_kind` and `qualifier` are required; the other hooks have a default, and a language overrides only what its rows say.
 `scope_name` (the name a node adds to the qualified names inside it, and marks it as a scope for rule 4 of Extraction);
 `symbol_kind` (the kind of a definition from its `@definition` node and enclosing scope); `name` (the looked-up name of a
 captured `@name` node, given whether it is a definition and its parent node, or none to drop the fact); `qualifier` (a site's
