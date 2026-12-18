@@ -11,7 +11,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub const SEEDS: u64 = 50;
 
 /// Names in a fixture directory that are test metadata, not part of the tree.
-const RESERVED: &[&str] = &["parse", "cases.json", "mutations.json", "COMPOSITION.md"];
+const RESERVED: &[&str] = &[
+    "parse",
+    "cases.json",
+    "mutations.json",
+    "COMPOSITION.md",
+    "expected-typescript-edges.txt",
+];
 
 pub struct Rng(pub u64);
 
