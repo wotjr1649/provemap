@@ -540,3 +540,115 @@ fn no_typescript_edge_targets_a_javascript_symbol() {
     });
     assert_eq!(checked, steps().len() + 1);
 }
+
+// ================================================================ files the detector gives JavaScript outside the four extensions
+
+const PROBE_CONFIG: &str = r#"{"compilerOptions": {"allowJs": true, "baseUrl": ".", "paths": {"aliased": ["src/lib.ts"]}}}"#;
+
+/// A tree through the product's mixed dispatch, one sweep; the (status, reason, targets) of the edges of each file's sites in order.
+fn probe(name: &str, extra: &[(&str, &str)], file: &str) -> Vec<Vec<String>> {
+    let base = tmp(&format!("mixed_js/probe_{name}"));
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "tsconfig.json", PROBE_CONFIG);
+    put(
+        &root,
+        "src/lib.ts",
+        "export function tsHelper() { return 1; }\n",
+    );
+    put(
+        &root,
+        "src/use.ts",
+        "import { tsHelper } from \"aliased\";\nexport const v = tsHelper();\n",
+    );
+    for (p, t) in extra {
+        put(&root, p, t);
+    }
+    let mut ix = indexer_with(&root, &data, mixed());
+    ix.sweep().unwrap();
+    drop(ix);
+    query(
+        &data,
+        &format!(
+            "SELECT e.site_start, e.status, e.reason, coalesce((SELECT group_concat(t.path || ':' || t.qualified_name, ' | ') FROM edge_targets t
+               WHERE t.site_path = e.site_path AND t.site_start = e.site_start AND t.site_end = e.site_end AND t.site_kind = e.site_kind), 'NULL')
+             FROM edges e WHERE e.site_path = '{file}' ORDER BY e.site_start"
+        ),
+    )
+}
+
+fn row(start: &str, status: &str, reason: &str, target: &str) -> Vec<String> {
+    vec![start.into(), status.into(), reason.into(), target.into()]
+}
+
+fn resolved_to_ts_helper() -> Vec<Vec<String>> {
+    vec![
+        row("9", "resolved", "NULL", "src/lib.ts:tsHelper"),
+        row("53", "resolved", "NULL", "src/lib.ts:tsHelper"),
+    ]
+}
+
+/// Review F1. On the base only `.js .jsx .mjs .cjs` carried the side inputs TypeScript reads: a `.es6` or `.jsm` file was a path-only file, and a
+/// specifier that leaves the root in it changed no answer (tsc 7.0.2 does not put such a file in the program).
+#[test]
+fn a_specifier_leaving_the_root_in_an_es6_or_jsm_file_changes_no_typescript_answer() {
+    assert_eq!(probe("none", &[], "src/use.ts"), resolved_to_ts_helper());
+    // the control: the same text in a .js file is a side input, and withholds the proof (as on the base)
+    let js = probe(
+        "js",
+        &[("src/side.js", "import \"../../outside\";\n")],
+        "src/use.ts",
+    );
+    assert!(
+        js.iter()
+            .all(|r| r[1] == "unresolved" && r[2] == "cfg_unknown"),
+        "{js:?}"
+    );
+    for (name, file) in [("es6", "src/side.es6"), ("jsm", "src/side.jsm")] {
+        assert_eq!(
+            probe(name, &[(file, "import \"../../outside\";\n")], "src/use.ts"),
+            resolved_to_ts_helper(),
+            "{file}"
+        );
+    }
+    // an ambient module there never counted either
+    assert_eq!(
+        probe(
+            "es6_ambient",
+            &[("src/amb.es6", "declare module \"aliased\" {}\n")],
+            "src/use.ts"
+        ),
+        resolved_to_ts_helper()
+    );
+}
+
+/// Review F1: a TypeScript import of a `.es6` file is `missing_file` on the base, whether or not the file exists (TypeScript does not
+/// probe that extension), not `cfg_unknown`.
+#[test]
+fn a_typescript_import_of_an_es6_file_keeps_the_base_answer() {
+    let want = vec![
+        row("9", "unresolved", "missing_file", "NULL"),
+        row("49", "unresolved", "missing_file", "NULL"),
+    ];
+    let files = [
+        ("src/lib2.es6", "export const a = 1;\n"),
+        (
+            "src/use2.ts",
+            "import { a } from \"./lib2.es6\";\nexport const w = a;\n",
+        ),
+    ];
+    assert_eq!(probe("es6_import", &files, "src/use2.ts"), want);
+    // the file absent
+    assert_eq!(probe("es6_import_absent", &files[1..], "src/use2.ts"), want);
+    // an upper-case extension of the four was the same on the base
+    assert_eq!(
+        probe(
+            "upper_js_import",
+            &[
+                ("src/up.JS", "export const b = 1;\n"),
+                ("src/use3.ts", "import { b } from \"./up.JS\";\n")
+            ],
+            "src/use3.ts"
+        ),
+        vec![row("9", "unresolved", "missing_file", "NULL")]
+    );
+}
