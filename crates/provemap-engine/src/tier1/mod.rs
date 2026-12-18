@@ -123,6 +123,11 @@ pub trait Rules: Sync {
     }
     /// The receiver text of a reference, from the parent node of its name.
     fn qualifier(&self, name: Node<'_>, parent: Option<Node<'_>>, text: &str) -> Option<String>;
+    /// Symbols the language stores beside those its tags give, with no parent (JavaScript: the two side inputs the TypeScript resolver
+    /// reads, tier-1 adapter contract §3, JavaScript ownership transition, step 2).
+    fn side_symbols(&self, _path: &str, _text: &str) -> Vec<Symbol> {
+        vec![]
+    }
 }
 
 /// The shared extractor of every Tier 1 language.
@@ -169,7 +174,7 @@ struct Fact<'t> {
 }
 
 impl StaticQuery {
-    fn run(&self, text: &str) -> Result<Extracted, ExtractionError> {
+    fn run(&self, path: &str, text: &str) -> Result<Extracted, ExtractionError> {
         let spec = self.spec;
         let tree = crate::index::parse((spec.language)(), text, PARSE_LIMIT)?;
         let root = tree.root_node();
@@ -380,6 +385,12 @@ impl StaticQuery {
                 });
             }
         }
+        symbols.extend(
+            spec.rules
+                .side_symbols(path, text)
+                .into_iter()
+                .map(|s| (s, NONE, NONE)),
+        );
         // output order (start byte, kind); a parent is the nearest enclosing scope that has a symbol
         symbols.sort_by(|a, b| {
             (a.0.item_span.start, &a.0.kind).cmp(&(b.0.item_span.start, &b.0.kind))
@@ -439,10 +450,10 @@ impl Extractor for StaticQuery {
     fn extract_all(
         &self,
         _language: &str,
-        _path: &str,
+        path: &str,
         text: &str,
     ) -> Result<Extracted, ExtractionError> {
-        self.run(text)
+        self.run(path, text)
     }
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         let spec = self.spec;
