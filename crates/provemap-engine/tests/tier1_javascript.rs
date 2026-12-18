@@ -270,7 +270,7 @@ fn the_javascript_pin_and_the_spec_digest_are_bumped_together() {
     const PIN: (&str, &str, &str, u32, u32) = (
         "63a6eb56334b0f7a9045426e49986db1708a21b6",
         "6bb10e828012f1525a3e9f8c0dc7a416bb9348353f4f4a48642386e96c7d8303",
-        "SPEC_DIGEST",
+        "da7922fbfc59464762f5ef2a8ad0e156ed9200194257384af03780f3797f6182",
         1,
         1,
     );
@@ -477,7 +477,7 @@ fn a_resolved_edge_to_a_javascript_symbol_is_refused() {
 fn markdown_links_and_path_name_mentions_of_javascript_files() {
     let (path, text) = ("app/shapes.js", "export class Circle {}\n");
     let guide = format!(
-        "# Guide\n\n[the file]({path}) and `{path}:3`\n\n`{path}#Circle` and `{path}#Nope`\n"
+        "# Guide\n\n[the file]({path}) and `{path}:1`\n\n`{path}#Circle` and `{path}#Nope`\n"
     );
     let (_, data) = build("markdown", &[(path, text), ("guide.md", &guide)]);
     let e = edges_of(&data, "guide.md");

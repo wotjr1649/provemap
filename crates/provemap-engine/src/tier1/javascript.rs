@@ -26,7 +26,8 @@ pub static SPEC: Spec = Spec {
         ("reference.call", EdgeKind::Calls, &["function", "method"]),
         ("reference.class", EdgeKind::TypeRef, &["class", "function"]),
     ],
-    ignored: &[],
+    // the doc comment the pinned patterns capture beside a definition
+    ignored: &["doc"],
     decider: "js.name",
     rules: &JavaScriptRules,
     extractor_version: 1,

@@ -5,8 +5,11 @@
 
 mod common;
 
-use common::{dump, put, tmp, ts_full_dump, ts_indexer};
+use common::{dump, indexer_with, put, tmp, ts_full_dump, ts_indexer};
+use provemap_engine::index::Dispatch;
 use provemap_engine::store::{Reader, completion};
+use provemap_engine::tier1::javascript;
+use provemap_engine::typescript::TypeScript;
 use std::path::{Path, PathBuf};
 
 /// An edge row: status, reason, decider, target path and target name start.
@@ -2188,6 +2191,22 @@ fn tsconfig_extends_any_json_file() {
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {
     assert_eq!(dump(data), ts_full_dump(root, &base.join(step)), "{step}");
+}
+
+/// The dispatch of the tests that index JavaScript files: since the transition TypeScript no longer owns `.js .jsx .mjs .cjs`, the
+/// `javascript` partition does, and it stores the ambient modules and references the TypeScript resolver reads.
+fn ts_js_dispatch() -> Dispatch {
+    Dispatch::new(vec![
+        Box::new(TypeScript::default()),
+        Box::new(javascript::extractor()),
+    ])
+}
+
+fn check_js(base: &Path, root: &Path, data: &Path, step: &str) {
+    let mut full = indexer_with(root, &base.join(step), ts_js_dispatch());
+    full.sweep().unwrap();
+    drop(full);
+    assert_eq!(dump(data), dump(&base.join(step)), "{step}");
 }
 
 fn target_of(data: &Path, path: &str, start: usize) -> Vec<(String, String)> {
@@ -4399,16 +4418,16 @@ fn javascript_declarations_count_only_under_allow_js() {
     put(&root, "gen/types.mjs", "declare module 'x' {}\n");
     put(&root, "odd.js", "const r = /'/;\ndeclare module 'y' {}\n");
     let site = "import { f } from 'x';\n".len();
-    let mut ix = ts_indexer(&root, &data);
+    let mut ix = indexer_with(&root, &data, ts_js_dispatch());
     ix.sweep().unwrap();
     let resolved = vec![("resolved".to_string(), "a.ts".to_string())];
     let unknown = vec![("unresolved".to_string(), String::new())];
     assert_eq!(target_of(&data, "main.ts", site), resolved);
-    check(&base, &root, &data, "full0");
+    check_js(&base, &root, &data, "full0");
     put(&root, "tsconfig.json", config(true));
     ix.update(&["tsconfig.json".to_string()]).unwrap();
     assert_eq!(target_of(&data, "main.ts", site), unknown);
-    check(&base, &root, &data, "full1");
+    check_js(&base, &root, &data, "full1");
     // each source on its own
     let sources = [
         ("types.js", "declare module 'x' {}\n"),
@@ -4429,7 +4448,7 @@ fn javascript_declarations_count_only_under_allow_js() {
         }
         ix.update(&sources.map(|(o, _)| o.to_string())).unwrap();
         assert_eq!(target_of(&data, "main.ts", site), unknown, "{rel}");
-        check(&base, &root, &data, &format!("full{i}_js"));
+        check_js(&base, &root, &data, &format!("full{i}_js"));
         put(&root, "tsconfig.json", config(false));
         ix.update(&["tsconfig.json".to_string()]).unwrap();
         assert_eq!(
@@ -4444,7 +4463,7 @@ fn javascript_declarations_count_only_under_allow_js() {
         );
         ix.update(&["tsconfig.json".to_string()]).unwrap();
         assert_eq!(target_of(&data, "main.ts", site), resolved, "{rel}");
-        check(&base, &root, &data, &format!("full{i}_ts"));
+        check_js(&base, &root, &data, &format!("full{i}_ts"));
         put(&root, "jsconfig.json", "{}");
         ix.update(&["jsconfig.json".to_string()]).unwrap();
         assert_eq!(
@@ -4462,6 +4481,15 @@ fn javascript_declarations_count_only_under_allow_js() {
 /// The import of `x` in `main.ts` after a full build of review 10's setup (`paths` `x` → `./x.ts`, `gen/` ignored)
 /// with `extra` files written over it.
 fn x_after(name: &str, extra: &[(&str, &[u8])]) -> Vec<(String, String)> {
+    x_after_in(name, extra, false)
+}
+
+/// `x_after` with the `javascript` partition beside TypeScript (see [ts_js_dispatch]).
+fn x_after_js(name: &str, extra: &[(&str, &[u8])]) -> Vec<(String, String)> {
+    x_after_in(name, extra, true)
+}
+
+fn x_after_in(name: &str, extra: &[(&str, &[u8])], js: bool) -> Vec<(String, String)> {
     let base = tmp(name);
     let (root, data) = (base.join("root"), base.join("data"));
     put(
@@ -4483,9 +4511,13 @@ fn x_after(name: &str, extra: &[(&str, &[u8])]) -> Vec<(String, String)> {
     for (p, t) in extra {
         put(&root, p, t);
     }
-    let mut ix = ts_indexer(&root, &data);
-    ix.sweep().unwrap();
-    drop(ix);
+    if js {
+        let mut ix = indexer_with(&root, &data, ts_js_dispatch());
+        ix.sweep().unwrap();
+    } else {
+        let mut ix = ts_indexer(&root, &data);
+        ix.sweep().unwrap();
+    }
     target_of(&data, "main.ts", "import { ".len())
 }
 
@@ -4552,7 +4584,7 @@ fn export_as_namespace_and_alias_imports_leave_a_script() {
 /// Review 10, 48: `checkJs` implies `allowJs` (tsc: `s: number`, TS8017).
 #[test]
 fn check_js_implies_allow_js() {
-    let got = x_after(
+    let got = x_after_js(
         "ts_r10_48",
         &[
             (
@@ -4994,11 +5026,11 @@ fn javascript_modules_and_references_count_under_allow_js() {
     {
         let with = [("tsconfig.json", ALLOW_JS.as_bytes()), (file, text)];
         assert_eq!(
-            x_after(&format!("ts_r12_59_{i}"), &with),
+            x_after_js(&format!("ts_r12_59_{i}"), &with),
             x_unknown(),
             "{file} {i}"
         );
-        let without = x_after(&format!("ts_r12_59_{i}_off"), &[(file, text)]);
+        let without = x_after_js(&format!("ts_r12_59_{i}_off"), &[(file, text)]);
         assert_eq!(without, x_resolved(), "{file} {i} without allowJs");
     }
 }
@@ -5075,7 +5107,7 @@ fn searches_past_non_ascii_comments_still_see_what_follows() {
     ];
     for (i, extra) in cases.into_iter().enumerate() {
         assert_eq!(
-            x_after(&format!("ts_r13_63_{i}"), extra),
+            x_after_js(&format!("ts_r13_63_{i}"), extra),
             x_unknown(),
             "{i}"
         );
@@ -5099,7 +5131,7 @@ fn specifiers_past_other_whitespace_and_line_ends_are_seen() {
     for (i, head) in heads.into_iter().enumerate() {
         for (path, up) in [("side.ts", "../"), ("gen/side.ts", "../../")] {
             let text = format!("{head}'{up}shared/amb';\n");
-            let got = x_after(
+            let got = x_after_js(
                 &format!("ts_r13_64_{i}_{}", path.len()),
                 &[(path, text.as_bytes())],
             );
@@ -5111,7 +5143,7 @@ fn specifiers_past_other_whitespace_and_line_ends_are_seen() {
             ("side.ts", b"import 'lib';\n"),
         ];
         assert_eq!(
-            x_after(&format!("ts_r13_64_{i}_pkg"), &extra),
+            x_after_js(&format!("ts_r13_64_{i}_pkg"), &extra),
             x_unknown(),
             "{pkg:?}"
         );
@@ -5120,14 +5152,14 @@ fn specifiers_past_other_whitespace_and_line_ends_are_seen() {
         ("tsconfig.json", ALLOW_JS.as_bytes()),
         ("side.js", b"require( // c\r'../shared/amb');\n"),
     ];
-    assert_eq!(x_after("ts_r13_64_js", &js), x_unknown());
+    assert_eq!(x_after_js("ts_r13_64_js", &js), x_unknown());
     // after a character tsc rejects (TS1127) it reads no specifier
     for (i, head) in ["import\u{2019}", "import\u{BD}", "import\u{1}"]
         .into_iter()
         .enumerate()
     {
         let text = format!("{head}'../shared/amb';\n");
-        let got = x_after(
+        let got = x_after_js(
             &format!("ts_r13_64_no_{i}"),
             &[("side.ts", text.as_bytes())],
         );
@@ -5284,7 +5316,7 @@ fn other_import_and_require_forms_are_unknown() {
     ];
     for (i, extra) in cases.iter().enumerate() {
         assert_eq!(
-            x_after(&format!("ts_r14_69_{i}"), extra),
+            x_after_js(&format!("ts_r14_69_{i}"), extra),
             x_unknown(),
             "{i}"
         );
@@ -5293,7 +5325,7 @@ fn other_import_and_require_forms_are_unknown() {
         "a/side.ts",
         b"import '../x';\nexport const u = import.meta.url;\nexport const r = require.resolve('../x');\n",
     )];
-    assert_eq!(x_after("ts_r14_69_none", none), x_resolved());
+    assert_eq!(x_after_js("ts_r14_69_none", none), x_resolved());
 }
 
 /// Review 16, 72: in a JSDoc type tsc 7.0.2 skips the `*` that starts a line, so an `import(…)` type continued on the
@@ -5333,7 +5365,7 @@ fn a_jsdoc_type_continued_on_the_next_line_is_read() {
     ];
     for (i, extra) in cases.iter().enumerate() {
         assert_eq!(
-            x_after(&format!("ts_r16_72_{i}"), extra),
+            x_after_js(&format!("ts_r16_72_{i}"), extra),
             x_unknown(),
             "{i}"
         );

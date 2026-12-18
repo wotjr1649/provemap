@@ -1,5 +1,5 @@
 ## initial
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|no_such_target|ts.import|NULL|NULL
@@ -24,7 +24,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|unresolved|cfg_unknown|ts.import|NULL|NULL
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## add-js
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|no_such_target|ts.import|NULL|NULL
@@ -49,7 +49,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|unresolved|cfg_unknown|ts.import|NULL|NULL
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## rename-js
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|missing_file|ts.import|NULL|NULL
@@ -74,7 +74,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|unresolved|cfg_unknown|ts.import|NULL|NULL
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## delete-jsx
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|missing_file|ts.import|NULL|NULL
@@ -99,7 +99,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|unresolved|cfg_unknown|ts.import|NULL|NULL
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## delete-cjs
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|missing_file|ts.import|NULL|NULL
@@ -274,7 +274,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|resolved|NULL|ts.import|NULL|web/src/lib.ts:function:tsHelper:0
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## ambient-restore
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|missing_file|ts.import|NULL|NULL
@@ -299,7 +299,7 @@ web/src/use-js.ts|431|438|calls.value|unresolved|missing_file|ts.import|NULL|NUL
 web/src/use-js.ts|451|459|calls.value|unresolved|cfg_unknown|ts.import|NULL|NULL
 web/src/use-js.ts|464|470|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 ## rename-js-back
-web/src/global-name.ts|17|29|references.value|candidate|ambiguous_name|ts.global|NULL|web/src/types.js:ambient_module:ambient_name:0
+web/src/global-name.ts|17|29|references.value|unresolved|external|ts.global|NULL|NULL
 web/src/inside.ts|9|15|imports.import|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/inside.ts|56|62|calls.value|resolved|NULL|ts.import|NULL|web/src/util.ts:function:tsUtil:0
 web/src/use-js.ts|9|15|imports.import|unresolved|no_such_target|ts.import|NULL|NULL

@@ -566,12 +566,14 @@ const IDENTITY: &str = "schema=7
 detector=1
 extractor.rust=1
 resolver.rust=1
-extractor.typescript=1
-resolver.typescript=1
+extractor.typescript=2
+resolver.typescript=2
 extractor.go=1
 resolver.go=1
 extractor.java=1
 resolver.java=1
+extractor.javascript=1
+resolver.javascript=1
 extractor.python=1
 resolver.python=1
 extractor.markdown=2
