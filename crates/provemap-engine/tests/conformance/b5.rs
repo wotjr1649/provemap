@@ -3,6 +3,8 @@
 //! opens every graph through the placed constructors; it deletes only the engine directory it took from \`Admitted::dir()\`.
 
 use super::adapter::Adapter;
+use super::go_adapter::GoAdapter;
+use super::java_adapter::JavaAdapter;
 use super::markdown_adapter::MarkdownAdapter;
 use super::ops::{Rng, install, operate, script_inputs};
 use super::python_adapter::PythonAdapter;
@@ -25,11 +27,13 @@ impl Drop for Top {
     }
 }
 
-/// The members of the original mixed fixture, and with Python those of the Tier 1 one.
+/// The members of the original mixed fixture, and with Go, Java and Python those of the Tier 1 one.
 fn adapters(tier1: bool) -> Vec<&'static dyn Adapter> {
     let mut all: Vec<&'static dyn Adapter> =
         vec![&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter];
     if tier1 {
+        all.push(&GoAdapter);
+        all.push(&JavaAdapter);
         all.push(&PythonAdapter);
     }
     all
@@ -108,7 +112,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The original mixed fixture, then the Tier 1 one (Python beside the other three): each is its own top and its own scripted sequence.
+/// The original mixed fixture, then the Tier 1 one (Go, Java and Python beside the other three): each is its own top and its own scripted sequence.
 pub fn run() {
     run_on("mixed", false);
     run_on("mixed-tier1", true);

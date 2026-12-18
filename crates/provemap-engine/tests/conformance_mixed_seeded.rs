@@ -3,6 +3,8 @@
 mod common;
 mod conformance;
 
+use conformance::go_adapter::GoAdapter;
+use conformance::java_adapter::JavaAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::python_adapter::PythonAdapter;
@@ -20,7 +22,7 @@ fn mixed_incremental_equals_full() {
     .unwrap();
 }
 
-/// The Tier 1 fixture: Python beside Rust, TypeScript and Markdown (Markdown reads the Python names; Python stays below tier 2).
+/// The Tier 1 fixture: Go, Java and Python beside Rust, TypeScript and Markdown (Markdown reads their names; they stay below tier 2).
 #[test]
 fn mixed_tier1_incremental_equals_full() {
     ops::seeds_parallel(
@@ -28,6 +30,8 @@ fn mixed_tier1_incremental_equals_full() {
             &RustAdapter,
             &TypeScriptAdapter,
             &MarkdownAdapter,
+            &GoAdapter,
+            &JavaAdapter,
             &PythonAdapter,
         ],
         "mixed-tier1",

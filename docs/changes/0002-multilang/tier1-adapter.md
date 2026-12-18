@@ -1,7 +1,8 @@
 # 0002-multilang — Tier 1 shared adapter contract (Python first)
 
 Status: **proposed design, revision 2 (after independent review of revision 1), not an approved record.** Part of
-revision 5 (owner approval of 2026-12-17; proposal SHA-256 `84a45b0b…0326fbc`). Design only: no product code, no
+revision 5 (owner approval of 2026-12-17; proposal SHA-256 `84a45b0b…0326fbc`). Revised on 2026-12-18 with the owner's
+approval (`status.md` Log): the wording of §1 (Spec rows, the `Rules` hooks) and the `java` row of §3. Design only: no product code, no
 dependency added. Base: `main` at `7841bcd` (`Extractor::tier`, `meta.partitions`, the S5-4 store guard, the
 conformance runner and the owner's F1 rule for TypeScript exist there).
 Expected answers below are derived from the upstream query text and grammar documentation and have **not been run**;
@@ -16,11 +17,22 @@ list, grammar (`tree_sitter::Language`), the grammar crate's `TAGS_QUERY` (compi
 is read from the analysed tree or the network), an optional `EXTRA_QUERY` of our own with the same capture names (unused
 for Python), the tables below, a `Rules` implementation and the `(extractor, resolver)` versions. Adding a language adds
 one `Spec`, one `Rules` file and its fixture; the runner, store, dispatch and MCP code do not change (the JavaScript
-transition in §3 is the one exception and is its own step).
+transition in §3 is the one exception and is its own step). A hook a row needs that `Rules` lacks is added to `Rules` once,
+with a default that changes nothing, so that the languages already there keep their output.
+
+**What a language may supply (`Rules`).** `scope_name`, `symbol_kind` and `qualifier` are required; the other hooks have a default, and a language overrides only what its rows say.
+`scope_name` (the name a node adds to the qualified names inside it, and marks it as a scope for rule 4 of Extraction);
+`symbol_kind` (the kind of a definition from its `@definition` node and enclosing scope); `name` (the looked-up name of a
+captured `@name` node, given whether it is a definition and its parent node, or none to drop the fact); `qualifier` (a site's
+qualifier from the parent node); `prefix` (what every top-level qualified name of a file starts with, a Java package); `owner`
+(the owner of a top-level definition that no scope encloses, a Go method's receiver type); `ref_edge` (which row of `refs` a
+reference takes when several rows share its suffix, see below). None of them reads another file, the store or the network.
 
 `Spec` tables, one row per upstream capture suffix the language uses: `defs: suffix → symbol kind` (for example
 `definition.function → function`, `method` by `Rules` where the container says so) and `refs: suffix → (edge kind, target
-symbol kinds)`. A suffix without a row is ignored; a language is not added until every suffix its pinned `tags.scm` uses has
+symbol kinds)`. A `refs` suffix may have more than one row, each with its own edge kind, when `Rules::ref_edge` picks between
+them from the captured node (the first row is the default; a pick that names no row of that suffix falls back to it); resolution
+finds the row by edge kind and suffix. A suffix without a row is ignored; a language is not added until every suffix its pinned `tags.scm` uses has
 a row or is listed as ignored (§3 names them).
 
 **Partition id and ownership.** The id equals the detector's label byte for byte (`python`, `go`, `c#`, `java`,
@@ -256,7 +268,7 @@ before the language counts.
 |---|---|---|---|
 | `go` | tree-sitter-go v0.25.0 `1547678a…`, registry crate | function, method, type / call, type | method qualified as `Recv.M` from the receiver type; the `type_spec` name also matches the reference pattern (drop it); package `var`/`const`/`import`/`package` patterns have no prefix and are ignored; struct and interface kinds from the `type` field |
 | `c#` | tree-sitter-c-sharp v0.25.0 `3db5b2b5…`, registry crate (usable from 2026-12-23, D-045; this row is written from the v0.24.0 `tags.scm` and is compared with v0.25.0's before adoption) | class, interface, method, module / class, interface, send | `reference.interface` and `reference.class` (from `base_list`, whose capture is the whole class) map to `extends`/`implements` rows and take the `@name` span; base-list names such as `List<T>` or `A.B` give the last type name and a qualifier; `namespace A.B` is not matched by the `identifier` pattern; struct, enum, record, constructor, property absent; file-scoped namespaces; unqualified method calls absent; duplicate `@module` pattern ignored |
-| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; enum, record, constructor, field absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation` |
+| `java` | owner fork wotjr1649/tree-sitter-java v3.1.0 `e4705f14…`, git rev | class, method, interface / call (capture on the argument list), implementation, class | site span is the `@name` node, not the argument list; enum, record, constructor, field absent; qualified name from package and nesting; overloads are candidate sets; receiver from the parent `method_invocation`; `reference.class` has two rows, `type_ref` for `new X()` and `extends` when the name's parent is a `superclass` (`Rules::ref_edge`, giving the site kind `extends.class`), both targeting classes |
 | `javascript` | owner fork wotjr1649/tree-sitter-javascript v6.1.0 `63a6eb56…`, git rev | method, class, function, constant / call, class | `require` excluded by the query; `constructor` excluded by the query; `new a.B()` names `B` with qualifier `a`; member-call receiver from the parent; `export default`, destructuring, `module.exports` absent; one grammar serves `.js`, `.jsx`, `.mjs`, `.cjs` |
 
 **One source per language.** The owner forks keep the registry crate names, and a registry crate and its fork export the same C

@@ -214,5 +214,137 @@
   "path": "py-notes.md",
   "a": "`py/app/shapes.py#Circle` and `py/app/shapes.py#Nope`",
   "b": "`py/app/shapes.py#Nope`"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-legacy",
+  "path": "go/app/legacy.go",
+  "text": "package app\n\nfunc helper() {}\n"
+ },
+ {
+  "partition": "go",
+  "name": "rename-helper",
+  "path": "go/app/shapes.go",
+  "a": "func helper() {}",
+  "b": "func helper2() {}"
+ },
+ {
+  "partition": "go",
+  "name": "rename-container",
+  "path": "go/app/shapes.go",
+  "a": "type Square struct{}",
+  "b": "type Plaza struct{}"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-second-circle",
+  "path": "go/app/more.go",
+  "text": "package app\n\ntype Circle struct{}\n"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-error",
+  "path": "go/app/broken.go",
+  "a": "\tx := )\n",
+  "b": "\tx := 1\n"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-swallow",
+  "path": "go/app/swallow.go",
+  "text": "package app\n\nvar cfg = (1 +\nfunc swallowed() {\n\tnothingDefined(4)\n}\n"
+ },
+ {
+  "partition": "go",
+  "name": "edit-body",
+  "path": "go/app/main.go",
+  "a": "\tfmt.Println(\"ok\")",
+  "b": "\tfmt.Println(\"ok\")\n\thelper()"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-extra",
+  "path": "go/app/extra.go",
+  "text": "package app\n\nfunc extra() {\n\tareaOf(1)\n\tinner(2)\n}\n"
+ },
+ {
+  "partition": "go",
+  "name": "toggle-method",
+  "path": "go/app/shapes.go",
+  "a": "func (c Circle) Describe() {",
+  "b": "func (c Circle) Perimeter() {}\n\nfunc (c Circle) Describe() {"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-legacy",
+  "path": "java/other/Legacy.java",
+  "text": "package other;\n\nclass Legacy {\n    static int helper(int x, int y) {\n        return x + y;\n    }\n\n    static int helper(int x) {\n        return x;\n    }\n}\n"
+ },
+ {
+  "partition": "java",
+  "name": "rename-helper",
+  "path": "java/app/Util.java",
+  "a": "static int helper(int x) {",
+  "b": "static int helper2(int x) {"
+ },
+ {
+  "partition": "java",
+  "name": "rename-container",
+  "path": "java/app/Circle.java",
+  "a": "static class Inner {",
+  "b": "static class Nested {"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-second-circle",
+  "path": "java/app/More.java",
+  "text": "package app;\n\nclass Circle {\n}\n"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-error",
+  "path": "java/app/Broken.java",
+  "a": "        int y = );\n",
+  "b": "        int y = 1;\n"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-swallow",
+  "path": "java/app/Swallow.java",
+  "text": "package app;\n\nclass Swallow {\n    int cfg = (1 +\n    void swallowed() {\n        nothingDefined(4);\n    }\n}\n"
+ },
+ {
+  "partition": "java",
+  "name": "edit-body",
+  "path": "java/app/Main.java",
+  "a": "        run();",
+  "b": "        run();\n        helper(2);"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-extra",
+  "path": "java/app/Extra.java",
+  "text": "package app;\n\nclass Extra {\n    void extra() {\n        areaOf(1);\n        inner(2);\n    }\n}\n"
+ },
+ {
+  "partition": "java",
+  "name": "toggle-method",
+  "path": "java/app/Circle.java",
+  "a": "    public String describe() {",
+  "b": "    public int perimeter() {\n        return 1;\n    }\n\n    public String describe() {"
+ },
+ {
+  "partition": "markdown",
+  "name": "toggle-go-mention",
+  "path": "go-notes.md",
+  "a": "`go/app/shapes.go#Circle` and `go/app/shapes.go#Nope`",
+  "b": "`go/app/shapes.go#Nope`"
+ },
+ {
+  "partition": "markdown",
+  "name": "toggle-java-mention",
+  "path": "java-notes.md",
+  "a": "`java/app/Circle.java#Circle` and `java/app/Circle.java#Nope`",
+  "b": "`java/app/Circle.java#Nope`"
  }
 ]

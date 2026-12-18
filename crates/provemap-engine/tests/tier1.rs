@@ -310,7 +310,7 @@ fn no_tier1_source_names_a_resolved_status() {
             );
         }
     }
-    assert!(scanned >= 2);
+    assert!(scanned >= 4, "python, go and java are scanned: {scanned}");
 }
 
 /// A test-only resolver of the target kind: it owns '.ptr' files, each holding a site that names Circle, and resolves it to
@@ -556,6 +556,14 @@ fn collision_files() -> Vec<(&'static str, &'static str)> {
             "class Circle:\n    def area(self):\n        return 0\n\ndef helper():\n    pass\n\ndef run(c):\n    helper()\n    c.area()\n",
         ),
         (
+            "go/shapes.go",
+            "package shapes\n\ntype Circle struct{}\n\nfunc helper() {}\n\nfunc (c Circle) area() {}\n\nfunc run(c Circle) {\n\thelper()\n\tc.area()\n}\n",
+        ),
+        (
+            "java/shapes/Circle.java",
+            "package shapes;\n\npublic class Circle {\n    public void area() {}\n\n    public static void helper() {}\n\n    public static void run(Circle c) {\n        helper();\n        c.area();\n    }\n}\n",
+        ),
+        (
             "docs/guide.md",
             "# Guide\n\nSee `Circle()` and `helper()`.\n",
         ),
@@ -598,6 +606,8 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "py/shapes.py:Circle",
         "web/shapes.ts:Circle",
         "src/lib.rs:Circle",
+        "go/shapes.go:Circle",
+        "java/shapes/Circle.java:shapes.Circle",
     ] {
         assert!(circle.contains(t), "{t} missing from {circle}");
     }
@@ -606,16 +616,48 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "py/shapes.py:helper",
         "web/shapes.ts:helper",
         "src/lib.rs:helper",
+        "go/shapes.go:helper",
+        "java/shapes/Circle.java:shapes.Circle.helper",
     ] {
         assert!(helper.contains(t), "{t} missing from {helper}");
     }
-    assert_eq!(
-        count(
-            &data,
-            "SELECT count(*) FROM edges e JOIN files f ON f.path = e.site_path WHERE f.language = 'python' AND e.status = 'resolved'"
-        ),
-        0
+    // the Go and Java sites name their own partition only: the call helper() and the qualified call c.area(), and in Go the type names
+    let go = edges_of(&data, "go/shapes.go");
+    assert_eq!(go.len(), 4, "{go:?}");
+    assert!(go.iter().all(|l| l.contains("|go.name|")), "{go:?}");
+    assert!(
+        go.iter().all(|l| l
+            .split('|')
+            .next_back()
+            .unwrap()
+            .split(" | ")
+            .all(|t| t.starts_with("go/"))),
+        "{go:?}"
     );
+    let java = edges_of(&data, "java/shapes/Circle.java");
+    assert_eq!(java.len(), 2, "{java:?}");
+    assert!(java.iter().all(|l| l.contains("|java.name|")), "{java:?}");
+    assert!(
+        java.iter().all(|l| l
+            .split('|')
+            .next_back()
+            .unwrap()
+            .split(" | ")
+            .all(|t| t.starts_with("java/"))),
+        "{java:?}"
+    );
+    for id in ["python", "go", "java"] {
+        assert_eq!(
+            count(
+                &data,
+                &format!(
+                    "SELECT count(*) FROM edges e JOIN files f ON f.path = e.site_path WHERE f.language = '{id}' AND e.status = 'resolved'"
+                )
+            ),
+            0,
+            "{id}"
+        );
+    }
 }
 
 // ================================================================ Python behaviour beyond the fixture rows
@@ -1158,4 +1200,1256 @@ fn every_capture_of_a_pinned_query_has_a_row_or_is_ignored() {
             );
         }
     }
+}
+
+// ================================================================ Go and Java (tier1-adapter.md §3, rows go and java)
+
+/// What differs between the two languages in the shared tests.
+struct Lang {
+    id: &'static str,
+    spec: &'static tier1::Spec,
+    fixture: &'static str,
+    decider: &'static str,
+    /// Two files, the second calling what the first defines.
+    a: (&'static str, &'static str),
+    b: (&'static str, &'static str),
+    owned: &'static [&'static str],
+    unowned: &'static [&'static str],
+    /// Every extension the detector's data lists for the label.
+    extensions: &'static [&'static str],
+    /// The class, function and method scope kinds of the grammar (an independent oracle of the error marks).
+    scopes: &'static [&'static str],
+    language: fn() -> tree_sitter::Language,
+    broken: &'static str,
+    /// A file, its text, the name it defines and that symbol's qualified name: what a Markdown mention can name.
+    named: (&'static str, &'static str, &'static str, &'static str),
+    patterns: usize,
+}
+
+const GO: Lang = Lang {
+    id: "go",
+    spec: &tier1::go::SPEC,
+    fixture: "go",
+    decider: "go.name",
+    a: ("a.go", "package a\n\nfunc f() {}\n"),
+    b: ("b.go", "package a\n\nfunc g() {\n\tf()\n}\n"),
+    owned: &["a.go", "pkg/mod.go", "한글/그래프.go"],
+    unowned: &[
+        "a.rs", "a.ts", "a.md", "a.txt", "go", "a.go.txt", "Makefile", "a.gox",
+    ],
+    extensions: &[".go"],
+    scopes: &["function_declaration", "method_declaration"],
+    language: || tree_sitter_go::LANGUAGE.into(),
+    broken: "app/broken.go",
+    named: (
+        "app/shapes.go",
+        "package app\n\ntype Circle struct{}\n",
+        "Circle",
+        "Circle",
+    ),
+    patterns: 11,
+};
+
+const JAVA: Lang = Lang {
+    id: "java",
+    spec: &tier1::java::SPEC,
+    fixture: "java",
+    decider: "java.name",
+    a: ("A.java", "class A {\n    void f() {}\n}\n"),
+    b: (
+        "B.java",
+        "class B {\n    void g() {\n        f();\n    }\n}\n",
+    ),
+    owned: &["A.java", "pkg/B.java", "한글/그래프.java", "x.jav", "x.jsh"],
+    unowned: &[
+        "a.rs",
+        "a.ts",
+        "a.md",
+        "a.txt",
+        "java",
+        "A.java.txt",
+        "Makefile",
+        "a.javax",
+    ],
+    extensions: &[".java", ".jav", ".jsh"],
+    scopes: &[
+        "class_declaration",
+        "interface_declaration",
+        "enum_declaration",
+        "record_declaration",
+        "annotation_type_declaration",
+        "method_declaration",
+        "constructor_declaration",
+    ],
+    language: || tree_sitter_java::LANGUAGE.into(),
+    broken: "app/Broken.java",
+    named: (
+        "app/Circle.java",
+        "package app;\n\nclass Circle {\n}\n",
+        "Circle",
+        "app.Circle",
+    ),
+    patterns: 7,
+};
+
+const NEW_LANGS: [&Lang; 2] = [&GO, &JAVA];
+
+/// The facts of a text through the shared adapter, alone, for one language.
+fn extract_in(
+    l: &Lang,
+    path: &str,
+    text: &str,
+) -> (Vec<provemap_engine::model::Symbol>, Vec<Site>) {
+    tier1::StaticQuery::new(l.spec)
+        .extract(l.id, path, text)
+        .unwrap()
+}
+
+fn lang_row(data: &Path, id: &str) -> Value {
+    ask(data, "status", json!({}))["languages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["language"] == id)
+        .unwrap_or_else(|| panic!("no {id} row"))
+        .clone()
+}
+
+#[test]
+fn go_and_java_are_tier_one_recorded_in_the_partitions_and_never_prove() {
+    for l in NEW_LANGS {
+        assert_eq!(tier1::StaticQuery::new(l.spec).tier(), 1, "{}", l.id);
+        let (_, data) = build(
+            &format!("tier_{}", l.id),
+            &[(l.a.0, l.a.1), (l.b.0, l.b.1), ("n.txt", "x\n")],
+        );
+        let v = ask(&data, "status", json!({}));
+        assert_eq!(v["partitions"][l.id], json!(1), "{}", l.id);
+        let row = lang_row(&data, l.id);
+        assert_eq!(
+            (
+                row["kind"].as_str(),
+                row["tier"].as_i64(),
+                row["files"].as_i64()
+            ),
+            (Some("programming"), Some(1), Some(2)),
+            "{}",
+            l.id
+        );
+        assert_eq!(
+            count(
+                &data,
+                "SELECT count(*) FROM edges WHERE status = 'resolved'"
+            ),
+            0
+        );
+        assert!(
+            count(
+                &data,
+                "SELECT count(*) FROM edges WHERE status = 'candidate'"
+            ) > 0,
+            "{}: the call of the other file is a candidate",
+            l.id
+        );
+    }
+    assert_eq!(tier1::IDS, ["go", "java", "python"]);
+}
+
+#[test]
+fn go_and_java_own_only_the_paths_the_detector_gives_them() {
+    for l in NEW_LANGS {
+        let x = tier1::StaticQuery::new(l.spec);
+        for p in l.owned {
+            assert_eq!(x.language(p), Some(l.id), "{p}");
+            assert_eq!(x.owner(p), Some(l.id), "{p}");
+        }
+        for p in l.unowned {
+            assert_eq!(x.language(p), None, "{p}");
+        }
+    }
+}
+
+/// No extension of Go or Java needs content to be decided, so no file of either keeps its label without an owner (the contract's
+/// rule for such extensions has nothing to apply to here); the test fails if a data update adds one.
+#[test]
+fn go_and_java_have_no_extension_that_needs_content() {
+    for l in NEW_LANGS {
+        for e in l.extensions {
+            let p = format!("x{e}");
+            assert_eq!(provemap_engine::detect::detect(&p, ""), l.id, "{p}");
+        }
+        let mut undecided: Vec<&str> = provemap_engine::detect::table::EXTENSIONS
+            .iter()
+            .filter(|(e, langs)| {
+                langs
+                    .iter()
+                    .any(|i| provemap_engine::detect::table::LANGS[*i as usize].id == l.id)
+                    && provemap_engine::detect::detect(&format!("x{e}"), "") != l.id
+            })
+            .map(|(e, _)| *e)
+            .collect();
+        undecided.sort();
+        assert!(
+            undecided.is_empty(),
+            "{}: extensions decided by content: {undecided:?}",
+            l.id
+        );
+    }
+}
+
+#[test]
+fn the_go_and_java_pins_and_spec_digests_are_bumped_together() {
+    // (grammar commit, BLAKE3 of the compiled tags text, Spec digest, extractor version, resolver version)
+    const GO_PIN: (&str, &str, &str, u32, u32) = (
+        "1547678a9da59885853f5f5cc8a99cc203fa2e2c",
+        "144b2b17084b1c575f4bdfed6fc9f64f560cb5fa1972ea5978d73d105f206b5b",
+        "62550dd42da6f05245428b6120806f9ff3f16ad9db6e350245bd0d644cda2fa1",
+        1,
+        1,
+    );
+    const JAVA_PIN: (&str, &str, &str, u32, u32) = (
+        "e4705f1491030829f80bd0792acbe31a2e0d0c2f",
+        "3c4bd3266e7f92e8a83bc20bb50117c44a65df89565688999bfbcc0e4d84c297",
+        "f803413ea42ba70f36924a1b7d0d525c0356a1ff86c586421e6e19cc670f1ac9",
+        1,
+        1,
+    );
+    let components: std::collections::BTreeMap<&str, u32> = provemap_engine::data_dir::COMPONENTS
+        .iter()
+        .copied()
+        .collect();
+    for (l, pin) in [(&GO, GO_PIN), (&JAVA, JAVA_PIN)] {
+        let spec = l.spec;
+        assert_eq!(spec.grammar_commit, pin.0, "{}", l.id);
+        assert_eq!(
+            blake3::hash(spec.tags.as_bytes()).to_hex().to_string(),
+            pin.1,
+            "{}: the grammar's tags.scm changed: bump the versions",
+            l.id
+        );
+        assert_eq!(
+            spec.digest(),
+            pin.2,
+            "{}: the Spec tables changed: bump the versions",
+            l.id
+        );
+        assert_eq!(
+            (spec.extractor_version, spec.resolver_version),
+            (pin.3, pin.4)
+        );
+        assert_eq!(
+            components[format!("extractor.{}", l.id).as_str()],
+            spec.extractor_version
+        );
+        assert_eq!(
+            components[format!("resolver.{}", l.id).as_str()],
+            spec.resolver_version
+        );
+    }
+}
+
+fn lock_blocks(name: &str) -> Vec<String> {
+    let lock = std::fs::read_to_string(crate_dir().join("../../Cargo.lock"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    lock.split("\n[[package]]\n")
+        .filter(|b| b.contains(&format!("name = \"{name}\"")))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Each grammar pin names one source and no other package of that name: Go a registry crate with the checksum of the published
+/// file, Java the owner fork at the commit of its release tag.
+#[test]
+fn cargo_lock_holds_one_go_grammar_and_one_java_grammar_from_the_pinned_sources() {
+    let go = lock_blocks("tree-sitter-go");
+    assert_eq!(go.len(), 1, "{go:?}");
+    assert!(go[0].contains("version = \"0.25.0\""), "{}", go[0]);
+    assert!(
+        go[0].contains("source = \"registry+https://github.com/rust-lang/crates.io-index\""),
+        "{}",
+        go[0]
+    );
+    assert!(
+        go[0].contains(
+            "checksum = \"c8560a4d2f835cc0d4d2c2e03cbd0dde2f6114b43bc491164238d333e28b16ea\""
+        ),
+        "{}",
+        go[0]
+    );
+    let java = lock_blocks("tree-sitter-java");
+    assert_eq!(java.len(), 1, "{java:?}");
+    assert!(java[0].contains("version = \"3.1.0\""), "{}", java[0]);
+    assert!(
+        java[0].contains("source = \"git+https://github.com/wotjr1649/tree-sitter-java?rev=e4705f1491030829f80bd0792acbe31a2e0d0c2f#e4705f1491030829f80bd0792acbe31a2e0d0c2f\""),
+        "{}",
+        java[0]
+    );
+}
+
+#[test]
+fn the_go_and_java_queries_have_no_predicate_the_adapter_ignores_wrongly() {
+    for l in NEW_LANGS {
+        let q = l.spec.query();
+        assert_eq!(q.pattern_count(), l.patterns, "{}", l.id);
+        for i in 0..q.pattern_count() {
+            assert!(q.property_predicates(i).is_empty(), "{} pattern {i}", l.id);
+            for p in q.general_predicates(i) {
+                assert!(
+                    ["strip!", "set-adjacent!", "select-adjacent!"].contains(&&*p.operator),
+                    "{} pattern {i}: {}",
+                    l.id,
+                    p.operator
+                );
+            }
+        }
+    }
+}
+
+/// Tier 1 delegating to a resolver that proves: the update fails and a fresh graph stays unchanged (Go and Java).
+#[test]
+fn a_resolver_mutant_that_proves_a_go_or_java_site_fails_the_update() {
+    for l in NEW_LANGS {
+        let base = tmp(&format!("tier1/site_guard_{}", l.id));
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, l.a.0, l.a.1);
+        put(&root, l.b.0, l.b.1);
+        let d = Dispatch::new(vec![Box::new(ResolvesEverything(tier1::StaticQuery::new(
+            l.spec,
+        )))]);
+        let mut ix = indexer_with(&root, &data, d);
+        let e = ix
+            .sweep()
+            .expect_err("a resolved edge from a tier-1 site is refused");
+        assert!(
+            matches!(e, StoreError::Invalid(_))
+                && e.to_string().contains(l.b.0)
+                && e.to_string().contains("tier 1"),
+            "{}: {e}",
+            l.id
+        );
+        drop(ix);
+        assert_eq!(empty_graph_version(&data), 0, "{}", l.id);
+        assert_eq!(count(&data, "SELECT count(*) FROM symbols"), 0);
+    }
+}
+
+/// A test-only resolver of the target kind owns '.ptr' files, each holding a site that names Circle, and resolves it to the first
+/// symbol of the given language that has that name.
+struct PointsAt(&'static str);
+
+impl Extractor for PointsAt {
+    fn name(&self) -> &'static str {
+        "ptr"
+    }
+    fn language(&self, path: &str) -> Option<&'static str> {
+        path.ends_with(".ptr").then_some("ptr")
+    }
+    fn extract(&self, _: &str, _: &str, _: &str) -> Extraction {
+        Ok((
+            vec![],
+            vec![Site {
+                span: Span { start: 0, end: 1 },
+                kind: "references.any".into(),
+                name: "Circle".into(),
+                qualifier: None,
+            }],
+        ))
+    }
+    fn resolve(&self, c: &Connection, s: &SiteRow) -> store::Result<Edge> {
+        let (path, kind, qn, ordinal): (String, String, String, u32) = c.query_row(
+            "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE language = ?1 AND name = 'Circle'",
+            [self.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(Edge {
+            site: s.key.clone(),
+            kind: EdgeKind::References,
+            status: Status::Resolved,
+            reason: None,
+            decider: "ptr.mutant".into(),
+            count: None,
+            targets: vec![SymbolKey {
+                path,
+                kind,
+                qualified_name: qn,
+                ordinal,
+            }],
+        })
+    }
+}
+
+#[test]
+fn a_resolved_edge_to_a_go_or_java_symbol_is_refused() {
+    for l in NEW_LANGS {
+        let base = tmp(&format!("tier1/target_guard_{}", l.id));
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, l.named.0, l.named.1);
+        put(&root, "note.ptr", "x\n");
+        let d = Dispatch::new(vec![
+            Box::new(tier1::StaticQuery::new(l.spec)),
+            Box::new(PointsAt(l.id)),
+        ]);
+        let mut ix = indexer_with(&root, &data, d);
+        let e = ix
+            .sweep()
+            .expect_err("a tier-2 site resolved to a tier-1 symbol is refused");
+        let text = e.to_string();
+        assert!(
+            matches!(e, StoreError::Invalid(_))
+                && text.contains(l.named.0)
+                && text.contains("tier 1"),
+            "{}: {text}",
+            l.id
+        );
+        drop(ix);
+        assert_eq!(empty_graph_version(&data), 0);
+    }
+}
+
+#[test]
+fn markdown_links_and_path_name_mentions_of_go_and_java_files() {
+    for l in NEW_LANGS {
+        let (path, text, name, qualified) = l.named;
+        let guide = format!(
+            "# Guide\n\n[the file]({path}) and `{path}:3`\n\n`{path}#{name}` and `{path}#Nope`\n"
+        );
+        let (_, data) = build(
+            &format!("md_{}", l.id),
+            &[(path, text), ("guide.md", &guide)],
+        );
+        let e = edges_of(&data, "guide.md");
+        assert_eq!(e.len(), 4, "{}: {e:?}", l.id);
+        // the file link and the line mention stay resolved by the file rule
+        assert_eq!(
+            e.iter()
+                .filter(|x| x.contains("|resolved|NULL|md."))
+                .count(),
+            2,
+            "{}: {e:?}",
+            l.id
+        );
+        assert!(
+            e.iter()
+                .any(|x| x.contains("|candidate|short_name|md.mention|")
+                    && x.ends_with(&format!("{path}:{qualified}"))),
+            "{}: {e:?}",
+            l.id
+        );
+        assert!(
+            e.iter()
+                .any(|x| x.contains("|unresolved|not_extracted|md.mention|")),
+            "{}: {e:?}",
+            l.id
+        );
+        let drift = Reader::open(&data)
+            .unwrap()
+            .read(provemap_engine::markdown::drift)
+            .unwrap()
+            .value;
+        assert!(
+            drift.is_empty(),
+            "{}: not_extracted is no drift: {drift:?}",
+            l.id
+        );
+    }
+}
+
+// ---------------------------------------------------------------- Go and Java behaviour beyond the fixture rows
+
+fn kinds_and_names(syms: &[provemap_engine::model::Symbol]) -> Vec<String> {
+    syms.iter()
+        .map(|s| format!("{}|{}", s.kind, s.qualified_name))
+        .collect()
+}
+
+#[test]
+fn go_methods_are_qualified_by_their_receiver_and_types_take_their_kind_from_the_type_field() {
+    let text = "package a\n\ntype (\n\tS struct{}\n\tI interface{}\n\tT int\n\tG[P any] struct{}\n)\n\nfunc (s S) A() {}\nfunc (s *S) B() {}\nfunc (g *G[P]) C() {}\nfunc (S) D() {}\nfunc (_ *S) E() {}\n\nfunc F() {}\n";
+    let (syms, _) = extract_in(&GO, "a.go", text);
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "struct|S",
+            "interface|I",
+            "type|T",
+            "struct|G",
+            "method|S.A",
+            "method|S.B",
+            "method|G.C",
+            "method|S.D",
+            "method|S.E",
+            "function|F",
+        ]
+    );
+    assert!(syms.iter().all(|s| s.parent.is_none()));
+}
+
+#[test]
+fn a_go_symbol_has_one_row_however_many_doc_comments_precede_it() {
+    let text =
+        "package a\n\n// one\n// two\nfunc f() {}\n\n// about m\n// more\nfunc (r R) m() {}\n";
+    let (syms, _) = extract_in(&GO, "a.go", text);
+    assert_eq!(kinds_and_names(&syms), ["function|f", "method|R.m"]);
+}
+
+#[test]
+fn java_names_come_from_the_package_and_every_enclosing_declaration() {
+    let text = "package a.b;\n\nclass Outer {\n    class Inner {\n        void m() {\n            class Local {\n                void n() {}\n            }\n        }\n    }\n\n    enum E {\n        X;\n\n        class InEnum {}\n    }\n}\n\ninterface I {\n    void p();\n}\n";
+    let (syms, _) = extract_in(&JAVA, "A.java", text);
+    assert_eq!(
+        kinds_and_names(&syms),
+        [
+            "class|a.b.Outer",
+            "class|a.b.Outer.Inner",
+            "method|a.b.Outer.Inner.m",
+            "class|a.b.Outer.Inner.m.Local",
+            "method|a.b.Outer.Inner.m.Local.n",
+            "class|a.b.Outer.E.InEnum",
+            "interface|a.b.I",
+            "method|a.b.I.p",
+        ]
+    );
+    // the parent is the nearest enclosing declaration that has a symbol (the enum has none)
+    let parent_of = |q: &str| {
+        let s = syms.iter().find(|s| s.qualified_name == q).unwrap();
+        s.parent.map(|p| syms[p].qualified_name.clone())
+    };
+    assert_eq!(parent_of("a.b.Outer.E.InEnum"), Some("a.b.Outer".into()));
+    assert_eq!(parent_of("a.b.Outer"), None);
+    assert_eq!(parent_of("a.b.I.p"), Some("a.b.I".into()));
+    // without a package the names start at the outermost class
+    let (syms, _) = extract_in(&JAVA, "B.java", "class C {\n    void a() {}\n}\n");
+    assert_eq!(kinds_and_names(&syms), ["class|C", "method|C.a"]);
+}
+
+#[test]
+fn java_extends_implements_and_new_resolve_by_kind() {
+    let (_, data) = build(
+        "java_kinds",
+        &[
+            (
+                "I.java",
+                "interface I {}\nclass L {}\nclass K extends L implements I {}\n",
+            ),
+            ("X.java", "class I {}\ninterface L {}\n"),
+            (
+                "J.java",
+                "interface J extends I, M {}\nclass N {\n    void n() {\n        new K();\n    }\n}\n",
+            ),
+        ],
+    );
+    let e = rows(
+        &data,
+        "SELECT site_path, site_kind, status, reason, (SELECT group_concat(t.path || ':' || t.kind, ' | ') FROM edge_targets t WHERE t.site_path = e.site_path AND t.site_start = e.site_start AND t.site_kind = e.site_kind) FROM edges e WHERE site_path IN ('I.java', 'J.java') ORDER BY site_path, site_start",
+    );
+    let lines: Vec<String> = e.iter().map(|r| r.join("|")).collect();
+    assert_eq!(
+        lines,
+        [
+            "I.java|extends.class|candidate|short_name|I.java:class",
+            "I.java|implements.implementation|candidate|short_name|I.java:interface",
+            "J.java|implements.implementation|candidate|short_name|I.java:interface",
+            "J.java|implements.implementation|unresolved|no_such_target|NULL",
+            "J.java|type_ref.class|candidate|short_name|I.java:class",
+        ],
+        "{lines:#?}"
+    );
+}
+
+/// A `permits` list is a `type_list` too, so the pinned pattern for `implements` matches it; its names are not implemented
+/// interfaces and give no site (review of 9be4b56, F2).
+#[test]
+fn a_java_permits_list_gives_no_implements_site() {
+    let java = "sealed interface S permits A, B {}\nfinal class A implements S {}\nfinal class B implements S {}\nsealed class P permits Q {}\nfinal class Q extends P {}\ninterface J extends S, T {}\n";
+    let (_, sites) = extract_in(&JAVA, "S.java", java);
+    let got: Vec<(&str, &str)> = sites
+        .iter()
+        .map(|s| (s.kind.as_str(), s.name.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("implements.implementation", "S"),
+            ("implements.implementation", "S"),
+            ("extends.class", "P"),
+            ("implements.implementation", "S"),
+            ("implements.implementation", "T"),
+        ],
+        "only implements and an interface's extends lists are sites, not permits: {got:?}"
+    );
+}
+
+#[test]
+fn go_and_java_constructs_outside_the_contract_give_no_row_and_no_edge() {
+    let go = "package a\n\nimport \"fmt\"\n\nvar v = 1\nconst c = 2\n\ntype K struct {\n\tfield Other\n}\n\ntype Al = Other\n\ntype I interface {\n\tM()\n}\n\nfunc f() {\n\tg := func() {}\n\tg()\n\tf()()\n\tfns[0]()\n\tgo h()\n\tdefer k()\n}\n";
+    let (syms, sites) = extract_in(&GO, "a.go", go);
+    assert_eq!(
+        kinds_and_names(&syms),
+        ["struct|K", "interface|I", "function|f"]
+    );
+    let names: Vec<&str> = sites.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Other", "Other", "g", "f", "h", "k"],
+        "the field type and the aliased type are sites, the alias name is dropped, f()() and fns[0]() give only their inner call: {names:?}"
+    );
+    let java = "package a;\n\nenum Color { RED }\n\nrecord P(int x) {}\n\nclass K {\n    int field;\n\n    K() {}\n\n    void m() {\n        new a.B();\n        new Gen<String>();\n        List<String> xs = null;\n        xs.size();\n    }\n}\n";
+    let (syms, sites) = extract_in(&JAVA, "K.java", java);
+    assert_eq!(kinds_and_names(&syms), ["class|a.K", "method|a.K.m"]);
+    let got: Vec<(&str, Option<&str>)> = sites
+        .iter()
+        .map(|s| (s.name.as_str(), s.qualifier.as_deref()))
+        .collect();
+    assert_eq!(got, [("size", Some("xs"))], "{got:?}");
+}
+
+#[test]
+fn go_and_java_qualifiers_are_receiver_chains_only() {
+    let go = "package a\n\nfunc f() {\n\ta.b.m()\n\tobj[0].n()\n\tg(x).p()\n\t(h).q()\n\tself.r()\n\tvar t pkg.Type\n}\n";
+    let (_, sites) = extract_in(&GO, "a.go", go);
+    let got: Vec<(&str, Option<&str>)> = sites
+        .iter()
+        .map(|s| (s.name.as_str(), s.qualifier.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("m", Some("a.b")),
+            ("n", None),
+            ("g", None),
+            ("p", None),
+            ("q", None),
+            ("r", Some("self")),
+            ("Type", Some("pkg")),
+        ],
+        "{got:?}"
+    );
+    let java = "class A {\n    void f() {\n        a.b.m();\n        obj.get(0).n();\n        this.q();\n        super.r();\n        new B().s();\n        g();\n        \"x\".length();\n    }\n}\n";
+    let (_, sites) = extract_in(&JAVA, "A.java", java);
+    let got: Vec<(&str, Option<&str>)> = sites
+        .iter()
+        .map(|s| (s.name.as_str(), s.qualifier.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("m", Some("a.b")),
+            ("get", Some("obj")),
+            ("n", None),
+            ("q", Some("this")),
+            ("r", Some("super")),
+            ("B", None),
+            ("s", None),
+            ("g", None),
+            ("length", None),
+        ],
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_go_or_java_candidate_set_above_ten_is_unresolved_with_the_count() {
+    for (l, many, caller) in [
+        (
+            &GO,
+            (|i: usize| {
+                (
+                    format!("m{i}.go"),
+                    "package a\n\nfunc dup() {}\n".to_string(),
+                )
+            }) as fn(usize) -> (String, String),
+            ("c.go", "package a\n\nfunc c() {\n\tdup()\n\tx.dup()\n}\n"),
+        ),
+        (
+            &JAVA,
+            |i| {
+                (
+                    format!("M{i}.java"),
+                    format!("class M{i} {{\n    void dup() {{}}\n}}\n"),
+                )
+            },
+            (
+                "C.java",
+                "class C {\n    void c() {\n        dup();\n        x.dup();\n    }\n}\n",
+            ),
+        ),
+    ] {
+        let mut files: Vec<(String, String)> = (0..12).map(many).collect();
+        files.push((caller.0.into(), caller.1.into()));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let (_, data) = build(&format!("many_{}", l.id), &refs);
+        let e = edges_of(&data, caller.0);
+        assert_eq!(e.len(), 2, "{}: {e:?}", l.id);
+        for line in &e {
+            assert!(
+                line.contains(&format!("|unresolved|ambiguous_name|{}|12|", l.decider)),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            count(
+                &data,
+                &format!(
+                    "SELECT count(*) FROM edge_targets WHERE site_path = '{}'",
+                    caller.0
+                )
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn go_and_java_deep_nesting_completes_without_a_stack_overflow() {
+    // 20,000 nested calls: the walk of the tree and the receiver walk use an explicit stack
+    let started = std::time::Instant::now();
+    let calls = format!("{}x{}", "f(".repeat(20_000), ")".repeat(20_000));
+    let go = format!("package a\n\nfunc g() {{\n\t{calls}\n}}\n");
+    let (syms, sites) = extract_in(&GO, "deep.go", &go);
+    assert_eq!((syms.len(), sites.len()), (1, 20_000));
+    let java = format!("class D {{\n    void g() {{\n        {calls};\n    }}\n}}\n");
+    let (syms, sites) = extract_in(&JAVA, "D.java", &java);
+    assert_eq!((syms.len(), sites.len()), (2, 20_000));
+    // 5,000 nested blocks in Go hold no definition but must not overflow either
+    let blocks = format!(
+        "package a\n\nfunc g() {{\n{}{}}}\n",
+        "{".repeat(5_000),
+        "}".repeat(5_000)
+    );
+    assert_eq!(extract_in(&GO, "blocks.go", &blocks).0.len(), 1);
+    // 500 nested classes are all kept with their qualified names (a Java file has no indentation limit)
+    let mut nested = String::new();
+    for i in 0..500 {
+        nested.push_str(&format!("class C{i} {{\n"));
+    }
+    nested.push_str(&"}\n".repeat(500));
+    let (syms, _) = extract_in(&JAVA, "N.java", &nested);
+    assert_eq!(syms.len(), 500);
+    assert_eq!(
+        syms[499].qualified_name,
+        (0..500)
+            .map(|i| format!("C{i}"))
+            .collect::<Vec<_>>()
+            .join(".")
+    );
+    assert_eq!(syms[499].parent, Some(498));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+// ---------------------------------------------------------------- Go and Java: owner rule F1 and malformed input
+
+fn tree_of(l: &Lang, text: &str) -> tree_sitter::Tree {
+    let mut p = tree_sitter::Parser::new();
+    p.set_language(&(l.language)()).unwrap();
+    p.parse(text, None).unwrap()
+}
+
+fn broken_text(l: &Lang) -> String {
+    std::fs::read_to_string(
+        crate_dir()
+            .join("tests/fixtures")
+            .join(l.fixture)
+            .join(l.broken),
+    )
+    .unwrap()
+}
+
+/// The recovery the contract's abnormal rows rely on, checked first so that a grammar that recovers otherwise revises the contract
+/// instead of the assertion: the two functions or methods of the file lie outside every ERROR, and every ERROR or missing node lies
+/// inside the second, with no scope between.
+#[test]
+fn the_broken_go_and_java_fixtures_recover_as_the_contract_assumes() {
+    for l in NEW_LANGS {
+        let text = broken_text(l);
+        let tree = tree_of(l, &text);
+        let sexp = tree.root_node().to_sexp();
+        let kind = if l.id == "go" {
+            "function_declaration"
+        } else {
+            "method_declaration"
+        };
+        let (mut defs, mut errors) = (vec![], vec![]);
+        find(tree.root_node(), kind, &mut defs);
+        let mut stack = vec![tree.root_node()];
+        while let Some(n) = stack.pop() {
+            if n.is_error() || n.is_missing() {
+                errors.push(n);
+            }
+            let mut c = n.walk();
+            stack.extend(n.children(&mut c));
+        }
+        assert_eq!(defs.len(), 2, "{}: {sexp}", l.id);
+        assert!(defs.iter().all(|d| !inside_error(*d)), "{}: {sexp}", l.id);
+        assert!(
+            !errors.is_empty(),
+            "{}: the file has an error: {sexp}",
+            l.id
+        );
+        let broken = defs[1];
+        assert_eq!(
+            broken
+                .child_by_field_name("name")
+                .unwrap()
+                .utf8_text(text.as_bytes())
+                .unwrap(),
+            "broken",
+            "{}",
+            l.id
+        );
+        for e in &errors {
+            assert!(
+                broken.start_byte() <= e.start_byte() && e.end_byte() <= broken.end_byte(),
+                "{}: an error outside the second definition: {sexp}",
+                l.id
+            );
+            let mut n = *e;
+            while let Some(p) = n.parent() {
+                if p.id() == broken.id() {
+                    break;
+                }
+                assert!(
+                    !l.scopes.contains(&p.kind()),
+                    "{}: {} between: {sexp}",
+                    l.id,
+                    p.kind()
+                );
+                n = p;
+            }
+        }
+    }
+}
+
+/// An independent oracle for a site's kind (see oracle_marked): the scope kinds are the language's.
+fn oracle_marked_in(l: &Lang, text: &str, name_start: usize) -> bool {
+    let tree = tree_of(l, text);
+    let scope = |n: tree_sitter::Node<'_>| l.scopes.contains(&n.kind());
+    let innermost = |mut n: tree_sitter::Node<'_>| -> usize {
+        while let Some(p) = n.parent() {
+            if scope(p) {
+                return p.id();
+            }
+            n = p;
+        }
+        usize::MAX
+    };
+    let mut marked = BTreeSet::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        if n.is_error() || n.is_missing() {
+            marked.insert(innermost(n));
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    let mut n = tree
+        .root_node()
+        .descendant_for_byte_range(name_start, name_start + 1)
+        .unwrap();
+    let mut chain = marked.contains(&usize::MAX);
+    loop {
+        if scope(n) && marked.contains(&n.id()) {
+            chain = true;
+        }
+        match n.parent() {
+            Some(p) => n = p,
+            None => break,
+        }
+    }
+    chain
+}
+
+fn check_error_invariants_in(l: &Lang, data: &Path, text: &str, file: &str) {
+    for r in rows(
+        data,
+        &format!(
+            "SELECT s.start, s.kind, e.status, e.reason FROM sites s JOIN edges e ON e.site_path = s.path AND e.site_start = s.start AND e.site_end = s.end AND e.site_kind = s.kind WHERE s.path = '{file}'"
+        ),
+    ) {
+        let start: usize = r[0].parse().unwrap();
+        let marked = oracle_marked_in(l, text, start);
+        assert_eq!(
+            r[1].ends_with(".err"),
+            marked,
+            "{}: site kind {} at {start}",
+            l.id,
+            r[1]
+        );
+        if marked {
+            assert_ne!(
+                r[3], "no_such_target",
+                "{}: a site whose chain holds an ERROR never claims absence: {r:?}",
+                l.id
+            );
+        }
+    }
+}
+
+#[test]
+fn an_error_marks_only_its_own_scope_chain_in_go_and_java() {
+    for l in NEW_LANGS {
+        let text = broken_text(l);
+        let file = format!("broken.{}", if l.id == "go" { "go" } else { "java" });
+        let (_, data) = build(&format!("f1_broken_{}", l.id), &[(&file, &text)]);
+        let e = edges_of(&data, &file);
+        assert_eq!(e.len(), 2, "{}: {e:?}", l.id);
+        assert!(
+            e[0].contains(&format!(
+                "|calls.call|unresolved|no_such_target|{}|",
+                l.decider
+            )),
+            "{e:?}"
+        );
+        assert!(
+            e[1].contains(&format!(
+                "|calls.call.err|unresolved|parse_error|{}|",
+                l.decider
+            )),
+            "{e:?}"
+        );
+        let want = if l.id == "go" { 2 } else { 3 };
+        assert_eq!(
+            count(&data, "SELECT count(*) FROM symbols"),
+            want,
+            "{}",
+            l.id
+        );
+        check_error_invariants_in(l, &data, &text, &file);
+    }
+}
+
+#[test]
+fn a_swallowing_error_in_go_or_java_keeps_the_invariants_and_repair_equals_a_full_rebuild() {
+    let cases = [
+        (
+            &GO,
+            "s.go",
+            "package a\n\nvar cfg = (1 +\nfunc swallowed() {\n\tnothingDefined(4)\n}\n\nfunc after() {\n\tnothingDefined(5)\n}\n",
+            "package a\n\nvar cfg = (1 + 2)\nfunc swallowed() {\n\tnothingDefined(4)\n}\n\nfunc after() {\n\tnothingDefined(5)\n}\n",
+        ),
+        (
+            &JAVA,
+            "S.java",
+            "package a;\n\nclass S {\n    int cfg = (1 +\n    void swallowed() {\n        nothingDefined(4);\n    }\n\n    void after() {\n        nothingDefined(5);\n    }\n}\n",
+            "package a;\n\nclass S {\n    int cfg = (1 + 2);\n    void swallowed() {\n        nothingDefined(4);\n    }\n\n    void after() {\n        nothingDefined(5);\n    }\n}\n",
+        ),
+    ];
+    for (l, file, broken, repaired) in cases {
+        let base = tmp(&format!("tier1/f1_swallow_{}", l.id));
+        let (root, data) = (base.join("root"), base.join("data"));
+        put(&root, file, broken);
+        let mut ix = indexer_with(&root, &data, mixed());
+        ix.sweep().unwrap();
+        check_error_invariants_in(l, &data, broken, file);
+        let swallowed = count(
+            &data,
+            "SELECT count(*) FROM symbols WHERE name = 'swallowed'",
+        ) == 1;
+        let four = rows(
+            &data,
+            &format!(
+                "SELECT s.start, e.reason FROM sites s JOIN edges e ON e.site_path = s.path AND e.site_start = s.start WHERE s.name = 'nothingDefined' AND s.start < {}",
+                broken.find("nothingDefined(5)").unwrap()
+            ),
+        );
+        if !swallowed {
+            assert!(
+                four.iter().all(|r| r[1] == "parse_error"),
+                "{}: {four:?}",
+                l.id
+            );
+        }
+        put(&root, file, repaired);
+        ix.update(&[file.into()]).unwrap();
+        drop(ix);
+        assert_eq!(
+            count(
+                &data,
+                "SELECT count(*) FROM symbols WHERE name = 'swallowed'"
+            ),
+            1,
+            "{}",
+            l.id
+        );
+        let e = edges_of(&data, file);
+        assert_eq!(e.len(), 2, "{}: {e:?}", l.id);
+        assert!(
+            e.iter().all(|x| x.contains("|unresolved|no_such_target|")),
+            "{}: {e:?}",
+            l.id
+        );
+        check_error_invariants_in(l, &data, repaired, file);
+        assert_eq!(
+            common::dump(&data),
+            full_dump(&root, &base.join("full")),
+            "{}",
+            l.id
+        );
+    }
+}
+
+#[test]
+fn an_error_in_a_go_or_java_body_keeps_the_symbol_and_drops_nothing_outside_it() {
+    let (syms, _) = extract_in(
+        &GO,
+        "a.go",
+        "package a\n\nfunc a() {\n\tx := )\n}\n\nfunc b() {}\n",
+    );
+    assert_eq!(kinds_and_names(&syms), ["function|a", "function|b"]);
+    let (syms, _) = extract_in(
+        &JAVA,
+        "C.java",
+        "class C {\n    void a() {\n        int y = );\n    }\n\n    void b() {}\n}\n",
+    );
+    assert_eq!(
+        kinds_and_names(&syms),
+        ["class|C", "method|C.a", "method|C.b"]
+    );
+}
+
+// ---------------------------------------------------------------- Go and Java: the incremental edits of the contract
+
+fn lang_graph(
+    l: &Lang,
+    name: &str,
+) -> (PathBuf, PathBuf, provemap_engine::index::Indexer<Dispatch>) {
+    let base = tmp(&format!("tier1/{name}"));
+    let (root, data) = (base.join("root"), base.join("data"));
+    install(l.fixture, &root);
+    let mut ix = indexer_with(&root, &data, mixed());
+    ix.sweep().unwrap();
+    (root, data, ix)
+}
+
+/// Each edit starts from the fixture as it is: the answer after it, and equality with a full rebuild.
+fn edited_in(l: &Lang, name: &str, edit: impl FnOnce(&Path) -> Vec<String>) -> (PathBuf, PathBuf) {
+    let (root, data, mut ix) = lang_graph(l, name);
+    let paths = edit(&root);
+    ix.update(&paths).unwrap();
+    drop(ix);
+    assert_eq!(
+        common::dump(&data),
+        full_dump(&root, &data.with_file_name("full")),
+        "{name}: incremental differs from a full rebuild"
+    );
+    (root, data)
+}
+
+#[test]
+fn go_edits_move_the_answers_and_equal_a_full_rebuild() {
+    let (_, data) = edited_in(&GO, "go_delete", |root| {
+        std::fs::remove_file(root.join("app/legacy.go")).unwrap();
+        vec!["app/legacy.go".into()]
+    });
+    let l = edge_at(&data, "app/shapes.go", "app/shapes.go:helper");
+    assert!(
+        l.contains("|candidate|short_name|") && l.ends_with("app/shapes.go:helper"),
+        "{l}"
+    );
+    let (_, data) = edited_in(&GO, "go_rename", |root| {
+        let t = std::fs::read_to_string(root.join("app/shapes.go")).unwrap();
+        put(
+            root,
+            "app/shapes.go",
+            t.replacen("func helper() {}", "func helper2() {}", 1),
+        );
+        vec!["app/shapes.go".into()]
+    });
+    let e = edges_of(&data, "app/shapes.go");
+    assert!(
+        e.iter()
+            .any(|l| l.contains("|candidate|short_name|go.name|")
+                && l.ends_with("app/legacy.go:helper")),
+        "{e:?}"
+    );
+    let (_, data) = edited_in(&GO, "go_container", |root| {
+        let t = std::fs::read_to_string(root.join("app/shapes.go")).unwrap();
+        put(
+            root,
+            "app/shapes.go",
+            t.replacen("type Square struct{}", "type Plaza struct{}", 1),
+        );
+        vec!["app/shapes.go".into()]
+    });
+    assert_eq!(
+        rows(
+            &data,
+            "SELECT e.status, e.reason FROM edges e WHERE e.site_path = 'app/shapes.go' AND e.site_start = (SELECT start FROM sites WHERE path = 'app/shapes.go' AND name = 'Square')"
+        ),
+        [["unresolved", "no_such_target"]],
+        "the receiver Square names nothing now"
+    );
+    let (_, data) = edited_in(&GO, "go_add", |root| {
+        put(root, "app/more.go", "package app\n\ntype Circle struct{}\n");
+        vec!["app/more.go".into()]
+    });
+    let c = edge_at(&data, "app/shapes.go", "app/more.go:Circle");
+    assert!(c.contains("|candidate|ambiguous_name|"), "{c}");
+}
+
+#[test]
+fn java_edits_move_the_answers_and_equal_a_full_rebuild() {
+    let (_, data) = edited_in(&JAVA, "java_delete", |root| {
+        std::fs::remove_file(root.join("other/Legacy.java")).unwrap();
+        vec!["other/Legacy.java".into()]
+    });
+    let e = edges_of(&data, "app/Circle.java");
+    assert!(
+        e.iter()
+            .any(|l| l.contains("|candidate|short_name|java.name|")
+                && l.ends_with("app/Util.java:app.Util.helper")),
+        "the unqualified helper(1) has one target now: {e:?}"
+    );
+    assert!(
+        e.iter()
+            .any(|l| l.contains("|candidate|receiver_unknown|java.name|")
+                && l.ends_with("app/Util.java:app.Util.helper")),
+        "Util.helper keeps its qualifier and has one target: {e:?}"
+    );
+    let (_, data) = edited_in(&JAVA, "java_rename", |root| {
+        let t = std::fs::read_to_string(root.join("app/Util.java")).unwrap();
+        put(
+            root,
+            "app/Util.java",
+            t.replacen("helper(int x)", "helper2(int x)", 1),
+        );
+        vec!["app/Util.java".into()]
+    });
+    let e = edges_of(&data, "app/Circle.java");
+    assert!(
+        e.iter()
+            .filter(|l| l.contains("other/Legacy.java:other.Legacy.helper"))
+            .count()
+            == 2
+            && !e.iter().any(|l| l.contains("app/Util.java")),
+        "the helper sites target the two overloads of Legacy only: {e:?}"
+    );
+    let (_, data) = edited_in(&JAVA, "java_container", |root| {
+        let t = std::fs::read_to_string(root.join("app/Circle.java")).unwrap();
+        put(
+            root,
+            "app/Circle.java",
+            t.replacen("static class Inner {", "static class Nested {", 1),
+        );
+        vec!["app/Circle.java".into()]
+    });
+    assert_eq!(
+        count(
+            &data,
+            "SELECT count(*) FROM symbols WHERE qualified_name = 'app.Circle.Nested.go'"
+        ),
+        1
+    );
+    let (_, data) = edited_in(&JAVA, "java_add", |root| {
+        put(root, "app/More.java", "package app;\n\nclass Circle {\n}\n");
+        vec!["app/More.java".into()]
+    });
+    let c = edge_at(&data, "app/Main.java", "app/Circle.java:app.Circle");
+    assert!(
+        c.contains("|candidate|ambiguous_name|") && c.contains("app/More.java:app.Circle"),
+        "{c}"
+    );
+}
+
+// ---------------------------------------------------------------- Go and Java: the query tools
+
+#[test]
+fn explore_relations_and_status_answer_for_the_go_and_java_fixtures() {
+    let in_counts = |v: &Value, kind: &str| -> BTreeSet<String> {
+        let items = v["items"].as_array().unwrap();
+        items
+            .iter()
+            .filter(|i| i["kind"] == kind)
+            .map(|i| {
+                assert_eq!(i["in_counts"]["candidate"], json!(2), "{i}");
+                assert_eq!(i["in_counts"]["resolved"], json!(0), "{i}");
+                i["qualified_name"].as_str().unwrap().to_string()
+            })
+            .collect()
+    };
+    // Go: two methods named Area, each reached by the two qualified calls c.Area()
+    let (_, data, _ix) = lang_graph(&GO, "mcp_go");
+    let v = ask(
+        &data,
+        "explore",
+        json!({"query": "Area", "languages": ["go"]}),
+    );
+    assert_eq!(
+        in_counts(&v, "method"),
+        BTreeSet::from(["Circle.Area".to_string(), "Square.Area".to_string()]),
+        "{v}"
+    );
+    let key = json!({"path": "app/shapes.go", "kind": "struct", "qualified_name": "Circle", "ordinal": 0});
+    let r = ask(
+        &data,
+        "relations",
+        json!({"target": key, "direction": "in"}),
+    );
+    let edges = r["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2, "{r}");
+    for e in edges {
+        assert_eq!(e["from"]["path"], json!("app/shapes.go"));
+        assert_eq!(
+            (&e["status"], &e["reason"], &e["decider"]),
+            (&json!("candidate"), &json!("short_name"), &json!("go.name")),
+            "{e}"
+        );
+    }
+    let go = lang_row(&data, "go");
+    assert_eq!(
+        (
+            go["kind"].as_str(),
+            go["tier"].as_i64(),
+            go["files"].as_i64()
+        ),
+        (Some("programming"), Some(1), Some(5))
+    );
+    // Java: the methods named area, and the two constructions of Circle
+    let (_, data, _ix) = lang_graph(&JAVA, "mcp_java");
+    let v = ask(
+        &data,
+        "explore",
+        json!({"query": "area", "languages": ["java"]}),
+    );
+    assert_eq!(
+        in_counts(&v, "method"),
+        BTreeSet::from(["app.Circle.area".to_string(), "app.Shape.area".to_string()]),
+        "{v}"
+    );
+    let key = json!({"path": "app/Circle.java", "kind": "class", "qualified_name": "app.Circle", "ordinal": 0});
+    let r = ask(
+        &data,
+        "relations",
+        json!({"target": key, "direction": "in"}),
+    );
+    let edges = r["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2, "{r}");
+    for e in edges {
+        assert_eq!(e["from"]["path"], json!("app/Main.java"));
+        assert_eq!(
+            (&e["status"], &e["reason"], &e["decider"]),
+            (
+                &json!("candidate"),
+                &json!("short_name"),
+                &json!("java.name")
+            ),
+            "{e}"
+        );
+    }
+    let java = lang_row(&data, "java");
+    assert_eq!(
+        (
+            java["kind"].as_str(),
+            java["tier"].as_i64(),
+            java["files"].as_i64()
+        ),
+        (Some("programming"), Some(1), Some(7))
+    );
 }

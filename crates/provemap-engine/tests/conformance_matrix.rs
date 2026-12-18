@@ -4,6 +4,8 @@ mod common;
 mod conformance;
 
 use conformance::adapter::{Adapter, Rule};
+use conformance::go_adapter::GoAdapter;
+use conformance::java_adapter::JavaAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::python_adapter::PythonAdapter;
@@ -17,6 +19,26 @@ fn markdown_mutation_matrix() {
         "markdown",
         "markdown_mutation",
         &MarkdownAdapter.mutation_rules(),
+    );
+}
+
+#[test]
+fn go_mutation_matrix() {
+    ops::matrix(
+        &[&GoAdapter],
+        "go",
+        "go_mutation",
+        &GoAdapter.mutation_rules(),
+    );
+}
+
+#[test]
+fn java_mutation_matrix() {
+    ops::matrix(
+        &[&JavaAdapter],
+        "java",
+        "java_mutation",
+        &JavaAdapter.mutation_rules(),
     );
 }
 
@@ -62,7 +84,7 @@ fn mixed_mutation_matrix() {
     );
 }
 
-/// The Tier 1 fixture runs Rust's matrix as well; Python's mutations in it carry their own partition.
+/// The Tier 1 fixture runs Rust's matrix as well; the mutations of Go, Java and Python in it carry their own partition.
 #[test]
 fn mixed_tier1_mutation_matrix() {
     let rules: Vec<(u8, Rule)> = RustAdapter.mutation_rules();
@@ -71,6 +93,8 @@ fn mixed_tier1_mutation_matrix() {
             &RustAdapter,
             &TypeScriptAdapter,
             &MarkdownAdapter,
+            &GoAdapter,
+            &JavaAdapter,
             &PythonAdapter,
         ],
         "mixed-tier1",

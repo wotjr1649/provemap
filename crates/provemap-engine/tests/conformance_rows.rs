@@ -7,6 +7,8 @@ mod conformance;
 use conformance::adapter::{Adapter, Outcome};
 #[cfg(windows)]
 use conformance::b5;
+use conformance::go_adapter::GoAdapter;
+use conformance::java_adapter::JavaAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::python_adapter::PythonAdapter;
 use conformance::rows;
@@ -54,6 +56,18 @@ fn markdown_rows_parse_extract_resolve() {
 #[test]
 fn rust_rows_parse_extract_resolve() {
     let pending = assert_rows("rust", &alone_rows(&RustAdapter));
+    assert!(pending.is_empty(), "{pending:?}");
+}
+
+#[test]
+fn go_rows_parse_extract_resolve() {
+    let pending = assert_rows("go", &alone_rows(&GoAdapter));
+    assert!(pending.is_empty(), "{pending:?}");
+}
+
+#[test]
+fn java_rows_parse_extract_resolve() {
+    let pending = assert_rows("java", &alone_rows(&JavaAdapter));
     assert!(pending.is_empty(), "{pending:?}");
 }
 
