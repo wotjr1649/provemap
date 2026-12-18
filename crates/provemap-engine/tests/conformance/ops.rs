@@ -11,7 +11,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub const SEEDS: u64 = 50;
 
 /// Names in a fixture directory that are test metadata, not part of the tree.
-const RESERVED: &[&str] = &["parse", "cases.json", "mutations.json", "COMPOSITION.md"];
+const RESERVED: &[&str] = &[
+    "parse",
+    "cases.json",
+    "mutations.json",
+    "COMPOSITION.md",
+    "expected-typescript-edges.txt",
+];
 
 pub struct Rng(pub u64);
 
@@ -463,57 +469,91 @@ fn without(rule: u8) -> Invalidation {
             paths: false,
             ..all
         },
-        _ => Invalidation {
+        6 => Invalidation {
             targets: false,
+            ..all
+        },
+        _ => Invalidation {
+            shares: false,
             ..all
         },
     }
 }
 
-/// The first seed whose dump differs with \`rule\` switched off.
-fn first_failure(
+/// The first failing seed of each lane (one per rule, `None` when silent) with its rule switched off, in the order of `lanes`. The
+/// (seed, lane) pairs are the work of one pool of threads, one per core, taken seed by seed so the lanes of a seed run together and
+/// share their fresh builds. A lane stops after its first failure: a pair is skipped only when a lower seed of its lane has already
+/// failed, so the failure kept is that of the lowest failing seed, as when the lane ran its seeds in order.
+fn first_failures(
     adapters: &[&dyn Adapter],
     fixture: &str,
     name: &str,
-    rule: u8,
-    shared: &FreshDumps,
-) -> Option<String> {
-    (0..SEEDS).find_map(|seed| {
-        run_seed(
-            adapters,
-            fixture,
-            seed,
-            without(rule),
-            &format!("{name}_off{rule}"),
-            &mut BTreeMap::new(),
-            Some(shared),
-        )
-        .err()
-    })
+    lanes: &[u8],
+) -> Vec<Option<String>> {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+    if lanes.is_empty() {
+        return vec![];
+    }
+    let shared = FreshDumps::default();
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let next = AtomicUsize::new(0);
+    let lowest: Vec<AtomicU64> = lanes.iter().map(|_| AtomicU64::new(u64::MAX)).collect();
+    let failures: Mutex<Vec<Option<(u64, String)>>> = Mutex::new(vec![None; lanes.len()]);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let task = next.fetch_add(1, SeqCst);
+                    let (seed, lane) = ((task / lanes.len()) as u64, task % lanes.len());
+                    if seed >= SEEDS {
+                        return;
+                    }
+                    if lowest[lane].load(SeqCst) < seed {
+                        continue;
+                    }
+                    let rule = lanes[lane];
+                    if let Err(e) = run_seed(
+                        adapters,
+                        fixture,
+                        seed,
+                        without(rule),
+                        &format!("{name}_off{rule}"),
+                        &mut BTreeMap::new(),
+                        Some(&shared),
+                    ) {
+                        lowest[lane].fetch_min(seed, SeqCst);
+                        let mut all = failures.lock().unwrap();
+                        if all[lane].as_ref().is_none_or(|(kept, _)| seed < *kept) {
+                            all[lane] = Some((seed, e));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    failures
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|f| f.map(|(_, e)| e))
+        .collect()
 }
 
 /// The one-rule-off lane as data: a must-fail switch fails some seed; a redundant or no-op switch is asserted silent, so a change that
-/// makes one necessary shows up. Lanes run on threads.
+/// makes one necessary shows up. The seeds of all lanes run on one pool of threads (`first_failures`).
 pub fn matrix(adapters: &[&dyn Adapter], fixture: &str, name: &str, rules: &[(u8, Rule)]) {
-    let shared = FreshDumps::default();
-    let shared = &shared;
-    let results: Vec<(u8, Rule, Option<String>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = rules
-            .iter()
-            .filter(|(_, expect)| *expect != Rule::NoWitness)
-            .map(|(rule, expect)| {
-                let (rule, expect) = (*rule, *expect);
-                s.spawn(move || {
-                    (
-                        rule,
-                        expect,
-                        first_failure(adapters, fixture, name, rule, shared),
-                    )
-                })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
+    let run: Vec<(u8, Rule)> = rules
+        .iter()
+        .filter(|(_, expect)| *expect != Rule::NoWitness)
+        .copied()
+        .collect();
+    let lanes: Vec<u8> = run.iter().map(|(rule, _)| *rule).collect();
+    let failures = first_failures(adapters, fixture, name, &lanes);
+    let results: Vec<(u8, Rule, Option<String>)> = run
+        .into_iter()
+        .zip(failures)
+        .map(|((rule, expect), failure)| (rule, expect, failure))
+        .collect();
     for (rule, _) in rules.iter().filter(|(_, e)| *e == Rule::NoWitness) {
         eprintln!(
             "{name}: rule {rule} off, no witness in this fixture; covered by the corpus mutation lane (owner item 10)"

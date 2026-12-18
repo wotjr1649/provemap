@@ -346,5 +346,64 @@
   "path": "java-notes.md",
   "a": "`java/app/Circle.java#Circle` and `java/app/Circle.java#Nope`",
   "b": "`java/app/Circle.java#Nope`"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-legacy",
+  "path": "js/other/legacy2.js",
+  "text": "export function helper(x) {\n  return x;\n}\n\nexport function helper(x, y, z) {\n  return x + y + z;\n}\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "rename-helper",
+  "path": "js/app/shapes.js",
+  "a": "export function helper(x) {",
+  "b": "export function helper2(x) {"
+ },
+ {
+  "partition": "javascript",
+  "name": "rename-container",
+  "path": "js/app/shapes.js",
+  "a": "export class Shape {",
+  "b": "export class Form {"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-second-circle",
+  "path": "js/app/more.js",
+  "text": "export class Circle {}\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-error",
+  "path": "js/app/broken.js",
+  "a": "  const y = );\n",
+  "b": "  const y = 1;\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-swallow",
+  "path": "js/app/swallow.js",
+  "text": "class Swallow {\n  cfg = (1 +\n  swallowed() {\n    nothingDefined(4);\n  }\n}\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "edit-body",
+  "path": "js/app/main.js",
+  "a": "  h(1);",
+  "b": "  h(1);\n  helper(2);"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-extra",
+  "path": "js/app/extra.js",
+  "text": "function extra() {\n  areaOf(1);\n  inner(2);\n}\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-method",
+  "path": "js/app/shapes.js",
+  "a": "  describe() {",
+  "b": "  perimeter() {\n    return 1;\n  }\n\n  describe() {"
  }
 ]

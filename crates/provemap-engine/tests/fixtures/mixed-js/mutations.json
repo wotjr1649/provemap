@@ -1,0 +1,83 @@
+[
+ {
+  "partition": "javascript",
+  "name": "toggle-ambient",
+  "path": "web/src/types.js",
+  "a": "declare module \"aliased\" {}",
+  "b": "declare module \"aliased2\" {}"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-ambient-name",
+  "path": "web/src/types.js",
+  "a": "declare module \"ambient_name\" {}",
+  "b": "declare module \"ambient_name2\" {}"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-jsspec",
+  "path": "web/src/specs.js",
+  "a": "// no specifier leaving the root yet",
+  "b": "import \"../../../outside\";"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-jspath",
+  "path": "web/src/refs.js",
+  "a": "// no directive yet",
+  "b": "/// <reference path=\"../../../outside/types.d.ts\" />"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-js-file",
+  "path": "web/src/late.mjs",
+  "text": "export const late = 1;\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-jsx-file",
+  "path": "web/src/extra.jsx",
+  "text": "export const Extra = () => <b>extra</b>;\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "toggle-cjs-file",
+  "path": "web/src/extra.cjs",
+  "text": "module.exports = {};\n"
+ },
+ {
+  "partition": "javascript",
+  "name": "rename-js-function",
+  "path": "web/src/jslib.js",
+  "a": "export function helper() {",
+  "b": "export function helper2() {"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-alias",
+  "path": "web/tsconfig.json",
+  "a": "\"aliased\": [\"src/lib.ts\"]",
+  "b": "\"aliased\": [\"src/missing.ts\"]"
+ },
+ {
+  "partition": "typescript",
+  "name": "toggle-ts-import",
+  "path": "web/src/use-js.ts",
+  "a": "import { m } from \"./mod.mjs\";",
+  "b": "import { m } from \"./mod.mjs.missing\";"
+ },
+ {
+  "partition": "rust",
+  "name": "rename-helper",
+  "path": "src/lib.rs",
+  "a": "pub fn helper() -> u32 {",
+  "b": "pub fn helper2() -> u32 {"
+ },
+ {
+  "partition": "markdown",
+  "name": "rename-heading",
+  "path": "guide.md",
+  "a": "# Guide",
+  "b": "# Handbook"
+ }
+]

@@ -117,7 +117,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
    - Languages: a file's language is the partition that owns it (`.rs` and `Cargo.toml` `rust`; `.ts`, `.mts`, `.cts`, `.tsx`, the
-     JavaScript and JSON files of the TypeScript rules and `.gitignore` `typescript`); every other file gets the language the detector
+     JSON files of the TypeScript rules and `.gitignore` `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` `javascript`, Tier 1 (§7)); every other file gets the language the detector
      (`src/detect.rs`) decides from its path and the first 4 KiB of its decoded text: an exact file name, then a shebang, then the
      longest extension with the heuristics of GitHub Linguist's data (pinned in `data/linguist/PIN.toml`), `unknown` when they leave
      more than one language (`X.RS` and `A.TS` are `unknown`, never `rust` or `typescript`). `.sql` is `sql` unless the head says
@@ -139,7 +139,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
-3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and the Tier 1 languages Go, Java and Python (§7); comrak for Markdown.
+3. **Parse** with the limits in §10: tree-sitter for Rust, TypeScript/TSX, T-SQL and the Tier 1 languages Go, Java, JavaScript and Python (§7); comrak for Markdown.
 4. **Extract facts per file:** definitions, reference sites, imports, document links and heading anchors. Extraction is
    a pure function of the file bytes, the file path and the extractor version. Files that fail to parse keep the facts
    found outside error ranges, identically in full and incremental builds.
@@ -227,7 +227,7 @@ test fails, the rule is widened, never the test.
   (rule 2 matches names among its own sites only). The owner of a deleted or renamed path is the one that owned it
   before. A file added or removed by discovery (an ignore edit that admits or drops a `.rs` file) reaches the owner of
   that file by rule 5 as an add or a remove does; ignore files themselves are TypeScript inputs, so an edit that changes
-  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is not. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner. In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver reads the presence of paths only for `mod` files it names (`.rs`, `mod.rs`), all of them Rust-owned, so it needs no such rule; this is not a cross-language rule (§7). A change of `.git/info/exclude` text reaches every partition. Rule 6 also reaches document sites from their stored targets. What the O-5 gate (§13) withdraws stays engine-wide: a failed
+  no file's admission reaches only TypeScript. A file that no partition owns is a file event for every partition (a path-only file may be what a module specifier names); a file another partition owns is not. **Proof view.** A resolver whose proofs read which paths exist (TypeScript's `IndexFs`: exact paths for `extends` and extension probing, file versus directory, the directories above files, spelling and case) treats every path that another partition owns as unknown: it may exist, and is never read as present or absent. `owner(path)` is a pure function of the path, so the rule holds for a path the index lacks as well as for one it holds; such files are left out of the view's file and directory sets, a directory known only through them is not known, and on Windows a spelling that differs only in case is unknown too. Every consumer of the view reads unknown as no proof (`cfg_unknown`, an unread config), so the rule cannot create a `resolved` relation. A file of another language therefore cannot change a TypeScript answer by being added, removed, renamed or edited, and its events reach only its owner, with one exception: a path another member owns that a member's proofs read as an ordinary file, and whose changes reach it, is *shared* (`Extractor::shares(path)`, default false; true for TypeScript on every path the detector gives JavaScript, which the `javascript` member owns: the four extensions `.js`, `.jsx`, `.mjs`, `.cjs` in any case, and `.es6`, `.jsm` and the like, so that an import of one stays as it was before the transition). `shares(p)` implies that another member owns `p` (a test). A shared path is not foreign to the member (the `Foreign` predicate of its proof view), and `partition_scope` keeps for a member the changed symbols and files of the paths it owns or shares, so `Dispatch::importers`, `Dispatch::path_dependents`, the update loop and the rule-2 name set reach TypeScript from a changed JavaScript file as they did when TypeScript owned it (the invalidator mutation test switches this off and must fail a seed). In a graph of TypeScript alone every file no TypeScript rule owns is path-only and stays visible, so its answers do not change. The Rust resolver reads the presence of paths only for `mod` files it names (`.rs`, `mod.rs`), all of them Rust-owned, so it needs no such rule; this is not a cross-language rule (§7). A change of `.git/info/exclude` text reaches every partition. Rule 6 also reaches document sites from their stored targets. What the O-5 gate (§13) withdraws stays engine-wide: a failed
   input of any partition makes every edge of every partition `input_pending`. A report counts the re-resolved sites
   by partition (`resolved_by_partition`; the counts sum to `resolved`), including attempts that produce no edge.
   Document rules also reach sites by changed names and paths across partitions. They check both relative and
@@ -357,7 +357,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 - **Status:** `resolved` (the decider's rule chain proves a unique target), `candidate` (a target set of 1–10 that is
   not proven), `unresolved` (no target, with a reason). More than 10 possible targets is `unresolved` with
   `ambiguous_name` and the count; for TypeScript members matched by name only (`receiver_unknown`) the bound is 6.
-- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `go.name`, `java.name`, `md.link`. Precision is
+- **Decider:** the rule set that decided, for example `rust.path`, `ts.import`, `tsql.name`, `py.name`, `go.name`, `java.name`, `js.name`, `md.link`. Precision is
   reported per decider.
 - **Reason codes** (fixed list, extended only with an architecture change): `parse_error`, `receiver_unknown`,
   `ambiguous_name`, `ambiguous_schema`, `no_such_target`, `external`, `dynamic_arg`, `dynamic_sql_literal`,
@@ -372,10 +372,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 - **Code resolvers read only their own partition.** Every code resolver or invalidator statement that reads `symbols`
   names that language (`language = 'rust'`, `language = 'typescript'`); a symbol of another partition is never a target, a
-  candidate, a module, a rename step or a reason for a site to re-resolve. Path existence in `files` is the one language-neutral
+  candidate, a module, a rename step or a reason for a site to re-resolve. The one exception: the TypeScript resolver reads the two
+  side inputs the `javascript` partition stores for it, `ambient_module` and `reference` symbols (`jspath`, `jstypes`, `jsspec`), through
+  `language IN ('typescript', 'javascript')` in three statements (`ambient()`, the foreign references, `may_augment`), for those two kinds only, to withhold proofs; the
+  scan test lists the exception, and no TypeScript edge targets a JavaScript symbol. Its global-name lookup reads `typescript` only, so a
+  `.js` `declare module "x"` is not a candidate for a global `x` (owner decision 2026-12-18). Path existence in `files` is the one language-neutral
   read, and only of paths no other partition owns: a path another partition owns is unknown to a proof that reads path presence
   (§3, "Proof view"), so a site that probes one is not proven in a mixed graph, while the same site in a TypeScript-only graph,
-  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Go, Java, Python) definitions
+  where a `.rs` file is a path-only file, sees it as an ordinary file. Markdown has explicit read access to Rust, TypeScript and Tier 1 (Go, Java, JavaScript, Python) definitions
   for document mentions. The reverse direction is unavailable. A test scans
   the resolver modules and fails on a statement that names `symbols` or `sites` without the predicate; behavioural tests index two
   languages together and require every site to get in the mixed graph the edge it gets in its language's graph alone, except where it probes a path another partition owns, where the mixed graph withholds the proof.
@@ -389,7 +393,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   language below tier 2 fails the update (`StoreError::Invalid` naming the path and the tier; the transaction rolls back, nothing is
   downgraded). The same guard rejects a `resolved` edge whose symbol target (not a pseudo target) is owned by a member below tier 2, whatever
   the site's language: a Tier 1 symbol is never proven. The tier is part of `meta.partitions`, so a graph is read only by an indexer with the same members and tiers (§3, §5: a published graph without the record, or with rows that contradict it, is refused, not adopted).
-- **Tier 1 languages: Python, Go and Java** (`tier1/`, contract `docs/changes/0002-multilang/tier1-adapter.md`). One adapter runs the grammar's
+- **Tier 1 languages: Python, Go, Java and JavaScript** (`tier1/`, contract `docs/changes/0002-multilang/tier1-adapter.md`). One adapter runs the grammar's
   pinned `tags.scm` through a tree-sitter query; per language only a `Spec` (grammar commit, query, capture rows, versions) and
   `Rules` (scope names, symbol kinds, qualifiers) differ, and the spec digest is pinned by a test. Facts come from matches with
   `@name` and exactly one `@definition.*` or `@reference.*`; a fact under an ERROR node or with a damaged name is dropped.
@@ -397,7 +401,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   suffix `.err` (`calls.call.err`); with no target it is `unresolved parse_error`, not `no_such_target`. Resolution reads only
   its own partition by name and kind: a qualified site with 1 to 10 targets is `candidate` `receiver_unknown`, an unqualified one
   `short_name` (1) or `ambiguous_name` (2 to 10), more than 10 is `unresolved ambiguous_name` with the count, none is
-  `no_such_target`; decider `py.name` (`go.name`, `java.name`); never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
+  `no_such_target`; decider `py.name` (`go.name`, `java.name`, `js.name`); never `resolved`. Python files are `.py`, `.pyi` and `.pyw`.
   **Go** (tree-sitter-go 0.25.0): functions, methods and types (kind `struct` or `interface` from the type field, else `type`); a method is
   qualified `Recv.M` from its receiver type and has no parent; call sites (identifier or selector field, also in parentheses; qualifier
   from the operand chain) target functions and methods, every `type_identifier` outside a type's own name is a `type_ref.type` site
@@ -407,6 +411,17 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   symbol); calls (`calls.call`, receiver from the invocation's object) target methods, so overloads are one candidate set, `implements`
   sites (`type_list`) target interfaces, a construction is `type_ref.class` and a superclass `extends.class`, both targeting classes.
   Files are `.java`, `.jav` and `.jsh`. Both sites' spans are the name node.
+  **JavaScript** (the owner fork of tree-sitter-javascript v6.1.0, one grammar for `.js`, `.jsx`, `.mjs`, `.cjs`; the detector decides ownership, so
+  other extensions it gives JavaScript without content, such as `.es6`, belong to it too, and one it cannot decide without content stays unowned and is counted by its label):
+  methods, classes, functions and constants from the pinned patterns (a function or arrow bound by a declarator, an assignment or an object pair is a
+  function; `constructor` is no symbol, an `export` of an assignment of a literal or call is a constant); a class, function, method, constructor
+  and such a binding name what lies inside them. `calls.call` sites (identifier, or the property of a member call with the receiver chain of identifiers,
+  properties, `this` or `super` as qualifier; `require` is no site) target functions and methods; a construction is `type_ref.class`,
+  naming the last identifier of its constructor (`new a.B()` names `B` with qualifier `a`; a span of the whole constructor expression) and targeting classes and
+  functions. `export default`, destructuring and `module.exports` give no symbol. The partition also stores the two side inputs the
+  TypeScript resolver reads (`ambient_module` symbols, and `reference` symbols), made by the TypeScript module's functions, for files of the four extensions
+  only (as before the transition: a `.es6` file has none); they have no parent. A file whose parse fails stores no facts, so none of them; the failed input
+  withdraws every proof of the graph (`input_pending`) until it parses.
 - **Rust** (tree-sitter-rust): modules, `use` trees including `as` aliases, `pub use` re-exports, path-qualified calls
   and type paths resolve. Method calls are never `resolved` (owner decision 2026-12-04): their candidates are the
   methods of that name (impl or trait items taking `self`), `candidate` with `receiver_unknown`, or `unresolved` with
@@ -788,7 +803,7 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JavaScript, JSON and `.gitignore` files count under `typescript`, `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
+- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
   skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
   `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.

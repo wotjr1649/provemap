@@ -1152,6 +1152,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-go",
  "tree-sitter-java",
+ "tree-sitter-javascript",
  "tree-sitter-mssql",
  "tree-sitter-python",
  "tree-sitter-rust",
@@ -1782,6 +1783,15 @@ dependencies = [
 name = "tree-sitter-java"
 version = "3.1.0"
 source = "git+https://github.com/wotjr1649/tree-sitter-java?rev=e4705f1491030829f80bd0792acbe31a2e0d0c2f#e4705f1491030829f80bd0792acbe31a2e0d0c2f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-javascript"
+version = "6.1.0"
+source = "git+https://github.com/wotjr1649/tree-sitter-javascript?rev=63a6eb56334b0f7a9045426e49986db1708a21b6#63a6eb56334b0f7a9045426e49986db1708a21b6"
 dependencies = [
  "cc",
  "tree-sitter-language",

@@ -4,6 +4,7 @@
 
 pub mod go;
 pub mod java;
+pub mod javascript;
 pub mod python;
 
 use crate::index::{Extracted, Extraction, ExtractionError, Extractor, SiteRow};
@@ -15,9 +16,9 @@ use std::time::Duration;
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
 /// The Tier 1 languages, in one list for every reader that treats them as weak (the Markdown resolver, the target guard).
-pub const SPECS: &[&Spec] = &[&go::SPEC, &java::SPEC, &python::SPEC];
+pub const SPECS: &[&Spec] = &[&go::SPEC, &java::SPEC, &javascript::SPEC, &python::SPEC];
 /// Their partition ids.
-pub const IDS: &[&str] = &["go", "java", "python"];
+pub const IDS: &[&str] = &["go", "java", "javascript", "python"];
 
 /// The grammar parse limit of every extraction (`graph.parse_timeout_ms`).
 const PARSE_LIMIT: Duration = Duration::from_secs(10);
@@ -122,20 +123,45 @@ pub trait Rules: Sync {
     }
     /// The receiver text of a reference, from the parent node of its name.
     fn qualifier(&self, name: Node<'_>, parent: Option<Node<'_>>, text: &str) -> Option<String>;
+    /// Symbols the language stores beside those its tags give, with no parent (JavaScript: the two side inputs the TypeScript resolver
+    /// reads, tier-1 adapter contract §3, JavaScript ownership transition, step 2).
+    fn side_symbols(&self, _path: &str, _text: &str) -> Vec<Symbol> {
+        vec![]
+    }
 }
 
 /// The shared extractor of every Tier 1 language.
 pub struct StaticQuery {
     spec: &'static Spec,
-    query: Query,
+    query: &'static Query,
+}
+
+/// The compiled query of each language, built on first use and kept for the process: compiling the JavaScript tags takes about 80 ms and
+/// an extractor is made for every indexer, so a test that builds hundreds of them would spend most of its time here. The product builds
+/// each once per run either way.
+fn compiled(spec: &'static Spec) -> &'static Query {
+    static CACHE: std::sync::Mutex<Vec<(&'static str, &'static Query)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, query)) = cache.iter().find(|(id, _)| *id == spec.id) {
+        return query;
+    }
+    let query: &'static Query = Box::leak(Box::new(spec.query()));
+    cache.push((spec.id, query));
+    query
 }
 
 impl StaticQuery {
     pub fn new(spec: &'static Spec) -> Self {
         StaticQuery {
             spec,
-            query: spec.query(),
+            query: compiled(spec),
         }
+    }
+
+    /// The compiled query this extractor runs.
+    pub fn query(&self) -> &Query {
+        self.query
     }
 }
 
@@ -168,7 +194,7 @@ struct Fact<'t> {
 }
 
 impl StaticQuery {
-    fn run(&self, text: &str) -> Result<Extracted, ExtractionError> {
+    fn run(&self, path: &str, text: &str) -> Result<Extracted, ExtractionError> {
         let spec = self.spec;
         let tree = crate::index::parse((spec.language)(), text, PARSE_LIMIT)?;
         let root = tree.root_node();
@@ -176,7 +202,7 @@ impl StaticQuery {
         let names = self.query.capture_names();
         let mut cursor = QueryCursor::new();
         let mut facts: Vec<Fact> = vec![];
-        let mut matches = cursor.matches(&self.query, root, text.as_bytes());
+        let mut matches = cursor.matches(self.query, root, text.as_bytes());
         while let Some(m) = matches.next() {
             let (mut name, mut item) = (None, None);
             let mut clash = false;
@@ -379,6 +405,12 @@ impl StaticQuery {
                 });
             }
         }
+        symbols.extend(
+            spec.rules
+                .side_symbols(path, text)
+                .into_iter()
+                .map(|s| (s, NONE, NONE)),
+        );
         // output order (start byte, kind); a parent is the nearest enclosing scope that has a symbol
         symbols.sort_by(|a, b| {
             (a.0.item_span.start, &a.0.kind).cmp(&(b.0.item_span.start, &b.0.kind))
@@ -438,10 +470,10 @@ impl Extractor for StaticQuery {
     fn extract_all(
         &self,
         _language: &str,
-        _path: &str,
+        path: &str,
         text: &str,
     ) -> Result<Extracted, ExtractionError> {
-        self.run(text)
+        self.run(path, text)
     }
     fn resolve(&self, conn: &Connection, site: &SiteRow) -> store::Result<Edge> {
         let spec = self.spec;

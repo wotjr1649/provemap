@@ -9,6 +9,7 @@ use conformance::adapter::{Adapter, Outcome};
 use conformance::b5;
 use conformance::go_adapter::GoAdapter;
 use conformance::java_adapter::JavaAdapter;
+use conformance::javascript_adapter::JavaScriptAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::python_adapter::PythonAdapter;
 use conformance::rows;
@@ -68,6 +69,12 @@ fn go_rows_parse_extract_resolve() {
 #[test]
 fn java_rows_parse_extract_resolve() {
     let pending = assert_rows("java", &alone_rows(&JavaAdapter));
+    assert!(pending.is_empty(), "{pending:?}");
+}
+
+#[test]
+fn javascript_rows_parse_extract_resolve() {
+    let pending = assert_rows("javascript", &alone_rows(&JavaScriptAdapter));
     assert!(pending.is_empty(), "{pending:?}");
 }
 

@@ -294,6 +294,35 @@ fn the_compiled_query_has_no_predicate_the_adapter_ignores_wrongly() {
 
 // ================================================================ the zero-false-resolution controls
 
+/// The compiled query is built once per process and language: an extractor made for each indexer (a test builds hundreds) reuses it, and it
+/// is the same query as a fresh compile of the Spec (the 60-second rule: the JavaScript compile alone is about 80 ms).
+#[test]
+fn every_extractor_of_a_language_reuses_one_compiled_query() {
+    for spec in tier1::SPECS {
+        let (a, b) = (tier1::StaticQuery::new(spec), tier1::StaticQuery::new(spec));
+        assert!(std::ptr::eq(a.query(), b.query()), "{}", spec.id);
+        let fresh = spec.query();
+        assert_eq!(
+            a.query().capture_names(),
+            fresh.capture_names(),
+            "{}",
+            spec.id
+        );
+        assert_eq!(
+            a.query().pattern_count(),
+            fresh.pattern_count(),
+            "{}",
+            spec.id
+        );
+    }
+    // another language has its own
+    let (py, go) = (
+        tier1::StaticQuery::new(&tier1::python::SPEC),
+        tier1::StaticQuery::new(&tier1::go::SPEC),
+    );
+    assert!(!std::ptr::eq(py.query(), go.query()));
+}
+
 #[test]
 fn no_tier1_source_names_a_resolved_status() {
     let mut scanned = 0;
@@ -310,7 +339,10 @@ fn no_tier1_source_names_a_resolved_status() {
             );
         }
     }
-    assert!(scanned >= 4, "python, go and java are scanned: {scanned}");
+    assert!(
+        scanned >= 5,
+        "mod, python, go, java and javascript are scanned: {scanned}"
+    );
 }
 
 /// A test-only resolver of the target kind: it owns '.ptr' files, each holding a site that names Circle, and resolves it to
@@ -564,6 +596,10 @@ fn collision_files() -> Vec<(&'static str, &'static str)> {
             "package shapes;\n\npublic class Circle {\n    public void area() {}\n\n    public static void helper() {}\n\n    public static void run(Circle c) {\n        helper();\n        c.area();\n    }\n}\n",
         ),
         (
+            "js/shapes.js",
+            "export class Circle {\n  area() {\n    return 1;\n  }\n}\n\nexport function helper() {}\n\nexport function run(c) {\n  helper();\n  c.area();\n}\n",
+        ),
+        (
             "docs/guide.md",
             "# Guide\n\nSee `Circle()` and `helper()`.\n",
         ),
@@ -608,6 +644,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "src/lib.rs:Circle",
         "go/shapes.go:Circle",
         "java/shapes/Circle.java:shapes.Circle",
+        "js/shapes.js:Circle",
     ] {
         assert!(circle.contains(t), "{t} missing from {circle}");
     }
@@ -618,9 +655,23 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
         "src/lib.rs:helper",
         "go/shapes.go:helper",
         "java/shapes/Circle.java:shapes.Circle.helper",
+        "js/shapes.js:helper",
     ] {
         assert!(helper.contains(t), "{t} missing from {helper}");
     }
+    // the JavaScript sites name their own partition only: helper() and the qualified c.area()
+    let js = edges_of(&data, "js/shapes.js");
+    assert_eq!(js.len(), 2, "{js:?}");
+    assert!(js.iter().all(|l| l.contains("|js.name|")), "{js:?}");
+    assert!(
+        js.iter().all(|l| l
+            .split('|')
+            .next_back()
+            .unwrap()
+            .split(" | ")
+            .all(|t| t.starts_with("js/"))),
+        "{js:?}"
+    );
     // the Go and Java sites name their own partition only: the call helper() and the qualified call c.area(), and in Go the type names
     let go = edges_of(&data, "go/shapes.go");
     assert_eq!(go.len(), 4, "{go:?}");
@@ -646,7 +697,7 @@ fn candidates_of_a_code_site_stay_in_its_own_partition_and_markdown_sees_all() {
             .all(|t| t.starts_with("java/"))),
         "{java:?}"
     );
-    for id in ["python", "go", "java"] {
+    for id in ["python", "go", "java", "javascript"] {
         assert_eq!(
             count(
                 &data,
@@ -1352,7 +1403,7 @@ fn go_and_java_are_tier_one_recorded_in_the_partitions_and_never_prove() {
             l.id
         );
     }
-    assert_eq!(tier1::IDS, ["go", "java", "python"]);
+    assert_eq!(tier1::IDS, ["go", "java", "javascript", "python"]);
 }
 
 #[test]

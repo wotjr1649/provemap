@@ -6,6 +6,7 @@ mod conformance;
 
 use conformance::go_adapter::GoAdapter;
 use conformance::java_adapter::JavaAdapter;
+use conformance::javascript_adapter::JavaScriptAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
 use conformance::python_adapter::PythonAdapter;
@@ -25,6 +26,16 @@ fn go_incremental_equals_full() {
 #[test]
 fn java_incremental_equals_full() {
     ops::seeds_parallel(&[&JavaAdapter], "java", "java_incremental").unwrap();
+}
+
+#[test]
+fn javascript_incremental_equals_full() {
+    ops::seeds_parallel(
+        &[&JavaScriptAdapter],
+        "javascript",
+        "javascript_incremental",
+    )
+    .unwrap();
 }
 
 #[test]

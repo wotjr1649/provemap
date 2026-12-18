@@ -16,6 +16,7 @@ pub fn mixed() -> Dispatch {
         Box::new(crate::rust::Rust),
         Box::new(crate::tier1::go::extractor()),
         Box::new(crate::tier1::java::extractor()),
+        Box::new(crate::tier1::javascript::extractor()),
         Box::new(crate::tier1::python::extractor()),
         Box::new(crate::typescript::TypeScript::default()),
         Box::new(Markdown),

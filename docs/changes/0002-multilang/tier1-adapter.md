@@ -2,7 +2,9 @@
 
 Status: **proposed design, revision 2 (after independent review of revision 1), not an approved record.** Part of
 revision 5 (owner approval of 2026-12-17; proposal SHA-256 `84a45b0b…0326fbc`). Revised on 2026-12-18 with the owner's
-approval (`status.md` Log): the wording of §1 (Spec rows, the `Rules` hooks) and the `java` row of §3. Design only: no product code, no
+approval (`status.md` Log): the wording of §1 (Spec rows, the `Rules` hooks) and the `java` row of §3; and on 2026-12-18, again with the
+owner's approval (`status.md` Log), §3 "JavaScript ownership transition" steps 2 and 3 (the side inputs are emitted for the four extensions
+only; `shares` covers every path the detector gives JavaScript). Design only: no product code, no
 dependency added. Base: `main` at `7841bcd` (`Extractor::tier`, `meta.partitions`, the S5-4 store guard, the
 conformance runner and the owner's F1 rule for TypeScript exist there).
 Expected answers below are derived from the upstream query text and grammar documentation and have **not been run**;
@@ -288,10 +290,13 @@ pull request. A measurement over budget stops C# and returns the question to the
    manifest requires at most one member to claim a path.
 2. The JavaScript extractor also emits, in its own partition and with unchanged kinds and attributes, the two side inputs TypeScript
    reads today: `ambient_module` symbols and the `reference` symbols (`jspath`, `jstypes`, `jsspec`), by calling the existing
-   `javascript_symbols` and `reference_symbols`. The TypeScript resolver reads exactly those two kinds from `javascript` through a rule
+   `javascript_symbols` and `reference_symbols`, **for files with the four extensions `.js .jsx .mjs .cjs` only** (the extensions
+   TypeScript read them from; a file the detector gives JavaScript with another extension, such as `.es6` or `.jsm`, has none, as before). The TypeScript resolver reads exactly those two kinds from `javascript` through a rule
    named in architecture §7 (`language IN ('typescript','javascript')` for those kinds only); the §7 scan test lists the exception.
-3. **A new `Extractor::shares(path)` hook, default `false`**, is true for TypeScript on the four extensions: "a path another partition
-   owns that my proofs read as an ordinary file and whose changes reach me". It is used in three places in `index.rs`, which
+3. **A new `Extractor::shares(path)` hook, default `false`**, is true for TypeScript on **every path the detector gives `javascript`** (the paths the `javascript` member owns: the four extensions
+   in any case, and the others the detector decides without content, such as `.es6` and `.jsm`): "a path another partition
+   owns that my proofs read as an ordinary file and whose changes reach me". Sharing only the four extensions would make the other
+   paths foreign to TypeScript, so that an import of `./x.es6` would change from `missing_file` (today) to `cfg_unknown`. It is used in three places in `index.rs`, which
    revision 1 missed: (a) the `Foreign` closure of a member treats a path as foreign only when another member owns it and the
    member does not share it (so `./x.js` probes keep today's proofs); (b) `partition_scope` takes the member and keeps, for it,
    the changed symbols and files of paths it owns **or shares** (`Dispatch::importers`, `Dispatch::path_dependents` and the update

@@ -1014,6 +1014,9 @@ impl R<'_> {
         Ok(out)
     }
 
+    /// (Reads the `javascript` partition's `ambient_module` and `reference` symbols too, and no other kind of it: tier-1 adapter contract
+    /// §3, JavaScript ownership transition, step 2.)
+    ///
     /// The names of the ambient modules declared at the top level of script files (`declare module 'x'` in a module
     /// file augments the module instead), JavaScript files only when [R::allow_js]; `""` when one may declare any (an
     /// indexed file whose text was not read, or a JavaScript file that cannot be lexed).
@@ -1025,7 +1028,7 @@ impl R<'_> {
         let counts = |p: &str| is_typescript(p) || (js && is_javascript(p));
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT path, name FROM symbols WHERE language = 'typescript' AND kind = ?1 AND visibility = ?2")?;
+            .prepare_cached("SELECT path, name FROM symbols WHERE language IN ('typescript', 'javascript') AND kind = ?1 AND visibility = ?2")?;
         let mut names = stmt
             .query_map([kind::AMBIENT_MODULE, vis::GLOBAL], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -1114,7 +1117,7 @@ impl R<'_> {
         }
         let js = self.allow_js()?;
         let mut stmt = self.conn.prepare_cached(
-            "SELECT path, name, signature FROM symbols WHERE language = 'typescript' AND kind = ?1",
+            "SELECT path, name, signature FROM symbols WHERE language IN ('typescript', 'javascript') AND kind = ?1",
         )?;
         let refs = stmt
             .query_map([kind::REFERENCE], |r| {
@@ -1145,7 +1148,7 @@ impl R<'_> {
     fn may_augment(&mut self, path: &str, global: bool) -> store::Result<bool> {
         if self.w.augmented.is_none() {
             let mut stmt = self.conn.prepare_cached(
-                "SELECT path, name FROM symbols WHERE language = 'typescript' AND kind = ?1",
+                "SELECT path, name FROM symbols WHERE language IN ('typescript', 'javascript') AND kind = ?1",
             )?;
             let modules = stmt
                 .query_map([kind::AMBIENT_MODULE], |r| {

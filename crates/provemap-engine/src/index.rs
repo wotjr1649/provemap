@@ -165,6 +165,11 @@ pub trait Extractor: Sync {
     fn tier(&self) -> u8 {
         2
     }
+    /// Whether a path another partition owns is one this extractor's proofs read as an ordinary file and whose changes reach it
+    /// (tier-1 adapter contract §3, JavaScript ownership transition, step 3). Default: no.
+    fn shares(&self, _path: &str) -> bool {
+        false
+    }
     /// The dialect of a path inside this extractor's language (`tsx`, `cargo`, `json`...), or `None` for a file it does not
     /// own. It selects the extraction in [Extractor::extract] and is not stored.
     fn language(&self, path: &str) -> Option<&'static str>;
@@ -315,9 +320,14 @@ impl Dispatch {
             .map(|m| {
                 let (all, me) = (all.clone(), m.name());
                 Arc::new(move |p: &str| {
+                    // a path another member owns is foreign to this one unless this one shares it: it reads that path as an ordinary file
                     all.iter()
                         .find_map(|w| w.upgrade().filter(|m| m.language(p).is_some()))
                         .is_some_and(|m| m.name() != me)
+                        && !all
+                            .iter()
+                            .filter_map(|w| w.upgrade())
+                            .any(|m| m.name() == me && m.shares(p))
                 }) as Foreign
             })
             .collect();
@@ -332,18 +342,21 @@ impl Dispatch {
     }
 }
 
-/// The changes and files of one partition: the symbol changes of files it owns, and the files it owns or that no
-/// partition owns (a path-only file may be what a module specifier names).
+/// The changes and files of one partition: the symbol changes of files it owns or shares ([Extractor::shares], when `shares` is on),
+/// and the files it owns or shares or that no partition owns (a path-only file may be what a module specifier names).
 fn partition_scope<'a>(
     owner: &dyn Fn(&str) -> Option<&'static str>,
-    name: &str,
+    member: &dyn Extractor,
+    shares: bool,
     changed: &[SymbolChange<'a>],
     files: &[String],
 ) -> (Vec<SymbolChange<'a>>, Vec<String>) {
+    let name = member.name();
+    let shared = |p: &str| shares && member.shares(p);
     (
         changed
             .iter()
-            .filter(|c| owner(&c.key.path) == Some(name))
+            .filter(|c| owner(&c.key.path) == Some(name) || shared(&c.key.path))
             .map(|c| SymbolChange {
                 key: c.key,
                 before: c.before,
@@ -352,7 +365,7 @@ fn partition_scope<'a>(
             .collect(),
         files
             .iter()
-            .filter(|f| owner(f).is_none_or(|o| o == name))
+            .filter(|f| owner(f).is_none_or(|o| o == name) || shared(f))
             .cloned()
             .collect(),
     )
@@ -421,7 +434,7 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            let (c, f) = partition_scope(&|p| self.owner(p), &**m, true, changed, files);
             reach.add(m.importers(conn, &c, &f)?);
         }
         Ok(reach)
@@ -467,7 +480,7 @@ impl Extractor for Dispatch {
     ) -> store::Result<Reach> {
         let mut reach = Reach::default();
         for m in &self.members {
-            let (c, f) = partition_scope(&|p| self.owner(p), m.name(), changed, files);
+            let (c, f) = partition_scope(&|p| self.owner(p), &**m, true, changed, files);
             reach.add(m.path_dependents(conn, &c, &f)?);
         }
         Ok(reach)
@@ -509,6 +522,9 @@ pub struct Invalidation {
     pub paths: bool,
     /// Rule 6: sites whose edge targets a symbol key defined in a changed file.
     pub targets: bool,
+    /// Step 3 of the JavaScript transition: a partition is reached by the changes of the paths it shares ([Extractor::shares]) as by
+    /// those it owns (the scope filter, and so the name set).
+    pub shares: bool,
 }
 
 impl Default for Invalidation {
@@ -520,6 +536,7 @@ impl Default for Invalidation {
             inputs: true,
             paths: true,
             targets: true,
+            shares: true,
         }
     }
 }
@@ -1911,7 +1928,7 @@ impl<E: Extractor> Indexer<E> {
         // Each partition is reached by what changed in its own files and inputs only.
         for m in &members {
             let name = m.name();
-            let (mine, mine_files) = partition_scope(&owner, name, &changed, &files);
+            let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
             let mut reach = Reach::default();
             let some = !mine.is_empty() || !mine_files.is_empty();
             if rules.inputs

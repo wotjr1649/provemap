@@ -555,6 +555,10 @@ fn resolver_queries_carry_a_language_predicate() {
     }
     let mut bad = vec![];
     let mut seen = 0;
+    // the one exception (tier-1 adapter contract §3, JavaScript ownership transition step 2, architecture §7): the TypeScript resolver
+    // reads the ambient modules and the references of javascript files too, and no other kind
+    let exception = "language IN ('typescript', 'javascript') AND kind = ?1";
+    let mut exceptions = vec![];
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         for (at, _) in text
@@ -572,6 +576,29 @@ fn resolver_queries_carry_a_language_predicate() {
             }
             let literal = &text[start..end];
             seen += 1;
+            if literal.contains(exception) {
+                // the statement is bound to one of the two kinds, named at its call
+                let call = &text[end..(end + 400).min(text.len())];
+                let kinds: Vec<&str> = [
+                    "AMBIENT_MODULE",
+                    "REFERENCE",
+                    "CONFIG",
+                    "MODULE",
+                    "FUNCTION",
+                    "CLASS",
+                    "IMPORT",
+                    "EXPORT",
+                    "VARIABLE",
+                ]
+                .into_iter()
+                .filter(|k| call.contains(&format!("kind::{k}")))
+                .collect();
+                exceptions.push(format!(
+                    "{}: {kinds:?}",
+                    file.file_name().unwrap().to_string_lossy()
+                ));
+                continue;
+            }
             if !(literal.contains("language = ") || literal.contains("{LANG}")) {
                 let line = text[..at].matches('\n').count() + 1;
                 bad.push(format!(
@@ -586,6 +613,14 @@ fn resolver_queries_carry_a_language_predicate() {
         bad.is_empty(),
         "statements without a language predicate: {bad:?}"
     );
+    // three statements read the javascript partition: the ambient modules, the references and the augmenting modules
+    assert_eq!(exceptions.len(), 3, "{exceptions:?}");
+    for e in &exceptions {
+        assert!(
+            e.ends_with("[\"AMBIENT_MODULE\"]") || e.ends_with("[\"REFERENCE\"]"),
+            "a statement reads a kind of javascript other than ambient_module and reference: {e}"
+        );
+    }
 }
 
 /// The language-neutral part of the guarantee: on a tree of both languages each language's sites get the edge they get alone.

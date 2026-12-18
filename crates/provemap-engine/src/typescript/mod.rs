@@ -25,9 +25,9 @@ use std::sync::Mutex;
 pub use modules::{IndexFs, outside_root_specifier};
 
 /// Bump whenever the facts the TypeScript extractor stores for the same bytes change (architecture §2, engine identity).
-pub const EXTRACTOR_VERSION: u32 = 1;
+pub const EXTRACTOR_VERSION: u32 = 2;
 /// Bump whenever the edge the TypeScript binder gives the same graph changes.
-pub const RESOLVER_VERSION: u32 = 1;
+pub const RESOLVER_VERSION: u32 = 2;
 
 /// The TypeScript extractor. It keeps the module resolver and the symbol tables it has loaded for the graph state of
 /// the write transaction being resolved, and drops them when that state changes ([resolve::World]).
@@ -47,11 +47,6 @@ impl Extractor for TypeScript {
             Some("tsx")
         } else if name.ends_with(".ts") || name.ends_with(".mts") || name.ends_with(".cts") {
             Some("typescript")
-        } else if [".js", ".jsx", ".mjs", ".cjs"]
-            .iter()
-            .any(|e| name.ends_with(e))
-        {
-            Some("javascript")
         } else if name.ends_with(".json") {
             Some("json")
         } else if name == ".gitignore" {
@@ -61,17 +56,20 @@ impl Extractor for TypeScript {
         }
     }
 
+    /// The JavaScript files the `javascript` partition owns are ordinary files to this resolver, and their changes reach it (tier-1
+    /// adapter contract §3, JavaScript ownership transition, step 3). That is every path the detector gives JavaScript, not only the four
+    /// extensions TypeScript used to claim: the `javascript` member owns them all, and a `./x.es6` import must stay as on the base, a file
+    /// this resolver reads as an ordinary one.
+    fn shares(&self, path: &str) -> bool {
+        crate::detect::detect(path, "") == "javascript"
+    }
+
     fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
         Ok(match language {
             "typescript" | "tsx" => {
                 let (mut symbols, sites) = extract::extract(path, text, language == "tsx")?;
                 symbols.extend(reference_symbols(path, text, false));
                 (symbols, sites)
-            }
-            "javascript" => {
-                let mut symbols = javascript_symbols(path, text);
-                symbols.extend(reference_symbols(path, text, true));
-                (symbols, vec![])
             }
             "json" => (json_symbols(path, text), vec![]),
             "gitignore" => (vec![config_symbol(path, text)], vec![]),
@@ -107,8 +105,8 @@ impl Extractor for TypeScript {
         changed: &[SymbolChange],
         files: &[String],
     ) -> store::Result<Reach> {
-        let every = changed.iter().any(|c| self.language(&c.key.path).is_some())
-            || files.iter().any(|f| self.language(f).is_some());
+        let mine = |p: &str| self.language(p).is_some() || self.shares(p);
+        let every = changed.iter().any(|c| mine(&c.key.path)) || files.iter().any(|f| mine(f));
         Ok(Reach {
             every,
             ..Reach::default()
@@ -363,7 +361,7 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
 /// `/// <reference path|types>` directives (`path`, `types`), and its module specifiers that leave the root
 /// (`spec`; `jsspec` in a JavaScript file, which counts only under `allowJs`), `/` standing for any when one cannot
 /// be read (architecture §7).
-fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
+pub(crate) fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
     // a JavaScript file's count only under `allowJs`
     let mut found: Vec<(&str, String)> = packages::references(text)
         .into_iter()
@@ -408,7 +406,7 @@ fn reference_symbols(path: &str, text: &str, js: bool) -> Vec<Symbol> {
 
 /// The ambient modules a JavaScript file declares at its top level, which count only under `allowJs` (resolve.rs
 /// `allow_js`): one global symbol per name, or one named `""` when the file cannot be lexed (architecture §7).
-fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
+pub(crate) fn javascript_symbols(path: &str, text: &str) -> Vec<Symbol> {
     // a `\u` escape may spell either word in an identifier
     if !packages::may_declare(text) {
         return vec![];

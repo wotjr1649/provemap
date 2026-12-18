@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "baseUrl": ".",
+    "paths": { "aliased": ["src/lib.ts"], "aliased2": ["src/util.ts"] }
+  }
+}

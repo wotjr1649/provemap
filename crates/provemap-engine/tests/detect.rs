@@ -1462,6 +1462,7 @@ fn manifest_dispatch() -> Dispatch {
         Box::new(TypeScript::default()),
         Box::new(provemap_engine::tier1::go::extractor()),
         Box::new(provemap_engine::tier1::java::extractor()),
+        Box::new(provemap_engine::tier1::javascript::extractor()),
         Box::new(provemap_engine::tier1::python::extractor()),
     ])
 }
@@ -2425,11 +2426,11 @@ fn owner_wins_over_detector() {
     let settings: [(&str, [&str; 5]); 3] = [
         (
             "full",
-            ["typescript", "typescript", "typescript", "rust", "rust"],
+            ["typescript", "javascript", "typescript", "rust", "rust"],
         ),
         (
             "typescript alone",
-            ["typescript", "typescript", "typescript", "toml", "toml"],
+            ["typescript", "javascript", "typescript", "toml", "toml"],
         ),
         (
             "rust alone",
@@ -3397,6 +3398,7 @@ fn check_status(
     let mut partitions = both_partitions();
     partitions.insert("go".to_string(), 1);
     partitions.insert("java".to_string(), 1);
+    partitions.insert("javascript".to_string(), 1);
     partitions.insert("python".to_string(), 1);
     if s.partitions != partitions {
         return Err(format!("partitions {:?}", s.partitions));
@@ -3486,12 +3488,12 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "45c2da2f383f24171b3b1b52ac8a616a8a4c45d1876013c61562edd6acf2d249"
+        "92c444836dbaa11ce3a76093f5741c8dcc8d0421c3192e1f97ccdaf28e589e98"
     );
     assert_eq!(
         history.lines().count(),
-        8,
-        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers"
+        9,
+        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition appends one more"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);

@@ -1,14 +1,13 @@
-//! Language conformance (design 2.4, spec B3, row 4), the one-rule-off lane: the mutation matrix of each fixture as data (owner Q6).
+//! Language conformance (design 2.4, spec B3, row 4), the one-rule-off lane: the mutation matrix of each fixture as data (owner Q6). This binary holds the
+//! Rust, TypeScript and Markdown group; the Tier 1 languages and the Tier 1 mixed fixtures have their own binaries (`conformance_matrix_tier1`,
+//! `conformance_matrix_mixed`), so that no binary holds more CPU-bound tests than four cores carry (the 60-second rule, B11).
 
 mod common;
 mod conformance;
 
 use conformance::adapter::{Adapter, Rule};
-use conformance::go_adapter::GoAdapter;
-use conformance::java_adapter::JavaAdapter;
 use conformance::markdown_adapter::MarkdownAdapter;
 use conformance::ops;
-use conformance::python_adapter::PythonAdapter;
 use conformance::rust_adapter::RustAdapter;
 use conformance::typescript_adapter::TypeScriptAdapter;
 
@@ -19,36 +18,6 @@ fn markdown_mutation_matrix() {
         "markdown",
         "markdown_mutation",
         &MarkdownAdapter.mutation_rules(),
-    );
-}
-
-#[test]
-fn go_mutation_matrix() {
-    ops::matrix(
-        &[&GoAdapter],
-        "go",
-        "go_mutation",
-        &GoAdapter.mutation_rules(),
-    );
-}
-
-#[test]
-fn java_mutation_matrix() {
-    ops::matrix(
-        &[&JavaAdapter],
-        "java",
-        "java_mutation",
-        &JavaAdapter.mutation_rules(),
-    );
-}
-
-#[test]
-fn python_mutation_matrix() {
-    ops::matrix(
-        &[&PythonAdapter],
-        "python",
-        "python_mutation",
-        &PythonAdapter.mutation_rules(),
     );
 }
 
@@ -80,25 +49,6 @@ fn mixed_mutation_matrix() {
         &[&RustAdapter, &TypeScriptAdapter, &MarkdownAdapter],
         "mixed",
         "mixed_mutation",
-        &rules,
-    );
-}
-
-/// The Tier 1 fixture runs Rust's matrix as well; the mutations of Go, Java and Python in it carry their own partition.
-#[test]
-fn mixed_tier1_mutation_matrix() {
-    let rules: Vec<(u8, Rule)> = RustAdapter.mutation_rules();
-    ops::matrix(
-        &[
-            &RustAdapter,
-            &TypeScriptAdapter,
-            &MarkdownAdapter,
-            &GoAdapter,
-            &JavaAdapter,
-            &PythonAdapter,
-        ],
-        "mixed-tier1",
-        "mixed_tier1_mutation",
         &rules,
     );
 }
