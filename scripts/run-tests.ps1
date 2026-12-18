@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Verify -eq [bool]$Part) { throw 'give exactly one of -Part heavy|rest and -Verify' }
 
-$heavy = 'conformance_mixed_seeded', 'conformance_matrix', 'differential', 'conformance_seeded'
+$heavy = 'conformance_mixed_seeded', 'conformance_mixed_tier1_seeded', 'conformance_matrix', 'conformance_matrix_tier1', 'conformance_matrix_mixed', 'differential', 'conformance_seeded'
 
 $json = cargo metadata --no-deps --locked --format-version 1
 if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
