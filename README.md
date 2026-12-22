@@ -3,8 +3,9 @@
 Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
 relations are resolved, candidate or unresolved, never guessed.
 
-> **Windows development build** — [S7](docs/changes/0002-multilang/) includes the CLI and four MCP tools.
-> Host acceptance is still open.
+> **Windows development build** — a CLI and an MCP server with four read-only tools, not released. Host acceptance is
+> still open ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) is approved and
+> not yet built.
 
 ## Try it on Windows
 
@@ -30,8 +31,8 @@ The build does not install the plugin or change host settings. See [settings and
 ## Why
 
 Coding agents such as Claude Code and Codex keep asking the same questions: who calls this, what does this document
-point to, what breaks if I change this table. provemap answers from a graph of source code and Markdown documents that
-it keeps current as files are saved, and serves it over MCP (stdio).
+point to. provemap answers from a graph of source code and Markdown documents that it keeps current as files are saved,
+and serves it over MCP (stdio).
 
 ## Principles
 
@@ -43,23 +44,27 @@ it keeps current as files are saved, and serves it over MCP (stdio).
 - **Local only.** No network at run time, no telemetry, no LLM calls. Code never leaves the machine.
 - **Windows first.** Windows is the tier-1 platform, and provemap ships as one native binary.
 
-## Proof-of-concept scope
+## What it covers today
 
-- Rust, TypeScript/TSX, T-SQL (SQL Server) and Markdown, plus relations from TypeScript code to T-SQL procedures
-  and tables, and from Markdown documents to code.
-- Claude Code plugin and Codex configuration, both with hooks.
-- Rust, tree-sitter 0.27, comrak, SQLite (WAL) and the official Rust MCP SDK.
+- Rust and TypeScript/TSX: definitions, references and rule-based resolution.
+- JavaScript, Python, Go and Java: symbols and relations by name, never `resolved`.
+- Markdown: headings and anchors, document links and mentions of code, broken references (`drift`).
+- Not built: SQL Server T-SQL, and relations from TypeScript code to SQL.
+- A Claude Code plugin and a Codex configuration, both with hooks; neither is accepted on a host yet.
+
+Details and limits: [docs/language-support.md](docs/language-support.md). Built with Rust, tree-sitter 0.27, comrak,
+SQLite (WAL) and the official Rust MCP SDK.
 
 ## Documents
 
 | Document | Contents |
 |---|---|
+| [docs/STATUS.md](docs/STATUS.md) | Owner approvals in force, open obligations, known limits |
 | [docs/language-support.md](docs/language-support.md) | Graph support, detection tiers and parser versions by language |
 | [docs/architecture.md](docs/architecture.md) | Components and contracts |
 | [docs/decisions.md](docs/decisions.md) | Decision log with authority and revisit conditions |
-| [docs/feature-ledger.md](docs/feature-ledger.md) | What is taken from prior art, built new, deferred or skipped, and how that is decided |
-| [docs/research/2026-12-03-landscape.md](docs/research/2026-12-03-landscape.md) | Research behind the design |
-| [docs/changes/0001-poc](docs/changes/0001-poc/) | Intent, spec, plan and status of the proof of concept |
+| [docs/development.md](docs/development.md) | Commands, review and merge, CI, corpora and oracles |
+| [docs/changes/0003-redesign](docs/changes/0003-redesign/spec.md) | The current redesign: intent, spec, plan and status |
 
 ## License
 

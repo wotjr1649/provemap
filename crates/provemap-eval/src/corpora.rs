@@ -25,7 +25,7 @@ pub struct Corpus {
     pub licence: String,
     pub held_out: bool,
     /// 1 for the list as first merged, whose held-out flags follow the hash rule; a later batch holds corpora the
-    /// owner adds (spec A1), with held-out flags the owner chose (status.md Log).
+    /// owner adds (spec A1), with held-out flags the owner chose (archive/pre-0003:docs/changes/0001-poc/status.md Log).
     pub batch: u32,
     /// What the corpus would execute if built or installed: `build_scripts`, `proc_macros`, `install_scripts`,
     /// `clr`, `triggers`.

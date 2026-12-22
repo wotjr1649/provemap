@@ -24,25 +24,27 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 
 ## Changes
 
-- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says when
-  they are approved and how they are used.
-- One branch per task and a pull request into `main`. For a task that belongs to a change, its `status.md` is updated in
-  the same pull request with the step, proof and next action.
+- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says how
+  `status.md` is used.
+- One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
+  written per pull request.
 - A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
 
 ## Review and merge
 
-1. A read-only reviewer agent that did not write the change checks the pull request against AGENTS.md and, when it
-   belongs to a change, that change's records.
+1. A review is required when the pull request changes the store, the linker, answers, the MCP surface, path safety,
+   dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the change checks
+   it against AGENTS.md and, when it belongs to a change, that change's records.
 2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
    `Reviewer report`, naming the head commit SHA it
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
-3. The pull request is ready when the latest `Reviewer report` names the current head SHA and ends with
-   `0 open findings`, and the nightly gate (step 5) allows the merge. Whether an agent may merge it is decided by AGENTS.md.
+3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
+   `Reviewer report` names the current head SHA and ends with `0 open findings`. Whether an agent may merge it is decided
+   by AGENTS.md. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
 4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
    the diff for secrets and host paths with a search that prints only file and line, never the matched text.
-5. **Nightly gate.** A nightly failure blocks the next merge (spec B11) until it is fixed or the owner decides. A green `ci`
+5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
    does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
    `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
    may go ahead only when
@@ -111,8 +113,11 @@ A **data bump** is one pull request:
 5. Review the diff of the generated files and of the manifest's hand-written expectations, update the version line in `NOTICE`
    and the Tools row above.
 
-A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled; see
-the monthly triage in `docs/feature-ledger.md` for when one is taken and for the stop-and-escalate trigger. `THIRD_PARTY_NOTICES.md`,
+A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled: take
+one only when a language a user needs is missing, a manifest case is wrong, or the evidence matrix shows a mislabel. **Stop and
+escalate:** if two consecutive bumps change the label of more than 2 % of the files of the development corpora without an error
+being fixed, or the heuristics cannot be kept compilable, merge no further bump, keep the last accepted pinned data and return a
+new design to the owner. `THIRD_PARTY_NOTICES.md`,
 generated from `Cargo.lock` when the first release is built, does not list data: the release step must add the Linguist entry
 of `NOTICE`.
 
@@ -196,7 +201,7 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
   `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
   the cargo cache; `test-rest` saves it on a push to `main`.
-- Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
+- Workflows pin actions by commit SHA (official actions only: checkout and cache, each from a release at least 7 days old), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
@@ -324,7 +329,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
 somewhere): 0001 A4(b) (S7), A6 and A7 (S9), remaining A8 scoring (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B2, B3 and B5
 (S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section. 0002 B1 (S5) is covered by the
-`provemap-engine:test/detect` row (the pull-request proof is recorded in the change's `status.md`).
+`provemap-engine:test/detect` row (the pull-request proof is recorded in the pull-request description).
 
 **Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
 First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print
@@ -465,7 +470,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks.
   `cargo run -p provemap-eval --locked -- a1-rust <id>... [--misses <file>]` indexes fetched development corpora with
   the Rust extractor and prints spec A1's table and gates (held-out corpora are refused); oracle `external` answers are
-  left out of the recall and coverage denominators and count against precision (status.md Log, 2026-12-04). It refuses
+  left out of the recall and coverage denominators and count against precision (`archive/pre-0003:docs/changes/0001-poc/status.md` Log, 2026-12-04). It refuses
   held-out corpora; their goldens are generated at P9. A golden's first line is its header (corpus, repository, commit,
   tree digest, oracle version and settings, platform, date); each further line is one oracle edge at a site the kind
   table covers: the site's path and UTF-8 byte span in the BOM-less text, its kind and whether it is a method call, the
@@ -523,7 +528,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   need no parser; with `--mutation` the run checks the TypeScript column of the matrix of architecture §11.
 - `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
   --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
-  [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
+  [--tools ...] [--settle 5]` runs the freshness comparison (`archive/pre-0003:docs/changes/0001-poc/plan.md`, "Freshness comparison (D-029)") on
   fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
   git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
   generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
@@ -537,7 +542,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
   `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
   Its readings of the plan:
-  - P4r's preliminary comparison may run alongside development under plan.md revision 11. Freeze its measured
+  - P4r's preliminary comparison may run alongside development under revision 11 of the 0001 plan. Freeze its measured
     executables and inputs outside work trees; record each batch and its overlapping load, failures, interruptions
     and remaining coverage. Its timings and ratios are report only and do not block subsequent development. P9's
     formal measurement rules and all D-028 safety conditions still apply at their respective stages.
@@ -572,7 +577,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
     `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
     the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
   The operator takes condition 7's snapshots before and after every probe and session run.
-- Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
+- Nothing is installed in TypeScript corpora (owner decision, `archive/pre-0003:docs/changes/0001-poc/status.md` Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
   deployed only if every statement in it is `CREATE` or `ALTER` of a schema, type, table, view, function, procedure,

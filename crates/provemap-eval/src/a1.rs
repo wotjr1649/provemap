@@ -1,7 +1,7 @@
 //! A1 resolution quality against oracle goldens (spec A1, "Oracle contract"), for the development part.
 //!
-//! Reading (owner decision 2026-12-04, status.md Log): an oracle answer of `external` is not an oracle edge with a
-//! target, so it is left out of the recall and coverage denominators; a `resolved` edge at such a site, or at a
+//! Reading (owner decision 2026-12-04, archive/pre-0003:docs/changes/0001-poc/status.md Log): an oracle answer of
+//! `external` is not an oracle edge with a target, so it is left out of the recall and coverage denominators; a `resolved` edge at such a site, or at a
 //! covered site without any oracle answer, is wrong. Agreement with `external` answers is reported only.
 
 use std::collections::BTreeMap;

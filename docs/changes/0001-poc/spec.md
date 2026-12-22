@@ -1,6 +1,6 @@
 # 0001-poc — Spec
 
-Status: **approved** (revision 6, 2026-12-03; see status.md for the approval record). Implements [intent.md](intent.md). Contracts are owned by
+Status: **approved** (revision 6, 2026-12-03; see `archive/pre-0003:docs/changes/0001-poc/status.md` for the approval record). Implements `archive/pre-0003:docs/changes/0001-poc/intent.md`. Contracts are owned by
 [docs/architecture.md](../../architecture.md).
 
 ## Venues
@@ -79,7 +79,7 @@ New repository; nothing existing changes. The owner's grammar repositories are o
 
 ## Non-goals
 
-As in [intent.md](intent.md) §Limits.
+As in `archive/pre-0003:docs/changes/0001-poc/intent.md` §Limits.
 
 ## O-5 amendment — approved revision 12
 

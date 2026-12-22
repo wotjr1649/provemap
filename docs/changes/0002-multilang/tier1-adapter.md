@@ -367,9 +367,9 @@ Dependency for Python: `tree-sitter-python = "=0.25.0"` from the registry (publi
 `293fdc02…`; `cargo deny check licenses sources bans` passes; every cargo command uses `--locked` except the one that updates the
 lock. Go v0.25.0 (2025-08-29) is a registry crate over seven days old, and C# v0.25.0 is one from 2026-12-23 (D-045; v0.24.0 is not adopted); Java and JavaScript are git
 dependencies pinned by full commit (§3). Each needs the owner's decision naming source and pin before it is added, recorded in
-`status.md`.
+the `status.md` of the change that adds it.
 
-Decided by the owner on 2026-12-17, who accepted all five of the independent reviewer's recommendations (recorded as D-041 to D-045 in `docs/decisions.md`):
+Decided by the owner on 2026-12-17, who accepted all five of the independent reviewer's recommendations (recorded as D-041 to D-045; D-041, done, is at the tag `archive/pre-0003`, the others in `docs/decisions.md`):
 1. (D-041) Since D-040 upgrades may share a pull request, and an addition was never an upgrade; this plan adds Python with its adapter in one pull
    request. *Decision:* allow it. An addition is not an upgrade, a dependency without its adapter is dead code, and the pull
    request needs the owner's merge approval anyway; record the source and pin decision in `status.md` before the dependency commit

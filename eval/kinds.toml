@@ -1,5 +1,5 @@
 # Kind table for oracle edges: docs/changes/0001-poc/spec.md, "Oracle contract" ("Kind of an oracle edge").
-# Fixed in P0; a change needs the owner's approval (AGENTS.md, D-023).
+# Fixed in P0; a change needs the owner's approval (AGENTS.md).
 #
 # Node types and field names are those of the pinned grammars' node-types.json:
 #   tree-sitter-rust        ae52483e9462d2f1f8e689650cf6191f3ce5df85 (tag v1.1.0): src/node-types.json
