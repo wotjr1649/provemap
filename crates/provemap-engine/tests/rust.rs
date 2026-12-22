@@ -2188,3 +2188,28 @@ fn nested_module_declarations_swapped_around_macros_update_like_full_builds() {
         )],
     );
 }
+
+/// A `cfg` predicate nested past the extraction depth is not evaluated: its item may not exist.
+#[test]
+fn a_deeply_nested_cfg_predicate_is_not_evaluated() {
+    let lib = format!(
+        "#[cfg({}test{})]\npub fn f() {{}}\npub fn h() {{ f /*1*/(); }}\n",
+        "all(".repeat(100_000),
+        ")".repeat(100_000)
+    );
+    let g = Graph::new(
+        "rs_deep_cfg",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", &lib),
+        ],
+    );
+    let (status, reason, ..) = g.edge("src/lib.rs", "^f /*1*/");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("cfg_unknown"))
+    );
+}
