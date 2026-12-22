@@ -217,6 +217,9 @@ pub trait Extractor: Sync {
         }
         .map(Some)
     }
+    /// Rewrites what in one file's symbol rows moves with the text although it names the same thing (a byte offset), so
+    /// that rule 2 compares meaning, not positions. `symbols` holds every row of the file with its name start.
+    fn comparable(&self, _symbols: &mut [(u32, SymbolKey, SymbolRow)]) {}
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
     /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
     fn importers(
@@ -424,6 +427,11 @@ impl Extractor for Dispatch {
                 "no partition owns the file of the site in {}",
                 site.key.path
             ))),
+        }
+    }
+    fn comparable(&self, symbols: &mut [(u32, SymbolKey, SymbolRow)]) {
+        if let Some(m) = symbols.first().and_then(|s| self.owner_member(&s.1.path)) {
+            m.comparable(symbols);
         }
     }
     fn importers(
@@ -1835,7 +1843,7 @@ impl<E: Extractor> Indexer<E> {
         if store::partitions_record(tx.conn())?.is_none() {
             tx.set_meta("partitions", &partitions)?;
         }
-        let before = symbol_rows(tx.conn(), &paths)?;
+        let before = symbol_rows(&self.extractor, tx.conn(), &paths)?;
         // files added or removed
         let mut files = vec![];
         for (path, change) in &changes {
@@ -1854,7 +1862,7 @@ impl<E: Extractor> Indexer<E> {
                 None => tx.remove_file(path)?,
             }
         }
-        let after = symbol_rows(tx.conn(), &paths)?;
+        let after = symbol_rows(&self.extractor, tx.conn(), &paths)?;
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
         for key in keys {
@@ -2056,17 +2064,20 @@ pub type SymbolRow = (
     (Option<String>, Option<String>, Option<i64>),
 );
 
-/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
+/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature, each file's
+/// rows as [Extractor::comparable] rewrites them.
 fn symbol_rows(
+    extractor: &impl Extractor,
     conn: &Connection,
     paths: &[String],
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal, name_start FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
+                r.get(11)?,
                 SymbolKey {
                     path: r.get(0)?,
                     kind: r.get(1)?,
@@ -2082,10 +2093,9 @@ fn symbol_rows(
                 ),
             ))
         })?;
-        for row in rows {
-            let (k, v) = row?;
-            out.insert(k, v);
-        }
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        extractor.comparable(&mut rows);
+        out.extend(rows.into_iter().map(|(_, k, v)| (k, v)));
     }
     Ok(out)
 }

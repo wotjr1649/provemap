@@ -6,7 +6,7 @@
 mod common;
 
 use common::{dump, indexer_with, put, tmp, ts_full_dump, ts_indexer};
-use provemap_engine::index::Dispatch;
+use provemap_engine::index::{Dispatch, Indexer};
 use provemap_engine::store::{Reader, completion};
 use provemap_engine::tier1::javascript;
 use provemap_engine::typescript::TypeScript;
@@ -2191,6 +2191,103 @@ fn tsconfig_extends_any_json_file() {
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {
     assert_eq!(dump(data), ts_full_dump(root, &base.join(step)), "{step}");
+}
+
+/// An indexed tree whose every update is checked against a full build.
+struct Updated {
+    base: PathBuf,
+    root: PathBuf,
+    data: PathBuf,
+    ix: Indexer<TypeScript>,
+}
+
+impl Updated {
+    fn new(name: &str, files: &[(&str, &str)]) -> Updated {
+        let base = tmp(name);
+        let (root, data) = (base.join("root"), base.join("data"));
+        for (p, text) in files {
+            put(&root, p, text);
+        }
+        let mut ix = ts_indexer(&root, &data);
+        ix.sweep().unwrap();
+        Updated {
+            base,
+            root,
+            data,
+            ix,
+        }
+    }
+
+    /// Writes (`Some`) or deletes (`None`) files, updates them by path, asserts that the graph equals a full build, and
+    /// returns the number of sites re-resolved.
+    fn step(&mut self, what: &str, edits: &[(&str, Option<&str>)]) -> usize {
+        for (path, text) in edits {
+            match text {
+                Some(text) => put(&self.root, path, text),
+                None => std::fs::remove_file(self.root.join(path)).unwrap(),
+            }
+        }
+        let paths: Vec<String> = edits.iter().map(|e| e.0.to_string()).collect();
+        let report = self.ix.update(&paths).unwrap();
+        check(&self.base, &self.root, &self.data, what);
+        report.resolved
+    }
+
+    fn sites(&self, path: &str) -> usize {
+        Reader::open(&self.data)
+            .unwrap()
+            .read(|conn| {
+                Ok(
+                    conn.query_row("SELECT count(*) FROM sites WHERE path = ?1", [path], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+            .value as usize
+    }
+}
+
+#[test]
+fn an_edit_that_only_moves_definitions_re_resolves_only_its_own_file() {
+    let a = "import { Base } from './lib';\nexport class K extends Base {\n  m() { this.hi(); }\n}\n\
+             const v: Base = new Base();\nexport { v };\nexport namespace N { export class B {} export import A = N.B; }\n";
+    let mut u = Updated::new(
+        "ts_moved_offsets",
+        &[
+            ("lib.ts", "export class Base { hi() {} }\n"),
+            ("a.ts", a),
+            (
+                "other.ts",
+                "export function f() { g(); }\nfunction g() {}\n",
+            ),
+        ],
+    );
+    let moved = format!("// a comment above every definition\n{a}");
+    let resolved = u.step("moved", &[("a.ts", Some(&moved))]);
+    assert_eq!(resolved, u.sites("a.ts"));
+}
+
+#[test]
+fn a_name_rebound_by_an_inner_declaration_equals_a_full_build() {
+    // the text of `extends Base` stays; what it names changes with a declaration added or removed beside it
+    let a = |inner: &str| {
+        format!(
+            "import {{ Base }} from './lib';\nexport namespace N {{\n{inner}  export class K extends Base {{}}\n  \
+             export const k: K = null!;\n}}\n"
+        )
+    };
+    let inner = "  const Base = null! as any;\n";
+    let mut u = Updated::new(
+        "ts_rebound",
+        &[
+            ("lib.ts", "export class Base { hi() {} }\n"),
+            ("a.ts", &a("")),
+            ("user.ts", "import { N } from './a';\nN.k.hi();\n"),
+        ],
+    );
+    u.step("inner-added", &[("a.ts", Some(&a(inner)))]);
+    u.step("inner-removed", &[("a.ts", Some(&a("")))]);
 }
 
 /// The dispatch of the tests that index JavaScript files: since the transition TypeScript no longer owns `.js .jsx .mjs .cjs`, the

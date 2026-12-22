@@ -197,7 +197,10 @@ On a commit the set of reference sites to re-resolve is the union of:
    it to another impl block of that type, inherent or of another trait, changes only its parent; a Rust use binding's
    signature is its target path, so a re-pointed `use` or re-export counts; a Rust `macro_rules!` definition's signature
    lists the `mod x;` declarations before it in its file, by qualified name, so moving it past one, or reordering them
-   around it, changes it);
+   around it, changes it). A TypeScript signature or `super:` attribute that holds a byte offset into its file is compared by
+   the declaration the offset names (kind, qualified name, ordinal, and how many declarations of that name the file has),
+   not by the offset: an edit that only moves definitions changes none of them, and a name that comes to bind another
+   declaration does;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
    item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one

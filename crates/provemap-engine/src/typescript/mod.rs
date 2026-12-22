@@ -11,12 +11,13 @@
 pub(crate) mod extract;
 pub(crate) mod modules;
 pub(crate) mod packages;
+mod reach;
 pub(crate) mod resolve;
 
 use crate::confine::Root;
 use crate::discover::Hidden;
-use crate::index::{Extraction, Extractor, Foreign, Reach, SiteRow, SymbolChange};
-use crate::model::{Edge, Span, Symbol};
+use crate::index::{Extraction, Extractor, Foreign, Reach, SiteRow, SymbolChange, SymbolRow};
+use crate::model::{Edge, Span, Symbol, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -99,6 +100,10 @@ impl Extractor for TypeScript {
     ) -> store::Result<Edge> {
         let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
         resolve::resolve(&mut world, conn, site, foreign)
+    }
+
+    fn comparable(&self, symbols: &mut [(u32, SymbolKey, SymbolRow)]) {
+        reach::comparable(symbols);
     }
 
     // shortcut: any change to a TypeScript or JSON symbol, and any file added or removed, re-resolves every site
