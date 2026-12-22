@@ -30,14 +30,22 @@ for ($i = $start + 1; $i -lt $lines.Count; $i++) {
 # Cargo targets that cargo test runs, and the names of their ignored tests.
 $json = cargo metadata --no-deps --locked --format-version 1
 if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
+$metadata = $json | ConvertFrom-Json
 $targets = [ordered]@{}   # key -> executable stem
-foreach ($package in ($json | ConvertFrom-Json).packages) {
+$names = @{}   # package id -> name
+$docRoots = @{}   # doc test key -> package directory, relative to the workspace
+foreach ($package in $metadata.packages) {
+    $names[$package.id] = $package.name
     foreach ($target in $package.targets) {
         if (-not $target.test) { continue }
         $stem = $target.name.Replace('-', '_')
         if ($target.kind -contains 'lib') {
             $targets["$($package.name):lib"] = $stem
-            if ($target.doctest) { $targets["$($package.name):doc"] = $stem }
+            if ($target.doctest) {
+                $targets["$($package.name):doc"] = $stem
+                $root = [System.IO.Path]::GetRelativePath($metadata.workspace_root, (Split-Path $package.manifest_path))
+                $docRoots["$($package.name):doc"] = "$($root.Replace('\', '/'))/" -replace '^\./$'
+            }
         } elseif ($target.kind -contains 'bin') {
             $targets["$($package.name):bin/$($target.name)"] = $stem
         } elseif ($target.kind -contains 'test') {
@@ -48,25 +56,31 @@ foreach ($package in ($json | ConvertFrom-Json).packages) {
 $code = New-Object System.Collections.Generic.List[string]
 $targets.Keys | ForEach-Object { $code.Add($_) }
 $ignored = New-Object System.Collections.Generic.List[string]
-# cargo prints the "Running <binary>" lines on stderr and the test names on stdout: read both, in order.
-$listing = cargo test --workspace --locked -- --list --ignored 2>&1 | ForEach-Object { "$_" }
-if ($LASTEXITCODE -ne 0) { throw "cargo test --list failed with exit code $LASTEXITCODE" }
-$current = $null
-foreach ($line in $listing) {
-    if ($line -match '^\s+Running (unittests )?(\S+) \(.*[\\/]([^\\/]+?)-[0-9a-f]{16}\.exe\)') {
-        $unit = [bool]$Matches[1]; $path = $Matches[2]; $stem = $Matches[3]
-        $kind = if (-not $unit) { 'test' } elseif ($path -match 'lib\.rs$') { 'lib' } else { 'bin' }
-        $found = @($targets.Keys | Where-Object { $targets[$_] -eq $stem -and $_ -match ":$kind(/|$)" })
-        if ($found.Count -ne 1) { throw "cannot tell which Cargo target runs '$line'" }
-        $current = $found[0]
-    } elseif ($line -match '^\s+Doc-tests (\S+)') {
-        $found = @($targets.Keys | Where-Object { $targets[$_] -eq $Matches[1] -and $_ -match ':doc$' })
-        if ($found.Count -ne 1) { throw "cannot tell which package runs '$line'" }
-        $current = $found[0]
-    } elseif ($line -match '^(\S.*): test$') {
-        if (-not $current) { throw "test '$($Matches[1])' listed before any test binary" }
-        $ignored.Add("$current::$($Matches[1])")
-    }
+# Each ignored test is attributed to the binary that listed it: the binaries come from cargo's JSON messages and are run one by
+# one, as Listing in run-tests.ps1 does. (The order of cargo's stderr and stdout under 2>&1 differs on the CI runner.)
+$messages = cargo test --workspace --locked --no-run --message-format=json
+if ($LASTEXITCODE -ne 0) { throw "cargo test --no-run failed with exit code $LASTEXITCODE" }
+foreach ($message in $messages) {
+    if (-not $message.StartsWith('{')) { continue }
+    $m = $message | ConvertFrom-Json
+    if ($m.reason -ne 'compiler-artifact' -or -not $m.profile.test -or -not $m.executable) { continue }
+    $kind = if ($m.target.kind -contains 'test') { "test/$($m.target.name)" } elseif ($m.target.kind -contains 'bin') { "bin/$($m.target.name)" } else { 'lib' }
+    $current = "$($names[$m.package_id]):$kind"
+    if (-not $targets.Contains($current)) { throw "cannot tell which Cargo target runs '$($m.executable)'" }
+    $lines = & $m.executable '--list' '--ignored'
+    if ($LASTEXITCODE -ne 0) { throw "$($m.executable) --list failed with exit code $LASTEXITCODE" }
+    foreach ($line in $lines) { if ($line -match '^(\S.*): test$') { $ignored.Add("$current::$($Matches[1])") } }
+}
+# Doc tests have no binary to run: cargo lists them, and each name starts with its source file, which tells the package.
+# (`-p` per package would build the dependencies again with that package's features.)
+$lines = cargo test --workspace --locked --doc -- --list --ignored
+if ($LASTEXITCODE -ne 0) { throw "cargo test --doc --list failed with exit code $LASTEXITCODE" }
+foreach ($line in $lines) {
+    if ($line -notmatch '^(\S.*): test$') { continue }
+    $test = $Matches[1]
+    $found = @($docRoots.Keys | Where-Object { $test.Replace('\', '/').StartsWith($docRoots[$_]) })
+    if ($found.Count -ne 1) { throw "cannot tell which package runs '$line'" }
+    $ignored.Add("$($found[0])::$test")
 }
 $ignored | ForEach-Object { $code.Add($_) }
 
