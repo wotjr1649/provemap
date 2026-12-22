@@ -1,0 +1,86 @@
+# Intent: Redesign provemap around answers
+
+Status: **draft**, not approved. Would supersede the open work of 0001-poc and 0002-multilang.
+
+## Problem
+
+provemap proves edges well and answers questions badly. Measured on 2026-12-22 at `0c13d84`, release build,
+Windows 11 26300, on this repository and the three pinned [reference tools](reference-tools.md):
+
+| Finding | Evidence |
+|---|---|
+| Natural first questions mostly fail | 32 questions over MCP: 3 correct, 2 partial, 6 wrong, 16 empty or refused, 4 not expressible, 1 invalid |
+| Real source is skipped silently | `discover.rs` ignores any directory named `bin`, `build`, `dist`, `obj` or `target`, so `src/bin/*` is never indexed, and production callers disappear |
+| Snippets are unreadable | `display_text` escapes newlines and tabs, so code arrives as one line containing `\u{A}` |
+| Python has no links | 0 of 108,651 call sites `resolved`, by design: the language tier forbids it and imports are not extracted |
+| Method calls have no links in Rust | 0 `resolved` in this repository, by decision |
+| Builds and updates are slow | CodeGraph tree (1,969 files): one-line edit visible after 17–65 s (9 edits), full build 85–98 s, database 454 MB for 30 MB of source. This repository (437 files): full build 25–52 s |
+| One unreadable file blanks the graph | Any failed input marks every edge of every language `input_pending` |
+
+**Why it went this way**
+
+1. **The wrong thing was measured.** None of the 24 acceptance criteria of 0001 and 0002 measures whether an agent
+   gets a right answer. Precision of proven edges is 1.000 on the development corpora, and that number steered the work.
+2. **Certainty was tied to the language, not the edge.** A Python call through an explicit import is reported like a
+   guess, while TypeScript received about 7,350 lines of rules, about 43% of them guards at the last measurement.
+3. **The headline number overstates the value.** In the CodeGraph tree, 56% of `resolved` edges point at a local
+   variable or parameter, 38% at another definition in the same file, and 6% cross a file. The last group is where
+   `rg` and reading one file are weakest.
+4. **The periphery outgrew the product.** 25.3k lines of hand-written product code carry 49.3k lines of test code. The
+   answer layer (`query.rs` and the product binary) is about 2,100 lines. Of 68 merged pull requests, 14 added a
+   capability; 35 were measurement or records.
+5. **Process replaced feedback.** About 131 review reports and 67 owner-approval comments on pull requests (counted by
+   their headings), and 560 KB of status logs. The first MCP client could connect at pull request 61.
+6. **The differentiators were never built.** T-SQL and TypeScript-to-T-SQL, the least contested part of the market,
+   have no code, while the README lists them in scope.
+
+**What is good and stays:** the store with one version per transaction, incremental equality, the TypeScript and Rust
+binding rules, the accuracy goldens, Markdown links and drift, Windows path safety, sub-second freshness on small and
+mid-size repositories, and a single local binary.
+
+## Outcome
+
+An agent asks provemap a flow, impact or cross-artefact question in its own words and gets one compact answer that is
+right, says how certain each link is, and says what it could not see.
+
+## Affected users and systems
+
+The owner's work with Claude Code and Codex on Windows. Existing graph databases are discarded and rebuilt.
+
+## Constraints
+
+Local only: no network, telemetry or LLM at run time. One Windows binary. Rust. No code copied from the reference
+tools. The credential and supply-chain rules of AGENTS.md stay.
+
+## Decisions
+
+All **proposed**; none is approved yet.
+
+| # | Proposal | Reason |
+|---|---|---|
+| R1 | Keep the engine core; rebuild the linking, answer and rules layers; delete the periphery. No rewrite from zero | The failures are above the store. A rewrite would discard measured precision and working Windows handling |
+| R2 | Evidence belongs to the edge: `exact`, `scoped`, `unique`, `ambiguous` | One rule for every language; replaces "tier 1 never resolves" |
+| R3 | One shared linker; a language is a small front end | Python shows the gain: see [spec](spec.md), "Linking" |
+| R4 | Success is measured by a question suite and an agent comparison | These are what 0001 and 0002 lacked |
+| R5 | Replace "twice as fast as each competitor on every cell" (D-036) and D-029's 1.10 ratio with absolute limits; report comparisons only | An earlier comparison already had provemap ahead on total index time; the open problems are wrong, empty and stale answers |
+| R6 | Order: answers; linker, proven on one language; T-SQL; then more languages. Decide whether to continue after the first and the third | Cheapest test of the idea first |
+| R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
+| R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
+
+## Open questions
+
+1. Which languages does the owner's daily work need, in order? 0002 names Rust, TypeScript, T-SQL and Markdown. This
+   decides the language of step 3 and the order of step 5.
+2. R1: keep the core, start from zero, narrow the product to T-SQL and documents, or stop and use an existing tool?
+3. R5: may the competitor speed gates be dropped?
+4. R7 and R8: may the listed records, tests and features be removed after an archive tag?
+
+## Acceptance criteria
+
+G1 to G5 in [spec.md](spec.md).
+
+## Scope, exclusions, dependencies and permissions
+
+In: everything in spec.md. Out: visualisation, LLM passes, embeddings, servers, multi-repository graphs, installers for
+many hosts, framework route catalogues. Needs the owner's authority: archive tag, deletions, new grammar crates,
+protected paths, and the token cost of agent comparisons.
