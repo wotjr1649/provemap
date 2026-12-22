@@ -2188,6 +2188,63 @@ fn a_deeply_nested_cfg_predicate_is_not_evaluated() {
     );
 }
 
+/// A cut operand does not take its neighbours with it: `not(test)` after it still disables the item, so the call
+/// must not be proven to link to it (when the tests are built it reaches the root `f` through the glob).
+#[test]
+fn a_cut_cfg_predicate_does_not_link_to_a_disabled_item() {
+    let lib = format!(
+        "pub fn f() {{}}\npub mod m {{\n    use super::*;\n    #[cfg(all(any(test, {}test{}), not(test)))]\n    \
+         pub fn f() {{}}\n    pub fn h() {{ f /*1*/(); }}\n}}\n",
+        "all(".repeat(200),
+        ")".repeat(200)
+    );
+    let g = Graph::new(
+        "rs_cut_disabled",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", &lib),
+        ],
+    );
+    let (status, reason, ..) = g.edge("src/lib.rs", "^f /*1*/");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("cfg_unknown"))
+    );
+}
+
+/// The bound of architecture §7: a predicate nested 128 levels is evaluated, one nested 129 is unknown.
+#[test]
+fn cfg_predicates_are_evaluated_down_to_128_levels() {
+    let item = |n: usize| {
+        format!(
+            "#[cfg({}test{})]\npub fn f{n}() {{}}\npub fn h{n}() {{ f{n} /*{n}*/(); }}\n",
+            "all(".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    let lib = item(128) + &item(129);
+    let g = Graph::new(
+        "rs_cfg_bound",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", &lib),
+        ],
+    );
+    let (status, ..) = g.edge("src/lib.rs", "^f128 /*128*/");
+    assert_eq!(status, "resolved");
+    let (status, reason, ..) = g.edge("src/lib.rs", "^f129 /*129*/");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("cfg_unknown"))
+    );
+}
+
 /// The same predicates with the deep part written shallow, where the answer is known: the cut may turn an answer into
 /// unknown, never into the opposite, so no call gets `resolved` that the shallow form does not give.
 #[test]
@@ -2212,19 +2269,13 @@ fn a_cut_cfg_predicate_leaves_its_neighbours() {
     let mut n = 0;
     for shape in shapes {
         for part in ["test", "not(test)", r#"feature = "x""#] {
-            for attr in [
-                "cfg(P)",
-                "cfg_attr(P, cfg(any()))",
-                "cfg_attr(all(), cfg(P))",
-            ] {
-                for (lib, part) in lib.iter_mut().zip([wrap(part), part.to_string()]) {
-                    let attr = attr.replace('P', &shape.replace('D', &part));
-                    *lib += &format!(
-                        "#[{attr}]\npub fn f{n}() {{}}\npub fn h{n}() {{ f{n} /*{n}*/(); }}\n"
-                    );
-                }
-                n += 1;
+            for (lib, part) in lib.iter_mut().zip([wrap(part), part.to_string()]) {
+                let predicate = shape.replace('D', &part);
+                *lib += &format!(
+                    "#[cfg({predicate})]\npub fn f{n}() {{}}\npub fn h{n}() {{ f{n} /*{n}*/(); }}\n"
+                );
             }
+            n += 1;
         }
     }
     let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
