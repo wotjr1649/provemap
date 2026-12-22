@@ -5516,6 +5516,49 @@ fn a_duplicate_key_or_a_huge_integer_resolves_as_tsc_does() {
     }
 }
 
+/// Review 5, S1: a `package.json` provemap cannot read (nesting past `serde_json`'s limit, a lone surrogate) leaves
+/// what its specifiers name unknown: not a missing or an external module.
+#[test]
+fn a_manifest_that_cannot_be_read_is_unknown_not_missing() {
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    for (i, extra) in [deep.as_str(), r#""\ud800""#].into_iter().enumerate() {
+        for (j, (spec, manifest, field)) in [
+            ("./lib", "lib/package.json", r#""types":"./a.ts""#),
+            ("#a", "package.json", r##""imports":{"#a":"./lib/a.ts"}"##),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!(r#"{{{field},"x":{extra}}}"#);
+            for (k, config) in [None, Some(("tsconfig.json", "{}"))]
+                .into_iter()
+                .enumerate()
+            {
+                let main = imports_f(spec);
+                let mut files = vec![
+                    (manifest, text.as_str()),
+                    ("lib/a.ts", ONE),
+                    (
+                        "lib/use.ts",
+                        "import { f } from './a';\nexport const q = f();\n",
+                    ),
+                    ("main.ts", &main),
+                ];
+                files.extend(config);
+                let g = Graph::new(&format!("ts_review5_s1_{i}{j}{k}"), &files);
+                g.is(
+                    ("main.ts", "r = ^f()"),
+                    "unresolved",
+                    Some("cfg_unknown"),
+                    &[],
+                );
+                // an import that reads no field of the manifest is resolved
+                g.resolves(("lib/use.ts", "q = ^f()"), ("lib/a.ts", "function ^f"));
+            }
+        }
+    }
+}
+
 /// Review 5, S2: each field of a configuration that resolution reads is stored; without it one of these imports, or
 /// another test of this file, answers differently.
 #[test]
