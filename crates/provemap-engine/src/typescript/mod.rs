@@ -27,7 +27,7 @@ pub use modules::{IndexFs, outside_root_specifier};
 /// Bump whenever the facts the TypeScript extractor stores for the same bytes change (architecture §2, engine identity).
 pub const EXTRACTOR_VERSION: u32 = 3;
 /// Bump whenever the edge the TypeScript binder gives the same graph changes.
-pub const RESOLVER_VERSION: u32 = 2;
+pub const RESOLVER_VERSION: u32 = 3;
 
 /// The TypeScript extractor. It keeps the module resolver and the symbol tables it has loaded for the graph state of
 /// the write transaction being resolved, and drops them when that state changes ([resolve::World]).

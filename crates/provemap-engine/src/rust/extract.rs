@@ -281,7 +281,11 @@ const TOOL_ATTRS: &[&str] = &["rustfmt", "clippy", "diagnostic", "rustdoc"];
 
 /// Evaluates a cfg predicate: `test` and `debug_assertions` hold (provemap indexes the test configuration, as
 /// rust-analyzer does); anything else is unknown.
-fn eval_cfg(tokens: &[&str]) -> (Option<bool>, usize) {
+fn eval_cfg(tokens: &[&str], depth: u32) -> (Option<bool>, usize) {
+    // unknown past the walk's depth bound; only this predicate is consumed, so its neighbours are still read
+    if depth > crate::settings::get().graph.rust.extract_depth {
+        return (None, predicate_len(tokens));
+    }
     let Some(&first) = tokens.first() else {
         return (None, 0);
     };
@@ -294,7 +298,7 @@ fn eval_cfg(tokens: &[&str]) -> (Option<bool>, usize) {
                 i += 1;
                 continue;
             }
-            let (v, used) = eval_cfg(&tokens[i..]);
+            let (v, used) = eval_cfg(&tokens[i..], depth + 1);
             out.push(v);
             i += used.max(1);
         }
@@ -317,6 +321,21 @@ fn eval_cfg(tokens: &[&str]) -> (Option<bool>, usize) {
         "test" | "debug_assertions" => (Some(true), 1),
         _ => (None, 1),
     }
+}
+
+/// The number of tokens of the first predicate: up to the `,` or `)` that ends it, or all of them when the delimiters
+/// do not balance. A loop, as it reads what is too deep to walk.
+fn predicate_len(tokens: &[&str]) -> usize {
+    let mut open = 0usize;
+    for (i, &t) in tokens.iter().enumerate() {
+        match t {
+            "(" => open += 1,
+            ")" | "," if open == 0 => return i,
+            ")" => open -= 1,
+            _ => {}
+        }
+    }
+    tokens.len()
 }
 
 fn cfg_tokens(text: &str) -> Vec<&str> {
@@ -801,7 +820,7 @@ impl<'a> Ex<'a> {
                 let tokens = cfg_tokens(text);
                 // the arguments are a parenthesized predicate
                 let inner = tokens.get(1..tokens.len().saturating_sub(1)).unwrap_or(&[]);
-                if eval_cfg(inner).0 != Some(true) {
+                if eval_cfg(inner, 0).0 != Some(true) {
                     a.cfg.push(format!("cfg{}", tokens.concat()));
                 }
             }
@@ -2498,6 +2517,47 @@ fn flatten<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
             if !c.goto_parent() || c.node().id() == n.id() {
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eval(text: &str) -> Option<bool> {
+        eval_cfg(&cfg_tokens(text), 0).0
+    }
+
+    /// Cut, truncated and unbalanced predicates end, and many cut operands side by side are read once each.
+    #[test]
+    fn a_cut_predicate_is_consumed_alone() {
+        let deep = format!("{}test{}", "all(".repeat(130), ")".repeat(130));
+        assert_eq!(eval(&format!("any({deep}, test)")), Some(true));
+        assert_eq!(eval(&format!("all({deep}, not(test))")), Some(false));
+        assert_eq!(eval(&format!("all({deep}, test)")), None);
+        // truncated where the bound has been passed: the 130th list, its operand, the last delimiter
+        for cut in [4 * 130, 4 * 130 + 4, deep.len() - 1] {
+            assert_eq!(eval(&deep[..cut]), None, "{cut}");
+        }
+        eval(&"all(".repeat(100_000));
+        eval(&")".repeat(100_000));
+        for n in [1_000, 10_000] {
+            let wide = format!("all({}not(test))", format!("{deep}, ").repeat(n));
+            let nested = format!(
+                "any({}test{}, test)",
+                "all(".repeat(100 * n),
+                ")".repeat(100 * n)
+            );
+            let at = std::time::Instant::now();
+            assert_eq!(eval(&wide), Some(false));
+            let side = at.elapsed();
+            assert_eq!(eval(&nested), Some(true));
+            println!(
+                "{n} deep operands: {side:?}; {} levels: {:?}",
+                100 * n,
+                at.elapsed() - side
+            );
         }
     }
 }

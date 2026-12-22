@@ -564,10 +564,10 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
 /// Every `name=version` line of the identity. A limit or a version that changes shows here, so the change is deliberate.
 const IDENTITY: &str = "schema=7
 detector=1
-extractor.rust=1
+extractor.rust=2
 resolver.rust=1
 extractor.typescript=3
-resolver.typescript=2
+resolver.typescript=3
 extractor.go=1
 resolver.go=1
 extractor.java=1

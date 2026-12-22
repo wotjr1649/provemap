@@ -443,7 +443,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     passes a block with a statement macro (other than a standard expression macro) or a module with an item-level macro
     or proc-macro attribute is not `resolved`. A `macro_rules!` symbol's signature is the number of `mod x;`
     declarations before it in its file, so moving it across one (or one across it) re-resolves the sites of that name.
-  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`. Items, statements,
+  - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`, nested at most 128
+    levels (a deeper predicate counts as an unknown condition). Items, statements,
     match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
     is followed but proves nothing. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with
     `external`.
@@ -702,7 +703,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     letters (on Windows: of several paths); `no_such_target` for a name a module does not export (`export default function f` exports only
     `default`) and for declarations without the meaning the site looks for; an explicit re-export that finds nothing
     keeps its own reason; `receiver_unknown` for `x.constructor` and a member no declaration of that name has;
-    `ambiguous_name` with count 0 (not counted) for a lookup cut by a bound: past 64 nested or 4,096 per site lookups
+    `ambiguous_name` with count 0 (not counted) for a lookup cut by a bound: past 64 nested (each step of an alias or `export =` chain, a cycle included, counts as one) or 4,096 per site lookups
     (an answer kept for other sites counts the lookups it took), or a name with more than 64 declarations in a scope.
   - **Proof boundary** (owner decision 2026-12-06, D-026): `resolved` holds under the assumptions below, which
     `status` lists (§8). A review finding that holds only when one of them is broken is added here as a limit, not

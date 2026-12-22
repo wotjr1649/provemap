@@ -5392,6 +5392,100 @@ fn unlisted_tokens_after_import_and_require_are_unknown_when_gated() {
     }
 }
 
+/// Import aliases that name themselves, alone or in pairs, end as cut lookups (tsc 7.0.2: TS2303).
+#[test]
+fn an_import_alias_that_names_itself_is_not_proven() {
+    let g = Graph::new(
+        "ts_alias_cycle",
+        &[
+            ("a.ts", "export {};\nimport z = z.hi;\nz();\n"),
+            (
+                "b.ts",
+                "export {};\nimport A = B.x;\nimport B = A.y;\nA();\n",
+            ),
+        ],
+    );
+    let cut = Some("ambiguous_name");
+    g.is(("a.ts", "^z();"), "unresolved", cut, &[]);
+    g.is(("b.ts", "^A();"), "unresolved", cut, &[]);
+}
+
+/// `export =` of a `require` alias that leads back to itself (tsc 7.0.2: TS2303).
+#[test]
+fn a_cycle_of_export_assignments_is_not_proven() {
+    let g = Graph::new(
+        "ts_export_assignment_cycle",
+        &[
+            ("a.ts", "import b = require(\"./b\");\nexport = b;\n"),
+            ("b.ts", "import a = require(\"./a\");\nexport = a;\n"),
+            ("c.ts", "import c = require(\"./a\");\nc();\n"),
+        ],
+    );
+    g.is(("c.ts", "^c();"), "unresolved", Some("ambiguous_name"), &[]);
+}
+
+/// Resolving a class's base can ask for the classes that extend a type, which is what resolving that base is part of
+/// building: the base is then not followed (tsc 7.0.2 rejects `v.run` as a base: TS2503).
+#[test]
+fn a_base_named_through_a_typed_member_does_not_rebuild_the_subtypes() {
+    let a = "export interface I { run(): void }\nexport declare const v: I;\n";
+    let b = "import { v, I } from \"./a\";\nimport X = v.run;\nclass D extends X { run() {} }\n\
+             declare const i: I;\ni.run();\n";
+    let g = Graph::new("ts_subtypes_cycle", &[("a.ts", a), ("b.ts", b)]);
+    // `D` may extend anything, so its `run` is a candidate beside the interface's own
+    g.is(
+        ("b.ts", "i.^run();"),
+        "candidate",
+        Some("ambiguous_name"),
+        &[("a.ts", "^run(): void"), ("b.ts", "^run() {}")],
+    );
+    let base = tmp("ts_subtypes_cycle_update");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.ts", a);
+    put(&root, "b.ts", "export {};\n");
+    let mut ix = ts_indexer(&root, &data);
+    ix.sweep().unwrap();
+    put(&root, "b.ts", b);
+    ix.sweep().unwrap();
+    drop(ix);
+    assert_eq!(dump(&data), ts_full_dump(&root, &base.join("full")));
+}
+
+/// Chains of aliases longer than the nesting bound are cut, not followed until the stack ends.
+#[test]
+fn long_alias_chains_are_cut() {
+    let mut aliases =
+        "namespace N { export namespace M { export function f() {} } }\nimport a0 = N.M;\n"
+            .to_string();
+    for i in 1..=5000 {
+        aliases += &format!("import a{i} = a{};\n", i - 1);
+    }
+    aliases += "a3.f();\na5000.f();\n";
+    let mut files = vec![("chain.ts".to_string(), aliases)];
+    for i in 0..600 {
+        files.push((
+            format!("e{i}.ts"),
+            format!("import x = require(\"./e{}\");\nexport = x;\n", i + 1),
+        ));
+    }
+    files.push(("e600.ts".into(), "function g() {}\nexport = g;\n".into()));
+    files.push((
+        "use.ts".into(),
+        "import near = require(\"./e597\");\nimport far = require(\"./e0\");\nnear();\nfar();\n"
+            .into(),
+    ));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let g = Graph::new("ts_long_alias_chains", &files);
+    let cut = Some("ambiguous_name");
+    g.resolves(("chain.ts", "a3.^f();"), ("chain.ts", "^f() {}"));
+    g.is(("chain.ts", "a5000.^f();"), "unresolved", cut, &[]);
+    g.resolves(("use.ts", "^near();"), ("e600.ts", "^g() {}"));
+    g.is(("use.ts", "^far();"), "unresolved", cut, &[]);
+}
+
 /// A JSON file's text is its owner's: scripts, server definitions and the credentials in them. Neither an answer nor the
 /// store holds more of it than the fields resolution reads.
 #[test]
