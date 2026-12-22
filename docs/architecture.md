@@ -210,7 +210,9 @@ On a commit the set of reference sites to re-resolve is the union of:
    change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
    the changed names;
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
-   their `extends` reach; `package.json`);
+   their `extends` reach; `package.json`): an input is added or removed, or one of its symbols changes. Those symbols hold
+   all that resolution reads of it (an input that cannot be read or is too large to hold has none), so an edit that
+   leaves them as they were, such as a `package.json` description or a `Cargo.toml` comment, reaches nothing by this rule;
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or

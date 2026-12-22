@@ -1941,9 +1941,13 @@ impl<E: Extractor> Indexer<E> {
             let some = !mine.is_empty() || !mine_files.is_empty();
             if rules.inputs
                 && (inputs_changed.contains(name)
-                    || paths
-                        .iter()
-                        .any(|p| owner(p) == Some(name) && m.resolution_input(p)))
+                    // an input whose symbols, which hold all that resolution reads of it, are unchanged keeps every answer:
+                    // one that cannot be read or is too large to hold has none
+                    || paths.iter().any(|p| {
+                        owner(p) == Some(name)
+                            && m.resolution_input(p)
+                            && (files.contains(p) || changed.iter().any(|c| c.key.path == *p))
+                    }))
             {
                 reach.every = true;
             }

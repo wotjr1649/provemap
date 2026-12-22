@@ -2269,6 +2269,59 @@ fn an_edit_that_only_moves_definitions_re_resolves_only_its_own_file() {
 }
 
 #[test]
+fn an_input_edit_that_resolution_does_not_read_re_resolves_nothing_else() {
+    let package = |description: &str| {
+        format!(r#"{{"name": "app", "type": "module", "description": "{description}"}}"#)
+    };
+    let tsconfig = |comment: &str| format!("{comment}{{\"extends\": \"./base.json\"}}");
+    let base = |to: &str, comment: &str| {
+        format!("{comment}{{\"compilerOptions\": {{\"paths\": {{\"@x\": [\"./{to}\"]}}}}}}")
+    };
+    let mut u = Updated::new(
+        "ts_unread_inputs",
+        &[
+            ("package.json", &package("one")),
+            ("tsconfig.json", &tsconfig("// a\n")),
+            ("base.json", &base("a.ts", "// a\n")),
+            ("data.json", "{\"n\": 1}"),
+            ("a.ts", "export function f() {}\n"),
+            ("b.ts", "export function f() {}\n"),
+            ("c.ts", "import { f } from '@x';\nf();\n"),
+        ],
+    );
+    // nothing that resolution reads changes
+    for (what, path, text) in [
+        ("description", "package.json", package("two")),
+        ("tsconfig-comment", "tsconfig.json", tsconfig("// why\n")),
+        ("base-comment", "base.json", base("a.ts", "// why not\n")),
+        ("data-file", "data.json", "{\"n\": 2}".into()),
+    ] {
+        assert_eq!(u.step(what, &[(path, Some(&text))]), 0, "{what}");
+    }
+    let c = u.sites("c.ts");
+    // what it reads, the size class of a file a config may extend, and whether an input exists or can be read
+    for (what, path, text) in [
+        ("paths", "base.json", Some(base("b.ts", ""))),
+        (
+            "past-64k",
+            "base.json",
+            Some(base("b.ts", &format!("//{}\n", "x".repeat(70_000)))),
+        ),
+        ("under-64k", "base.json", Some(base("b.ts", ""))),
+        ("type", "package.json", Some(r#"{"name": "app"}"#.into())),
+        ("removed", "tsconfig.json", None),
+        ("added", "tsconfig.json", Some(tsconfig(""))),
+    ] {
+        assert!(u.step(what, &[(path, text.as_deref())]) >= c, "{what}");
+    }
+    // neither UTF-8 nor marked as UTF-16: not read
+    put(&u.root, "package.json", b"{\"name\": \"\xe9\"}");
+    let report = u.ix.update(&["package.json".to_string()]).unwrap();
+    assert!(report.resolved >= c, "unreadable");
+    check(&u.base, &u.root, &u.data, "unreadable");
+}
+
+#[test]
 fn a_name_rebound_by_an_inner_declaration_equals_a_full_build() {
     // the text of `extends Base` stays; what it names changes with a declaration added or removed beside it
     let a = |inner: &str| {
