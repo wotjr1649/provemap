@@ -690,7 +690,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root, or that extends a package's config
     (in `node_modules`, never indexed); `parse_error` for every
     specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
-    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing); `cfg_unknown` for every bare
+    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing), and for every specifier below a `package.json` in which a field
+    that resolution reads itself holds a lone surrogate or nests past 128 levels, and for every specifier that resolves through that
+    `package.json`, such as a directory import of its folder (tsc may resolve both); `cfg_unknown` for every bare
     specifier in a file the nearest config does not hold by its patterns (tsc may still hold it through an import or
     pick a config further up), or where a pattern, reference or lower-priority-extension sibling (`a.d.ts` beside
     `a.ts`) leaves tsc's choice open, for one whose path or a compared `files`, `include` or `exclude` entry is not
