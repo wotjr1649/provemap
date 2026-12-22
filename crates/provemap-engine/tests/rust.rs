@@ -2187,3 +2187,68 @@ fn a_deeply_nested_cfg_predicate_is_not_evaluated() {
         ("candidate", Some("cfg_unknown"))
     );
 }
+
+/// The same predicates with the deep part written shallow, where the answer is known: the cut may turn an answer into
+/// unknown, never into the opposite, so no call gets `resolved` that the shallow form does not give.
+#[test]
+fn a_cut_cfg_predicate_leaves_its_neighbours() {
+    let shapes = [
+        "all(D, not(test))",
+        "all(any(test, D), not(test))",
+        "all(D, not(test), test)",
+        "all(test, D, not(test))",
+        "all(not(test), test, D)",
+        "all(D, D, not(test))",
+        "any(D, test)",
+        "any(not(test), D, test)",
+        "any(not(test), D)",
+        "not(any(D, test))",
+        "not(all(test, D))",
+        "not(any(D, D, test))",
+        "all(any(D, D), not(test))",
+    ];
+    let wrap = |p: &str| format!("{}{p}{}", "all(".repeat(130), ")".repeat(130));
+    let mut lib = [String::new(), String::new()];
+    let mut n = 0;
+    for shape in shapes {
+        for part in ["test", "not(test)", r#"feature = "x""#] {
+            for attr in [
+                "cfg(P)",
+                "cfg_attr(P, cfg(any()))",
+                "cfg_attr(all(), cfg(P))",
+            ] {
+                for (lib, part) in lib.iter_mut().zip([wrap(part), part.to_string()]) {
+                    let attr = attr.replace('P', &shape.replace('D', &part));
+                    *lib += &format!(
+                        "#[{attr}]\npub fn f{n}() {{}}\npub fn h{n}() {{ f{n} /*{n}*/(); }}\n"
+                    );
+                }
+                n += 1;
+            }
+        }
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let [deep, shallow] = [("rs_cut_deep", &lib[0]), ("rs_cut_shallow", &lib[1])]
+        .map(|(name, lib)| Graph::new(name, &[("Cargo.toml", manifest), ("src/lib.rs", lib)]));
+    let wrong: Vec<String> = (0..n)
+        .filter(|i| {
+            let at = format!("^f{i} /*{i}*/");
+            deep.edge("src/lib.rs", &at).0 == "resolved"
+                && shallow.edge("src/lib.rs", &at).0 != "resolved"
+        })
+        .map(|i| {
+            let item = format!("pub fn f{i}()");
+            lib[1]
+                .lines()
+                .rev()
+                .skip_while(|l| !l.starts_with(&item))
+                .nth(1)
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "resolved only with the deep part cut: {wrong:#?}"
+    );
+}
