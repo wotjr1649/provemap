@@ -2533,6 +2533,46 @@ fn an_inner_cfg_edit_reaches_the_sites_of_its_module() {
     }
 }
 
+/// A crate root with no `mod` declaration to carry the change: its own inner `cfg` still reaches the other crates.
+#[test]
+fn an_inner_cfg_edit_of_a_crate_root_reaches_the_other_crates() {
+    let base = tmp("rs_inner_root_edit");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nedition = \"2021\"\n",
+    );
+    put(&root, "src/lib.rs", "");
+    let outside = "use p as q;\n";
+    put(&root, "tests/it.rs", outside);
+    let at = outside.find('p').unwrap();
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    for (i, (text, want)) in [
+        ("#![cfg(not(test))]\n", "candidate"),
+        ("", "resolved"),
+        ("#![cfg(not(test))]\npub fn f() {}\n", "candidate"),
+        ("pub fn f() {}\n", "resolved"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(&root, "src/lib.rs", text);
+        ix.update(&["src/lib.rs".to_string()]).unwrap();
+        let status: Vec<String> = edges_at(&data, "tests/it.rs", at)
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(status, [want], "step {i}");
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{i}"))),
+            "step {i}"
+        );
+    }
+}
+
 /// An inner `cfg_attr` disables the file it is in.
 #[test]
 fn an_inner_cfg_attr_is_read() {
