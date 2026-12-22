@@ -151,22 +151,24 @@ and the gaps stated, from one local index that serves every session.
 | Impact with covering tests | CodeGraph | Adopted, step 1 | Answers, Discovery |
 | Identifier segments | CodeGraph | Adopted, step 1 | Answers, "Words" |
 | Boundary report | CodeGraph | Adopted, step 1 | Answers, "Paths that stop" |
-| Structural ranking | CodeGraph | Adapted, step 1 | Counts links from other files instead of a random walk; a walk only if G1 fails for ranking |
+| Structural ranking | CodeGraph | Adapted, step 1 | Rare words, then links from other files, instead of a random walk; a walk only if G1 fails for ranking |
 | Budget by repository size | CodeGraph | Adapted, step 1 | Fixed size: answer size is a main cost (section 5) |
 | Fair coverage | CodeGraph | Adopted, step 2 | G3 |
 | Agent comparison with other tools blocked | CodeGraph | Adopted, step 1 | G2 |
 | Cost in proportion to file size | CodeGraph | Adapted, step 4 | G5 limits the total |
 | Synthesised edges; MyBatis links | CodeGraph | Later | No question fails without them yet |
 | Dead code | CodeGraph | Rejected | None of Q1 to Q8; missing links would make it wrong |
+| Secrets in configuration never quoted | CodeGraph | Adopted, step 1 | Answers, "Text cross-check" |
 | Name matcher, numeric confidence, two extractors, framework routes, telemetry, installers, web UI | CodeGraph | Rejected | Guesses as links, upkeep, or against local-only |
 | Labelled edges, weakest hop | Graphify | Adopted, step 2 | Evidence |
-| Terse lookups, refusal to guess a name | Graphify | Adopted, step 1 | Answers |
+| Terse lookups, refusal to guess a name, exit codes | Graphify | Adopted, step 1 | Answers |
 | Text cross-check | Graphify | Adopted, step 1 | Answers |
 | Section-scoped mentions | Graphify | Adopted, step 5 | SQL and documents; stricter: uniqueness alone is not enough |
 | Language table | Graphify | Adapted, step 2 | Facts and linking: a table plus at most 400 lines |
 | SQL objects, reads and writes | Graphify | Adapted, step 5 | Adds `EXEC` and links from code |
 | Overview; rationale comments | Graphify | Later | Q6 is served by `outline`; no question needs the rest yet |
 | LLM and media passes, exporters, team graphs, saved lessons, deny-style hooks | Graphify | Rejected | Network or LLM use, or outside Q1 to Q8 |
+| Pictures and reports for people | Graphify | Rejected | The CLI gives people the same text; the product is for agents |
 | File roles (census) | SpannerCG | Adopted, step 1 | Discovery; also limits `possible` targets |
 | Honest source: fresh or drifted | SpannerCG | Adopted, step 1 | Answers, last rule |
 | Index once, many readers | SpannerCG | Already there | One database per repository, snapshot reads |

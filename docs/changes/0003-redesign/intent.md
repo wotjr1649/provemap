@@ -4,8 +4,8 @@ Status: **draft**, not approved. Would supersede the open work of 0001-poc and 0
 
 ## Problem
 
-provemap proves edges well and answers questions badly. Measured on 2026-12-22 at `0c13d84`, release build,
-Windows 11 26300, on this repository and the three pinned [reference tools](reference-tools.md):
+provemap proves edges well and answers questions badly. Measured on 2026-12-22 at `0c13d84`, release build, Windows 11
+26300, on this repository and the three pinned [reference tools](reference-tools.md):
 
 | Finding | Evidence |
 |---|---|
@@ -19,13 +19,13 @@ Windows 11 26300, on this repository and the three pinned [reference tools](refe
 
 **Why it went this way**
 
-1. **The wrong thing was measured.** None of the 24 acceptance criteria of 0001 and 0002 measures whether an agent
-   gets a right answer. Precision of proven edges is 1.000 on the development corpora, and that number steered the work.
+1. **The wrong thing was measured.** None of the 24 acceptance criteria of 0001 and 0002 measures whether an agent gets
+   a right answer. Precision of proven edges is 1.000 on the development corpora, and that number steered the work.
 2. **Certainty was tied to the language, not the edge.** A Python call through an explicit import is reported like a
    guess, while TypeScript received about 7,350 lines of rules, about 43% of them guards at the last measurement.
 3. **The headline number overstates the value.** In the CodeGraph tree, 56% of `resolved` edges point at a local
-   variable or parameter, 38% at another definition in the same file, and 6% cross a file. The last group is where
-   `rg` and reading one file are weakest.
+   variable or parameter, 38% at another definition in the same file, and 6% cross a file. The last group is where `rg`
+   and reading one file are weakest.
 4. **The periphery outgrew the product.** 25.3k lines of hand-written product code carry 49.3k lines of test code. The
    answer layer (`query.rs` and the product binary) is about 2,100 lines. Of 68 merged pull requests, 14 added a
    capability; 35 were measurement or records.
@@ -55,10 +55,11 @@ tools. The credential and supply-chain rules of AGENTS.md stay.
 ## Decisions
 
 The owner chose the direction on 2026-12-22 (selection dialog); this is not yet approval of these documents. R1, R6, R7
-and R8: the recommended options, "코어 유지, 답변·연결 재작성" (keep the core, rebuild answers and linking), "Python으로 증명 후
-T-SQL" (prove on Python, then T-SQL) and "기능·테스트·문서·절차 모두" (remove features, tests, documents and process).
-R5, typed: "절대 한도로 시작해서 점점 속도와 메모리, 효율성을 최적화 해가자." (start from absolute limits, then keep optimising
-speed, memory and efficiency). R2, R3 and R4 are proposed.
+and R8: the recommended options, "코어 유지, 답변·연결 재작성" (keep the core, rebuild answers and linking), "Python으로 증명 후 T-SQL"
+(prove on Python, then T-SQL) and "기능·테스트·문서·절차 모두" (remove features, tests, documents and process). R5, typed: "절대 한도로
+시작해서 점점 속도와 메모리, 효율성을 최적화 해가자." (start from absolute limits, then keep optimising speed, memory and efficiency). R2, R3
+and R4 are proposed. So are the parts of R6 and R7 marked *proposed*: they were added after that choice, on the
+reviewer's evidence.
 
 | # | Proposal | Reason |
 |---|---|---|
@@ -67,16 +68,19 @@ speed, memory and efficiency). R2, R3 and R4 are proposed.
 | R3 | One shared linker; a language is a small front end | Python shows the gain: see [spec](spec.md), "Linking" |
 | R4 | Success is measured by a question suite and an agent comparison | These are what 0001 and 0002 lacked |
 | R5 | Replace "twice as fast as each competitor on every cell" (D-036) and D-029's 1.10 ratio with absolute limits that tighten after every step, for time, memory and size; report comparisons only | An earlier comparison already had provemap ahead on total index time; the open problems are wrong, empty and stale answers |
-| R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first two. Deletions run beside the linker; store changes come after it | Cheapest test of each risky assumption first |
-| R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for the gates: goldens, expected answers, limits, and the code that runs and scores them**; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
+| R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first and the linker. *Proposed:* deletions run beside the linker, and store changes come after it | Cheapest test of each risky assumption first |
+| R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; *proposed:* also for the code that runs and scores the gates; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
 | R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
 
 ## Open questions
 
 1. Approval of intent.md, spec.md and plan.md as written.
-2. Before step 6: the order of the remaining languages (JavaScript, Go, Java, C#).
-3. Before the first G2 run: its size, because it costs tokens, and the existing tool to include.
-4. Before step 5: the T-SQL corpus, and the database libraries the owner's code uses.
+2. The *proposed* parts of R6 and R7: the order of deletions and store changes, and approval for changes to scoring
+   code.
+3. Before step 2: the judge of the Python golden set (pyright is the candidate, not yet evaluated).
+4. Before step 6: the order of the remaining languages (JavaScript, Go, Java, C#).
+5. Before the first G2 run: its size, because it costs tokens, and the existing tool to include.
+6. Before step 5: the T-SQL corpus, and the database libraries the owner's code uses.
 
 ## Acceptance criteria
 

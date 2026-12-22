@@ -51,15 +51,16 @@ Today's states map as follows. Document reasons stay as they are, because `drift
 |---|---|
 | `resolved` by `*.local`, `*.path`, `rust.macro`, `ts.import`, `md.*` | `exact` |
 | `resolved` by `rust.field`, `ts.this`, `ts.member` | `scoped` |
-| One target found through a path, scope or receiver, with `cfg_unknown` or `macro_unexpanded` | `scoped`, with a note |
-| Any other `candidate`; count only (`ambiguous_name`, `ambiguous_schema`) | `possible` |
+| One target by `rust.local` or `rust.path`, with `cfg_unknown` or `macro_unexpanded` | `exact`, with a note; G3 reports these apart, and below the floor they become `possible` |
+| One target by `rust.field` with `macro_unexpanded` | `possible` until step 2 records whether the receiver was known; today the macro reason overwrites that |
+| Any other `candidate`, including every `rust.method` and `rust.orphan`; count only (`ambiguous_name`, `ambiguous_schema`) | `possible` |
 | `receiver_unknown` without a target | Unlinked: `unknown receiver` |
 | `cfg_unknown` on an import without a target | Unlinked: `import not proven`; most are packages or built-ins |
 | `external`, `outside_root` | Unlinked: `external` |
 | `no_such_target`, `not_extracted` in code | Unlinked: `missing` |
 | Dynamic arguments and SQL, `macro_unexpanded` and other `cfg_unknown` without a target | Unlinked: `dynamic` |
 | `parse_error`, `unsupported_encoding` | Unlinked: `unparsed` |
-| `input_pending` | Only the unreadable file: `stale` |
+| `input_pending` | Only the unreadable file: `stale` (step 4; until then the answer names the file that blocks it) |
 | `missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target` in documents | Unchanged |
 
 ### Facts and linking
@@ -72,7 +73,8 @@ Today's states map as follows. Document reasons stay as they are, because `drift
    lines (*initial*) it needs a decision.
 4. **Incremental equals full.** The present invalidation rules stay (names, targets, importers, configuration, path
    existence, anchors), with one test per rule that fails without it. `possible` targets are not stored, so they cannot
-   go stale. Rules that reach every site of a language are narrowed one at a time, after a profile.
+   go stale (from step 4; until then today's stored candidates are only shown as `possible`). Rules that reach every
+   site of a language are narrowed one at a time, after a profile.
 5. **A failure stays local.** A file with syntax errors keeps the partial facts of its error tree, as today, in both
    paths; a parse that times out stores none. An unreadable file keeps its last facts marked `stale`; equality is
    required again once it can be read. A file that was never read is named in every answer about its language.
@@ -103,9 +105,9 @@ Inside a git work tree, ignore what git ignores, plus `.git` and `node_modules`.
 with evidence, such as `target` beside `Cargo.toml` or `obj` beside a project file.
 
 **Every file has a role:** `code`, `test`, `fixture` or `generated`, from one small table of directory names, file-name
-patterns and generated-file headers. A Rust `#[cfg(test)]` module counts as `test`. Fixtures are indexed and marked,
-not hidden. Roles decide which files answer Q4's "which tests", put code before tests in results, and limit `possible`
-targets.
+patterns and generated-file headers. Definitions inside a Rust `#[cfg(test)]` module have the role `test` whatever
+their file. Fixtures are indexed and marked, not hidden. Roles decide which files answer Q4's "which tests", put code
+before tests in results, and limit `possible` targets.
 
 `status` counts files by language and role and everything skipped or unparsed; an answer mentions a gap only when it
 could change that answer.
@@ -124,19 +126,26 @@ could change that answer.
 - **Any reasonable target works:** bare method name, `Type::method`, `Type.method`, `file:name`, `name()`. An import
   alias stands for its definition. Several matches are listed, definitions first.
 - **Words:** a query that names no symbol or path is matched word by word against names split at case changes, digits
-  and underscores, file paths and headings. Order: words matched, then code before tests, then links from other files.
-  If nothing matches, the answer names the words and suggests `rg`.
-- **Paths that stop:** a path ends at the last link that can be proven and shows that call site, the reason (callback,
-  macro, unknown receiver) and its `possible` targets. "No path" is said only when no end was left open.
+  and underscores, file paths and headings. Question words are dropped and endings ignored (`merged` finds `merge`).
+  Order: code before tests, then the sum of matched words with rare words worth more, then links from other files. If
+  nothing matches, the answer names the words and suggests `rg`. Tried on the four recorded word questions, this order
+  put a fitting definition first in three. It missed "how are duplicate nodes merged", because that code says `dedupe`;
+  synonyms are not attempted.
+- **Paths that stop:** when no chain of links reaches B, the answer gives the number of open ends (calls from A onwards
+  that could not be linked) and the first five, nearest to B by file, each with its call site, reason (callback, macro,
+  unknown receiver) and `possible` targets. "No path" is said only when no end was left open.
 - **Text cross-check:** `users` and `impact` also search every indexed text file, linked language or not, for lines
   that use the name like the link kind (a call, an import), without its definitions and comments. The answer gives the
   number of unlinked lines and the first few; above 50 (*initial*), the number per directory. "No users" is said only
-  when links, `possible` users and unlinked lines are all zero.
+  when links, `possible` users and unlinked lines are all zero. Only code and document files are searched. Data and
+  configuration formats, and files that usually hold secrets (`.env*`, key files), are counted but never quoted:
+  CodeGraph once printed a password from such a line.
 - **Budget** (*initial*): 600 tokens with a `view`, 3,000 without, a token counted as four characters. It does not grow
   with the repository, because answer size is a main cost. Named definitions come first; one that is too long is cut to
   its signature and first lines, with the lines to read next. A cut answer says what was cut and how to get it.
 - **Own edits:** a call may name files just changed and wait briefly for them, as today.
 - **Recoverable problems are normal answers** with the nearest valid input. Tool errors are for refusals and faults.
+  The CLI exits with 0 for an answer, 3 for several matches and 4 for none, as Graphify does.
 - Each answer states the graph version and whether the files it shows match the disk.
 
 Example (illustrative):
@@ -208,8 +217,8 @@ provemap *gains* over another arm on flow and impact tasks when one of these hol
 - fewer tasks fail, and median cost is not higher; or
 - no more tasks fail, and median cost is at least 15% lower (*initial*).
 
-A task fails when its answer is wrong or incomplete. The difference is taken per task between medians of its runs, and
-counts only when its 95% bootstrap interval excludes zero.
+A task fails when most of its runs give a wrong or incomplete answer. The difference is taken per task between medians
+of its runs, and counts only when its 95% bootstrap interval, resampled over tasks, excludes zero.
 
 The first run gives a direction and the spread, not a verdict: a published comparison of 17 tasks with 3 runs each had
 an interval 18 points wide. That spread sets the size of the second run, so that it can show the 15%. If the owner buys
@@ -227,7 +236,8 @@ a smaller one and it shows no gain, the result is *unclear*.
 
 Optional SCIP input, with a guard against replacing it by weaker links; links through callbacks and events; an overview
 command; rationale comments; MyBatis XML and YAML; prompt hooks. Each needs a question from Q1 to Q8 that fails without
-it. Until then G3 uses the compilers' answers as judge (`tsc`, rust-analyzer), not as input.
+it. Until then compilers judge the goldens (`tsc` and rust-analyzer today; Python's judge is an open question) and are
+not input.
 
 ## Contracts changed
 
