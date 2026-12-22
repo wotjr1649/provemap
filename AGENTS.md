@@ -61,7 +61,7 @@ These rules hold for every change to provemap; other documents may add detail bu
 - The owner's approval is needed to merge a pull request that touches any of these, whatever the checks and review say:
   `.github/`, `deny.toml`, `clippy.toml`, `.cargo/`, `rust-toolchain.toml`, `.gitignore`, `.gitattributes`, any
   `Cargo.toml`, `Cargo.lock`, build scripts, `plugin/`, `scripts/`, any `AGENTS.md` or `CLAUDE.md`, `.claude/`,
-  `.codex/`, `.mcp.json`, `LICENSE`, `NOTICE`, `docs/development.md`, approval entries in `docs/STATUS.md` or a
+  `.codex/`, `.mcp.json`, `LICENSE`, `NOTICE`, `docs/development.md`, `eval/corpora.toml`, approval entries in `docs/STATUS.md` or a
   `status.md`, and **gates**: goldens, expected answers of the question suite, limits, and the code that runs and scores
   them, in `eval/`, `crates/provemap-eval/` and a change's `spec.md`. Other documents, evaluation code and tests need
   none: expected values in ordinary tests are not gates, though no test is loosened to make it pass.
