@@ -2288,7 +2288,15 @@ fn an_unknown_cfg_predicate_is_consumed_whole() {
         r#"#[cfg(any(foo(",)", test), windows))]"#,
         r#"#[cfg(any(feature = "a\", test, \"b", windows))]"#,
         r##"#[cfg(any(feature = r#"a", test, "b"#, windows))]"##,
+        r#"#[cfg(any(feature = "x\", test, \""))]"#,
+        r##"#[cfg(any(feature = r"a, test", windows))]"##,
+        r##"#[cfg(any(feature = br#"a", test, "b"#, windows))]"##,
+        r##"#[cfg(any(feature = cr#"a", test, "b"#, windows))]"##,
+        r#"#[cfg(any(feature = b"a\", test, \"", windows))]"#,
+        r#"#[cfg(any(feature = c"a\", test, \"", windows))]"#,
         "#[cfg(any(windows, /* test, */ unix))]",
+        "#[cfg(any(windows, // ), test\n    unix))]",
+        "#[cfg(not(test /* ) */))]",
         "#[cfg(any(test(unix), windows))]",
         r#"#[cfg(not(any(version("9999"), test)))]"#,
     ];
@@ -2301,11 +2309,34 @@ fn an_unknown_cfg_predicate_is_consumed_whole() {
         r#"#[cfg(any(foo(")"), test))]"#,
         r#"#[cfg(all(any(version("9999"), test), debug_assertions))]"#,
         "#[cfg(all(test, /* not(test), */ debug_assertions))]",
+        "#[cfg(all(test, // )\n    debug_assertions))]",
+        "#[cfg(any(windows, /* , */ test))]",
     ];
     assert_eq!(
         misread_items("rs_cfg_unread_present", &present, true),
         Vec::<String>::new()
     );
+}
+
+/// A predicate that does not parse, as with a string that never ends, is unknown and never true.
+#[test]
+fn an_unterminated_string_in_a_cfg_is_unknown() {
+    let out = [
+        r#"#[cfg(any(feature = "x, test))]"#,
+        r#"#[cfg(any(feature = "x\", test))]"#,
+        r##"#[cfg(any(feature = r#"x, test))]"##,
+        r#"#[cfg(test, ")]"#,
+        r#"#[cfg(any(test, "x))]"#,
+        r#"#[cfg_attr(test, doc = "x, cfg(not(test)))]"#,
+        r#"#[cfg_attr(not(test), doc = "x)]"#,
+    ];
+    // one file each: the quote of one would end the string of another
+    let wrong: Vec<String> = out
+        .iter()
+        .enumerate()
+        .flat_map(|(n, a)| misread_items(&format!("rs_cfg_unterminated_{n}"), &[*a], false))
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// An inner `cfg_attr` disables the file it is in.

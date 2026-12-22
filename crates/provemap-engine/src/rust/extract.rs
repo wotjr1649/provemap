@@ -823,6 +823,11 @@ impl<'a> Ex<'a> {
     fn attribute<'t>(&self, at: Node<'t>, a: &mut Attrs<'t>) {
         let nodes = leaves(at);
         let tokens: Vec<&str> = nodes.iter().map(|&n| self.text(n)).collect();
+        // a condition that does not parse, as with a string that never ends, is unknown: never true
+        if at.has_error() && matches!(tokens.first(), Some(&("cfg" | "cfg_attr"))) {
+            a.cfg.push(tokens.concat());
+            return;
+        }
         self.read_attribute(&nodes, &tokens, 0, false, a);
     }
 
