@@ -664,6 +664,32 @@ fn cargo_editions_are_read_from_workspaces_and_single_quotes() {
     assert_ne!(status, "resolved");
 }
 
+#[test]
+fn a_manifest_edit_that_changes_no_symbol_re_resolves_nothing() {
+    let base = tmp("rust_unread_manifest");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let manifest = |comment: &str, edition: &str| {
+        format!("{comment}[package]\nname = \"m\"\nedition = \"{edition}\"\n")
+    };
+    put(&root, "Cargo.toml", manifest("", "2021"));
+    put(&root, "src/lib.rs", "pub fn f() {}\npub fn g() { f() }\n");
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    for (step, text, reaches) in [
+        ("comment", manifest("# why\n", "2021"), false),
+        ("edition", manifest("# why\n", "2015"), true),
+    ] {
+        put(&root, "Cargo.toml", text);
+        let report = ix.update(&["Cargo.toml".to_string()]).unwrap();
+        assert_eq!(report.resolved > 0, reaches, "{step}");
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(step)),
+            "{step}"
+        );
+    }
+}
+
 /// Finding 5: `use a::b::{self}` binds `b` in the type namespace only.
 #[test]
 fn a_self_import_binds_only_the_type_namespace() {

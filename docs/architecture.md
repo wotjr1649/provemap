@@ -197,7 +197,13 @@ On a commit the set of reference sites to re-resolve is the union of:
    it to another impl block of that type, inherent or of another trait, changes only its parent; a Rust use binding's
    signature is its target path, so a re-pointed `use` or re-export counts; a Rust `macro_rules!` definition's signature
    lists the `mod x;` declarations before it in its file, by qualified name, so moving it past one, or reordering them
-   around it, changes it);
+   around it, changes it). A TypeScript signature or `super:` attribute that holds a byte offset into its file is compared by
+   the declaration the offset names (kind, qualified name, ordinal, and how many declarations of that name the file has),
+   not by the offset: an edit that only moves definitions changes none of them, and a name that comes to bind another
+   declaration does. A change that no other file and no other declaration can see is left out of this rule and of rule 3,
+   and reaches its own file by rule 1: in TypeScript, a local, a parameter, a type parameter or a function inside a
+   function that is neither exported, global nor a member and that no signature or `super:` attribute of its file names,
+   and an import whose only change is what a narrowing beside it may call;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
    item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one
@@ -205,15 +211,27 @@ On a commit the set of reference sites to re-resolve is the union of:
    `self`, `super` or `crate`, names nothing in the graph, or names such a symbol or another binding) reaches every
    site (shortcut: a precise spread missed module aliases, package-name roots and `super::super` globs); any other
    change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
-   the changed names;
+   the changed names. TypeScript reaches every site when a file is added or removed, or becomes readable or unreadable;
+   when a changed symbol is global, an ambient module, a reference or a config, or a file that changes or that the rule
+   reaches declares something global or an ambient module; when an interface or a namespace comes or goes whose name a
+   class or interface has in a file with a global declaration; and when a re-export, a namespace or an enum changes in a
+   graph with a `declare module`. Otherwise it reaches every site of the files that take a changed name through an import
+   or a re-export, as module resolution finds them (relative specifiers, `paths`, `baseUrl`, package self-names,
+   `imports`): a file whose declarations were only added or removed changes their top-level names, and any other change
+   may change every name; `export *` passes names on (never `default`), `export … from` passes the names it lists, and an
+   import passes every name on when a symbol of its file that another file can read looks its binding up. A narrowed
+   receiver's member is read from every type that extends the receiver's, whoever imports it, so the member names of the
+   classes and interfaces with heritage in a file that may have changed in any name, or whose heritage changed, are
+   rule-2 names too; a file with an `import X = a.b` into such a member is reached as well;
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
-   their `extends` reach; `package.json`);
+   their `extends` reach; `package.json`): an input is added or removed, or one of its symbols changes. Those symbols hold
+   all that resolution reads of it (an input that cannot be read or is too large to hold has none), so an edit that
+   leaves them as they were, such as a `package.json` description or a `Cargo.toml` comment, reaches nothing by this rule;
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
    removed (renames included) or any changed `mod` declaration reaches every site (shortcut). For TypeScript, any
-   added, removed or changed TypeScript or JSON symbol, and any file added or removed, reaches every site (shortcut:
-   rules 3 and 5 at their widest);
+   file added or removed reaches every site (shortcut: rule 5 at its widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
    definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
    only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always
@@ -897,11 +915,13 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   matrix is data in the conformance tests (owner decision Q6). On the hand-written Rust and mixed fixtures rules 1 to 5 must
   fail some seed; rule 6 (targets) has no witness there and is recorded as covered by the corpus mutation lane (owner
   decision, item 10), where all six rules must fail some seed on the Rust corpus. On the TypeScript corpus
-  (`provemap-eval differential-typescript --mutation`) the matrix is the TypeScript column: rules 1, 3, 4 and 5 must fail
-  some seed (rule 5: an added or removed path that no extractor owns can shadow a configuration file, such as the
+  (`provemap-eval differential-typescript --mutation`) the matrix is the TypeScript column: rules 1 to 5 must fail
+  some seed (rule 2: a member whose receiver no rule follows is bound by its name alone, so only rule 2 reaches it; owner
+  decision of 2026-12-23. Rule 5: an added or removed path that no extractor owns can shadow a configuration file, such as the
   `extends` target `base.txt.json` by a new `base.txt`, and only rule 5 reaches the sites that file decided; owner decision,
-  item 12 of the S4 decisions), and rules 2 and 6 are asserted silent (another rule covers them). The conformance fixture lane
-  carries the same witness (the `shadow-extends-target` mutation of the TypeScript fixture).
+  item 12 of the S4 decisions), and rule 6 is asserted silent (another rule covers it). The conformance fixture lane carries
+  the same rule 5 witness (the `shadow-extends-target` mutation of the TypeScript fixture); on that fixture rule 2 is
+  asserted silent.
 - **Oracle comparison** and **latency:** contracts in [docs/changes/0001-poc/spec.md](changes/0001-poc/spec.md).
   Development A1 commands return nonzero when any applicable quality gate fails, after printing the report and
   writing requested mismatch output. Duplicate corpus IDs are rejected before evaluation. The separately reported
