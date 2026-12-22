@@ -14,6 +14,7 @@ A repository-settings approval counts only while this file on `main` records it 
 | O-2: 2026-12-03, applied 2026-12-04 | selected "에이전트 적용 허용 (추천)" for: "branch protection on `main` requiring the `ci` check, merge commits only, no force-push or deletion, enforced for administrators; read-only default workflow token; approval for fork workflows; secret scanning with push protection; private vulnerability reporting." | Applied: protection on `main` requires `ci` (GitHub Actions app, `app_id` 15368; strict false), `enforce_admins` true, force pushes and deletions off, no required reviews, linear history, conversation resolution, signatures, push restrictions, lock or block creations; merge commits on, squash and rebase merges off; workflow token `read`, `can_approve_pull_request_reviews` false; secret scanning and push protection on; private vulnerability reporting on (0001:20, 371, 419–430) |
 | O-2, fork workflows: 2026-12-04 | "모든 외부 기여자 승인 (추천)" | `fork-pr-contributor-approval` = `all_external_contributors` (0001:431–434, 447) |
 | O-3: 2026-12-06, applied 2026-12-06 | selected "태그 룰셋 적용 (추천)": "세 저장소에 태그 룰셋 하나씩: 모든 태그의 이동·삭제를 금지하고 예외는 두지 않습니다. 새 태그 생성은 허용합니다. 소유자 말씀을 main의 status.md에 기록한 뒤 에이전트가 gh api로 적용합니다. 무료입니다." | Exactly one ruleset on each of `wotjr1649/tree-sitter-rust`, `wotjr1649/tree-sitter-typescript`, `wotjr1649/tree-sitter-mssql`: `{"name":"protect-tags","target":"tag","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"update"},{"type":"deletion"}]}` (rulesets 28867899, 28867900, 28867903). A mistaken tag is fixed only with the owner's approval: disable, fix, enable, record (0001:22, 1648–1658, 1686) |
+| Tag rulesets of the other two grammar forks: 2026-12-23, not applied yet | "0단계 PR 올려, 나머지도 권장대로", to the proposal to protect the tags of the Java and JavaScript grammar repositories with the same settings as the three above, once this file on `main` records it | Exactly one ruleset on each of `wotjr1649/tree-sitter-java` and `wotjr1649/tree-sitter-javascript`, with the JSON of O-3; O-3's rule on a mistaken tag holds for them too |
 | O-7: 2026-12-06, applied 2026-12-06 | selected "Dependabot 경보 켜기 (추천)": "알림만 받고 PR은 자동으로 만들지 않습니다. 업그레이드는 지금 규칙대로(7일 경과, 업그레이드마다 PR 하나) 진행합니다." and "SHA 고정 강제 (추천)": "sha_pinning_required를 켭니다. 태그로 참조한 액션은 실패합니다. 현재 워크플로는 바로 통과합니다." | Dependabot alerts on (`vulnerability-alerts`); Dependabot security updates off (`automated-security-fixes` `{"enabled":false,"paused":false}`); Actions permissions `{"enabled":true,"allowed_actions":"all","sha_pinning_required":true}`. One pull request per upgrade was later replaced by D-040 (0001:25, 1668–1695) |
 | curl: 2026-12-04 | session instructions (recorded in English only) | The `curl.exe` built into Windows, by its full path, only GET requests to `https://crates.io/api/v1/` without `-L`, for publication dates (0001:373; docs/development.md "Tools") |
 | Formal timing: 2026-12-09 | selected: "현재 별도 장비가 없다: O-5·성능 개선·WAL 정확 계측을 먼저 진행하고 정식 시간 측정 환경은 준비 과제로 남깁니다. 바쁜 개발 PC의 참고 수치를 정식 통과로 바꾸지 않습니다." | Figures from a busy development PC are not a formal pass. Formal timing stays open until this machine has an idle window the owner agreed to, or the owner approves another venue; for 0003, a G5 pass is judged in such a window (0001:2575–2579; `docs/changes/0001-poc/windows-gate-readiness.md` at the tag, "Comparison host B, selected") |
@@ -42,19 +43,27 @@ Only the owner ends one.
 | Release notices | `THIRD_PARTY_NOTICES.md` must include the Linguist entry of `NOTICE`, which `Cargo.lock` does not list | 0002:170 |
 | Cleanup | A short-TEMP reproduction directory outside the repository (51 entries, preserved as a ZIP) was not removed: deletion was blocked by policy | 0001:2883–2899 |
 
-### For the owner to end
+### Waiting for the decision after step 1 of 0003
 
-The approved change 0003 replaces or overtakes these; they stay open until the owner ends them.
+The owner kept these open on 2026-12-23.
 
 | Obligation | State | Why it may be moot | Old record |
 |---|---|---|---|
-| "결국은 provemap의 모든 지원 언어를 비교 검증을 할것이고,codegraph, graphify 보다 빠르다는것이 증명되어야 한다. 또한 실시간으로 수정 및 삭제, 추가 되는 것도 감지를 해서 반영되어야 한다." (2026-12-07); 2026-12-11 asked to be far faster in every scope. The same goal is decision D-027, which ends with it or stays with it | Not proven | 0003 sets absolute limits (G5) and only reports comparisons | 0001:1836–1844, 0002:40 |
-| Preliminary freshness comparison | 10 runs completed, 1 interrupted, 121 not started; retry decisions stay the owner's | 0003 drops the ratio gate | 0001:2428–2473, 0002:33 |
-| Engine changes owe P4r's TypeScript speed session and graph-equality checks (2026-12-08) | No speed gate remains in 0003; equality is G4 | Same | 0001:2303–2309 |
-| B7–B9 matrix, the B8(b) cap table, and the S1(a) re-check "B7 비교 실행 때 완전한 조건으로 재확인 (추천)" | Not run; S1(a) is "observed, qualification incomplete" | 0003 drops the B7 and B8 ratios | 0002:17, 82 |
-| Unfinished 0001 and 0002: P5, P6, P9 (held-out A1 once), P10, P11; S6 acceptance, S8–S10; unmet criteria in their `spec.md` | Neither change is accepted | 0003 supersedes their open work | 0001 plan.md "Steps"; 0002:10, 26–35 |
 | Revision 15/A1 (O-12; stage 4 final-source failure, cause unproven; stages 5 and 6; 100-B1, open and blocking) and revisions 13 and 14 | Approved, only on the frozen branch `poc/watch-path-identity` (`25204a8`); not on `main` | 0003 drops the frozen branches only if the owner agrees | 0002:29, 34 |
 | PR #27 (one-line edit of 0001 `status.md`) | Open, conflicting | The file it edits is deleted | — |
+
+## Ended by the owner
+
+2026-12-23, "0단계 PR 올려, 나머지도 권장대로", to a proposal that listed these five. The rows under "Open obligations" are not
+ended by this.
+
+| Obligation | Why, and what stays | Old record |
+|---|---|---|
+| Proof that provemap is faster than codegraph and graphify in every supported language and scope (2026-12-07, 2026-12-11), with decision D-027 | 0003 sets absolute limits (G5) and only reports comparisons. **Stays:** the other half of the owner's sentence, "또한 실시간으로 수정 및 삭제, 추가 되는 것도 감지를 해서 반영되어야 한다", as G4 and the edit-to-answer limit of G5 | 0001:1836–1844, 0002:40 |
+| Preliminary freshness comparison (10 runs completed, 1 interrupted, 121 not started) | 0003 drops the ratio gate | 0001:2428–2473, 0002:33 |
+| P4r's TypeScript speed session after every engine change (2026-12-08) | No such gate in 0003. **Stays:** the graph-equality checks, as G4 | 0001:2303–2309 |
+| B7–B9 matrix, the B8(b) cap table and the S1(a) re-check (not run) | 0003 drops the B7 and B8 ratios | 0002:17, 82 |
+| The remaining steps of 0001 and 0002: P5, P6, P9, P10, P11 (its MXC trial stays, O-1), S8–S10 and the unmet criteria of their `spec.md` (neither change was accepted) | 0003 supersedes them; its G3 has its own held-out run | 0001 plan.md "Steps"; 0002:10, 26–35 |
 
 ## Known limits and defects
 
@@ -72,5 +81,5 @@ Recorded only in the deleted files; limits that architecture.md or language-supp
 - No per-site review is recorded for the diff of the `typescript-swr` and `typescript-mobx` goldens regenerated on 2026-12-17 (0002:314).
 - A namespace imported from a file that declares it in several bodies was left untested when the rule for merged declarations was added (0002:339).
 - CodeGraph as a comparison tool (S1(a) review; needed again for G2 of 0003): the machine code of its native kernel cannot be reviewed statically, and `init -y` could install git hooks when watching is disabled in a git repository, which the inputs of that run could not reach on Windows (`docs/changes/0002-multilang/s1-report.md` at the tag, lines 82–84).
-- The Java and JavaScript grammar forks have no recorded tag ruleset (O-3 names three repositories).
+- The Java and JavaScript grammar forks have no tag ruleset until the one approved on 2026-12-23 is applied.
 - The branch `poc/stage4-evidence-versioned-keys` (`e875512`) is local only; no tag preserves it.
