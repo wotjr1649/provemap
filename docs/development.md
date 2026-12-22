@@ -111,8 +111,11 @@ A **data bump** is one pull request:
 5. Review the diff of the generated files and of the manifest's hand-written expectations, update the version line in `NOTICE`
    and the Tools row above.
 
-A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled; see
-the monthly triage in `docs/feature-ledger.md` for when one is taken and for the stop-and-escalate trigger. `THIRD_PARTY_NOTICES.md`,
+A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled: take
+one only when a language a user needs is missing, a manifest case is wrong, or the evidence matrix shows a mislabel. **Stop and
+escalate:** if two consecutive bumps change the label of more than 2 % of the files of the development corpora without an error
+being fixed, or the heuristics cannot be kept compilable, merge no further bump, keep the last accepted pinned data and return a
+new design to the owner. `THIRD_PARTY_NOTICES.md`,
 generated from `Cargo.lock` when the first release is built, does not list data: the release step must add the Linguist entry
 of `NOTICE`.
 
@@ -465,7 +468,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks.
   `cargo run -p provemap-eval --locked -- a1-rust <id>... [--misses <file>]` indexes fetched development corpora with
   the Rust extractor and prints spec A1's table and gates (held-out corpora are refused); oracle `external` answers are
-  left out of the recall and coverage denominators and count against precision (status.md Log, 2026-12-04). It refuses
+  left out of the recall and coverage denominators and count against precision (`archive/pre-0003:docs/changes/0001-poc/status.md` Log, 2026-12-04). It refuses
   held-out corpora; their goldens are generated at P9. A golden's first line is its header (corpus, repository, commit,
   tree digest, oracle version and settings, platform, date); each further line is one oracle edge at a site the kind
   table covers: the site's path and UTF-8 byte span in the BOM-less text, its kind and whether it is a method call, the
@@ -523,7 +526,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   need no parser; with `--mutation` the run checks the TypeScript column of the matrix of architecture §11.
 - `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
   --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
-  [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
+  [--tools ...] [--settle 5]` runs the freshness comparison (`archive/pre-0003:docs/changes/0001-poc/plan.md`, "Freshness comparison (D-029)") on
   fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
   git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
   generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
@@ -537,7 +540,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
   `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
   Its readings of the plan:
-  - P4r's preliminary comparison may run alongside development under plan.md revision 11. Freeze its measured
+  - P4r's preliminary comparison may run alongside development under revision 11 of the 0001 plan. Freeze its measured
     executables and inputs outside work trees; record each batch and its overlapping load, failures, interruptions
     and remaining coverage. Its timings and ratios are report only and do not block subsequent development. P9's
     formal measurement rules and all D-028 safety conditions still apply at their respective stages.
@@ -572,7 +575,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
     `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
     the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
   The operator takes condition 7's snapshots before and after every probe and session run.
-- Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
+- Nothing is installed in TypeScript corpora (owner decision, `archive/pre-0003:docs/changes/0001-poc/status.md` Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
   deployed only if every statement in it is `CREATE` or `ALTER` of a schema, type, table, view, function, procedure,

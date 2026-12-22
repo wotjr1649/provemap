@@ -1,4 +1,4 @@
-//! Smoke tests for the pinned parsers (docs/changes/0001-poc/plan.md, step P0).
+//! Smoke tests for the pinned parsers (archive/pre-0003:docs/changes/0001-poc/plan.md, step P0).
 
 use comrak::nodes::{NodeValue, Sourcepos};
 use comrak::{Arena, Options, parse_document};

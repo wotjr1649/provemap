@@ -1,4 +1,4 @@
-# CI: docs/development.md ("CI", "Test tiers") and docs/changes/0001-poc/plan.md ("CI").
+# CI: docs/development.md ("CI", "Test tiers") and archive/pre-0003:docs/changes/0001-poc/plan.md ("CI").
 name: ci
 
 on:

@@ -3,7 +3,7 @@
 Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
 relations are resolved, candidate or unresolved, never guessed.
 
-> **Windows development build** — [S7](docs/changes/0002-multilang/) includes the CLI and four MCP tools.
+> **Windows development build** — the build includes the CLI and four MCP tools.
 > Host acceptance is still open.
 
 ## Try it on Windows
@@ -57,9 +57,6 @@ it keeps current as files are saved, and serves it over MCP (stdio).
 | [docs/language-support.md](docs/language-support.md) | Graph support, detection tiers and parser versions by language |
 | [docs/architecture.md](docs/architecture.md) | Components and contracts |
 | [docs/decisions.md](docs/decisions.md) | Decision log with authority and revisit conditions |
-| [docs/feature-ledger.md](docs/feature-ledger.md) | What is taken from prior art, built new, deferred or skipped, and how that is decided |
-| [docs/research/2026-12-03-landscape.md](docs/research/2026-12-03-landscape.md) | Research behind the design |
-| [docs/changes/0001-poc](docs/changes/0001-poc/) | Intent, spec, plan and status of the proof of concept |
 
 ## License
 

@@ -9,7 +9,7 @@ license = "Apache-2.0"
 repository = "https://github.com/wotjr1649/provemap"
 publish = false
 
-# Pin policy and table: docs/changes/0001-poc/plan.md ("Dependency pins"); chosen versions are in its status.md.
+# Pin policy: AGENTS.md ("Engineering"). Table and chosen versions: archive/pre-0003:docs/changes/0001-poc/plan.md ("Dependency pins"), status.md.
 [workspace.dependencies]
 provemap-engine = { path = "crates/provemap-engine" }
 
@@ -40,7 +40,8 @@ anyhow = "=1.0.105"
 thiserror = "=2.0.21"
 rayon = "=1.12.0"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "perf"] }
-# provemap-eval only (owner decisions 2026-12-04, status.md Log): corpus archives and the eval/ TOML files.
+# provemap-eval only (owner decisions 2026-12-04, archive/pre-0003:docs/changes/0001-poc/status.md Log): corpus archives and the
+# eval/ TOML files.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 tar = { version = "=0.4.46", default-features = false }
 toml = { version = "=1.2.3", default-features = false, features = ["std", "serde", "parse"] }

@@ -1,4 +1,4 @@
-# cargo-deny configuration: docs/changes/0001-poc/plan.md ("deny.toml"), spec A11, docs/architecture.md §10.
+# cargo-deny configuration: archive/pre-0003:docs/changes/0001-poc/plan.md ("deny.toml"), 0001 spec A11, docs/architecture.md §10.
 # Run as docs/development.md says: `cargo deny check licenses sources` and
 # `cargo deny --workspace --exclude provemap-eval check bans` (the bans apply to the product crates only).
 

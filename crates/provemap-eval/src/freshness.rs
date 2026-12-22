@@ -1,4 +1,4 @@
-//! The freshness comparison (docs/changes/0001-poc/plan.md, "Freshness comparison (D-029)"; step P4r's preliminary,
+//! The freshness comparison (archive/pre-0003:docs/changes/0001-poc/plan.md, "Freshness comparison (D-029)"; step P4r's preliminary,
 //! report only): the time from a file save until each tool's answer reflects it. `session` runs on copies of
 //! development corpora, `probe` on two small trees generated here, to settle which kinds each tool reflects.
 //!

@@ -1,6 +1,6 @@
 # Fails unless every git source cargo resolves is one of the five grammar repositories at the commit in $commits below.
 # The pins are recorded in docs/language-support.md and the 2026-12-17 grammar upgrade entry of
-# docs/changes/0002-multilang/status.md (D-040); the 0001 plan's "Dependency pins" table keeps the earlier SHAs as history.
+# archive/pre-0003:docs/changes/0002-multilang/status.md (D-040); the 0001 plan's "Dependency pins" table keeps the earlier SHAs as history.
 # CI runs it; run it locally the same way:
 #   pwsh -NoProfile -File scripts/check-git-revs.ps1
 $ErrorActionPreference = 'Stop'
