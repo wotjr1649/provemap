@@ -169,6 +169,16 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
     }
     ex.cfg = a.cfg;
     ex.mac = a.proc_macro;
+    if !ex.cfg.is_empty() {
+        // the module itself is under the condition, which a `mod` declaration, in another file, does not carry
+        match ex.symbols.first_mut() {
+            Some(krate) => krate.attributes = ex.cfg.clone(),
+            None => {
+                let none = Span { start: 0, end: 0 };
+                ex.add_symbol(kind::INNER_CFG, "#![cfg]", none, root, None, None);
+            }
+        }
+    }
     ex.children(root);
     Ok((ex.symbols, ex.sites))
 }
@@ -673,9 +683,23 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// The outer attributes written before `kids[i]` (items, statements, variants, fields: siblings of the node).
-    fn outer_attrs<'t>(&self, kids: &[Node<'t>], i: usize) -> Attrs<'t> {
+    /// The attributes of `kids[i]`: the outer ones written before it (items, statements, variants, fields: siblings of
+    /// the node) and the inner ones of its body.
+    fn item_attrs<'t>(&self, kids: &[Node<'t>], i: usize) -> Attrs<'t> {
         let mut a = Attrs::default();
+        // inner ones first, each list last first: the first `path` written wins
+        let n = kids[i];
+        let body = match n.kind() {
+            "block" => Some(n),
+            _ => n.child_by_field_name("body"),
+        };
+        for c in body.into_iter().flat_map(named).rev() {
+            if c.kind() == "inner_attribute_item"
+                && let Some(at) = c.named_child(0)
+            {
+                self.attribute(at, &mut a);
+            }
+        }
         for p in kids[..i].iter().rev() {
             match p.kind() {
                 "attribute_item" => {
@@ -700,7 +724,7 @@ impl<'a> Ex<'a> {
         {
             return;
         }
-        let a = self.outer_attrs(kids, i);
+        let a = self.item_attrs(kids, i);
         // `m!(...);` at item level is an expression statement around the call
         let item_macro = match n.kind() {
             "macro_invocation" if top => Some(n),
@@ -1428,7 +1452,7 @@ impl<'a> Ex<'a> {
             if k.kind() == "use_declaration" || !ITEM_KINDS.contains(&k.kind()) {
                 continue;
             }
-            let cfg = !self.outer_attrs(&kids, i).cfg.is_empty();
+            let cfg = !self.item_attrs(&kids, i).cfg.is_empty();
             let Some(name) = k.child_by_field_name("name") else {
                 continue;
             };
@@ -1452,7 +1476,7 @@ impl<'a> Ex<'a> {
                 continue;
             }
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&kids, i);
+            let a = self.item_attrs(&kids, i);
             self.cfg.extend(a.cfg);
             if let Some(arg) = k.child_by_field_name("argument") {
                 self.use_tree(arg, &[], &None);
@@ -1988,7 +2012,7 @@ impl<'a> Ex<'a> {
         let kids = named(body);
         for (i, &c) in kids.iter().enumerate() {
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&kids, i);
+            let a = self.item_attrs(&kids, i);
             self.cfg.extend(a.cfg);
             match c.kind() {
                 "field_declaration" => {
@@ -2051,7 +2075,7 @@ impl<'a> Ex<'a> {
                 continue;
             };
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&variants, i);
+            let a = self.item_attrs(&variants, i);
             self.cfg.extend(a.cfg);
             let vid = self.ident(vn);
             // the signature is its form: a struct-like (`named`) variant is a type only

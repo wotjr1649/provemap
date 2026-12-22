@@ -2339,6 +2339,174 @@ fn an_unterminated_string_in_a_cfg_is_unknown() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// Inner attributes are the item's own: of a function body, an inline module, an impl and an extern block, as the outer
+/// ones are.
+#[test]
+fn an_inner_cfg_is_the_items_own() {
+    // each defines `f` beside a glob import of the root `f`, or names an item of its own
+    let out = [
+        "use super::*; pub fn f() { #![cfg(not(test))] } pub fn h() { ^f(); }",
+        "use super::*; pub fn f() { #![cfg_attr(test, cfg(not(test)))] } pub fn h() { ^f(); }",
+        r#"use super::*; pub fn f() { #![cfg(feature = "x")] } pub fn h() { ^f(); }"#,
+        "use super::*; unsafe extern \"C\" { #![cfg(not(test))] pub fn f(); } pub fn h() { unsafe { ^f(); } }",
+        "pub mod n { #![cfg(not(test))] pub fn f() {} } pub fn h() { n::^f(); }",
+        "pub mod n { #![cfg_attr(test, cfg(not(test)))] pub fn f() {} } use n::^f;",
+        "pub mod n { #![cfg(not(test))] } use self::^n as k;",
+        "pub struct S; impl S { #![cfg(not(test))] pub fn f() {} } pub fn h() { S::^f(); }",
+        "pub fn h() { mod n { #![cfg(not(test))] pub fn f() {} } n::^f(); }",
+    ];
+    let present = [
+        "use super::*; pub fn f() { #![cfg(test)] } pub fn h() { ^f(); }",
+        "use super::*; pub fn f() { #![allow(unused)] } pub fn h() { ^f(); }",
+        "pub mod n { #![cfg_attr(not(test), cfg(not(test)))] pub fn f() {} } pub fn h() { n::^f(); }",
+    ];
+    let mut lib = "pub fn f() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        let body = body.replace('^', &format!("/*{n}*/"));
+        lib += &format!("pub mod m{n} {{ {body} }}\n");
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_inner_cfg",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("/*{n}*/^"));
+            let want = if *n < out.len() {
+                ("candidate", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// `#![cfg]` at the top of a file disables the module its `mod` declaration names, in another file, items or not, and a
+/// crate root's disables the crate.
+#[test]
+fn an_inner_cfg_of_a_file_disables_its_module() {
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let lib = "mod gone;\nmod void;\n#[path = \"moved/renamed.rs\"]\nmod renamed;\nmod kept;\n\
+        pub fn h() { gone::g(); }\nuse crate::void as b;\nuse crate::renamed as c;\nuse crate::kept as d;\n";
+    let g = Graph::new(
+        "rs_inner_file",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", lib),
+            ("src/gone.rs", "#![cfg(not(test))]\npub fn g() {}\n"),
+            ("src/void.rs", "#![cfg(not(test))]\n"),
+            (
+                "src/moved/renamed.rs",
+                "#![cfg_attr(test, cfg(not(test)))]\n",
+            ),
+            ("src/kept.rs", "#![cfg(test)]\n"),
+        ],
+    );
+    for (site, decl) in [
+        ("^gone::g", "mod ^gone;"),
+        ("crate::^void as", "mod ^void;"),
+        ("crate::^renamed as", "mod ^renamed;"),
+    ] {
+        g.is(
+            ("src/lib.rs", site),
+            "candidate",
+            Some("cfg_unknown"),
+            &[("src/lib.rs", decl)],
+        );
+    }
+    g.resolves(
+        ("src/lib.rs", "crate::^kept as"),
+        ("src/lib.rs", "mod ^kept;"),
+    );
+    let g = Graph::new(
+        "rs_inner_root",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", "#![cfg(not(test))]\n"),
+            ("tests/it.rs", "use p as q;\n"),
+        ],
+    );
+    let (status, reason, ..) = g.edge("tests/it.rs", "use ^p");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("cfg_unknown"))
+    );
+}
+
+/// An edit of a file's inner `cfg` reaches the sites of other files that name its module, and equals a full build.
+#[test]
+fn an_inner_cfg_edit_reaches_the_sites_of_its_module() {
+    let base = tmp("rs_inner_edit");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nedition = \"2021\"\n",
+    );
+    put(
+        &root,
+        "src/lib.rs",
+        "pub mod void;\n#[path = \"moved/renamed.rs\"]\npub mod renamed;\npub mod user;\n",
+    );
+    put(&root, "src/void.rs", "");
+    put(&root, "src/moved/renamed.rs", "");
+    let user = "use crate::void as a;\nuse crate::renamed as b;\n";
+    put(&root, "src/user.rs", user);
+    let outside = "use p as q;\n";
+    put(&root, "tests/it.rs", outside);
+    let sites = [
+        ("src/user.rs", user.find("void").unwrap()),
+        ("src/user.rs", user.find("renamed").unwrap()),
+        ("tests/it.rs", outside.find('p').unwrap()),
+    ];
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let lib = "pub mod void;\n#[path = \"moved/renamed.rs\"]\npub mod renamed;\npub mod user;\n";
+    let gated = format!("#![cfg(not(test))]\n{lib}");
+    // the file edited, its text, and the sites then unproven
+    let steps = [
+        ("src/void.rs", "#![cfg(not(test))]\n", [true, false, false]),
+        ("src/void.rs", "#![cfg(windows)]\n", [true, false, false]),
+        ("src/void.rs", "", [false, false, false]),
+        (
+            "src/moved/renamed.rs",
+            "#![cfg(not(test))]\n",
+            [false, true, false],
+        ),
+        ("src/moved/renamed.rs", "", [false, false, false]),
+        ("src/lib.rs", gated.as_str(), [false, false, true]),
+        ("src/lib.rs", lib, [false, false, false]),
+    ];
+    for (i, (path, text, unproven)) in steps.iter().enumerate() {
+        put(&root, path, text);
+        ix.update(&[path.to_string()]).unwrap();
+        for ((file, at), unproven) in sites.iter().zip(unproven) {
+            let status: Vec<String> = edges_at(&data, file, *at)
+                .into_iter()
+                .map(|e| e.0)
+                .collect();
+            // a site of the crate's own file is also under the root's condition
+            if *file == "src/user.rs" && text.starts_with("#![cfg") && *path == "src/lib.rs" {
+                continue;
+            }
+            let want = if *unproven { "candidate" } else { "resolved" };
+            assert_eq!(status, [want], "step {i}: {file} {at}");
+        }
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{i}"))),
+            "step {i}"
+        );
+    }
+}
+
 /// An inner `cfg_attr` disables the file it is in.
 #[test]
 fn an_inner_cfg_attr_is_read() {

@@ -97,6 +97,8 @@ pub(crate) mod kind {
     pub const USE_GLOB: &str = "use_glob";
     /// An item-level macro invocation, which may define items no rule can see.
     pub const MACRO_ITEMS: &str = "macro_items";
+    /// The `#![cfg]` of a module file, in its attributes; a crate root's are on its `crate` symbol.
+    pub const INNER_CFG: &str = "inner_cfg";
     /// From `Cargo.toml`: the library crate name, and each dependency name.
     pub const PACKAGE: &str = "package";
     pub const DEPENDENCY: &str = "dependency";

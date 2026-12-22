@@ -211,7 +211,8 @@ On a commit the set of reference sites to re-resolve is the union of:
 5. sites whose looked-up path refers to a file that was added, removed or renamed (TypeScript relative imports, Rust
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
-   removed (renames included) or any changed `mod` declaration reaches every site (shortcut). For TypeScript, any
+   removed (renames included), any changed `mod` declaration or any changed module file `#![cfg]` reaches every site
+   (shortcut). For TypeScript, any
    added, removed or changed TypeScript or JSON symbol, and any file added or removed, reaches every site (shortcut:
    rules 3 and 5 at their widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
@@ -448,7 +449,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
     is followed but proves nothing. The attributes `cfg_attr` lists are not read under a false condition and otherwise
     as if written alone, except that under an unknown one a `path` also leaves the item `cfg_unknown`; its levels count
-    toward the 128, and past them the item is unknown and may expand to items. `std`, `core`, `alloc`, the prelude and
+    toward the 128, and past them the item is unknown and may expand to items. Inner attributes of a body or a file are
+    read as the outer ones of its item; a module file's `#![cfg]` is an `inner_cfg` symbol (a crate root's is on its
+    `crate` symbol), so a link to that module is `cfg_unknown` too. `std`, `core`, `alloc`, the prelude and
     dependencies are `unresolved` with `external`.
   - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
     `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
