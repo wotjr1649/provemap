@@ -2785,3 +2785,50 @@ fn a_cut_cfg_predicate_leaves_its_neighbours() {
         "resolved only with the deep part cut: {wrong:#?}"
     );
 }
+
+/// A built-in attribute of the compiler, a gated or internal one too, is not a proc-macro attribute: a macro that takes
+/// its name is an ambiguity error, and no macro path may start with `rustc`. Alone and behind `cfg_attr`.
+#[test]
+fn a_built_in_attribute_is_not_a_proc_macro() {
+    let inert = [
+        "#[coverage(off)]",
+        r#"#[cfg_attr(feature = "x", coverage(off))]"#,
+        r#"#[cfg_attr(feature = "x", rustc_const_stable_indirect)]"#,
+        "#[thread_local]",
+        "#[cfg_attr(test, no_core, optimize(none))]",
+        r#"#[unstable(feature = "x", issue = "none")]"#,
+        "#[rustc_a_name_no_macro_can_take]",
+    ];
+    // unknown to the compiler, and a macro of the prelude that is not in the list
+    let other = [
+        "#[not_a_built_in]",
+        r#"#[cfg_attr(feature = "x", derive_const(Clone))]"#,
+        "#[test_case]",
+    ];
+    let mut lib = "mod other { pub fn helper() {} }\n".to_string();
+    for (n, a) in inert.iter().chain(&other).enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use crate::other::*;\n    {a}\n    pub fn base() {{}}\n    pub fn u() {{ helper /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_builtin_attr",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&&str> = inert
+        .iter()
+        .chain(&other)
+        .enumerate()
+        .filter(|(n, _)| {
+            let want = if *n < inert.len() {
+                "resolved"
+            } else {
+                "candidate"
+            };
+            g.edge("src/lib.rs", &format!("^helper /*{n}*/")).0 != want
+        })
+        .map(|(_, a)| a)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

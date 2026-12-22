@@ -466,7 +466,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
     is followed but proves nothing. The attributes `cfg_attr` lists are not read under a false condition and otherwise
     as if written alone, except that under an unknown one a `path` also leaves the item `cfg_unknown`; its levels count
-    toward the 128, and past them the item is unknown and may expand to items. Inner attributes of a body or a file are
+    toward the 128, and past them the item is unknown and may expand to items. An attribute is no proc macro when it is
+    a tool attribute, a name of the compiler's table of built-in attributes (at the pinned toolchain), starts with
+    `rustc`, or is one of the prelude macros `bench`, `derive`, `global_allocator` and `test`. Inner attributes of a body or a file are
     read as the outer ones of its item; a module file's `#![cfg]` is an `inner_cfg` symbol (a crate root's is on its
     `crate` symbol), so a link to that module is `cfg_unknown` too. `std`, `core`, `alloc`, the prelude and
     dependencies are `unresolved` with `external`.
