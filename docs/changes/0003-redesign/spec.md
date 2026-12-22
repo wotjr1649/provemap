@@ -51,8 +51,8 @@ Today's states map as follows. Document reasons stay as they are, because `drift
 |---|---|
 | `resolved` by `*.local`, `*.path`, `rust.macro`, `ts.import`, `md.*` | `exact` |
 | `resolved` by `rust.field`, `ts.this`, `ts.member` | `scoped` |
-| One target by `rust.local` or `rust.path`, with `cfg_unknown` or `macro_unexpanded` | `exact`, with a note; G3 reports these apart, and below the floor they become `possible` |
-| One target by `rust.field` with `macro_unexpanded` | `possible` until step 2 records whether the receiver was known; today the macro reason overwrites that |
+| One target by `rust.local`, `rust.path` or `rust.field`, with `macro_unexpanded` | `possible` until step 2 records the state before the macro reason, which today overwrites it and skips the later checks. Then: what was `resolved` gets its level, with a note, and G3 reports these apart |
+| One target by `rust.path` with `cfg_unknown` | `possible` |
 | Any other `candidate`, including every `rust.method` and `rust.orphan`; count only (`ambiguous_name`, `ambiguous_schema`) | `possible` |
 | `receiver_unknown` without a target | Unlinked: `unknown receiver` |
 | `cfg_unknown` on an import without a target | Unlinked: `import not proven`; most are packages or built-ins |
@@ -126,26 +126,31 @@ could change that answer.
 - **Any reasonable target works:** bare method name, `Type::method`, `Type.method`, `file:name`, `name()`. An import
   alias stands for its definition. Several matches are listed, definitions first.
 - **Words:** a query that names no symbol or path is matched word by word against names split at case changes, digits
-  and underscores, file paths and headings. Question words are dropped and endings ignored (`merged` finds `merge`).
-  Order: code before tests, then the sum of matched words with rare words worth more, then links from other files. If
-  nothing matches, the answer names the words and suggests `rg`. Tried on the four recorded word questions, this order
-  put a fitting definition first in three. It missed "how are duplicate nodes merged", because that code says `dedupe`;
+  and underscores, headings, and, at half weight, file names. Question words are dropped and endings ignored (`merged`
+  finds `merge`). Order: code, then documents, then tests; within each, the sum of matched words with rare words worth
+  more, then links from other files. If nothing matches, the answer names the words and suggests `rg`. Tried on the
+  four recorded word questions over the four databases of 2026-12-22 (`words3.py`, kept with them), this order put a
+  fitting definition first in three. It missed "how are duplicate nodes merged", because that code says `dedupe`;
   synonyms are not attempted.
 - **Paths that stop:** when no chain of links reaches B, the answer gives the number of open ends (calls from A onwards
   that could not be linked) and the first five, nearest to B by file, each with its call site, reason (callback, macro,
   unknown receiver) and `possible` targets. "No path" is said only when no end was left open.
-- **Text cross-check:** `users` and `impact` also search every indexed text file, linked language or not, for lines
-  that use the name like the link kind (a call, an import), without its definitions and comments. The answer gives the
-  number of unlinked lines and the first few; above 50 (*initial*), the number per directory. "No users" is said only
-  when links, `possible` users and unlinked lines are all zero. Only code and document files are searched. Data and
-  configuration formats, and files that usually hold secrets (`.env*`, key files), are counted but never quoted:
-  CodeGraph once printed a password from such a line.
+- **Text cross-check:** `users` and `impact` also search the indexed code and document files, linked language or not,
+  for lines that use the name like the link kind (a call, an import), without its definitions and comments. The answer
+  gives the number of unlinked lines and the first few; above 50 (*initial*), the number per directory. "No users" is
+  said only when links, `possible` users and unlinked lines are all zero. Matching lines in data and configuration
+  files are only counted.
 - **Budget** (*initial*): 600 tokens with a `view`, 3,000 without, a token counted as four characters. It does not grow
   with the repository, because answer size is a main cost. Named definitions come first; one that is too long is cut to
   its signature and first lines, with the lines to read next. A cut answer says what was cut and how to get it.
+- **No answer quotes the text of a data, configuration or secret file** (`.env*`, key files): such a file, or a
+  definition in it, is shown by name and path only. CodeGraph once printed a password this way. provemap stores whole
+  configuration files as `signature` text today (`typescript/mod.rs`, `config_symbol`), so step 1 also stops returning
+  it.
 - **Own edits:** a call may name files just changed and wait briefly for them, as today.
 - **Recoverable problems are normal answers** with the nearest valid input. Tool errors are for refusals and faults.
-  The CLI exits with 0 for an answer, 3 for several matches and 4 for none, as Graphify does.
+  The CLI exits with 0 for an answer, 3 when one name matches several definitions and 4 when nothing matches, as
+  Graphify does.
 - Each answer states the graph version and whether the files it shows match the disk.
 
 Example (illustrative):

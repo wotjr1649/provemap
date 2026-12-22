@@ -158,7 +158,7 @@ and the gaps stated, from one local index that serves every session.
 | Cost in proportion to file size | CodeGraph | Adapted, step 4 | G5 limits the total |
 | Synthesised edges; MyBatis links | CodeGraph | Later | No question fails without them yet |
 | Dead code | CodeGraph | Rejected | None of Q1 to Q8; missing links would make it wrong |
-| Secrets in configuration never quoted | CodeGraph | Adopted, step 1 | Answers, "Text cross-check" |
+| Configuration text never quoted | CodeGraph | Adopted, step 1 | Answers |
 | Name matcher, numeric confidence, two extractors, framework routes, telemetry, installers, web UI | CodeGraph | Rejected | Guesses as links, upkeep, or against local-only |
 | Labelled edges, weakest hop | Graphify | Adopted, step 2 | Evidence |
 | Terse lookups, refusal to guess a name, exit codes | Graphify | Adopted, step 1 | Answers |
