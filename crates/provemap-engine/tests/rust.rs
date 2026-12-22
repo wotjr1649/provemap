@@ -2832,3 +2832,40 @@ fn a_built_in_attribute_is_not_a_proc_macro() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `test`, `bench`, `derive` and `global_allocator` are macros of the standard prelude, not built-in attributes: an
+/// import takes the name, and the macro may expand to anything.
+#[test]
+fn an_imported_macro_takes_the_name_of_a_prelude_macro() {
+    let cases = [
+        ("", "#[test]", "resolved"),
+        ("use ext::test;", "#[test]", "candidate"),
+        ("use ext::{a, bench};", "#[bench]", "candidate"),
+        ("use ext::wrapper as test;", "#[test]", "candidate"),
+        (
+            "mod n { use ext::derive; }",
+            "#[derive(Clone)]",
+            "candidate",
+        ),
+        ("use ext::test as other;", "#[test]", "resolved"),
+        ("use ext::test::inner;", "#[test]", "resolved"),
+        ("use ext::test;", "#[inline]", "resolved"),
+    ];
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let wrong: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(n, (import, a, want))| {
+            let lib = format!(
+                "{import}\nmod other {{ pub fn helper() {{}} }}\nuse other::*;\n{a}\npub fn base() {{}}\npub fn u() {{ helper(); }}\n"
+            );
+            let g = Graph::new(
+                &format!("rs_prelude_macro_{n}"),
+                &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+            );
+            let got = g.edge("src/lib.rs", "^helper();").0;
+            (got != *want).then(|| format!("{import} {a}: {got}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

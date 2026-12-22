@@ -142,8 +142,10 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
         prebind: false,
         deep: HashSet::new(),
         file_mods: vec![],
+        taken: HashSet::new(),
     };
     let root = tree.root_node();
+    ex.taken = ex.taken_names(root);
     if is_crate_root(path) {
         ex.symbols.push(Symbol {
             kind: kind::CRATE.into(),
@@ -234,8 +236,7 @@ struct Attrs<'t> {
 
 /// Attributes that are no proc macros; any other attribute may be one. The names of the compiler's table (rust-lang/rust
 /// 1.100.1, `compiler/rustc_feature/src/builtin_attrs.rs`), which no macro can take (the use is ambiguous), but for
-/// those starting with `rustc`, which no attribute macro's path may; and the standard prelude's macros `bench`,
-/// `derive`, `global_allocator` and `test`.
+/// those starting with `rustc`, which no attribute macro's path may; and [PRELUDE_MACROS], unless imported over.
 const BUILTIN_ATTRS: &[&str] = &[
     "allow",
     "allow_internal_unsafe",
@@ -335,6 +336,8 @@ const BUILTIN_ATTRS: &[&str] = &[
     "warn",
     "windows_subsystem",
 ];
+/// Macros of the standard prelude, which an import of the same name shadows.
+const PRELUDE_MACROS: &[&str] = &["bench", "derive", "global_allocator", "test"];
 const TOOL_ATTRS: &[&str] = &["rustfmt", "clippy", "diagnostic", "rustdoc"];
 
 /// Evaluates a cfg predicate: `test` and `debug_assertions` hold (provemap indexes the test configuration, as
@@ -489,6 +492,7 @@ struct Ex<'a> {
     deep: HashSet<String>,
     /// Qualified names of the `mod x;` declarations walked so far.
     file_mods: Vec<String>,
+    taken: HashSet<&'static str>,
 }
 
 impl<'a> Ex<'a> {
@@ -892,6 +896,28 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// The prelude macros of [BUILTIN_ATTRS] that a `use` of the file brings in, so another macro may have the name.
+    // shortcut: for the whole file, and a glob import or `#[macro_use]` that brings one in is not seen
+    fn taken_names(&self, root: Node) -> HashSet<&'static str> {
+        let mut taken = HashSet::new();
+        let mut todo = vec![root];
+        while let Some(n) = todo.pop() {
+            if n.kind() != "use_declaration" {
+                todo.extend(named(n));
+                continue;
+            }
+            let tokens: Vec<&str> = leaves(n).into_iter().map(|l| self.text(l)).collect();
+            // the name a `use` binds ends its path or follows `as`
+            for w in tokens
+                .windows(2)
+                .filter(|w| matches!(w[1], "," | "}" | ";"))
+            {
+                taken.extend(PRELUDE_MACROS.iter().find(|m| **m == w[0]));
+            }
+        }
+        taken
+    }
+
     fn attribute<'t>(&self, at: Node<'t>, a: &mut Attrs<'t>) {
         let nodes = leaves(at);
         let tokens: Vec<&str> = nodes.iter().map(|&n| self.text(n)).collect();
@@ -964,7 +990,10 @@ impl<'a> Ex<'a> {
             ["path"] => a.path = rest.get(1).map(|v| v.trim_matches('"').to_string()),
             _ => {
                 let builtin = match path {
-                    [name] => BUILTIN_ATTRS.contains(name) || name.starts_with("rustc"),
+                    [name] => {
+                        (BUILTIN_ATTRS.contains(name) && !self.taken.contains(name))
+                            || name.starts_with("rustc")
+                    }
                     [tool, ..] => TOOL_ATTRS.contains(tool),
                     [] => false,
                 };
