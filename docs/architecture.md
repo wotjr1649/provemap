@@ -200,7 +200,10 @@ On a commit the set of reference sites to re-resolve is the union of:
    around it, changes it). A TypeScript signature or `super:` attribute that holds a byte offset into its file is compared by
    the declaration the offset names (kind, qualified name, ordinal, and how many declarations of that name the file has),
    not by the offset: an edit that only moves definitions changes none of them, and a name that comes to bind another
-   declaration does;
+   declaration does. A change that no other file and no other declaration can see is left out of this rule and of rule 3,
+   and reaches its own file by rule 1: in TypeScript, a local, a parameter, a type parameter or a function inside a
+   function that is neither exported, global nor a member and that no signature or `super:` attribute of its file names,
+   and an import whose only change is what a narrowing beside it may call;
 3. sites in modules that import a module whose **export bindings** (exported name → target key) changed, followed
    transitively through re-exports (TypeScript `export *` and `export { … } from`, Rust `pub use`). For Rust, a changed glob import,
    item-level macro marker (except the per-name markers of code past the depth bound, which rule 2 reaches by name; one
@@ -208,7 +211,18 @@ On a commit the set of reference sites to re-resolve is the union of:
    `self`, `super` or `crate`, names nothing in the graph, or names such a symbol or another binding) reaches every
    site (shortcut: a precise spread missed module aliases, package-name roots and `super::super` globs); any other
    change reaches sites by the names that renaming imports, type aliases, generic bounds, impls and field types give
-   the changed names;
+   the changed names. TypeScript reaches every site when a file is added or removed, or becomes readable or unreadable;
+   when a changed symbol is global, an ambient module, a reference or a config, or a file that changes or that the rule
+   reaches declares something global or an ambient module; when an interface or a namespace comes or goes whose name a
+   class or interface has in a file with a global declaration; and when a re-export, a namespace or an enum changes in a
+   graph with a `declare module`. Otherwise it reaches every site of the files that take a changed name through an import
+   or a re-export, as module resolution finds them (relative specifiers, `paths`, `baseUrl`, package self-names,
+   `imports`): a file whose declarations were only added or removed changes their top-level names, and any other change
+   may change every name; `export *` passes names on (never `default`), `export … from` passes the names it lists, and an
+   import passes every name on when a symbol of its file that another file can read looks its binding up. A narrowed
+   receiver's member is read from every type that extends the receiver's, whoever imports it, so the member names of the
+   classes and interfaces with heritage in a file that may have changed in any name, or whose heritage changed, are
+   rule-2 names too; a file with an `import X = a.b` into such a member is reached as well;
 4. every site of a language when one of its resolution inputs changes (`Cargo.toml`; `tsconfig*.json` and the files
    their `extends` reach; `package.json`): an input is added or removed, or one of its symbols changes. Those symbols hold
    all that resolution reads of it (an input that cannot be read or is too large to hold has none), so an edit that
@@ -217,8 +231,7 @@ On a commit the set of reference sites to re-resolve is the union of:
    `mod x;`, Markdown links and paths; compared case-insensitively), sites whose `#anchor` points into a document whose
    anchor set changed, and `path:line` sites into a file whose line count changed. For Rust, any `.rs` file added or
    removed (renames included) or any changed `mod` declaration reaches every site (shortcut). For TypeScript, any
-   added, removed or changed TypeScript or JSON symbol, and any file added or removed, reaches every site (shortcut:
-   rules 3 and 5 at their widest);
+   file added or removed reaches every site (shortcut: rule 5 at its widest);
 6. sites whose edge or candidate set targets a symbol key defined in a changed file (for Rust also a `macro_rules!`
    definition's order among same-name definitions between two `mod x;` declarations, which no row holds: it decides
    only which definition is picked and whether others are shadowed, never whether one is picked, so the edge always

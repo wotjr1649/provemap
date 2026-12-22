@@ -16,7 +16,9 @@ pub(crate) mod resolve;
 
 use crate::confine::Root;
 use crate::discover::Hidden;
-use crate::index::{Extraction, Extractor, Foreign, Reach, SiteRow, SymbolChange, SymbolRow};
+use crate::index::{
+    Extraction, Extractor, Foreign, Reach, SiteRow, SymbolChange, SymbolRow, SymbolRows,
+};
 use crate::model::{Edge, Span, Symbol, SymbolKey};
 use crate::store;
 use rusqlite::Connection;
@@ -106,21 +108,39 @@ impl Extractor for TypeScript {
         reach::comparable(symbols);
     }
 
-    // shortcut: any change to a TypeScript or JSON symbol, and any file added or removed, re-resolves every site
-    // (rules 3 and 5 at their widest); P4d narrows them to importers through re-exports and to the paths a specifier
-    // may name, with the TypeScript differential test.
+    fn seen<'a>(
+        &self,
+        changed: Vec<SymbolChange<'a>>,
+        before: &SymbolRows,
+        after: &SymbolRows,
+    ) -> (Vec<SymbolChange<'a>>, Vec<SymbolChange<'a>>) {
+        reach::seen(&|p| self.language(p).is_some(), changed, before, after)
+    }
+
     fn importers(
         &self,
-        _conn: &Connection,
+        conn: &Connection,
         changed: &[SymbolChange],
         files: &[String],
     ) -> store::Result<Reach> {
-        let mine = |p: &str| self.language(p).is_some() || self.shares(p);
-        let every = changed.iter().any(|c| mine(&c.key.path)) || files.iter().any(|f| mine(f));
-        Ok(Reach {
-            every,
-            ..Reach::default()
-        })
+        let alone: Foreign = std::sync::Arc::new(|_: &str| false);
+        self.importers_in(conn, changed, files, &alone)
+    }
+
+    fn importers_in(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+        foreign: &Foreign,
+    ) -> store::Result<Reach> {
+        let files: Vec<String> = files
+            .iter()
+            .filter(|f| self.language(f).is_some() || self.shares(f))
+            .cloned()
+            .collect();
+        let mut world = self.world.lock().unwrap_or_else(|e| e.into_inner());
+        reach::importers(conn, &mut world, foreign, changed, &files)
     }
 
     /// Rule 4: `.json` files hold `package.json`, `tsconfig*.json` and whatever a `tsconfig` extends; a

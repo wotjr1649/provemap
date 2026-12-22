@@ -10,7 +10,7 @@ use crate::model::{
 use crate::store::{
     self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
 
@@ -230,6 +230,30 @@ pub trait Extractor: Sync {
     ) -> store::Result<Reach> {
         Ok(Reach::default())
     }
+    /// [Extractor::importers] as a member of a [Dispatch]: `foreign` as in [Extractor::resolve_in].
+    fn importers_in(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+        _foreign: &Foreign,
+    ) -> store::Result<Reach> {
+        self.importers(conn, changed, files)
+    }
+    /// The changes of the partition some site of another file can see, for rule 2, and those of them another file can
+    /// reach through an import, for rule 3. `before` and `after` hold every symbol row of the changed files.
+    fn seen<'a>(
+        &self,
+        changed: Vec<SymbolChange<'a>>,
+        _before: &SymbolRows,
+        _after: &SymbolRows,
+    ) -> (Vec<SymbolChange<'a>>, Vec<SymbolChange<'a>>) {
+        (changed.clone(), changed)
+    }
+    /// The paths other partitions of a [Dispatch] own, as one member sees them.
+    fn foreign_of(&self, _member: &str) -> Option<&Foreign> {
+        None
+    }
     /// Rule 4: whether a path is a resolution input of the language (every site of the language re-resolves when it
     /// changes).
     fn resolution_input(&self, _path: &str) -> bool {
@@ -272,17 +296,20 @@ pub trait Extractor: Sync {
     }
 }
 
-/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names.
+/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names, and
+/// those of some files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {
     pub every: bool,
     pub names: BTreeSet<String>,
+    pub files: BTreeSet<String>,
 }
 
 impl Reach {
     pub fn add(&mut self, other: Reach) {
         self.every |= other.every;
         self.names.extend(other.names);
+        self.files.extend(other.files);
     }
 }
 
@@ -480,6 +507,13 @@ impl Extractor for Dispatch {
             .map(|m| &**m as &dyn Extractor)
             .collect()
     }
+    fn foreign_of(&self, member: &str) -> Option<&Foreign> {
+        self.members
+            .iter()
+            .zip(&self.foreign)
+            .find(|(m, _)| m.name() == member)
+            .map(|(_, f)| f)
+    }
     fn path_dependents(
         &self,
         conn: &Connection,
@@ -495,7 +529,11 @@ impl Extractor for Dispatch {
     }
 }
 
+/// The symbols of the changed files, with what rule 2 compares.
+pub type SymbolRows = BTreeMap<SymbolKey, SymbolRow>;
+
 /// A symbol key that was added (no `before`), removed (no `after`) or changed, with what rule 2 compares.
+#[derive(Clone, Copy)]
 pub struct SymbolChange<'a> {
     pub key: &'a SymbolKey,
     pub before: Option<&'a SymbolRow>,
@@ -1844,16 +1882,24 @@ impl<E: Extractor> Indexer<E> {
             tx.set_meta("partitions", &partitions)?;
         }
         let before = symbol_rows(&self.extractor, tx.conn(), &paths)?;
-        // files added or removed
-        let mut files = vec![];
+        // files added or removed, and those read before and not now or the reverse
+        let (mut files, mut reread) = (vec![], vec![]);
         for (path, change) in &changes {
-            let known: bool = tx.conn().query_row(
-                "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
-                [path],
-                |r| r.get(0),
-            )?;
-            if change.is_none() || !known {
-                files.push(path.clone());
+            let status: Option<String> = tx
+                .conn()
+                .query_row(
+                    "SELECT parse_status FROM files WHERE path = ?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match (status, change) {
+                (Some(status), Some(facts)) => {
+                    if (status == "ok") != (facts.file.parse_status == "ok") {
+                        reread.push(path.clone());
+                    }
+                }
+                _ => files.push(path.clone()),
             }
         }
         for (path, change) in &changes {
@@ -1937,8 +1983,9 @@ impl<E: Extractor> Indexer<E> {
         for m in &members {
             let name = m.name();
             let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
+            let (_, mine_reread) = partition_scope(&owner, *m, rules.shares, &[], &reread);
             let mut reach = Reach::default();
-            let some = !mine.is_empty() || !mine_files.is_empty();
+            let some = !mine.is_empty() || !mine_files.is_empty() || !mine_reread.is_empty();
             if rules.inputs
                 && (inputs_changed.contains(name)
                     // an input whose symbols, which hold all that resolution reads of it, are unchanged keeps every answer:
@@ -1954,8 +2001,14 @@ impl<E: Extractor> Indexer<E> {
             if rules.paths && some && !reach.every {
                 reach.add(m.path_dependents(conn, &mine, &mine_files)?);
             }
+            // what only its own file can see reaches that file alone (rule 1)
+            let (mine, exports) = m.seen(mine, &before, &after);
             if rules.exports && some && !reach.every {
-                reach.add(m.importers(conn, &mine, &mine_files)?);
+                let touched = [mine_files, mine_reread].concat();
+                reach.add(match self.extractor.foreign_of(name) {
+                    Some(foreign) => m.importers_in(conn, &exports, &touched, foreign)?,
+                    None => m.importers(conn, &exports, &touched)?,
+                });
             }
             if reach.every {
                 load_sites(
@@ -1964,6 +2017,16 @@ impl<E: Extractor> Indexer<E> {
                     [name],
                     &mut sites,
                 )?;
+            }
+            if !reach.every {
+                for path in &reach.files {
+                    load_sites(
+                        conn,
+                        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND language = ?2",
+                        [path.as_str(), name],
+                        &mut sites,
+                    )?;
+                }
             }
             // rule 2, and the names rules 3 and 5 add
             let mut names: BTreeSet<String> = if rules.names {
