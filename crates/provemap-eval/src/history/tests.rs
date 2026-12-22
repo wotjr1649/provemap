@@ -1917,16 +1917,25 @@ fn removal_confirms_a_plain_directory_first() {
     assert_eq!(calls.get(), 1);
 }
 
+/// A directory link that needs no special right.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("setup: running mklink");
+    assert!(out.status.success(), "setup: mklink /J failed: {out:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn real_links_are_refused_and_never_followed() {
-    // Needs the right to create a symbolic link: where it is absent (Windows error 1314) this fails in setup, is
-    // neither skipped nor retried, and earns no credit; the simulated rows above and the CI run carry it.
     let fx = Fx::new("attr-real");
     put(&fx.p("t"), &[("x.md", b"x")]);
     put(&fx.p("elsewhere"), &[("keep.md", b"keep")]);
-    std::os::windows::fs::symlink_dir(fx.p("elsewhere"), fx.p("t/link"))
-        .expect("setup: creating a symbolic link");
+    junction(&fx.p("t").join("link"), &fx.p("elsewhere"));
     let h = Hooks::real();
     assert_eq!(
         scan(&fx.p("t"), &h).expect_err("a link in the tree").code,
@@ -2308,11 +2317,9 @@ fn the_private_root_is_exclusive_owned_and_below_the_canonical_scratch_parent() 
 #[cfg(windows)]
 #[test]
 fn a_root_created_through_a_link_is_refused_and_removed() {
-    // Needs the right to create a symbolic link (see real_links_are_refused_and_never_followed).
     let w = World::new("root-link");
     fs::create_dir(w.fx.p("elsewhere")).unwrap();
-    std::os::windows::fs::symlink_dir(w.fx.p("elsewhere"), w.temp.join("link"))
-        .expect("setup: creating a symbolic link");
+    junction(&w.temp.join("link"), &w.fx.p("elsewhere"));
     let h = Hooks {
         next_name: Box::new(|_| "link\\provemap-replay-x".to_owned()),
         ..Hooks::real()
