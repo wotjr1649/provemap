@@ -64,7 +64,7 @@ foreach ($message in $messages) {
     if (-not $message.StartsWith('{')) { continue }
     $m = $message | ConvertFrom-Json
     if ($m.reason -ne 'compiler-artifact' -or -not $m.profile.test -or -not $m.executable) { continue }
-    $kind = if ($m.target.kind -contains 'test') { "test/$($m.target.name)" } elseif ($m.target.kind -contains 'bin') { "bin/$($m.target.name)" } else { 'lib' }
+    $kind = if ($m.target.kind -contains 'test') { "test/$($m.target.name)" } elseif ($m.target.kind -contains 'bin') { "bin/$($m.target.name)" } elseif ($m.target.kind -contains 'lib') { 'lib' }
     $current = "$($names[$m.package_id]):$kind"
     if (-not $targets.Contains($current)) { throw "cannot tell which Cargo target runs '$($m.executable)'" }
     $lines = & $m.executable '--list' '--ignored'
