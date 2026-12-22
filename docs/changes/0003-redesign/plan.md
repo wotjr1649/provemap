@@ -64,9 +64,9 @@ Each step ends with something the owner can use or a decision.
 | 0 Reset | Archive tag; replace records, AGENTS.md and README; close or drop the two open pull requests and the frozen branches | The rules above are in force; README claims only what exists |
 | 1 Answers | On the present graph: ignore list, newlines, target forms, no locals in search, text cross-check, outline, impact, path, compact text, two tools; the question suite; a profile of build and update time | G1 score recorded, at least 60% *initial*; first G2 run; **the owner decides whether to continue** |
 | 2 Remove | The deletions above, each a deletion-only pull request | `ci` green; the present A1 and equality results unchanged |
-| 3 Linker | New schema, evidence levels, local failure scope, narrower TypeScript and Rust invalidation, the linker with one new language and its golden set | G1, G3, G4, G5; second G2 run; **stop rule applied** |
+| 3 Linker | New schema, evidence levels, local failure scope, narrower TypeScript and Rust invalidation, the linker with Python and its golden set | G1, G3, G4, G5; second G2 run; **stop rule applied** |
 | 4 SQL | T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
-| 5 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration and a short instruction block | Used in the owner's daily work; the held-out G3 run |
+| 5 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
 
 Step 1 comes before the deletions and the linker because it is the cheapest test of the idea.
 
@@ -110,11 +110,12 @@ not yet evaluated); for G2, an existing tool run under the comparison-tool condi
 ## Evidence links
 
 The runs of 2026-12-22 are summarised in intent.md and spec.md. The four databases, answers and scripts are kept
-outside the repository on the development machine and are not verifiable from here.
+outside the repository on the development machine and are not verifiable from here. The edit-to-answer times and the
+marks "correct", "partial" and "wrong" come from the evaluator's report, not from a saved log; step 1 measures them again.
 
 ## Decided
 
-Nothing yet. See the proposals in intent.md.
+The direction, by the owner on 2026-12-22: see intent.md, "Decisions". The documents themselves are not approved.
 
 ## Rejected alternatives
 

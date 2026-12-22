@@ -29,7 +29,7 @@ Strings, configuration values and plain text belong to `rg`; provemap says so in
 | `exact` | Lexical scope, or an import, path or anchor followed to one target | 0.99 |
 | `scoped` | The receiver or owner is known: `self`, a declared or constructed type, the same class or package | 0.95 *initial* |
 | `unique` | One definition of that name and a compatible kind exists in the languages the reference may name | 0.85 *initial* |
-| `ambiguous` | Several exist: the total and a ranked top 10 are stored, never zero targets | none |
+| `ambiguous` | Several exist. The total is stored; the targets are looked up and ranked when answering, so a link is never shown as absent | none |
 
 - A path is as certain as its weakest link.
 - Precision is reported per language and level against goldens. A level below its floor is not shown as that level.
@@ -40,12 +40,14 @@ Today's states map as follows. Document reasons stay as they are, because `drift
 | Today | Becomes |
 |---|---|
 | `resolved` | `exact` |
-| `candidate`, one target, `receiver_unknown` or `short_name` | `unique`, or `scoped` when the receiver is found |
-| `candidate`, several targets; `ambiguous_name`, `ambiguous_schema` | `ambiguous` |
+| `candidate` with one target, whatever its reason | `scoped` when the receiver or owner is found, else `unique` if no other definition has the name, else `ambiguous` |
+| `candidate` with several targets; count only (`ambiguous_name`, `ambiguous_schema`) | `ambiguous` |
+| `receiver_unknown` without a target | Unlinked: `unknown receiver` |
+| `cfg_unknown` on an import without a target | Unlinked: `import not proven`; most are packages or built-ins |
 | `cfg_unknown`, `macro_unexpanded` with a target | That target's level, with a note |
 | `external`, `outside_root` | Unlinked: `external` |
 | `no_such_target`, `not_extracted` in code | Unlinked: `missing` |
-| Dynamic arguments and SQL, `cfg_unknown` and `macro_unexpanded` without a target | Unlinked: `dynamic` |
+| Dynamic arguments and SQL, `macro_unexpanded` and other `cfg_unknown` without a target | Unlinked: `dynamic` |
 | `parse_error`, `unsupported_encoding` | Unlinked: `unparsed` |
 | `input_pending` | Only the unreadable file: `stale` |
 | `missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target` in documents | Unchanged |
@@ -61,7 +63,8 @@ Today's states map as follows. Document reasons stay as they are, because `drift
    existence, anchors), with one test per rule that fails without it. Rules that reach every site of a language are
    narrowed one at a time, after a profile.
 5. **A failure stays local.** A file with syntax errors keeps the partial facts of its error tree, as today, in both
-   paths. An unreadable file keeps its last facts marked `stale`; equality is required again once it can be read.
+   paths; a parse that times out stores none. An unreadable file keeps its last facts marked `stale`; equality is
+   required again once it can be read. While a file of a language was never read, `unique` in it carries a note.
 6. **Locals are not search results** and are left out of answers unless asked for by position. Whether to stop storing
    them is a separate, measured step: the TypeScript and Rust resolvers read stored locals for receiver types, and
    constructor parameter properties are members.
@@ -122,7 +125,7 @@ not linked: 2 call lines, main.rs:166,167 (inside a macro)
 | Stage | Languages | Condition |
 |---|---|---|
 | Now | TypeScript/TSX, Rust, Markdown | Mapped to levels |
-| Step 3 | One language the owner names; Python if none | Its grammar is pinned; proves the linker |
+| Step 3 | Python | Its grammar is pinned; proves the linker |
 | Step 4 | T-SQL and code-to-SQL | The owner's grammar is pinned |
 | Step 5 | The others in the owner's order: JavaScript, Go, Java, then C# | One pull request each, with a golden set; C# needs a new grammar crate |
 
@@ -136,9 +139,15 @@ JavaScript, Python, Go and Java keep their present by-name facts until their tur
 | G2 Agent comparison | At least 12 tasks, half of them flow or impact, 3 runs each: `rg` only, provemap, and one existing graph tool. Correctness scored without knowing the arm | Below | Never measured |
 | G3 Precision | Goldens per language and level, references that leave their definition scope reported apart | The floors above, `exact` with a Wilson lower bound of 0.98; TypeScript and Rust recall not below today's; one held-out run at the end | `resolved` 1.000 on development corpora |
 | G4 Equality | One seeded lane over all languages, one test per invalidation rule, the corpus differentials | Incremental equals full | Holds |
-| G5 Cost | CodeGraph tree and this repository, development machine | *Initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and 4 times |
+| G5 Cost | CodeGraph tree and this repository, development machine | *Initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited. Tightened as below | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured |
 
 The safety tests (path confinement, read-only surface, no network) stay as they are.
+
+**G5 tightens.** Step 1 fixes the procedure: a warm file cache, five full builds, and at least 50 edits and 50 queries for
+each p95. After each step the next limit becomes the lower of the present limit and the measured value plus the spread
+of its runs. Three builds of this repository took 52, 29 and 25 s, so a fixed small margin would fail on noise. A step
+that adds a language or data may ask the owner for a higher limit, with the profile that explains it. Speed work never
+lowers G1, G3 or G4.
 
 **Dropped from 0001's A1:** the candidate coverage floor of 0.85 and the limit of 3 on the mean candidate set; the levels
 replace them. **Dropped from 0002:** the competitor ratios of B7 and B8 and the time limit of B11.
@@ -164,7 +173,8 @@ command, prompt hooks, rationale comments, XML and YAML. Each needs a question f
 architecture.md is rewritten to at most 400 lines. When the owner approves, new entries supersede, in whole or part:
 D-015 and the 2026-12-04 decision that Rust method calls are never resolved; D-017 (feature ledger); D-019 (tool
 surface); D-022 (documents); D-023 and D-025 (approval paths); D-024; D-029; D-033; D-034; D-036; D-037; D-038 (the frozen
-branches, only if the owner agrees to drop them); D-039 (Linguist table); D-042; D-043.
+branches, only if the owner agrees to drop them); D-039 (Linguist table); D-042; D-043. D-032 stays: one store and one
+version, with the language on every row; only the checks for graphs of earlier builds go.
 
 ## Preservation
 

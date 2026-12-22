@@ -54,7 +54,11 @@ tools. The credential and supply-chain rules of AGENTS.md stay.
 
 ## Decisions
 
-All **proposed**; none is approved yet.
+The owner chose the direction on 2026-12-22 (selection dialog); this is not yet approval of these documents. R1, R6, R7
+and R8: the recommended options, "코어 유지, 답변·연결 재작성" (keep the core, rebuild answers and linking), "Python으로 증명 후
+T-SQL" (prove on Python, then T-SQL) and "기능·테스트·문서·절차 모두" (remove features, tests, documents and process).
+R5, typed: "절대 한도로 시작해서 점점 속도와 메모리, 효율성을 최적화 해가자." (start from absolute limits, then keep optimising
+speed, memory and efficiency). R2, R3 and R4 are proposed.
 
 | # | Proposal | Reason |
 |---|---|---|
@@ -62,18 +66,16 @@ All **proposed**; none is approved yet.
 | R2 | Evidence belongs to the edge: `exact`, `scoped`, `unique`, `ambiguous` | One rule for every language; replaces "tier 1 never resolves" |
 | R3 | One shared linker; a language is a small front end | Python shows the gain: see [spec](spec.md), "Linking" |
 | R4 | Success is measured by a question suite and an agent comparison | These are what 0001 and 0002 lacked |
-| R5 | Replace "twice as fast as each competitor on every cell" (D-036) and D-029's 1.10 ratio with absolute limits; report comparisons only | An earlier comparison already had provemap ahead on total index time; the open problems are wrong, empty and stale answers |
-| R6 | Order: answers; linker, proven on one language; T-SQL; then more languages. Decide whether to continue after the first and the third | Cheapest test of the idea first |
+| R5 | Replace "twice as fast as each competitor on every cell" (D-036) and D-029's 1.10 ratio with absolute limits that tighten after every step, for time, memory and size; report comparisons only | An earlier comparison already had provemap ahead on total index time; the open problems are wrong, empty and stale answers |
+| R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first and the third | Cheapest test of the idea first |
 | R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
 | R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
 
 ## Open questions
 
-1. Which languages does the owner's daily work need, in order? 0002 names Rust, TypeScript, T-SQL and Markdown. This
-   decides the language of step 3 and the order of step 5.
-2. R1: keep the core, start from zero, narrow the product to T-SQL and documents, or stop and use an existing tool?
-3. R5: may the competitor speed gates be dropped?
-4. R7 and R8: may the listed records, tests and features be removed after an archive tag?
+1. Approval of intent.md, spec.md and plan.md as written.
+2. Before step 5: the order of the remaining languages (JavaScript, Go, Java, C#).
+3. Before the first G2 run: its size, because it costs tokens, and the existing tool to include.
 
 ## Acceptance criteria
 

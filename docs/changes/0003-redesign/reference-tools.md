@@ -106,6 +106,7 @@ The evidence is mixed, and it decides what provemap should be.
 | Same study repeated with v1.6.7 | Tool calls −44%, −42%; tokens −20%, −6%; cost **−0.6%, +6%**; success within noise; median answer about 5,700 tokens | same issue, comment of 2026-12-07 |
 | CodeGraph v1.6.7, 17 newer tasks, by a contributor | Cost +6.6% (95% interval −1.9 to +16.1); +2.8% with answers capped at 8,000 characters, not significant | same issue, comment of 2026-12-11 |
 | Graphify, 24 controlled builds, user report | Plain search used fewer tokens at equal pass rates | [graphify#5640](https://github.com/Graphify-Labs/graphify/issues/5640) |
+| Same contributor, agent told to use CodeGraph as its primary tool | Called it in 50 of 51 runs; cost **+48%** (95% interval +21 to +76); fixes not graded | same comment, edit of 2026-12-21 |
 | CodeCompass, one small repository | Hidden-dependency tasks 99% against 76–78%; no gain on lookups; most trials with the graph available never called it | [arXiv 2602.20048](https://arxiv.org/html/2602.20048v1) (figures not re-checked) |
 | CodeGraph's own benchmark | On 7 architecture questions, 62% fewer tokens and 44% lower cost; about 80% more retrieval text left in context; correctness not scored | CodeGraph `README.md` |
 
@@ -114,7 +115,8 @@ Consequences for provemap:
 1. The value is in **flow, impact and cross-artefact** questions. Lookups must be as cheap as `rg`.
 2. **Answer size** is a main cost lever: fewer calls did not mean lower cost.
 3. An incomplete answer that looks complete is the worst failure.
-4. Agents may not call the tool at all, and outcomes must be measured, not inferred from graph quality.
+4. Agents may not call the tool at all, and pushing them to use it can cost more. Instructions and outcomes must be
+   measured, not inferred from graph quality.
 
 ## 6. What the combination looks like
 
