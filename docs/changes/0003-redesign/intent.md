@@ -63,19 +63,20 @@ speed, memory and efficiency). R2, R3 and R4 are proposed.
 | # | Proposal | Reason |
 |---|---|---|
 | R1 | Keep the engine core; rebuild the linking, answer and rules layers; delete the periphery. No rewrite from zero | The failures are above the store. A rewrite would discard measured precision and working Windows handling |
-| R2 | Evidence belongs to the edge: `exact`, `scoped`, `unique`, `ambiguous` | One rule for every language; replaces "tier 1 never resolves" |
+| R2 | Evidence belongs to the link: `exact` or `scoped`. A shared name alone is `possible`, never a link | One rule for every language; replaces "tier 1 never resolves" |
 | R3 | One shared linker; a language is a small front end | Python shows the gain: see [spec](spec.md), "Linking" |
 | R4 | Success is measured by a question suite and an agent comparison | These are what 0001 and 0002 lacked |
 | R5 | Replace "twice as fast as each competitor on every cell" (D-036) and D-029's 1.10 ratio with absolute limits that tighten after every step, for time, memory and size; report comparisons only | An earlier comparison already had provemap ahead on total index time; the open problems are wrong, empty and stale answers |
-| R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first and the third | Cheapest test of the idea first |
-| R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
+| R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first two. Deletions run beside the linker; store changes come after it | Cheapest test of each risky assumption first |
+| R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for the gates: goldens, expected answers, limits, and the code that runs and scores them**; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
 | R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
 
 ## Open questions
 
 1. Approval of intent.md, spec.md and plan.md as written.
-2. Before step 5: the order of the remaining languages (JavaScript, Go, Java, C#).
+2. Before step 6: the order of the remaining languages (JavaScript, Go, Java, C#).
 3. Before the first G2 run: its size, because it costs tokens, and the existing tool to include.
+4. Before step 5: the T-SQL corpus, and the database libraries the owner's code uses.
 
 ## Acceptance criteria
 

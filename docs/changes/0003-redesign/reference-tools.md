@@ -1,8 +1,8 @@
 # Reference tools: goals, concepts, and what provemap takes
 
-Read as source on 2026-12-22: CodeGraph v1.6.7 (`1dd70eb`), Graphify v0.9.132 (`2229fd5`), Spanner Code Graph
-v0.1.19 (`4ef0fe2`; it has tags but no GitHub Release). Nothing from them was run. Paths are relative to each
-repository. Vendor numbers are claims unless marked otherwise.
+Read as source on 2026-12-22: CodeGraph v1.6.7 (`1dd70eb`), Graphify v0.9.132 (`2229fd5`), Spanner Code Graph v0.1.19
+(`4ef0fe2`; it has tags but no GitHub Release). Nothing from them was run. Paths are relative to each repository.
+Vendor numbers are claims unless marked otherwise.
 
 ## 1. Summary
 
@@ -35,16 +35,19 @@ product: adapt the tool to the agent, do not try to change the agent (`AGENTS.md
 | Blast radius | Bounded reverse traversal, included without being asked | `src/graph/traversal.ts:635` |
 | Synthesised edges | Callbacks, events and interface dispatch become labelled edges | `src/resolution/callback-synthesizer.ts` |
 | Errors as guidance | One or two error results teach an agent to stop using a tool | `AGENTS.md` |
+| One strong tool | A separate trace tool was removed because agents rarely picked it | `AGENTS.md`, `README.md` "MCP Tools" |
+| Boundary report | When a flow does not connect, it shows the call where the static path ends and the likely targets | `src/graph/dynamic-boundary-report.ts` |
+| Fair coverage | Share of source files with a resolved dependent in another file, per language | `README.md` "Measured cross-file coverage" |
+| Code to SQL | Java DAO methods linked to their MyBatis XML statements | `src/extraction/mybatis-extractor.ts` |
 
-**Strengths.** The answer is designed around what makes an agent stop reading; changes are tested with agents;
-failures are published.
+**Strengths.** The answer is designed around what makes an agent stop reading; changes are tested with agents; failures
+are published.
 
 **Weaknesses.** `name-matcher.ts` alone is 39,259 lines. Its own study found 4.3% of distinct edges wrong after
 incremental sync (`docs/benchmarks/index-drift-cg33.md`). Its benchmark asks one question per repository and does not
 score correctness. Telemetry is on by default.
 
-**Take:** sufficiency, structural ranking, budgets, segments, blast radius, errors as guidance.
-**Leave:** the name matcher, numeric confidence, two extractors kept in parity, telemetry, installers for 18 hosts, web UI.
+What provemap does with each: section 6.
 
 ## 3. Graphify
 
@@ -63,15 +66,15 @@ and fixes field reports quickly.
 | Documents to code | Links, plus backtick mentions resolved only when unique or cited in the same section | `graphify/markdown_resolution.py:276` |
 | Language table | A language starts as a table of node types and field names | `graphify/extractors/models.py:15` |
 | SQL | Tables, routines, reads and writes; `GO` handled | `graphify/extractors/sql.py` |
+| Refuse to guess a name | Several matches are listed, never picked | `README.md` "Using the graph directly" |
 
 **Strengths.** Time to first value, breadth, honest coverage notes, and lookups as cheap as `rg`.
 
-**Weaknesses.** The "generic" engine is 17,849 lines of per-language branches. Ambiguity is usually dropped, not
-shown. No precision suite was found; CI runs on Ubuntu only. For SQL, no `EXEC` call edge and no application-code link
-were found.
+**Weaknesses.** The "generic" engine is 17,849 lines of per-language branches. Ambiguity is usually dropped, not shown.
+No precision suite was found; CI runs on Ubuntu only. For SQL, no `EXEC` call edge and no application-code link were
+found.
 
-**Take:** weakest-hop certainty, terse lookups, text cross-check, overview, rationale, section-scoped mentions,
-coverage notes. **Leave:** LLM and media passes, whole-graph JSON, exporters, deny-style hooks, fixed confidence numbers.
+What provemap does with each: section 6.
 
 ## 4. Spanner Code Graph
 
@@ -83,8 +86,10 @@ coverage notes. **Leave:** LLM and media passes, whole-graph JSON, exporters, de
 |---|---|---|
 | SCIP overlay | tree-sitter makes the nodes; compiler data supplies cross-file edges (`src/extraction/scip-adapter.ts:8`) | Yes, with a file the user supplies |
 | Dispatch from facts | SCIP override facts give interface-to-implementation edges | Yes |
-| Census | Counts files by language and role before indexing and proposes excludes (`src/census/census.ts`) | Yes |
-| Downgrade guard | Refuses to replace a SCIP-covered graph with a heuristic one | Yes |
+| Census | Sorts files into code, test, fixture and generated, and proposes excludes, because fixtures poison name resolution (`src/census/census.ts`) | Yes |
+| Downgrade guard | Refuses to replace a SCIP-covered graph with a heuristic one (`src/db/scip-guard.ts`) | Only with SCIP input |
+| Honest source | Each file body is reported as fresh, drifted or as built (`src/mcp/source-provider.ts`) | Yes |
+| Index once, many readers | A publisher indexes; readers never do | Yes: one database per repository, shared by all sessions |
 | Shared registry, job ledger, portal | Multi-repository serving | No; out of scope |
 
 **Strengths.** Precision without a resolver per language; a census that keeps fixtures from poisoning names.
@@ -93,8 +98,7 @@ coverage notes. **Leave:** LLM and media passes, whole-graph JSON, exporters, de
 compiler edge from a guess. The cross-repository read is marked "minimal, for validation"
 (`src/registry/registry-store.ts:634`). No Windows CI. An open issue reports that Rust `impl` calls are dropped (#28).
 
-**Take:** optional SCIP input, census, downgrade guard. **Leave:** servers, registries, Terraform, "do not re-verify"
-instructions, deleting local references because an external file covers them.
+What provemap does with each: section 6.
 
 ## 5. Do these graphs help an agent?
 
@@ -118,12 +122,54 @@ Consequences for provemap:
 4. Agents may not call the tool at all, and pushing them to use it can cost more. Instructions and outcomes must be
    measured, not inferred from graph quality.
 
-## 6. What the combination looks like
+## 6. How they fit together
 
-| provemap part | From CodeGraph | From Graphify | From SpannerCG | provemap's own |
-|---|---|---|---|---|
-| Answer | One sufficient call, budget, ranking | Terse form, text cross-check | — | States graph version and what it could not see |
-| Certainty | — | Weakest hop | Compiler edges as a source | Evidence per edge; ambiguity kept and counted |
-| Linking | Import and name strategies, without the veto pile | Language tables | SCIP overlay | Incremental equals full |
-| Scope | — | Documents, SQL, rationale | Census | T-SQL objects, code-to-SQL links, drift |
-| Platform | — | — | — | Windows, one binary, no network |
+**The aims meet in one sentence.** CodeGraph wants the agent to stop reading files. Graphify wants the whole project,
+documents and SQL included, with every guess labelled. SpannerCG wants compiler-grade links, indexed once for every
+reader. provemap: one answer an agent can act on, over code, SQL and documents, with the proof behind each link named
+and the gaps stated, from one local index that serves every session.
+
+**Where they pull apart, one yields**
+
+| Conflict | Decision |
+|---|---|
+| CodeGraph's rich answer against Graphify's terse one | One tool: rich by default inside a fixed budget, terse with a `view` |
+| Breadth by heuristics (both) against proof (SpannerCG, provemap) | Only scope, import and receiver make links. Same-name targets are shown as `possible`, never as links |
+| CodeGraph's synthesised edges against "silence beats a wrong edge", its own rule | No synthesised links for now; a path says where and why it stops |
+| SpannerCG's compiler index against zero setup (Graphify) and fresh edits (CodeGraph) | Compilers judge the goldens during development; at run time provemap needs no extra file |
+| SpannerCG hides fixtures; Graphify and CodeGraph answer "which tests" | Fixtures and tests are indexed and marked by role |
+| SpannerCG's flat edges against Graphify's labels | Labels win: the agent sees the level of every link |
+| More inputs and hosts (Graphify), more languages (CodeGraph) against depth | A question from Q1 to Q8 decides, one language at a time |
+
+**What happens to each idea.** Sections are those of [spec.md](spec.md), steps those of [plan.md](plan.md).
+
+| Idea | From | Status | Where, or why not |
+|---|---|---|---|
+| Sufficient answer, named definitions never lost | CodeGraph | Adopted, step 1 | Answers |
+| One strong tool | CodeGraph | Adopted, step 1 | Answers |
+| Errors as guidance; warnings about changed files | CodeGraph | Adopted, step 1 | Answers |
+| Impact with covering tests | CodeGraph | Adopted, step 1 | Answers, Discovery |
+| Identifier segments | CodeGraph | Adopted, step 1 | Answers, "Words" |
+| Boundary report | CodeGraph | Adopted, step 1 | Answers, "Paths that stop" |
+| Structural ranking | CodeGraph | Adapted, step 1 | Counts links from other files instead of a random walk; a walk only if G1 fails for ranking |
+| Budget by repository size | CodeGraph | Adapted, step 1 | Fixed size: answer size is a main cost (section 5) |
+| Fair coverage | CodeGraph | Adopted, step 2 | G3 |
+| Agent comparison with other tools blocked | CodeGraph | Adopted, step 1 | G2 |
+| Cost in proportion to file size | CodeGraph | Adapted, step 4 | G5 limits the total |
+| Synthesised edges; MyBatis links | CodeGraph | Later | No question fails without them yet |
+| Dead code | CodeGraph | Rejected | None of Q1 to Q8; missing links would make it wrong |
+| Name matcher, numeric confidence, two extractors, framework routes, telemetry, installers, web UI | CodeGraph | Rejected | Guesses as links, upkeep, or against local-only |
+| Labelled edges, weakest hop | Graphify | Adopted, step 2 | Evidence |
+| Terse lookups, refusal to guess a name | Graphify | Adopted, step 1 | Answers |
+| Text cross-check | Graphify | Adopted, step 1 | Answers |
+| Section-scoped mentions | Graphify | Adopted, step 5 | SQL and documents; stricter: uniqueness alone is not enough |
+| Language table | Graphify | Adapted, step 2 | Facts and linking: a table plus at most 400 lines |
+| SQL objects, reads and writes | Graphify | Adapted, step 5 | Adds `EXEC` and links from code |
+| Overview; rationale comments | Graphify | Later | Q6 is served by `outline`; no question needs the rest yet |
+| LLM and media passes, exporters, team graphs, saved lessons, deny-style hooks | Graphify | Rejected | Network or LLM use, or outside Q1 to Q8 |
+| File roles (census) | SpannerCG | Adopted, step 1 | Discovery; also limits `possible` targets |
+| Honest source: fresh or drifted | SpannerCG | Adopted, step 1 | Answers, last rule |
+| Index once, many readers | SpannerCG | Already there | One database per repository, snapshot reads |
+| Compiler data | SpannerCG | Adapted, step 2 | Judge of the goldens, not input |
+| SCIP input, dispatch from facts, downgrade guard | SpannerCG | Later | Needs an index per language and goes stale with each edit |
+| Servers, registries, job ledger, portal, "do not re-verify" | SpannerCG | Rejected | One user, one machine; certainty must stay visible |

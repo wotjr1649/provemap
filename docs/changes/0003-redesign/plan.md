@@ -8,7 +8,7 @@ Line counts are raw `wc -l` at `0c13d84`.
 
 | Part | Lines | Verdict |
 |---|---|---|
-| `store.rs`, `index.rs`, `fresh.rs` | 4,354 | Keep transactions, versions, batching and freshness. New schema with integer ids. Remove partition checks and engine-wide withdrawal |
+| `store.rs`, `index.rs`, `fresh.rs` | 4,354 | Keep transactions, versions, batching and freshness. Remove partition checks and engine-wide withdrawal. Integer ids if the profile calls for them |
 | `confine.rs`, `discover.rs`, `watch.rs` | 2,635 | Keep. Fix the ignore list; drop the ancestor `node_modules` watches |
 | `rust/*`, `typescript/*` without `packages.rs` | 11,775 | Keep the binding rules, map doubt to a level, prune guards against the goldens |
 | `typescript/packages.rs` | 1,052 | Remove: it scans unindexed packages for declarations that might shadow an import. The goldens cannot show the effect, because their corpora have no installed packages; compare one tree with `node_modules` before and after, and record the limit |
@@ -34,10 +34,10 @@ Line counts are raw `wc -l` at `0c13d84`.
 | MCP contract, Windows paths, crash and lock recovery | `windows.rs`, `confine.rs`, trimmed `store.rs`, `failure.rs`, `data_location.rs` |
 | Speed | New: two pinned trees against a recorded baseline |
 
-Removed: the per-language mutation matrices beyond one test per rule, the toy differential,
-the physical WAL observer, converter and digest tests, the ownership
-transition test, per-language copies of the same product run, and tests of removed features. The 13,000 figure is an
-estimate from test names and sizes, not from a trial. The 11 held-out corpora stay unused until the final run.
+Removed: the per-language mutation matrices beyond one test per rule, the toy differential, the physical WAL observer,
+converter and digest tests, the ownership transition test, per-language copies of the same product run, and tests of
+removed features. The 13,000 figure is an estimate from test names and sizes, not from a trial. The 11 held-out corpora
+stay unused until the final run.
 
 ### Documents that remain
 
@@ -50,8 +50,8 @@ language-support, STATUS (at most 50 lines), and this change folder. The rest is
 |---|---|
 | Correct before complete; incremental equals full; local only; Windows first | "Correct" means the evidence level is right, not that only proofs count |
 | No untrusted code; no credentials exposed; 7-day dependency age; pins; `--locked`; no secrets or host paths in the repository | Text shortened, substance unchanged |
-| No direct push to `main`; `ci` must pass | One review for changes to the store, linker, path safety, dependencies, goldens or gates; none required for the rest |
-| Owner approval for workflows, manifests, lockfile, licences, scripts, plugin and agent instructions, and for goldens, expected answers and gate limits | Not for other documents, evaluation code or tests. The owner saying "merge" is enough; no quoted SHA |
+| No direct push to `main`; `ci` must pass | One review for changes to the store, linker, path safety, dependencies or gates; none required for the rest |
+| Owner approval for workflows, manifests, lockfile, licences, scripts, plugin and agent instructions, and for **gates**: goldens, expected answers, limits, and the code that runs and scores them | Not for other documents, evaluation code or tests. A short "merge #N" is enough; it covers the head commit at that moment, and a later push needs it again |
 | Failing gates are not weakened | Applies to G1 to G5 and safety, not to CI minutes |
 | — | Dropped: approved-record revisions, registered measurement plans, the feature-ledger procedure, status logs per pull request |
 
@@ -61,14 +61,18 @@ Each step ends with something the owner can use or a decision.
 
 | Step | Work | Done when |
 |---|---|---|
-| 0 Reset | Archive tag; replace records, AGENTS.md and README; close or drop the two open pull requests and the frozen branches | The rules above are in force; README claims only what exists |
-| 1 Answers | On the present graph: ignore list, newlines, target forms, no locals in search, text cross-check, outline, impact, path, compact text, two tools; the question suite; a profile of build and update time | G1 score recorded, at least 60% *initial*; first G2 run; **the owner decides whether to continue** |
-| 2 Remove | The deletions above, each a deletion-only pull request | `ci` green; the present A1 and equality results unchanged |
-| 3 Linker | New schema, evidence levels, local failure scope, narrower TypeScript and Rust invalidation, the linker with Python and its golden set | G1, G3, G4, G5; second G2 run; **stop rule applied** |
-| 4 SQL | T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
-| 5 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
+| 0 Reset | Archive tag; replace records, AGENTS.md and README | The rules above are in force; README claims only what exists |
+| 1 Answers | On the present graph and store: ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build and update time | G1 score recorded, at least 60% *initial*; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
+| 2 Levels and Python | On the present store: the levels, first as a mapping of today's states; Rust methods on known receivers; the linker with Python and its golden set. Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
+| 3 Remove | The deletions above. A pull request only deletes, or only swaps a part for its smaller replacement. May start once step 1 is decided; step 2 does not wait for it | `ci` green; A1 and equality results unchanged |
+| 4 Store and speed | Local failure scope; name-only candidates no longer stored; then, as the profile demands, integer ids, narrower TypeScript and Rust invalidation, fewer stored locals. One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
+| 5 SQL | A pinned T-SQL corpus; T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
+| 6 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
 
-Step 1 comes before the deletions and the linker because it is the cheapest test of the idea.
+Each risky assumption is tested by the cheapest step that can refute it: whether better answers help at all (step 1),
+whether proof beyond one file can be cheap (step 2), whether it can be fast (step 4). Steps 1 and 2 use the present
+store, so a failure points at one cause and no schema work is lost. The two open pull requests and the frozen branches
+are left alone until the decision after step 1.
 
 ## Git
 
@@ -81,8 +85,8 @@ questions and answers of 2026-12-22 become fixtures in step 1 with expected fact
 
 ## Commands and expected assertions
 
-`cargo fmt --check`, `cargo clippy --locked`, `cargo test --locked --workspace`, the A1 commands and the differentials all
-exit 0. The question suite prints its score and fails below the step's threshold.
+`cargo fmt --check`, `cargo clippy --locked`, `cargo test --locked --workspace`, the A1 commands and the differentials
+all exit 0. The question suite prints its score and fails below the step's threshold.
 
 ## CI
 
@@ -92,7 +96,8 @@ One Windows test job, one accuracy and equality job, one lint and licence job. N
 
 | Risk | Limit |
 |---|---|
-| The linker adds wrong links in new languages | Goldens before a level is shown; demotion rule |
+| The linker adds wrong links in new languages | Only scope, import and receiver make links; goldens before a level is shown; below its floor it is shown as `possible` |
+| `possible` lists are long and hide the answer | They are counted and cut before links; G1 scores inside the budget |
 | Narrower invalidation or not storing locals changes TypeScript and Rust results | Each is its own change, after a profile, with A1 and equality compared before and after |
 | A deletion removes a needed guard | Deletion-only pull requests; goldens and equality must not move; the archive tag keeps the code |
 | The question suite is tuned to four trees | The unseen questions of G1 |
@@ -104,14 +109,16 @@ separate, explicit owner decisions.
 
 ## Dependencies
 
-Owner approval of this folder; an oracle for each new golden set (candidates: pyright, gopls, jdtls, `tsc` with `allowJs`;
-not yet evaluated); for G2, an existing tool run under the comparison-tool conditions of docs/development.md.
+Owner approval of this folder; an oracle for each new golden set (candidates: pyright, gopls, jdtls, `tsc` with
+`allowJs`; not yet evaluated); for G2, an existing tool run under the comparison-tool conditions of
+docs/development.md.
 
 ## Evidence links
 
 The runs of 2026-12-22 are summarised in intent.md and spec.md. The four databases, answers and scripts are kept
 outside the repository on the development machine and are not verifiable from here. The edit-to-answer times and the
-marks "correct", "partial" and "wrong" come from the evaluator's report, not from a saved log; step 1 measures them again.
+marks "correct", "partial" and "wrong" come from the evaluator's report, not from a saved log; step 1 measures them
+again.
 
 ## Decided
 
@@ -124,8 +131,9 @@ The direction, by the owner on 2026-12-22: see intent.md, "Decisions". The docum
 | Rewrite from zero | Discards precision 1.000 and recall 0.791 (TypeScript development corpora, where CodeGraph 1.6.5 had 0.945 and 0.235) and Windows handling, to rebuild the same store |
 | Continue 0002 as planned | Its next steps are a speed matrix and more records; neither changes a wrong answer |
 | Copy CodeGraph's resolver breadth | 39,259 lines in one matcher; wrong links are its recurring defect |
+| A level for the only definition of a name | Measured: mostly wrong for method calls; see spec.md, "Evidence" |
 | Embed language servers | Needs installs and warm-up per language, and some run project code |
 | Fork SpannerCG or CodeGraph | A Node runtime and heuristics without visible certainty |
-| Stop now and use CodeGraph or Graphify | Possible, and the cheapest. No link from code to T-SQL was found in either, and independent tests show little cost gain. Not chosen before one G2 run, which includes an existing tool; the owner may choose it |
+| Stop now and use CodeGraph or Graphify | Possible, and the cheapest. No link from code to T-SQL was found in either (CodeGraph links Java methods to MyBatis XML), and independent tests show little cost gain. Not chosen before one G2 run, which includes an existing tool; the owner may choose it |
 | Contribute to CodeGraph | It would bring T-SQL to more users, but visible certainty and no telemetry conflict with its design |
 | Thin layer over SCIP | Compiler precision, but the owner must build an index per language and edit; no incremental answer, no T-SQL |
