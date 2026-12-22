@@ -281,7 +281,11 @@ const TOOL_ATTRS: &[&str] = &["rustfmt", "clippy", "diagnostic", "rustdoc"];
 
 /// Evaluates a cfg predicate: `test` and `debug_assertions` hold (provemap indexes the test configuration, as
 /// rust-analyzer does); anything else is unknown.
-fn eval_cfg(tokens: &[&str]) -> (Option<bool>, usize) {
+fn eval_cfg(tokens: &[&str], depth: u32) -> (Option<bool>, usize) {
+    // unknown past the walk's depth bound, and nothing after it is read
+    if depth > crate::settings::get().graph.rust.extract_depth {
+        return (None, tokens.len());
+    }
     let Some(&first) = tokens.first() else {
         return (None, 0);
     };
@@ -294,7 +298,7 @@ fn eval_cfg(tokens: &[&str]) -> (Option<bool>, usize) {
                 i += 1;
                 continue;
             }
-            let (v, used) = eval_cfg(&tokens[i..]);
+            let (v, used) = eval_cfg(&tokens[i..], depth + 1);
             out.push(v);
             i += used.max(1);
         }
@@ -801,7 +805,7 @@ impl<'a> Ex<'a> {
                 let tokens = cfg_tokens(text);
                 // the arguments are a parenthesized predicate
                 let inner = tokens.get(1..tokens.len().saturating_sub(1)).unwrap_or(&[]);
-                if eval_cfg(inner).0 != Some(true) {
+                if eval_cfg(inner, 0).0 != Some(true) {
                     a.cfg.push(format!("cfg{}", tokens.concat()));
                 }
             }

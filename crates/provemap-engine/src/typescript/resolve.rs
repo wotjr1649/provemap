@@ -166,6 +166,7 @@ pub(super) struct World {
     by_name: HashMap<(String, &'static str), Vec<Sym>>,
     /// The classes and interfaces that extend or implement each type ([R::subtypes]).
     subtypes: Option<Arc<Subtypes>>,
+    building_subtypes: bool,
     /// [R::narrowed_import] by import binding.
     narrowed_imports: HashMap<SymbolKey, bool>,
     /// The edges of sites that fall back to the members of their name ([R::by_name_edge]), and the spans of those
@@ -214,6 +215,7 @@ impl World {
             exports: HashMap::new(),
             by_name: HashMap::new(),
             subtypes: None,
+            building_subtypes: false,
             redeclared: HashMap::new(),
             narrowed_imports: HashMap::new(),
             name_edges: HashMap::new(),
@@ -453,7 +455,11 @@ impl R<'_> {
                 let at: Vec<u32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
                 let segs: Vec<String> = chain.split('.').map(str::to_string).collect();
                 let path = s.path().to_string();
-                self.chain(&path, &at, &segs, VALUE | NS)
+                // an alias may name an alias, itself included, with no `export_of` between them
+                self.nesting += 1;
+                let r = self.chain(&path, &at, &segs, VALUE | NS);
+                self.nesting -= 1;
+                r
             }
             _ => Ok(Res::of(s)),
         }
@@ -523,7 +529,11 @@ impl R<'_> {
                 .find(|s| s.kind() == kind::EXPORT && s.name == "=")
                 .cloned()
             {
-                let mut r = self.follow_export(&e)?;
+                // `export =` may name another `require` alias, with no `export_of` between them
+                self.nesting += 1;
+                let r = self.follow_export(&e);
+                self.nesting -= 1;
+                let mut r = r?;
                 if f.error_scope {
                     r.doubt = r.doubt.or(Some(Reason::AmbiguousName));
                 }
@@ -886,6 +896,15 @@ impl R<'_> {
         if let Some(s) = &self.w.subtypes {
             return Ok(s.clone());
         }
+        self.w.building_subtypes = true;
+        let out = self.build_subtypes();
+        self.w.building_subtypes = false;
+        let out = Arc::new(out?);
+        self.w.subtypes = Some(out.clone());
+        Ok(out)
+    }
+
+    fn build_subtypes(&mut self) -> store::Result<Subtypes> {
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT {COLS} FROM symbols WHERE language = 'typescript' AND kind IN ('{}', '{}') AND attributes LIKE '%\"super:%' \
              ORDER BY path, kind, qualified_name, ordinal",
@@ -967,8 +986,6 @@ impl R<'_> {
                 out.wild.insert(s.key.clone());
             }
         }
-        let out = Arc::new(out);
-        self.w.subtypes = Some(out.clone());
         Ok(out)
     }
 
@@ -981,6 +998,11 @@ impl R<'_> {
         let cache = (keys, name.to_string());
         if let Some(r) = self.w.redeclared.get(&cache) {
             return Ok(r.clone());
+        }
+        if self.w.building_subtypes {
+            // a base of the index being built is read through the index: not followed, and nothing is kept
+            self.cut = true;
+            return Ok(None);
         }
         let idx = self.subtypes()?;
         let targets: HashSet<&SymbolKey> = cache.0.iter().collect();
