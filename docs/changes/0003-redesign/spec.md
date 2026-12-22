@@ -86,9 +86,12 @@ TypeScript and Rust keep their present resolvers, mapped to levels, with one new
 
 - **Rust:** a method call whose receiver type the rules know looks up that type's methods, as field access does. Today
   every method call is matched by name only (`rust/resolve.rs`, `member`).
-- **TypeScript:** an import by package name is followed when exactly one indexed `package.json` has that `name`: to the
-  file its `exports`, `types` or `main` gives. When that file is not indexed, as with build output, the package's
-  definitions of the imported name are `possible`. Today such an import is called `external`.
+- **TypeScript:** an import by package name is followed when exactly one indexed `package.json` has that `name` and the
+  repository declares it as its own package: the root's `workspaces` covers it, or the importer depends on it by
+  `workspace:`, `file:` or `link:`. It leads to the file `exports`, `types` or `main` gives. If the declaration is
+  missing, or that file is not indexed, as with build output, the package's definitions of the name are `possible`,
+  because the installed package may be another one. `tsc` judges the rule on a fixture where a junction stands for the
+  installer's link. Today such an import is called `external`.
 
 Evidence, 2026-12-22: a 130-line throwaway resolver over Graphify's 899 Python files (`2229fd5`). Its counter finds
 108,679 calls (provemap's own finds 108,651 call sites).
@@ -117,7 +120,8 @@ safety rule, not a feature: without it Windows follows the link, possibly out of
 CodeGraph follows links and pays with exceptions to its own root check (`allowSymlinkEscape`, `src/utils.ts:193`).
 
 **Every file has a role:** `code`, `test`, `fixture`, `generated`, `document` or `data`, from one small table of
-directory names, file-name patterns and generated-file headers. A configuration, key or unrecognised file is `data`.
+directory names, file-name patterns and generated-file headers. A configuration, key or unrecognised file is `data`,
+whatever its directory; the other roles are for code and documents.
 Definitions inside a Rust `#[cfg(test)]` module have the role `test` whatever their file. Fixtures are indexed and
 marked, not hidden. Roles decide which files answer Q4's "which tests", order results (code, documents, tests, then
 fixtures and generated files), limit `possible` targets, and decide what may be quoted.
@@ -131,18 +135,17 @@ could change that answer.
   - Without `view`: words, symbols, a path, or `A -> B`. Returns the best definitions with source, the links among
     them, users, documents and impact.
   - `view` is `users`, `uses`, `impact`, `path`, `outline` or `drift`, across code, SQL and documents. Returns
-    `file:line` lines, each with its source line.
+    `file:line` lines, each with its source line, because a bare position makes the agent open the file again.
   - CodeGraph removed its separate trace tool because agents rarely picked it. G2 records which views agents use; an
     unused one is removed.
-- **Every place is shown with its source line.** A bare position makes the agent open the file again.
 - **An answer says whether it is complete, and on what ground.** `complete` appears only when every text line that uses
   the name is accounted for (linked, a use of another definition, a comment or a string), no file that could hold a use
   is unread or unparsed, and nothing was cut. It means complete *by name*: a name computed at run time is not covered.
   Otherwise the answer lists what is open, with its lines. A wrong `complete` is a wrong answer in G1.
 - **What an answer leaves open, the agent goes after.** So a path answer gives every route, or their number and how the
   others differ, and an impact answer says which functions on the way have no user.
-- **The tool description states two facts,** not an order: the answer already includes the text search, and says when it
-  is complete. Telling agents to prefer a graph tool raised cost by 48% in one test.
+- **The tool description states two facts,** not an order: `users` and `impact` already include the text search for the
+  name, and an answer says when it is complete. Telling agents to prefer a graph tool raised cost by 48% in one test.
 - Plain text, grouped by symbol, without byte offsets or internal keys. Source lines carry their line number, so
   repository text cannot pass for an answer line; names and paths stay escaped.
 - **Any reasonable target works:** bare method name, `Type::method`, `Type.method`, `file:name`, `name()`. An import
@@ -183,11 +186,12 @@ Example (illustrative):
 ```text
 explore fold_case view=users                       graph 42, current
 fold_case  fn  confine.rs:120
-  exact   Root::resolve        confine.rs:210,233
-  scoped  Watcher::classify    watch.rs:88
-14 functions, 36 lines; tests: watch.rs, confine.rs
-possible: 3 calls, unknown receiver: cli.rs:41,77,90
-text only: 2 call lines, main.rs:166,167 (inside a macro)
+  exact   Root::resolve        confine.rs:210   let key = fold_case(name);
+  scoped  Watcher::classify    watch.rs:88      if fold_case(&rel) == self.data {
+2 functions, 2 lines; tests: confine.rs (3)
+NOT complete, 2 lines open:
+  possible, unknown receiver   cli.rs:41        opts.fold_case(arg)
+  text only, inside a macro    main.rs:166      check!(fold_case(a), b);
 ```
 
 ### SQL and documents
@@ -215,11 +219,11 @@ JavaScript, Python, Go and Java keep their present by-name facts until their tur
 
 | Gate | Test | Pass | Today |
 |---|---|---|---|
-| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 25 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. At least 8 of 10 (*initial*) questions the owner writes and the implementer does not see | 3 correct, 6 wrong |
+| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 25 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. Of the added questions, and of at least 10 the owner writes and the implementer does not see: 60% correct after step 1, 85% after step 2 (*initial*, each group) | 3 correct, 6 wrong |
 | G2 Agent comparison | At least 12 tasks, half of them flow or impact, 3 runs each: `rg` only, provemap, and one existing graph tool. Correctness scored without knowing the arm | Below | Never measured |
 | G3 Precision | Goldens per language and level, references that leave their definition scope reported apart. Also reported: the share of code files with a link from another file | The floors above, `exact` with a Wilson lower bound of 0.98; TypeScript and Rust recall not below today's; one held-out run at the end | `resolved` 1.000 on development corpora; the Python trial above |
 | G4 Equality | One seeded lane over all languages, one test per invalidation rule, the corpus differentials | Incremental equals full | Holds |
-| G5 Cost | CodeGraph tree and this repository, development machine | Edit to answer p95 2 s from step 1 (*initial*). The rest until step 4: not worse than today. From step 4, *initial:* full build 60 s and 20 s; answer p95 500 ms; database at most 10 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured |
+| G5 Cost | CodeGraph tree and this repository, development machine | Until step 4: not worse than today. From step 4, *initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured. In the profile, on a busier machine: 69–187 s, and 1–91 s for an edit |
 
 The safety tests (path confinement, read-only surface, no network) stay as they are.
 
@@ -236,17 +240,7 @@ pyright would be a second judge if the owner allows it. Its call hierarchy is no
 none; `view` is fixed by the question's type. A wrong answer is excused only by a warning that names the gap that
 caused it.
 
-**Where G5's limits come from.** A profile with switchable prototypes on the CodeGraph tree, 2026-12-22, at `0c13d84`,
-while other work kept up to 13 cores busy, so times are rough and only large differences count:
-
-| Change | Effect | Graph |
-|---|---|---|
-| Re-resolve only files that can see a changed export; ignore byte offsets and unread `package.json` fields | An edit that took 37–91 s takes 0.3–3 s | Equal to a full rebuild in the edits tried. The prototype follows relative imports only |
-| Do not store references to local variables (the locals themselves stay) | Database 454 to 303 MB | Other links not compared yet |
-| Create two indexes after the first build | Full build median 132 to 106 s | Same |
-| Do not store name-only candidates | Full build 132 to 112 s, database 428 MB | As intended by "Evidence" |
-| All together | Full build 48–91 s, database 273 MB, edits 0.3–5.4 s | Edits equal to a full rebuild |
-| One pass on first build; a wider name index for Rust | No gain seen | Not adopted |
+**G5's limits** are kept although no run has met them all; plan.md, "What the profile showed", says what is needed.
 
 **G5 tightens.** Warm file cache. The value is the median of five full builds, and the median p95 of five batches of 20
 edits and 50 queries; the spread is the largest minus the smallest of the five. After each step from 4 on, the next
@@ -283,7 +277,7 @@ a smaller one and it shows no gain, the result is *unclear*.
 | Step 1 | Any | The owner decides, with the failures and the searches after an answer listed. Without a sign of gain, a small T-SQL probe (procedures, `EXEC`, strings to procedures) may go before Python |
 | Step 2 | Gain over `rg` | Continue |
 | Step 2 | Unclear | The owner decides: a larger run, or stop |
-| Step 2 | No gain | The answers are changed once, by what the agents still searched for, and measured again. Without a gain then, the owner chooses between a T-SQL and document-link tool and ending the project |
+| Step 2 | No gain | The general graph stops. The owner chooses between a T-SQL and document-link tool, ending the project, and paying for one more round with answers changed by what the agents still searched for |
 | Either | The existing tool does as well as provemap, or better | The owner decides whether to adopt it and keep only what it lacks: T-SQL, code-to-SQL, drift |
 
 ## Later, only on evidence

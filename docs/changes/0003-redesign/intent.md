@@ -46,10 +46,8 @@ provemap is a graph of one repository's code and the documents linked to it. An 
 one call, what it needs to go on: every place that matters with its source line, how certain each link is, and what
 could not be seen. It has no reason to search again.
 
-A trial on 2026-12-22 supports this, under conditions: an accurate answer alone hardly reduced the agent's calls; one
-that also showed the source line of each place, and said on what ground it is complete, halved calls and cost
-([reference-tools.md](reference-tools.md), section 5). Those conditions are now rules of the [spec](spec.md),
-"Answers".
+A trial on 2026-12-22 supports this for questions about users and impact, not yet for paths, and only when the answer
+shows source lines and says why it is complete ([reference-tools.md](reference-tools.md), section 5).
 
 ## Affected users and systems
 
@@ -80,7 +78,7 @@ they are hard to manage).
 | R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first and the linker. *Proposed:* deletions run beside the linker, and store changes come after it | Cheapest test of each risky assumption first |
 | R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; *proposed:* also for the code that runs and scores the gates; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
 | R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
-| R9 | Links in the file system (symbolic links, junctions) are not supported: never followed, never interpreted, only counted | Nothing is lost: a linked file inside the repository is indexed where it really is, and the four trees contain no symbolic link. A workspace package is found by its name instead. The one check that skips a link stays, because Windows would otherwise follow it out of the repository |
+| R9 | Links in the file system (symbolic links, junctions) are not supported: never followed, never interpreted, only counted | A linked file inside the repository is indexed where it really is, and the four trees contain no symbolic link; details in the spec, "Discovery" |
 
 ## Open questions
 

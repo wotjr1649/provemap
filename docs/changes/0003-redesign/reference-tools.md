@@ -112,7 +112,7 @@ The evidence is mixed, and it decides what provemap should be.
 | Graphify, 24 controlled builds, user report | Plain search used fewer tokens at equal pass rates | [graphify#5640](https://github.com/Graphify-Labs/graphify/issues/5640) |
 | Same contributor, agent told to use CodeGraph as its primary tool | Called it in 50 of 51 runs; cost **+48%** (95% interval +21 to +76); fixes not graded | same comment, edit of 2026-12-21 |
 | CodeCompass, one small repository | Hidden-dependency tasks 99% against 76–78%; no gain on lookups; most trials with the graph available never called it | [arXiv 2602.20048](https://arxiv.org/html/2602.20048v1) (figures not re-checked) |
-| Language server against `grep`, small study (6 renames over 2–6 files, `requests`) | `grep` 1.00 passed; references as positions only 0.67, 5.2 file reads; with source lines around each 0.83, 3.2 reads, 19% fewer tokens. Both graph arms missed the same comment | [arXiv 2608.13568](https://arxiv.org/html/2608.13568), section 6.7 |
+| Language server against `grep`, small study (6 renames over 2–6 files, `requests`) | `grep` 1.00 passed; references as positions only 0.67; with source lines around each 0.83, about five times fewer file reads, 19% fewer tokens. Both graph arms missed the same comment | [arXiv 2608.13568](https://arxiv.org/html/2608.13568), section 6.7 |
 | Missing against extra context, 150 tasks per subset | Missing core code is the dominant failure; extra code is tolerated once the core is there | [arXiv 2606.07297](https://arxiv.org/html/2606.07297), section 4.4 |
 | CodeGraph's own benchmark | On 7 architecture questions, 62% fewer tokens and 44% lower cost; about 80% more retrieval text left in context; correctness not scored | CodeGraph `README.md` |
 
@@ -129,11 +129,12 @@ checked facts, so this shows what a right answer is worth, not what provemap doe
 | Right answer, source line of each place, stated ground for "complete" | 8 | 5.9 | 35 | 17 |
 
 A unit is one input token; cache writes count 1.25, cache reads 0.1 and output 5. Every arm found the right places, so
-the gain is in effort, not correctness. On a fifth question, a path, no arm was clearly better: the answer did not show
-the other routes, and the agents went looking for them. In two runs the answer left places out and still said
+the gain is in effort, not correctness. On a fifth question, a path, there was no such gain: one run each took 18 calls
+and 191 units by text search, 30 and 175 with the best answer, which did not show the other routes. One run was left
+out and repeated, because its tool failed to start. In two runs the answer left places out and still said
 "complete"; both agents found them with `rg`. In two runs it named the places it could not link; both agents checked
-those, one of them with many small reads. Limits: one or two runs for each question and arm, one model, the first runs in parallel on
-a busy machine, no edit tasks. It shows a direction; G2 decides.
+those, one of them with many small reads. Limits: one or two runs for each question and arm, one model, the first runs
+in parallel on a busy machine, no edit tasks. It shows a direction; G2 decides.
 
 Consequences for provemap:
 

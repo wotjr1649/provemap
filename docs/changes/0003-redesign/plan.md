@@ -67,12 +67,31 @@ Each step ends with something the owner can use or a decision.
 |---|---|---|
 | 0 Reset | Archive tag; replace records, AGENTS.md and README | The rules above are in force; README claims only what exists |
 | Before 1 | No data, configuration or key file is quoted: branch `fix/config-text-in-answers` (`8f32a71`), from `main`, independent of this redesign. On top of it, `fix/narrow-invalidation`: an edit re-resolves only the files it can reach, one test per rule. `chore/no-symlink-tests`: no test creates a symbolic link | Each merged with the owner's approval |
-| 1 Answers | On the present graph and store: source line of each place, stated completeness, ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build, update and answer time and of memory | G1's 25 questions of this step pass; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
-| 2 Levels and Python | On the present store: the levels, first as a mapping of today's states by decider and reason; the state without a macro reason; Rust methods on known receivers; TypeScript imports of a package of the same repository; the linker with Python and its golden set. Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
+| 1 Answers | On the present graph and store: source line of each place, stated completeness, ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build, update and answer time and of memory | G1's limits for this step; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
+| 2 Levels and Python | On the present store: the levels, first as a mapping of today's states by decider and reason; the state without a macro reason; Rust methods on known receivers; TypeScript imports of a package of the same repository; the linker with Python and its blind sample (spec, G3). Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
 | 3 Remove | The deletions above. A pull request only deletes, or only swaps a part for its smaller replacement. May start once step 1 is decided; step 2 does not wait for it | `ci` green; A1 and equality results unchanged |
-| 4 Store and speed | Local failure scope; name-only candidates no longer stored; references to locals no longer stored; two indexes created after the first build; then, only if a new profile demands it, integer ids. One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
+| 4 Store and speed | Local failure scope; then the changes listed in "What the profile showed". One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
 | 5 SQL | The T-SQL corpus of the spec; T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
 | 6 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
+
+### What the profile showed
+
+CodeGraph tree, `0c13d84`, 2026-12-22, with switchable prototypes. Other work kept up to 13 of 16 cores busy, so whole
+times vary about twofold; phase times are firmer. The graph after each edit tried was equal to a full rebuild.
+
+| Change | Effect |
+|---|---|
+| Reach only importers of a changed export; ignore moved offsets and unread `package.json` fields (**before step 1**) | A new local, a new export or a new description: 37–91 s to 0.3–3 s. An export added to a file with 1,162 importers still takes 12–21 s |
+| No separate invalidation on a first build | That phase: 22.9 to 3.3 s |
+| An index on name, language and kind for Rust | Rust linking: 33.8 to 4.2 s |
+| Two indexes created after the first build | Full build: about 15% less |
+| No stored references to locals; the locals stay | Database 454 to 303 MB. "Who uses this local" is then answered from the file |
+| No stored name-only candidates | Database 454 to 428 MB, full build about 30% less |
+| All of them | Full build 48–91 s, database 273 MB, 10 times the source |
+| Integer path keys, estimated, not built | Database about 7.7 times the source |
+
+G5's initial limits therefore need all of these. The 45 s build is an extrapolation to an idle machine, and the 2 s edit
+is not reached for widely imported files: that needs the reach narrowed to the changed name.
 
 Each risky assumption is tested by the cheapest step that can refute it: whether better answers help at all (step 1),
 whether proof beyond one file can be cheap (step 2), whether it can be fast (step 4). Steps 1 and 2 use the present
@@ -114,7 +133,7 @@ separate, explicit owner decisions.
 
 ## Dependencies
 
-Owner approval of this folder; an oracle for each new golden set (candidates: pyright, gopls, jdtls, `tsc` with
+Owner approval of this folder; a judge for each language after Python (candidates: gopls, jdtls, `tsc` with
 `allowJs`; not yet evaluated); for G2, an existing tool run under the comparison-tool conditions of
 docs/development.md.
 
