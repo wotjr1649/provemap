@@ -201,7 +201,7 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
   `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
   the cargo cache; `test-rest` saves it on a push to `main`.
-- Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
+- Workflows pin actions by commit SHA (official actions only: checkout and cache, each from a release at least 7 days old), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.

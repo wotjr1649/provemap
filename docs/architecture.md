@@ -754,7 +754,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   code (commands, external paths such as `std::fs`, bare words), plain prose, code blocks, HTML and external URLs are
   never interpreted. Heading anchors come from an in-house GitHub-compatible slugger pinned by a golden corpus of
   synthetic headings rendered by GitHub, including Korean. Code comments citing documents, decision-record
-  `Supersedes:` lines and fenced examples are deferred (feature ledger).
+  `Supersedes:` lines and fenced examples are deferred.
   The S6 dispatcher includes Rust, TypeScript and Markdown. The Rust binder resolves crate-qualified document
   paths from the recognized library root, preserving its proof limitations. No SQL definitions are inferred before
   S9. `markdown::drift` reads the current transaction in document and byte order and returns only the five
@@ -839,7 +839,7 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   a dot or space, and reserved device names (stem before the first dot, case-insensitive: `CON`, `PRN`, `AUX`, `NUL`,
   `COM0`–`COM9`, `LPT0`–`LPT9`, `COM¹`–`COM³`, `LPT¹`–`LPT³`, `CONIN$`, `CONOUT$`); compare component-wise and
   case-insensitively after resolving 8.3 names. During the proof of concept every reparse point is refused (owner
-  decision, 2026-12-04, recorded in `docs/changes/0001-poc/status.md`): files and directories of cloud-synced folders
+  decision, 2026-12-04, recorded in `archive/pre-0003:docs/changes/0001-poc/status.md`): files and directories of cloud-synced folders
   such as OneDrive keep a cloud tag after download and are skipped as `reparse_point`, and placeholders not yet
   downloaded as `placeholder`. Cloud-synced folders are not supported (owner decision, 2026-12-06, same record): a
   repository inside one, such as a Desktop or Documents folder that OneDrive backs up, yields an almost empty graph,
@@ -916,7 +916,7 @@ Linux and macOS as supported platforms (they must still compile), and any networ
 ## 13. O-5 failure-isolation amendment (approved revision 12)
 
 The owner approved this exact amendment in proposal commit `3d197c1` with 0001-poc intent/spec/plan revision 12
-and [o5-design.md](changes/0001-poc/o5-design.md), recorded in status.md on 2026-12-09. Implementation follows the
+and [o5-design.md](changes/0001-poc/o5-design.md), recorded in `archive/pre-0003:docs/changes/0001-poc/status.md` on 2026-12-09. Implementation follows the
 required post-approval independent review. These rules qualify the named sections below; existing thresholds,
 limits and trust boundaries remain.
 

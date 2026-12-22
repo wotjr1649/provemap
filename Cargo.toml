@@ -9,7 +9,7 @@ license = "Apache-2.0"
 repository = "https://github.com/wotjr1649/provemap"
 publish = false
 
-# Pin policy: AGENTS.md ("Engineering"). Table and chosen versions: archive/pre-0003:docs/changes/0001-poc/plan.md ("Dependency pins"), status.md.
+# Pin policy: AGENTS.md ("Safety"). Table and chosen versions: archive/pre-0003:docs/changes/0001-poc/plan.md ("Dependency pins") and status.md there.
 [workspace.dependencies]
 provemap-engine = { path = "crates/provemap-engine" }
 
