@@ -1,7 +1,7 @@
 # O-8/O-10 source-backed settings inventory
 
 Status: **proposed key names and classifications, not approved settings**, 2026-12-09. Companion to
-[the queue/O-8/O-10 proposal](queue-o8-o10-proposal.md). Baseline is production source `fae3334`; the later
+the queue/O-8/O-10 proposal (`archive/pre-0003:docs/changes/0001-poc/queue-o8-o10-proposal.md`). Baseline is production source `fae3334`; the later
 `740abf7` change affects only a test fixture. Allowed ranges and the exact approved-record revision remain open.
 No key below is implemented or read from an owner file by this inventory.
 

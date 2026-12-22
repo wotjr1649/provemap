@@ -6,7 +6,7 @@
 mod common;
 
 use common::{dump, indexer_with, put, tmp, ts_full_dump, ts_indexer};
-use provemap_engine::index::Dispatch;
+use provemap_engine::index::{Dispatch, Indexer};
 use provemap_engine::store::{Reader, completion};
 use provemap_engine::tier1::javascript;
 use provemap_engine::typescript::TypeScript;
@@ -2191,6 +2191,167 @@ fn tsconfig_extends_any_json_file() {
 
 fn check(base: &Path, root: &Path, data: &Path, step: &str) {
     assert_eq!(dump(data), ts_full_dump(root, &base.join(step)), "{step}");
+}
+
+/// An indexed tree whose every update is checked against a full build.
+struct Updated {
+    base: PathBuf,
+    root: PathBuf,
+    data: PathBuf,
+    ix: Indexer<TypeScript>,
+}
+
+impl Updated {
+    fn new(name: &str, files: &[(&str, &str)]) -> Updated {
+        let base = tmp(name);
+        let (root, data) = (base.join("root"), base.join("data"));
+        for (p, text) in files {
+            put(&root, p, text);
+        }
+        let mut ix = ts_indexer(&root, &data);
+        ix.sweep().unwrap();
+        Updated {
+            base,
+            root,
+            data,
+            ix,
+        }
+    }
+
+    /// Writes (`Some`) or deletes (`None`) files, updates them by path, asserts that the graph equals a full build, and
+    /// returns the number of sites re-resolved.
+    fn step(&mut self, what: &str, edits: &[(&str, Option<&str>)]) -> usize {
+        for (path, text) in edits {
+            match text {
+                Some(text) => put(&self.root, path, text),
+                None => std::fs::remove_file(self.root.join(path)).unwrap(),
+            }
+        }
+        let paths: Vec<String> = edits.iter().map(|e| e.0.to_string()).collect();
+        let report = self.ix.update(&paths).unwrap();
+        check(&self.base, &self.root, &self.data, what);
+        report.resolved
+    }
+
+    fn sites(&self, path: &str) -> usize {
+        self.count("SELECT count(*) FROM sites WHERE path = ?1", path)
+    }
+
+    /// The sites of some files, and those elsewhere that target `target`: what rules 1, 3 and 6 load.
+    fn loaded(&self, files: &[&str], target: &str) -> usize {
+        let files = files.join("','");
+        self.count(
+            &format!(
+                "SELECT count(*) FROM sites s WHERE s.path IN ('{files}') OR EXISTS (SELECT 1 FROM edge_targets t WHERE
+                 t.site_path = s.path AND t.site_start = s.start AND t.site_end = s.end AND t.site_kind = s.kind
+                 AND t.path = ?1)"
+            ),
+            target,
+        )
+    }
+
+    fn count(&self, sql: &str, path: &str) -> usize {
+        Reader::open(&self.data)
+            .unwrap()
+            .read(|conn| Ok(conn.query_row(sql, [path], |r| r.get::<_, i64>(0))?))
+            .unwrap()
+            .value as usize
+    }
+}
+
+#[test]
+fn an_edit_that_only_moves_definitions_re_resolves_only_its_own_file() {
+    let a = "import { Base } from './lib';\nexport class K extends Base {\n  m() { this.hi(); }\n}\n\
+             const v: Base = new Base();\nexport { v };\nexport namespace N { export class B {} export import A = N.B; }\n";
+    let mut u = Updated::new(
+        "ts_moved_offsets",
+        &[
+            ("lib.ts", "export class Base { hi() {} }\n"),
+            ("a.ts", a),
+            (
+                "other.ts",
+                "export function f() { g(); }\nfunction g() {}\n",
+            ),
+        ],
+    );
+    let moved = format!("// a comment above every definition\n{a}");
+    let resolved = u.step("moved", &[("a.ts", Some(&moved))]);
+    assert_eq!(resolved, u.sites("a.ts"));
+}
+
+#[test]
+fn an_input_edit_that_resolution_does_not_read_re_resolves_nothing_else() {
+    let package = |description: &str| {
+        format!(r#"{{"name": "app", "type": "module", "description": "{description}"}}"#)
+    };
+    let tsconfig = |comment: &str| format!("{comment}{{\"extends\": \"./base.json\"}}");
+    let base = |to: &str, comment: &str| {
+        format!("{comment}{{\"compilerOptions\": {{\"paths\": {{\"@x\": [\"./{to}\"]}}}}}}")
+    };
+    let mut u = Updated::new(
+        "ts_unread_inputs",
+        &[
+            ("package.json", &package("one")),
+            ("tsconfig.json", &tsconfig("// a\n")),
+            ("base.json", &base("a.ts", "// a\n")),
+            ("data.json", "{\"n\": 1}"),
+            ("a.ts", "export function f() {}\n"),
+            ("b.ts", "export function f() {}\n"),
+            ("c.ts", "import { f } from '@x';\nf();\n"),
+        ],
+    );
+    // nothing that resolution reads changes
+    for (what, path, text) in [
+        ("description", "package.json", package("two")),
+        ("tsconfig-comment", "tsconfig.json", tsconfig("// why\n")),
+        ("base-comment", "base.json", base("a.ts", "// why not\n")),
+        ("data-file", "data.json", "{\"n\": 2}".into()),
+    ] {
+        assert_eq!(u.step(what, &[(path, Some(&text))]), 0, "{what}");
+    }
+    let c = u.sites("c.ts");
+    // what it reads, the size class of a file a config may extend, and whether an input exists or can be read
+    for (what, path, text) in [
+        ("paths", "base.json", Some(base("b.ts", ""))),
+        (
+            "past-64k",
+            "base.json",
+            Some(base("b.ts", &format!("//{}\n", "x".repeat(70_000)))),
+        ),
+        ("under-64k", "base.json", Some(base("b.ts", ""))),
+        ("type", "package.json", Some(r#"{"name": "app"}"#.into())),
+        ("removed", "tsconfig.json", None),
+        ("added", "tsconfig.json", Some(tsconfig(""))),
+    ] {
+        assert!(u.step(what, &[(path, text.as_deref())]) >= c, "{what}");
+    }
+    // neither UTF-8 nor marked as UTF-16: not read
+    put(&u.root, "package.json", b"{\"name\": \"\xe9\"}");
+    let report = u.ix.update(&["package.json".to_string()]).unwrap();
+    assert!(report.resolved >= c, "unreadable");
+    check(&u.base, &u.root, &u.data, "unreadable");
+}
+
+#[test]
+fn a_name_rebound_by_an_inner_declaration_equals_a_full_build() {
+    // the text of `extends Base` stays; what it names changes with a declaration added or removed beside it
+    let a = |inner: &str| {
+        format!(
+            "import {{ Base }} from './lib';\nexport namespace N {{\n{inner}  export class K extends Base {{}}\n  \
+             export const k: K = null!;\n}}\n"
+        )
+    };
+    let inner = "  const Base = null! as any;\n";
+    let mut u = Updated::new(
+        "ts_rebound",
+        &[
+            ("lib.ts", "export class Base { hi() {} }\n"),
+            ("a.ts", &a("")),
+            ("user.ts", "import { N } from './a';\nN.k.hi();\n"),
+        ],
+    );
+    u.step("inner-added", &[("a.ts", Some(&a(inner)))]);
+    u.step("inner-removed", &[("a.ts", Some(&a("")))]);
 }
 
 /// The dispatch of the tests that index JavaScript files: since the transition TypeScript no longer owns `.js .jsx .mjs .cjs`, the
@@ -5556,6 +5717,371 @@ fn configuration_text_is_neither_answered_nor_stored() {
     // what resolution reads is still there
     let edge = g.try_edge("main.ts", "r = ^f()").unwrap();
     assert_eq!(edge.0, "resolved", "{edge:?}");
+}
+
+#[test]
+fn a_change_reaches_the_importers_of_what_it_changes_and_no_other_site() {
+    let lib = |body: &str, tail: &str| {
+        format!("export function a() {{}}\nexport function b() {{\n{body}  return 1;\n}}\n{tail}")
+    };
+    // each importer also has a site of its own, `h()`, that only a reach of the whole file loads
+    let importer =
+        |import: &str| format!("{import}\nexport function q() {{ h(); }}\nfunction h() {{}}\n");
+    let mut u = Updated::new(
+        "ts_narrow_reach",
+        &[
+            ("lib.ts", &lib("", "")),
+            ("barrel.ts", "export * from './lib';\n"),
+            (
+                "named.ts",
+                &importer("import { a as x } from './barrel';\nx();"),
+            ),
+            (
+                "wants.ts",
+                &importer("import { c as y } from './barrel';\ny();"),
+            ),
+            (
+                "space.ts",
+                &importer("import * as ns from './lib';\nns.c();"),
+            ),
+            ("far.ts", "export function f() { g(); }\nfunction g() {}\n"),
+        ],
+    );
+    // a local, a parameter and a moved definition are seen by their own file only
+    let before = u.loaded(&["lib.ts"], "lib.ts");
+    let local = lib("  const zz = 1;\n", "");
+    assert_eq!(u.step("local", &[("lib.ts", Some(&local))]), before);
+    // a new export reaches the importers of its name and of every name, not the other importers
+    let expected = u.loaded(&["lib.ts", "wants.ts", "space.ts"], "lib.ts");
+    let export = lib("", "export function c() {}\n");
+    assert_eq!(u.step("export", &[("lib.ts", Some(&export))]), expected);
+}
+
+/// Each way a file reaches another, each changed and changed back; the sites write other names than the change does,
+/// so that rule 2 does not reach them.
+#[test]
+fn every_way_a_file_reaches_another_equals_a_full_build() {
+    let x = "export function x() {}\n";
+    let z = "export function z() {}\n";
+    let both = "export function x() {}\nexport function z() {}\n";
+    let call = |spec: &str| format!("import {{ x as y }} from '{spec}';\ny();\n");
+    let mut u = Updated::new(
+        "ts_every_way",
+        &[
+            (
+                "package.json",
+                r##"{"name": "app", "type": "module", "exports": {"./own": "./own.ts"}, "imports": {"#in": "./hash.ts"}}"##,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"@p/*": ["./paths/*"]}}}"#,
+            ),
+            ("plain.ts", x),
+            ("plain-user.ts", &call("./plain")),
+            ("chain-end.ts", x),
+            ("chain-mid.ts", "export { x as mid } from './chain-end';\n"),
+            (
+                "chain-user.ts",
+                "import { mid as y } from './chain-mid';\ny();\n",
+            ),
+            ("star-end.ts", x),
+            ("star-mid.ts", "export * from './star-end';\n"),
+            ("star-user.ts", &call("./star-mid")),
+            ("local-end.ts", x),
+            (
+                "local-mid.ts",
+                "import { x } from './local-end';\nexport { x as mid };\n",
+            ),
+            (
+                "local-user.ts",
+                "import { mid as y } from './local-mid';\ny();\n",
+            ),
+            ("ns-mid.ts", "export * as ns from './plain';\n"),
+            (
+                "ns-user.ts",
+                "import { ns as n } from './ns-mid';\nn.x();\n",
+            ),
+            ("paths/p.ts", x),
+            ("paths-user.ts", &call("@p/p")),
+            ("own.ts", x),
+            ("own-user.ts", &call("app/own")),
+            ("hash.ts", x),
+            ("hash-user.ts", &call("#in")),
+            ("assigned.ts", "function x() {}\nexport = x;\n"),
+            (
+                "require-user.ts",
+                "import y = require('./assigned');\ny();\n",
+            ),
+            ("default.ts", "export default function x() {}\n"),
+            ("default-user.ts", "import y from './default';\ny();\n"),
+            ("dir/index.ts", x),
+            ("shadow-user.ts", &call("./dir")),
+        ],
+    );
+    u.step("removed", &[("plain.ts", None)]);
+    for (what, path, text) in [
+        ("added", "plain.ts", x),
+        ("renamed", "plain.ts", z),
+        ("renamed-back", "plain.ts", x),
+        ("chain-end", "chain-end.ts", z),
+        ("chain-back", "chain-end.ts", x),
+        (
+            "chain-mid",
+            "chain-mid.ts",
+            "export { x as other } from './chain-end';\n",
+        ),
+        (
+            "chain-mid-back",
+            "chain-mid.ts",
+            "export { x as mid } from './chain-end';\n",
+        ),
+        ("star-removed", "star-end.ts", z),
+        ("star-added", "star-end.ts", both),
+        ("star-gone", "star-mid.ts", "export * from './nowhere';\n"),
+        ("star-back", "star-mid.ts", "export * from './star-end';\n"),
+        ("local-removed", "local-end.ts", z),
+        ("local-added", "local-end.ts", x),
+        ("paths", "paths/p.ts", z),
+        ("self-name", "own.ts", z),
+        ("imports-map", "hash.ts", z),
+        (
+            "require",
+            "assigned.ts",
+            "function w() {}\nfunction x() {}\nexport = w;\n",
+        ),
+        ("default", "default.ts", "export function x() {}\n"),
+    ] {
+        u.step(what, &[(path, Some(text))]);
+    }
+    // a file added beside a directory takes the specifier
+    u.step("shadowed", &[("dir.ts", Some(x))]);
+    u.step("unshadowed", &[("dir.ts", None)]);
+}
+
+#[test]
+fn types_and_heritage_carry_a_change_past_the_names_and_the_imports() {
+    // a type reaches `w.hi` through a module that does not re-export it
+    let types = |heritage: &str| {
+        format!("export class Base {{ hi() {{}} }}\nexport class T{heritage} {{}}\n")
+    };
+    // `this.hook()` sees the redeclarations of subclasses it does not import
+    let sub = |heritage: &str, member: &str| {
+        format!("import {{ Base }} from './barrel';\nexport class Sub{heritage} {{ {member} }}\n")
+    };
+    let barrel = "export { Base } from './base';\n";
+    let imp = |heritage: &str| {
+        format!("import {{ I }} from './iface';\nexport class C{heritage} {{ hook() {{}} }}\n")
+    };
+    let guard = |member: &str| {
+        format!(
+            "import {{ Probe }} from './narrow';\nexport class Guard extends Probe {{ {member} }}\n"
+        )
+    };
+    // a local's type that an export clause gives away
+    let given = |t: &str| {
+        format!("import {{ A, B }} from './two';\nconst v: {t} = null!;\nexport {{ v as w }};\n")
+    };
+    let mut u = Updated::new(
+        "ts_types_and_heritage",
+        &[
+            ("types.ts", &types(" extends Base")),
+            (
+                "mid.ts",
+                "import { T as U } from './types';\nexport const v: U = null!;\n",
+            ),
+            ("far.ts", "import { v as w } from './mid';\nw.hi();\n"),
+            (
+                "base.ts",
+                "export class Base {\n  run() { this.hook(); }\n  hook() {}\n}\n",
+            ),
+            ("other.ts", "export class Other {}\n"),
+            ("barrel.ts", barrel),
+            ("sub.ts", &sub(" extends Base", "hook() {}")),
+            ("iface.ts", "export interface I { hook(): void }\n"),
+            // an imported value a member call may narrow, whose class a subclass elsewhere redeclares the call of
+            (
+                "narrow.ts",
+                "export class Probe { is(): boolean { return true; } hi() {} }\nexport const probe: Probe = null!;\n",
+            ),
+            (
+                "narrow-user.ts",
+                "import { probe } from './narrow';\nif (probe.is()) probe.hi();\n",
+            ),
+            ("guard.ts", &guard("")),
+            (
+                "iface-user.ts",
+                "import { I } from './iface';\nexport function f(i: I) { i.hook(); }\n",
+            ),
+            ("impl.ts", &imp("")),
+            (
+                "two.ts",
+                "export class A { hi() {} }\nexport class B { hi() {} }\n",
+            ),
+            ("given.ts", &given("A")),
+            (
+                "given-user.ts",
+                "import { w as q } from './given';\nq.hi();\n",
+            ),
+            // a chain into a typed member, which only an import alias can write under another name
+            (
+                "alias.ts",
+                "import { holder } from './held';\nimport X = holder.run;\nX();\n",
+            ),
+            (
+                "held.ts",
+                "export class Held { run() {} }\nexport const holder: Held = null!;\n",
+            ),
+            (
+                "heir.ts",
+                "import { Held } from './held';\nexport class Heir extends Held {}\n",
+            ),
+        ],
+    );
+    for (what, path, text) in [
+        ("type-base-gone", "types.ts", types("")),
+        ("type-base-back", "types.ts", types(" extends Base")),
+        ("subclass-gone", "sub.ts", sub("", "hook() {}")),
+        ("subclass-back", "sub.ts", sub(" extends Base", "hook() {}")),
+        ("member-gone", "sub.ts", sub(" extends Base", "")),
+        ("member-back", "sub.ts", sub(" extends Base", "hook() {}")),
+        (
+            "barrel-other",
+            "barrel.ts",
+            "export { Other as Base } from './other';\n".into(),
+        ),
+        ("barrel-back", "barrel.ts", barrel.into()),
+        ("implements", "impl.ts", imp(" implements I")),
+        ("implements-gone", "impl.ts", imp("")),
+        ("given-other", "given.ts", given("B")),
+        (
+            "guard",
+            "guard.ts",
+            guard("is(): this is Guard { return true; }"),
+        ),
+        ("guard-gone", "guard.ts", guard("")),
+        (
+            "alias-redeclared",
+            "heir.ts",
+            "import { Held } from './held';\nexport class Heir extends Held { run() {} }\n".into(),
+        ),
+    ] {
+        u.step(what, &[(path, Some(&text))]);
+    }
+}
+
+#[test]
+fn global_ambient_and_merged_declarations_equal_a_full_build() {
+    // a script's class that an interface anywhere else may merge with
+    let script = "class C {\n  run() { this.m(); }\n  m() {}\n}\n";
+    let global = |t: &str| {
+        format!(
+            "import {{ {t} as U }} from './two';\nimport {{ P }} from './pick';\n\
+             declare global {{ var g: U; var p: P }}\nexport {{}};\n"
+        )
+    };
+    let ambient =
+        |name: &str| format!("declare module 'lib' {{ export function {name}(): void; }}\n");
+    let pick = |base: &str| {
+        format!("import {{ A, B }} from './two';\nexport class P extends {base} {{}}\n")
+    };
+    // a namespace an augmentation of a barrel may add to
+    let inside = "export namespace N { export function f() {} f(); }\n";
+    let mut u = Updated::new(
+        "ts_global_ambient",
+        &[
+            ("script.ts", script),
+            ("iface.ts", "export interface Other {}\n"),
+            (
+                "two.ts",
+                "export class A { hi() {} }\nexport class B { hi() {} }\n",
+            ),
+            ("global.ts", &global("A")),
+            ("global-user.ts", "export {};\ng.hi();\np.hi();\n"),
+            // a global declaration of another file's type: that file's change reaches every site
+            ("pick.ts", &pick("A")),
+            ("decl.d.ts", &ambient("x")),
+            ("lib-user.ts", "import { x as y } from 'lib';\ny();\n"),
+            ("inside.ts", inside),
+            ("aug-barrel.ts", "export * from './inside';\n"),
+            (
+                "aug.ts",
+                "declare module './aug-barrel' { interface Z {} }\nexport {};\n",
+            ),
+        ],
+    );
+    for (what, path, text) in [
+        ("merged", "iface.ts", "export interface C {}\n".to_string()),
+        ("unmerged", "iface.ts", "export interface Other {}\n".into()),
+        ("global-type", "global.ts", global("B")),
+        ("global-type-elsewhere", "pick.ts", pick("B")),
+        ("ambient-renamed", "decl.d.ts", ambient("z")),
+        ("ambient-back", "decl.d.ts", ambient("x")),
+        (
+            "augmentation-away",
+            "aug-barrel.ts",
+            "export * from './two';\n".into(),
+        ),
+        (
+            "augmentation-back",
+            "aug-barrel.ts",
+            "export * from './inside';\n".into(),
+        ),
+        (
+            "script-global",
+            "script.ts",
+            format!("{script}function g2() {{}}\n"),
+        ),
+        (
+            "broken-export",
+            "two.ts",
+            "export class A { hi() {} }\nexport class B { hi() {} }\nconst = ;\n".into(),
+        ),
+    ] {
+        u.step(what, &[(path, Some(&text))]);
+    }
+}
+
+#[test]
+fn a_javascript_file_reaches_typescript_only_through_what_it_reads_of_it() {
+    let base = tmp("ts_narrow_javascript");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let js = |local: &str, declares: &str| format!("function f() {{ {local} }}\n{declares}");
+    put(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"allowJs": true}}"#,
+    );
+    put(&root, "lib.ts", "export function x() {}\n");
+    put(
+        &root,
+        "user.ts",
+        "import { x } from 'name';\nimport { x as y } from './lib';\ny();\n",
+    );
+    put(&root, "a.js", js("", ""));
+    let mut ix = indexer_with(&root, &data, ts_js_dispatch());
+    ix.sweep().unwrap();
+    let ts = |report: &provemap_engine::index::Report| {
+        report.resolved_by_partition.get("typescript").copied()
+    };
+    put(&root, "a.js", js("const zz = 1;", ""));
+    let report = ix.update(&["a.js".to_string()]).unwrap();
+    assert_eq!(ts(&report), None, "local");
+    check_js(&base, &root, &data, "local");
+    for (step, text) in [
+        (
+            "declares",
+            js("", "declare module 'name' {}\n").into_bytes(),
+        ),
+        ("declares-nothing", js("", "").into_bytes()),
+        // neither UTF-8 nor marked as UTF-16: not read, so it may declare any module
+        ("unread", b"// \xe9\n".to_vec()),
+        ("read", js("", "").into_bytes()),
+    ] {
+        put(&root, "a.js", text);
+        let report = ix.update(&["a.js".to_string()]).unwrap();
+        assert!(ts(&report).is_some(), "{step}");
+        check_js(&base, &root, &data, step);
+    }
 }
 
 fn imports_f(spec: &str) -> String {

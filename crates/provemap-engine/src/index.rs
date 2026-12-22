@@ -10,7 +10,7 @@ use crate::model::{
 use crate::store::{
     self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
 
@@ -217,6 +217,9 @@ pub trait Extractor: Sync {
         }
         .map(Some)
     }
+    /// Rewrites what in one file's symbol rows moves with the text although it names the same thing (a byte offset), so
+    /// that rule 2 compares meaning, not positions. `symbols` holds every row of the file with its name start.
+    fn comparable(&self, _symbols: &mut [(u32, SymbolKey, SymbolRow)]) {}
     /// Rule 3: sites in modules that import a module whose export bindings changed, followed transitively through
     /// re-exports. The graph is as it is inside the write transaction, after the change; `files` were added or removed.
     fn importers(
@@ -226,6 +229,30 @@ pub trait Extractor: Sync {
         _files: &[String],
     ) -> store::Result<Reach> {
         Ok(Reach::default())
+    }
+    /// [Extractor::importers] as a member of a [Dispatch]: `foreign` as in [Extractor::resolve_in].
+    fn importers_in(
+        &self,
+        conn: &Connection,
+        changed: &[SymbolChange],
+        files: &[String],
+        _foreign: &Foreign,
+    ) -> store::Result<Reach> {
+        self.importers(conn, changed, files)
+    }
+    /// The changes of the partition some site of another file can see, for rule 2, and those of them another file can
+    /// reach through an import, for rule 3. `before` and `after` hold every symbol row of the changed files.
+    fn seen<'a>(
+        &self,
+        changed: Vec<SymbolChange<'a>>,
+        _before: &SymbolRows,
+        _after: &SymbolRows,
+    ) -> (Vec<SymbolChange<'a>>, Vec<SymbolChange<'a>>) {
+        (changed.clone(), changed)
+    }
+    /// The paths other partitions of a [Dispatch] own, as one member sees them.
+    fn foreign_of(&self, _member: &str) -> Option<&Foreign> {
+        None
     }
     /// Rule 4: whether a path is a resolution input of the language (every site of the language re-resolves when it
     /// changes).
@@ -269,17 +296,20 @@ pub trait Extractor: Sync {
     }
 }
 
-/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names.
+/// Sites a rule adds: every site, or the sites whose name or a segment of whose qualifier is one of some names, and
+/// those of some files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {
     pub every: bool,
     pub names: BTreeSet<String>,
+    pub files: BTreeSet<String>,
 }
 
 impl Reach {
     pub fn add(&mut self, other: Reach) {
         self.every |= other.every;
         self.names.extend(other.names);
+        self.files.extend(other.files);
     }
 }
 
@@ -426,6 +456,11 @@ impl Extractor for Dispatch {
             ))),
         }
     }
+    fn comparable(&self, symbols: &mut [(u32, SymbolKey, SymbolRow)]) {
+        if let Some(m) = symbols.first().and_then(|s| self.owner_member(&s.1.path)) {
+            m.comparable(symbols);
+        }
+    }
     fn importers(
         &self,
         conn: &Connection,
@@ -472,6 +507,13 @@ impl Extractor for Dispatch {
             .map(|m| &**m as &dyn Extractor)
             .collect()
     }
+    fn foreign_of(&self, member: &str) -> Option<&Foreign> {
+        self.members
+            .iter()
+            .zip(&self.foreign)
+            .find(|(m, _)| m.name() == member)
+            .map(|(_, f)| f)
+    }
     fn path_dependents(
         &self,
         conn: &Connection,
@@ -487,7 +529,11 @@ impl Extractor for Dispatch {
     }
 }
 
+/// The symbols of the changed files, with what rule 2 compares.
+pub type SymbolRows = BTreeMap<SymbolKey, SymbolRow>;
+
 /// A symbol key that was added (no `before`), removed (no `after`) or changed, with what rule 2 compares.
+#[derive(Clone, Copy)]
 pub struct SymbolChange<'a> {
     pub key: &'a SymbolKey,
     pub before: Option<&'a SymbolRow>,
@@ -1835,17 +1881,25 @@ impl<E: Extractor> Indexer<E> {
         if store::partitions_record(tx.conn())?.is_none() {
             tx.set_meta("partitions", &partitions)?;
         }
-        let before = symbol_rows(tx.conn(), &paths)?;
-        // files added or removed
-        let mut files = vec![];
+        let before = symbol_rows(&self.extractor, tx.conn(), &paths)?;
+        // files added or removed, and those read before and not now or the reverse
+        let (mut files, mut reread) = (vec![], vec![]);
         for (path, change) in &changes {
-            let known: bool = tx.conn().query_row(
-                "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
-                [path],
-                |r| r.get(0),
-            )?;
-            if change.is_none() || !known {
-                files.push(path.clone());
+            let status: Option<String> = tx
+                .conn()
+                .query_row(
+                    "SELECT parse_status FROM files WHERE path = ?1",
+                    [path],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match (status, change) {
+                (Some(status), Some(facts)) => {
+                    if (status == "ok") != (facts.file.parse_status == "ok") {
+                        reread.push(path.clone());
+                    }
+                }
+                _ => files.push(path.clone()),
             }
         }
         for (path, change) in &changes {
@@ -1854,7 +1908,7 @@ impl<E: Extractor> Indexer<E> {
                 None => tx.remove_file(path)?,
             }
         }
-        let after = symbol_rows(tx.conn(), &paths)?;
+        let after = symbol_rows(&self.extractor, tx.conn(), &paths)?;
         let keys: BTreeSet<&SymbolKey> = before.keys().chain(after.keys()).collect();
         let mut changed = vec![];
         for key in keys {
@@ -1929,21 +1983,32 @@ impl<E: Extractor> Indexer<E> {
         for m in &members {
             let name = m.name();
             let (mine, mine_files) = partition_scope(&owner, *m, rules.shares, &changed, &files);
+            let (_, mine_reread) = partition_scope(&owner, *m, rules.shares, &[], &reread);
             let mut reach = Reach::default();
-            let some = !mine.is_empty() || !mine_files.is_empty();
+            let some = !mine.is_empty() || !mine_files.is_empty() || !mine_reread.is_empty();
             if rules.inputs
                 && (inputs_changed.contains(name)
-                    || paths
-                        .iter()
-                        .any(|p| owner(p) == Some(name) && m.resolution_input(p)))
+                    // an input whose symbols, which hold all that resolution reads of it, are unchanged keeps every answer:
+                    // one that cannot be read or is too large to hold has none
+                    || paths.iter().any(|p| {
+                        owner(p) == Some(name)
+                            && m.resolution_input(p)
+                            && (files.contains(p) || changed.iter().any(|c| c.key.path == *p))
+                    }))
             {
                 reach.every = true;
             }
             if rules.paths && some && !reach.every {
                 reach.add(m.path_dependents(conn, &mine, &mine_files)?);
             }
+            // what only its own file can see reaches that file alone (rule 1)
+            let (mine, exports) = m.seen(mine, &before, &after);
             if rules.exports && some && !reach.every {
-                reach.add(m.importers(conn, &mine, &mine_files)?);
+                let touched = [mine_files, mine_reread].concat();
+                reach.add(match self.extractor.foreign_of(name) {
+                    Some(foreign) => m.importers_in(conn, &exports, &touched, foreign)?,
+                    None => m.importers(conn, &exports, &touched)?,
+                });
             }
             if reach.every {
                 load_sites(
@@ -1952,6 +2017,16 @@ impl<E: Extractor> Indexer<E> {
                     [name],
                     &mut sites,
                 )?;
+            }
+            if !reach.every {
+                for path in &reach.files {
+                    load_sites(
+                        conn,
+                        "SELECT path, start, end, kind, name, qualifier FROM sites WHERE path = ?1 AND language = ?2",
+                        [path.as_str(), name],
+                        &mut sites,
+                    )?;
+                }
             }
             // rule 2, and the names rules 3 and 5 add
             let mut names: BTreeSet<String> = if rules.names {
@@ -2056,17 +2131,20 @@ pub type SymbolRow = (
     (Option<String>, Option<String>, Option<i64>),
 );
 
-/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature.
+/// Symbol keys of the given files, with what rule 2 compares: name, visibility, attributes and signature, each file's
+/// rows as [Extractor::comparable] rewrites them.
 fn symbol_rows(
+    extractor: &impl Extractor,
     conn: &Connection,
     paths: &[String],
 ) -> store::Result<BTreeMap<SymbolKey, SymbolRow>> {
     let mut out = BTreeMap::new();
     let mut stmt =
-        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal FROM symbols WHERE path = ?1")?;
+        conn.prepare("SELECT path, kind, qualified_name, ordinal, name, visibility, attributes, signature, parent_kind, parent_qualified_name, parent_ordinal, name_start FROM symbols WHERE path = ?1")?;
     for p in paths {
         let rows = stmt.query_map([p], |r| {
             Ok((
+                r.get(11)?,
                 SymbolKey {
                     path: r.get(0)?,
                     kind: r.get(1)?,
@@ -2082,10 +2160,9 @@ fn symbol_rows(
                 ),
             ))
         })?;
-        for row in rows {
-            let (k, v) = row?;
-            out.insert(k, v);
-        }
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        extractor.comparable(&mut rows);
+        out.extend(rows.into_iter().map(|(_, k, v)| (k, v)));
     }
     Ok(out)
 }

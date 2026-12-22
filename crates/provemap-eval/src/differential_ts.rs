@@ -30,7 +30,7 @@ pub enum Expect {
 /// The TypeScript column of the matrix: (rule of architecture §3, expectation).
 pub const MATRIX: [(u8, Expect); 6] = [
     (1, Expect::MustFail),
-    (2, Expect::Redundant),
+    (2, Expect::MustFail),
     (3, Expect::MustFail),
     (4, Expect::MustFail),
     (5, Expect::MustFail),

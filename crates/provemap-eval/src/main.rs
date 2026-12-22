@@ -202,7 +202,7 @@ enum Command {
         #[command(flatten)]
         paths: Paths,
     },
-    /// The freshness comparison (docs/changes/0001-poc/plan.md, "Freshness comparison (D-029)"; P4r's preliminary,
+    /// The freshness comparison (archive/pre-0003:docs/changes/0001-poc/plan.md, "Freshness comparison (D-029)"; P4r's preliminary,
     /// report only): how long after a file save each tool's answer reflects it.
     Freshness {
         #[command(subcommand)]

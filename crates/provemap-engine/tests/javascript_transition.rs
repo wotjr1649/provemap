@@ -2,7 +2,7 @@
 //! the TypeScript-partition edges over tests/fixtures/mixed-js, indexed through the product's mixed dispatch, equal
 //! tests/fixtures/mixed-js/expected-typescript-edges.txt after the build and after each edit, incrementally and in a full build. The file was
 //! recorded from the engine before the transition (TypeScript owning .js .jsx .mjs .cjs) and is never regenerated to match a later engine.
-//! One line was re-recorded by the owner's decision of 2026-12-18 (docs/changes/0002-multilang/status.md, Log): the TypeScript global-name
+//! One line was re-recorded by the owner's decision of 2026-12-18 (archive/pre-0003:docs/changes/0002-multilang/status.md, Log): the TypeScript global-name
 //! lookup no longer sees a JavaScript file's `ambient_module` symbol, so `web/src/global-name.ts` `ambient_name` is `unresolved external`.
 
 mod common;

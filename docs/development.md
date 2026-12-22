@@ -24,25 +24,27 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 
 ## Changes
 
-- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says when
-  they are approved and how they are used.
-- One branch per task and a pull request into `main`. For a task that belongs to a change, its `status.md` is updated in
-  the same pull request with the step, proof and next action.
+- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says how
+  `status.md` is used.
+- One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
+  written per pull request.
 - A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
 
 ## Review and merge
 
-1. A read-only reviewer agent that did not write the change checks the pull request against AGENTS.md and, when it
-   belongs to a change, that change's records.
+1. A review is required when the pull request changes the store, the linker, answers, the MCP surface, path safety,
+   dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the change checks
+   it against AGENTS.md and, when it belongs to a change, that change's records.
 2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
    `Reviewer report`, naming the head commit SHA it
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
-3. The pull request is ready when the latest `Reviewer report` names the current head SHA and ends with
-   `0 open findings`, and the nightly gate (step 5) allows the merge. Whether an agent may merge it is decided by AGENTS.md.
+3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
+   `Reviewer report` names the current head SHA and ends with `0 open findings`. Whether an agent may merge it is decided
+   by AGENTS.md. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
 4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
    the diff for secrets and host paths with a search that prints only file and line, never the matched text.
-5. **Nightly gate.** A nightly failure blocks the next merge (spec B11) until it is fixed or the owner decides. A green `ci`
+5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
    does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
    `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
    may go ahead only when
@@ -111,8 +113,11 @@ A **data bump** is one pull request:
 5. Review the diff of the generated files and of the manifest's hand-written expectations, update the version line in `NOTICE`
    and the Tools row above.
 
-A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled; see
-the monthly triage in `docs/feature-ledger.md` for when one is taken and for the stop-and-escalate trigger. `THIRD_PARTY_NOTICES.md`,
+A bump changes the engine identity: the next start reindexes each repository into a new directory. It is not scheduled: take
+one only when a language a user needs is missing, a manifest case is wrong, or the evidence matrix shows a mislabel. **Stop and
+escalate:** if two consecutive bumps change the label of more than 2 % of the files of the development corpora without an error
+being fixed, or the heuristics cannot be kept compilable, merge no further bump, keep the last accepted pinned data and return a
+new design to the owner. `THIRD_PARTY_NOTICES.md`,
 generated from `Cargo.lock` when the first release is built, does not list data: the release step must add the Linguist entry
 of `NOTICE`.
 
@@ -177,8 +182,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
   (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest`
   (the whole workspace test run in two halves that run side by side, the tier-table check, the split check and the
-  60-second report) and `eval` (one leg each for `differential`, `mutation`, `differential-ts`, `mutation-ts-must-fail`,
-  `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
+  60-second report) and `eval` (one leg each for `differential`, `mutation`, `differential-ts-a`, `differential-ts-b`,
+  `mutation-ts-must-fail`, `mutation-ts-2`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
   `windows-2025`. It passes only when every one of them succeeded (failure, cancelled and skipped all fail; a dropped
   job fails it). It also reports the time budget (below), which fails nothing. It keeps the job id `ci` with no `name:`
   and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is informational
@@ -196,20 +201,22 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
   `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
   the cargo cache; `test-rest` saves it on a push to `main`.
-- Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
+- Workflows pin actions by commit SHA (official actions only: checkout and cache, each from a release at least 7 days old), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
 - CI never runs oracles; it compares against committed golden files.
 - The `eval` legs build `provemap-eval` in release and fetch what they need into the runner's temporary directory:
   `differential` runs `differential-rust rust-crawdad --seeds 50` (spec A2) and `mutation` runs `--mutation --seeds 100`
   (with each invalidation rule disabled in turn, some seed must fail), both on rust-crawdad and its `alt_commit`;
-  `differential-ts` runs `differential-typescript typescript-tsyringe --seeds 50` (spec B4: 87 files, 63 of them sources; the
-  corpus is a development corpus and has no `alt_commit`); the five `mutation-ts-*` legs run the TypeScript column of the matrix
-  of architecture §11 on it (a rule that must fail some seed does, a redundant rule stays silent over all 100 seeds),
-  split by seed range (owner item 13 of the S4 decisions): `mutation-ts-must-fail` runs `--mutation --rule R --seeds 100` for
-  rules 1, 3, 4 and 5, one after the other, and each asserted-silent rule runs its 100 seeds as two legs of 50
-  (`mutation-ts-2-a` and `mutation-ts-2-b`, `mutation-ts-6-a` and `mutation-ts-6-b`: `--rule R --first 0 --seeds 50` and
-  `--first 50 --seeds 50`); no seed, switch or assertion is dropped;
+  `differential-ts-a` and `differential-ts-b` run `differential-typescript typescript-tsyringe --first F --seeds 50` with F = 0 and
+  50 (spec B4: 87 files, 63 of them sources; the corpus is a development corpus and has no `alt_commit`); the four
+  `mutation-ts-*` legs run the TypeScript column of the matrix of architecture §11 on it (a rule that must fail some seed
+  does, a redundant rule stays silent over all 100 seeds): `mutation-ts-must-fail` runs `--mutation --rule R --seeds 100`
+  for rules 1, 3, 4 and 5, one after the other, and `mutation-ts-2` runs it for rule 2, which first fails at seed 41 (each
+  must-fail rule stops at the first seed that fails); the asserted-silent rule 6 runs its 100 seeds as two legs of 50 (`mutation-ts-6-a` and `mutation-ts-6-b`: `--rule 6 --first 0
+  --seeds 50` and `--first 50 --seeds 50`; split by seed range, owner item 13 of the S4 decisions). By the owner's
+  decision of 2026-12-23 rule 2 must fail, and the comparison with every rule on runs 100 seeds, so that every seed rule 2
+  ran as a redundant rule is still checked for equality;
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
   `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
   there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
@@ -302,12 +309,12 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap:test/windows` | PR | same | same | S7 synthetic product runs with private temporary settings and local data, B6, A4(b) and A9 protocol coverage | Windows only |
 | `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | 147 tests, 14 of them in `heading_reference`; two others create a real directory link with a junction, which needs no privilege |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | 5 tests |
-| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; offline, on synthetic lists (0002 S6A.1, S6A.2) | 11 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
+| `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; the TypeScript mutation run exits non-zero when a must-fail rule switch fails no seed; offline, on synthetic lists (0002 S6A.1, S6A.2) | 12 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
 | `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 8 tests, one Windows-only; launches only the built `provemap-eval`, with a cleared environment |
 | `a2-rust` | PR | same | job `eval`, leg `differential`: `provemap-eval differential-rust rust-crawdad --seeds 50` | 0001 A2 on the Rust extractor; 0002 B4 (Rust, 50 seeds) | release build and fetched corpus |
 | `a2-rust-mutation` | PR | same | job `eval`, leg `mutation`: `provemap-eval differential-rust rust-crawdad --mutation --seeds 100` | 0001 A2 invalidator mutation test; 0002 B4 | |
-| `a2-typescript` | PR | same | job `eval`, leg `differential-ts`: `provemap-eval differential-typescript typescript-tsyringe --seeds 50` | 0002 B4 (TypeScript, 50 seeds on a development corpus of 87 files) | release build and fetched corpus |
-| `a2-typescript-mutation` | PR | same | job `eval`, legs `mutation-ts-must-fail` (`--mutation --rule R --seeds 100` for R in 1, 3, 4, 5), `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a` and `mutation-ts-6-b` (`provemap-eval differential-typescript typescript-tsyringe --mutation --rule R --first F --seeds 50`, F = 0 and 50) | 0002 B4, the TypeScript column of the matrix in architecture §11 (owner decision Q6) | |
+| `a2-typescript` | PR | same | job `eval`, legs `differential-ts-a` and `differential-ts-b`: `provemap-eval differential-typescript typescript-tsyringe --first F --seeds 50`, F = 0 and 50 | 0002 B4 (TypeScript, 100 seeds on a development corpus of 87 files) | release build and fetched corpus |
+| `a2-typescript-mutation` | PR | same | job `eval`, legs `mutation-ts-must-fail` (`--mutation --rule R --seeds 100` for R in 1, 3, 4, 5), `mutation-ts-2` (`--mutation --rule 2 --seeds 100`), `mutation-ts-6-a` and `mutation-ts-6-b` (`provemap-eval differential-typescript typescript-tsyringe --mutation --rule 6 --first F --seeds 50`, F = 0 and 50) | 0002 B4, the TypeScript column of the matrix in architecture §11 (owner decision Q6) | |
 | `a1-rust-dev` | PR | same | job `eval`, leg `a1-rust`: `provemap-eval a1-rust <the 12 Rust development corpora>` | 0001 A1, development part, Rust | exit code is the gate |
 | `a1-typescript-dev` | PR | same | job `eval`, leg `a1-typescript`: `provemap-eval a1-typescript <the 10 TypeScript development corpora>` | 0001 A1, development part, TypeScript | exit code is the gate |
 | `linux` | INFO | same | job `linux`: `cargo build --workspace --all-targets --locked`, `cargo test --workspace --locked` | portability only | not part of `ci` |
@@ -324,7 +331,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
 somewhere): 0001 A4(b) (S7), A6 and A7 (S9), remaining A8 scoring (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B2, B3 and B5
 (S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section. 0002 B1 (S5) is covered by the
-`provemap-engine:test/detect` row (the pull-request proof is recorded in the change's `status.md`).
+`provemap-engine:test/detect` row (the pull-request proof is recorded in the pull-request description).
 
 **Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
 First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print
@@ -465,7 +472,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   writes `eval/goldens/rust/<id>.jsonl` and rewrites `eval/goldens/SHA256SUMS`, which `cargo test` checks.
   `cargo run -p provemap-eval --locked -- a1-rust <id>... [--misses <file>]` indexes fetched development corpora with
   the Rust extractor and prints spec A1's table and gates (held-out corpora are refused); oracle `external` answers are
-  left out of the recall and coverage denominators and count against precision (status.md Log, 2026-12-04). It refuses
+  left out of the recall and coverage denominators and count against precision (`archive/pre-0003:docs/changes/0001-poc/status.md` Log, 2026-12-04). It refuses
   held-out corpora; their goldens are generated at P9. A golden's first line is its header (corpus, repository, commit,
   tree digest, oracle version and settings, platform, date); each further line is one oracle edge at a site the kind
   table covers: the site's path and UTF-8 byte span in the BOM-less text, its kind and whether it is a method call, the
@@ -523,7 +530,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   need no parser; with `--mutation` the run checks the TypeScript column of the matrix of architecture §11.
 - `cargo run -p provemap-eval --locked --release -- freshness session <id>... --out <dir> --provemap <exe>
   --codegraph-pkg <dir> --graphify-venv <dir> [--setting default|min-wait] [--cycles 10] [--exclude tool:language:kind]
-  [--tools ...] [--settle 5]` runs the freshness comparison (0001-poc `plan.md`, "Freshness comparison (D-029)") on
+  [--tools ...] [--settle 5]` runs the freshness comparison (`archive/pre-0003:docs/changes/0001-poc/plan.md`, "Freshness comparison (D-029)") on
   fresh copies of fetched development corpora (held-out corpora are refused) under `--out`, a new directory outside any
   git work tree; `freshness probe [--reps 3]` runs the same changes on a small TypeScript tree and a small Rust tree it
   generates, with no exclusions, to settle them. It is built in release because provemap's answers are read in its own
@@ -537,7 +544,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
   `store::Reader`. It writes `changes.jsonl` (one line per change), `runs.jsonl` (one per tool start) and
   `summary.txt` (medians per corpus and kind, and the faster competitor's median over provemap's, report only).
   Its readings of the plan:
-  - P4r's preliminary comparison may run alongside development under plan.md revision 11. Freeze its measured
+  - P4r's preliminary comparison may run alongside development under revision 11 of the 0001 plan. Freeze its measured
     executables and inputs outside work trees; record each batch and its overlapping load, failures, interruptions
     and remaining coverage. Its timings and ratios are report only and do not block subsequent development. P9's
     formal measurement rules and all D-028 safety conditions still apply at their respective stages.
@@ -572,7 +579,7 @@ command is re-run until green. Held-out corpora are never fetched or run by thes
     `TEMP`, `APPDATA` and `LOCALAPPDATA`), with the same sharing-violation retries. Its line in `runs.jsonl` records
     the logs copied and whether the home was deleted; a home that was not deleted is listed in `summary.txt`.
   The operator takes condition 7's snapshots before and after every probe and session run.
-- Nothing is installed in TypeScript corpora (owner decision, 0001-poc status.md Log 2026-12-05): the oracle and
+- Nothing is installed in TypeScript corpora (owner decision, `archive/pre-0003:docs/changes/0001-poc/status.md` Log 2026-12-05): the oracle and
   provemap read the fetched tree only, and imports of packages get no answer in the corpus.
 - T-SQL corpora are deployed only to a fresh SQL Server LocalDB instance that is deleted afterwards. A batch is
   deployed only if every statement in it is `CREATE` or `ALTER` of a schema, type, table, view, function, procedure,

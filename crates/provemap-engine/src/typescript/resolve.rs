@@ -186,6 +186,11 @@ pub(super) struct World {
 }
 
 impl World {
+    /// The file a specifier written in `from` names, if it names one of the graph.
+    pub(super) fn target(&mut self, from: &str, spec: &str, require: bool) -> Option<String> {
+        self.modules.resolve(from, spec, require).ok()
+    }
+
     fn new(conn: &Connection, stamp: (usize, u64), foreign: &Foreign) -> store::Result<World> {
         let mut stmt = conn.prepare_cached("SELECT path FROM files")?;
         // a path another partition owns is not in this view: it may exist, whatever the index holds of it
@@ -269,17 +274,37 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Sym> {
     })
 }
 
-pub(super) fn resolve(
-    world: &mut Option<World>,
+/// The resolver's view of the graph as it is now, kept in `world`.
+pub(super) fn world<'a>(
+    world: &'a mut Option<World>,
     conn: &Connection,
-    site: &SiteRow,
     foreign: &Foreign,
-) -> store::Result<Edge> {
+) -> store::Result<&'a mut World> {
     let stamp = (std::ptr::from_ref(conn) as usize, conn.total_changes());
     if world.as_ref().is_none_or(|w| w.stamp != stamp) {
         *world = Some(World::new(conn, stamp, foreign)?);
     }
-    let w = world.as_mut().expect("just built");
+    Ok(world.as_mut().expect("just built"))
+}
+
+/// Each `declare module` of the graph: the file that writes it and the name it declares.
+pub(super) fn ambient_modules(conn: &Connection) -> store::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT path, name FROM symbols WHERE language IN ('typescript', 'javascript') AND kind = ?1",
+    )?;
+    let modules = stmt.query_map([kind::AMBIENT_MODULE], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    Ok(modules.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn resolve(
+    slot: &mut Option<World>,
+    conn: &Connection,
+    site: &SiteRow,
+    foreign: &Foreign,
+) -> store::Result<Edge> {
+    let w = world(slot, conn, foreign)?;
     let mut r = R {
         w,
         conn,
@@ -1169,14 +1194,7 @@ impl R<'_> {
     /// a global or may have left a namespace or enum body.
     fn may_augment(&mut self, path: &str, global: bool) -> store::Result<bool> {
         if self.w.augmented.is_none() {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT path, name FROM symbols WHERE language IN ('typescript', 'javascript') AND kind = ?1",
-            )?;
-            let modules = stmt
-                .query_map([kind::AMBIENT_MODULE], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            let modules = ambient_modules(self.conn)?;
             let mut set = HashSet::new();
             let mut todo = vec![];
             for (p, spec) in modules {
