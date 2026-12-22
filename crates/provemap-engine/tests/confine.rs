@@ -4,7 +4,7 @@
 mod common;
 
 use common::{indexer, put, tmp};
-use provemap_engine::confine::{Refusal, Root, check_component};
+use provemap_engine::confine::{Refusal, Root, attribute_refusal, check_component};
 
 #[test]
 fn component_syntax_rules() {
@@ -44,6 +44,42 @@ fn component_syntax_rules() {
     }
 }
 
+/// A junction, a symbolic link and any other tag carry the same mark: the mark is refused, not the tag.
+#[test]
+fn attribute_words_and_reparse_tags() {
+    const DIRECTORY: u32 = 0x10;
+    const ARCHIVE: u32 = 0x20;
+    const REPARSE_POINT: u32 = 0x400;
+    const SYMLINK: u32 = 0xA000_000C;
+    const MOUNT_POINT: u32 = 0xA000_0003;
+    const UNKNOWN: u32 = 0x8000_7FFF;
+    for (attributes, tag, want) in [
+        (REPARSE_POINT, SYMLINK, Some(Refusal::ReparsePoint)),
+        (
+            REPARSE_POINT | DIRECTORY,
+            MOUNT_POINT,
+            Some(Refusal::ReparsePoint),
+        ),
+        (REPARSE_POINT, UNKNOWN, Some(Refusal::ReparsePoint)),
+        // offline, recall on open, recall on data access
+        (0x1000, 0, Some(Refusal::Placeholder)),
+        (0x4_0000, 0, Some(Refusal::Placeholder)),
+        (
+            REPARSE_POINT | 0x40_0000,
+            UNKNOWN,
+            Some(Refusal::Placeholder),
+        ),
+        (ARCHIVE, 0, None),
+        (DIRECTORY, 0, None),
+    ] {
+        assert_eq!(
+            attribute_refusal(attributes, tag),
+            want,
+            "{attributes:#x} {tag:#x}"
+        );
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -75,14 +111,9 @@ mod windows {
         put(&outside, "secret.toy", "def secret\n");
         put(&root, "a.toy", "def a\nuse secret\n");
         put(&root, "sub/b.toy", "def b\n");
-        std::os::windows::fs::symlink_file(outside.join("secret.toy"), root.join("link.toy"))
-            .unwrap();
-        std::os::windows::fs::symlink_dir(&outside, root.join("linkdir")).unwrap();
+        junction(&root.join("linkdir"), &outside);
         junction(&root.join("jin"), &root.join("sub"));
         junction(&root.join("jout"), &outside);
-        // a link to a UNC target: nothing behind it may be touched (no share exists there)
-        std::os::windows::fs::symlink_dir(r"\\127.0.0.1\provemap-no-such-share", root.join("unc"))
-            .unwrap();
         let v = verbatim(Root::new(&root).unwrap().path());
         for name in ["dot.toy.", "space.toy ", "CON.toy", "COM¹.toy", "nul"] {
             std::fs::write(v.join(name), "def bad\n").unwrap();
@@ -96,13 +127,12 @@ mod windows {
     fn cases(root: &Path, outside: &Path) -> Vec<(String, Refusal)> {
         let r = Root::new(root).unwrap();
         let mut v: Vec<(String, Refusal)> = [
-            ("link.toy", Refusal::ReparsePoint),
             // a link on the way is found before the final path is compared with the root
             ("linkdir/secret.toy", Refusal::ReparsePoint),
             ("jin/b.toy", Refusal::ReparsePoint),
             ("jout/secret.toy", Refusal::ReparsePoint),
-            ("unc/x.toy", Refusal::ReparsePoint),
-            ("unc/.git", Refusal::ReparsePoint),
+            // a `.git` path through a link: an update takes its own route for these
+            ("linkdir/.git", Refusal::ReparsePoint),
             ("dot.toy.", Refusal::TrailingDotOrSpace),
             ("space.toy ", Refusal::TrailingDotOrSpace),
             ("CON.toy", Refusal::ReservedName),
@@ -173,11 +203,9 @@ mod windows {
             ("dot.toy.".to_string(), Refusal::TrailingDotOrSpace),
             ("jin".to_string(), Refusal::ReparsePoint),
             ("jout".to_string(), Refusal::ReparsePoint),
-            ("link.toy".to_string(), Refusal::ReparsePoint),
             ("linkdir".to_string(), Refusal::ReparsePoint),
             ("nul".to_string(), Refusal::ReservedName),
             ("space.toy ".to_string(), Refusal::TrailingDotOrSpace),
-            ("unc".to_string(), Refusal::ReparsePoint),
         ];
         expected.sort();
         assert_eq!(skipped, expected);
