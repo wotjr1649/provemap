@@ -123,7 +123,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      more than one language (`X.RS` and `A.TS` are `unknown`, never `rust` or `typescript`). `.sql` is `sql` unless the head says
      T-SQL or PL/SQL (Linguist's group for `.sql` ends in SQL); who owns `.sql` is decided when a T-SQL member exists. Resolution inputs: `Cargo.toml`, `tsconfig*.json`, `jsconfig*.json` and the files their
      `extends` reach inside the root (any `.json` that is a JSON object of at most 64 KiB; a config that extends a file not
-     held so makes its files' specifiers `parse_error`), `package.json`, and `.gitignore` (its text when at most
+     held so makes its files' specifiers `parse_error`), `package.json` (of each JSON file, only the fields resolution
+     reads are stored, never its text: §10, "Not quoted"), and `.gitignore` (its text when at most
      64 KiB), which tells whether a config or module the index lacks may exist; for the same purpose each version
      records in `meta` the paths the walk skipped that resolution may probe (resolution inputs, TypeScript/JavaScript
      sources, and the linked, placeholder and nested-repository directories it did not enter), the ambient module names
@@ -689,7 +690,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     whose `extends`, `baseUrl` or `paths` value is absolute or leaves the root, or that extends a package's config
     (in `node_modules`, never indexed); `parse_error` for every
     specifier under a config that is not a JSON object provemap reads (tsc reads past syntax errors), extends a
-    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing); `cfg_unknown` for every bare
+    file it does not read (not indexed, not a JSON object, or past 64 KiB) or has an `extends` cycle (tsc 7.0.2 answers nothing), and for every specifier below a `package.json` in which a field
+    that resolution reads itself holds a lone surrogate or nests past 128 levels, and for every specifier that resolves through that
+    `package.json`, such as a directory import of its folder (tsc may resolve both); `cfg_unknown` for every bare
     specifier in a file the nearest config does not hold by its patterns (tsc may still hold it through an import or
     pick a config further up), or where a pattern, reference or lower-priority-extension sibling (`a.d.ts` beside
     `a.ts`) leaves tsc's choice open, for one whose path or a compared `files`, `include` or `exclude` entry is not
@@ -797,6 +800,7 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   prefix, trigram. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
   start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
   from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
+  Only code and documents are quoted (§10, "Not quoted").
 - **`relations`**: input `target` (symbol key, qualified name, path, `path#anchor` or `path:line`), `direction`
   (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
   `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
@@ -840,6 +844,10 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   downloaded as `placeholder`. Cloud-synced folders are not supported (owner decision, 2026-12-06, same record): a
   repository inside one, such as a Desktop or Documents folder that OneDrive backs up, yields an almost empty graph,
   its entries listed as skipped with those reasons.
+- **Not quoted:** an answer quotes a file only when an extractor reads it as code or a document. Any other file (data,
+  configuration, `.env`, a key) may hold credentials and is answered by name and path only: a client's own read rules do
+  not bind an MCP server. A `config` symbol's stored data is never answered. A credential written in source code is
+  source code and is quoted.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
   U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
