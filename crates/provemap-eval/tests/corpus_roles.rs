@@ -562,6 +562,38 @@ fn history_commands_refuse_before_any_fetch() {
     fx.finish();
 }
 
+/// The gate of the TypeScript matrix is the exit code: a must-fail switch that fails no seed has to fail the command. Rule 6,
+/// asserted silent, is the control on the same tree and seed.
+#[test]
+fn a_must_fail_rule_that_fails_no_seed_exits_non_zero() {
+    let fx = Fixture::new();
+    let (commit, source) = ("8".repeat(40), "export const a = 1;\n");
+    let tree = fx.root.join("trees/ts-matrix").join(&commit);
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("a.ts"), source).unwrap();
+    let file = format!("{} a.ts\n", blake3::hash(source.as_bytes()).to_hex());
+    let list = entry(&("ts-matrix", "typescript", false, '8')).replace(
+        &"b".repeat(64),
+        blake3::hash(file.as_bytes()).to_hex().as_str(),
+    );
+    fs::write(fx.root.join("matrix.toml"), list).unwrap();
+    let run = |rule: &str| {
+        let mut args = fx.args("differential-typescript", "matrix.toml", &["ts-matrix"]);
+        args.extend(["--mutation", "--rule", rule, "--seeds", "1"].map(String::from));
+        fx.run(&args)
+    };
+    let silent = run("6");
+    assert!(silent.status.success(), "{silent:?}");
+    let must = run("2");
+    assert_eq!(must.status.code(), Some(1), "{must:?}");
+    let stderr = String::from_utf8_lossy(&must.stderr);
+    assert!(
+        stderr.contains("rule 2 must fail a seed and none did"),
+        "{stderr}"
+    );
+    fx.finish();
+}
+
 #[test]
 fn pin_and_alt_are_mutually_exclusive() {
     let fx = Fixture::new();
