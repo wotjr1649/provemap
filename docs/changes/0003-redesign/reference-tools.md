@@ -112,7 +112,28 @@ The evidence is mixed, and it decides what provemap should be.
 | Graphify, 24 controlled builds, user report | Plain search used fewer tokens at equal pass rates | [graphify#5640](https://github.com/Graphify-Labs/graphify/issues/5640) |
 | Same contributor, agent told to use CodeGraph as its primary tool | Called it in 50 of 51 runs; cost **+48%** (95% interval +21 to +76); fixes not graded | same comment, edit of 2026-12-21 |
 | CodeCompass, one small repository | Hidden-dependency tasks 99% against 76–78%; no gain on lookups; most trials with the graph available never called it | [arXiv 2602.20048](https://arxiv.org/html/2602.20048v1) (figures not re-checked) |
+| Language server against `grep`, small study (6 renames over 2–6 files, `requests`) | `grep` 1.00 passed; references as positions only 0.67, 5.2 file reads; with source lines around each 0.83, 3.2 reads, 19% fewer tokens. Both graph arms missed the same comment | [arXiv 2608.13568](https://arxiv.org/html/2608.13568), section 6.7 |
+| Missing against extra context, 150 tasks per subset | Missing core code is the dominant failure; extra code is tolerated once the core is there | [arXiv 2606.07297](https://arxiv.org/html/2606.07297), section 4.4 |
 | CodeGraph's own benchmark | On 7 architecture questions, 62% fewer tokens and 44% lower cost; about 80% more retrieval text left in context; correctness not scored | CodeGraph `README.md` |
+
+**A trial for provemap, 2026-12-22.** Does a better answer remove the agent's extra calls? The same questions, model
+(Claude Sonnet, medium effort) and prompt, except for the paragraph on tools. Better answers were written by hand from
+checked facts, so this shows what a right answer is worth, not what provemap does today. Averages over four questions
+(users of a function, of an aliased function and of a method; impact up to the commands):
+
+| Arm | Runs | Tool calls | Cost, thousand units | Seconds |
+|---|---|---|---|---|
+| Text search only | 8 | 12.9 | 77 | 46 |
+| provemap `0c13d84` and text search | 4 | 45.5 | 98 | 104 |
+| Right answer, positions only | 4 | 12.2 | 60 | 45 |
+| Right answer, source line of each place, stated ground for "complete" | 8 | 5.9 | 35 | 17 |
+
+A unit is one input token; cache writes count 1.25, cache reads 0.1 and output 5. Every arm found the right places, so
+the gain is in effort, not correctness. On a fifth question, a path, no arm was clearly better: the answer did not show
+the other routes, and the agents went looking for them. In two runs the answer left places out and still said
+"complete"; both agents found them with `rg`. In two runs it named the places it could not link; both agents checked
+those, one of them with many small reads. Limits: one or two runs for each question and arm, one model, the first runs in parallel on
+a busy machine, no edit tasks. It shows a direction; G2 decides.
 
 Consequences for provemap:
 
@@ -121,6 +142,8 @@ Consequences for provemap:
 3. An incomplete answer that looks complete is the worst failure.
 4. Agents may not call the tool at all, and pushing them to use it can cost more. Instructions and outcomes must be
    measured, not inferred from graph quality.
+5. **A right answer is not enough; it must be one the agent need not check.** Source lines, the ground for "complete" and
+   named gaps do that. These are rules in [spec.md](spec.md), "Answers".
 
 ## 6. How they fit together
 
@@ -158,7 +181,8 @@ and the gaps stated, from one local index that serves every session.
 | Cost in proportion to file size | CodeGraph | Adapted, step 4 | G5 limits the total |
 | Synthesised edges; MyBatis links | CodeGraph | Later | No question fails without them yet |
 | Dead code | CodeGraph | Rejected | None of Q1 to Q8; missing links would make it wrong |
-| Configuration text never quoted | CodeGraph | Adopted, step 1 | Answers |
+| Configuration text never quoted | CodeGraph | Adopted, ahead of step 1 | Answers |
+| Following symbolic links inside the root | CodeGraph | Rejected | The owner's decision (R9); Discovery |
 | Name matcher, numeric confidence, two extractors, framework routes, telemetry, installers, web UI | CodeGraph | Rejected | Guesses as links, upkeep, or against local-only |
 | Labelled edges, weakest hop | Graphify | Adopted, step 2 | Evidence |
 | Terse lookups, refusal to guess a name, exit codes | Graphify | Adopted, step 1 | Answers |

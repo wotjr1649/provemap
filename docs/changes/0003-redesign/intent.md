@@ -14,8 +14,10 @@ provemap proves edges well and answers questions badly. Measured on 2026-12-22 a
 | Snippets are unreadable | `display_text` escapes newlines and tabs, so code arrives as one line containing `\u{A}` |
 | Python has no links | 0 of 108,651 call sites `resolved`, by design: the language tier forbids it and imports are not extracted |
 | Method calls have no links in Rust | 0 `resolved` in this repository, by decision |
-| Builds and updates are slow | CodeGraph tree (1,969 files): one-line edit visible after 17–65 s (9 edits), full build 85–98 s, database 454 MB for 30 MB of source. This repository (437 files): full build 25–52 s |
+| Builds and updates are slow | CodeGraph tree (1,969 files): one-line edit visible after 17–65 s (9 edits), full build 85–98 s, database 454 MB for 30 MB of source. This repository (437 files): full build 25–52 s. Cause of the slow edits: three rules reach every TypeScript site when a new local, a new export or a `package.json` description changes |
 | One unreadable file blanks the graph | Any failed input marks every edge of every language `input_pending` |
+| Files that may hold credentials are quoted | `explore` returned the text of `.env`, and `package.json` as a symbol's signature. Fixed on the branch `fix/config-text-in-answers` (`8f32a71`), not merged |
+| A package of the same repository is called `external` | An import by package name between two packages of one workspace, with or without the link in `node_modules` |
 
 **Why it went this way**
 
@@ -40,8 +42,14 @@ mid-size repositories, and a single local binary.
 
 ## Outcome
 
-An agent asks provemap a flow, impact or cross-artefact question in its own words and gets one compact answer that is
-right, says how certain each link is, and says what it could not see.
+provemap is a graph of one repository's code and the documents linked to it. An agent asks in its own words and gets, in
+one call, what it needs to go on: every place that matters with its source line, how certain each link is, and what
+could not be seen. It has no reason to search again.
+
+A trial on 2026-12-22 supports this, under conditions: an accurate answer alone hardly reduced the agent's calls; one
+that also showed the source line of each place, and said on what ground it is complete, halved calls and cost
+([reference-tools.md](reference-tools.md), section 5). Those conditions are now rules of the [spec](spec.md),
+"Answers".
 
 ## Affected users and systems
 
@@ -59,7 +67,8 @@ and R8: the recommended options, "코어 유지, 답변·연결 재작성" (keep
 (prove on Python, then T-SQL) and "기능·테스트·문서·절차 모두" (remove features, tests, documents and process). R5, typed: "절대 한도로
 시작해서 점점 속도와 메모리, 효율성을 최적화 해가자." (start from absolute limits, then keep optimising speed, memory and efficiency). R2, R3
 and R4 are proposed. So are the parts of R6 and R7 marked *proposed*: they were added after that choice, on the
-reviewer's evidence.
+reviewer's evidence. R9, typed the same day: "symlink 은 provemap에서 지원하지 말자. 관리가 어렵다." (do not support symbolic links;
+they are hard to manage).
 
 | # | Proposal | Reason |
 |---|---|---|
@@ -71,16 +80,18 @@ reviewer's evidence.
 | R6 | Order: answers; linker, proven on Python; T-SQL; then more languages. Decide whether to continue after the first and the linker. *Proposed:* deletions run beside the linker, and store changes come after it | Cheapest test of each risky assumption first |
 | R7 | Archive the records of 0001 and 0002; one short status file. Owner approval stays for build, dependency, workflow, script, plugin and agent-instruction files **and for goldens, expected answers and gate limits**; *proposed:* also for the code that runs and scores the gates; it is dropped for other documents, evaluation code and tests | About 3% of the status text is above its log |
 | R8 | Remove in-repository mode, the git index reader and directory pinning | They defend a cache against constructed races |
+| R9 | Links in the file system (symbolic links, junctions) are not supported: never followed, never interpreted, only counted | Nothing is lost: a linked file inside the repository is indexed where it really is, and the four trees contain no symbolic link. A workspace package is found by its name instead. The one check that skips a link stays, because Windows would otherwise follow it out of the repository |
 
 ## Open questions
 
 1. Approval of intent.md, spec.md and plan.md as written.
 2. The *proposed* parts of R6 and R7: the order of deletions and store changes, and approval for changes to scoring
    code.
-3. Before step 2: the judge of the Python golden set (pyright is the candidate, not yet evaluated).
+3. Whether pyright may be installed as a second judge for Python. Without it, blind samples judge (spec, G3).
 4. Before step 6: the order of the remaining languages (JavaScript, Go, Java, C#).
 5. Before the first G2 run: its size, because it costs tokens, and the existing tool to include.
-6. Before step 5: the T-SQL corpus, and the database libraries the owner's code uses.
+6. Before step 5: the database libraries the owner's code uses, and whether part of the owner's own T-SQL may serve as a
+   test tree. The public corpus is proposed in the spec, "Languages".
 
 ## Acceptance criteria
 

@@ -9,7 +9,7 @@ Line counts are raw `wc -l` at `0c13d84`.
 | Part | Lines | Verdict |
 |---|---|---|
 | `store.rs`, `index.rs`, `fresh.rs` | 4,354 | Keep transactions, versions, batching and freshness. Remove partition checks and engine-wide withdrawal. Integer ids if the profile calls for them |
-| `confine.rs`, `discover.rs`, `watch.rs` | 2,635 | Keep. Fix the ignore list; drop the ancestor `node_modules` watches |
+| `confine.rs`, `discover.rs`, `watch.rs` | 2,635 | Keep. Fix the ignore list; drop the ancestor `node_modules` watches. Links: keep the one check that skips them, remove what interprets them (`link_target`, `Hidden::Link`, and `linked` with `packages.rs`) |
 | `rust/*`, `typescript/*` without `packages.rs` | 11,775 | Keep the binding rules, map doubt to a level, prune guards against the goldens |
 | `typescript/packages.rs` | 1,052 | Remove: it scans unindexed packages for declarations that might shadow an import. The goldens cannot show the effect, because their corpora have no installed packages; compare one tree with `node_modules` before and after, and record the limit |
 | `tier1/*` | 1,145 | Becomes the shared front end |
@@ -39,6 +39,10 @@ converter and digest tests, the ownership transition test, per-language copies o
 removed features. The 13,000 figure is an estimate from test names and sizes, not from a trial. The 11 held-out corpora
 stay unused until the final run.
 
+No test creates a symbolic link: Windows refuses that without a special right, so six tests fail on the owner's machine
+today. A junction needs no right and carries the same mark, so it proves the same check for directories; a table test
+of `attribute_refusal` proves it for files.
+
 ### Documents that remain
 
 README, AGENTS.md (at most 50 lines), architecture, development (at most 100 lines), decisions (live entries),
@@ -62,11 +66,12 @@ Each step ends with something the owner can use or a decision.
 | Step | Work | Done when |
 |---|---|---|
 | 0 Reset | Archive tag; replace records, AGENTS.md and README | The rules above are in force; README claims only what exists |
-| 1 Answers | On the present graph and store: no configuration text in answers (first), ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build, update and answer time and of memory | G1 score recorded, at least 60% *initial*; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
-| 2 Levels and Python | On the present store: the levels, first as a mapping of today's states by decider and reason; the state before a macro reason; Rust methods on known receivers; the linker with Python and its golden set. Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
+| Before 1 | No data, configuration or key file is quoted: branch `fix/config-text-in-answers` (`8f32a71`), from `main`, independent of this redesign. On top of it, `fix/narrow-invalidation`: an edit re-resolves only the files it can reach, one test per rule. `chore/no-symlink-tests`: no test creates a symbolic link | Each merged with the owner's approval |
+| 1 Answers | On the present graph and store: source line of each place, stated completeness, ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build, update and answer time and of memory | G1's 25 questions of this step pass; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
+| 2 Levels and Python | On the present store: the levels, first as a mapping of today's states by decider and reason; the state without a macro reason; Rust methods on known receivers; TypeScript imports of a package of the same repository; the linker with Python and its golden set. Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
 | 3 Remove | The deletions above. A pull request only deletes, or only swaps a part for its smaller replacement. May start once step 1 is decided; step 2 does not wait for it | `ci` green; A1 and equality results unchanged |
-| 4 Store and speed | Local failure scope; name-only candidates no longer stored; then, as the profile demands, integer ids, narrower TypeScript and Rust invalidation, fewer stored locals. One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
-| 5 SQL | A pinned T-SQL corpus; T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
+| 4 Store and speed | Local failure scope; name-only candidates no longer stored; references to locals no longer stored; two indexes created after the first build; then, only if a new profile demands it, integer ids. One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
+| 5 SQL | The T-SQL corpus of the spec; T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
 | 6 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
 
 Each risky assumption is tested by the cheapest step that can refute it: whether better answers help at all (step 1),
