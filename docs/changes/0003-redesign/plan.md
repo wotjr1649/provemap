@@ -84,9 +84,9 @@ times vary about twofold; phase times are firmer. The graph after each edit trie
 | Reach only importers of a changed export; ignore moved offsets and unread `package.json` fields (**before step 1**) | A new local, a new export or a new description: 37–91 s to 0.3–3 s. An export added to a file with 1,162 importers still takes 12–21 s |
 | No separate invalidation on a first build | That phase: 22.9 to 3.3 s |
 | An index on name, language and kind for Rust | Rust linking: 33.8 to 4.2 s |
-| Two indexes created after the first build | Full build: about 15% less |
+| Two indexes created after the first build | Full build: about 20% less |
 | No stored references to locals; the locals stay | Database 454 to 303 MB. "Who uses this local" is then answered from the file |
-| No stored name-only candidates | Database 454 to 428 MB, full build about 30% less |
+| No stored name-only candidates | Database 454 to 428 MB, full build about 15% less |
 | All of them | Full build 48–91 s, database 273 MB, 10 times the source |
 | Integer path keys, estimated, not built | Database about 7.7 times the source |
 

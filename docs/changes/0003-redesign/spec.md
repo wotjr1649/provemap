@@ -22,7 +22,8 @@ Scope is a list of questions, not a list of languages. A feature that serves non
 | Q7 | Which procedures and tables does this code touch, and the reverse? | No |
 | Q8 | Which documents describe X, and which references broke? | Drift works; the reverse is hard to ask |
 
-Strings, configuration values and plain text belong to `rg`; provemap says so instead of returning nothing.
+Strings, configuration values and plain text belong to `rg`; provemap says so instead of returning nothing. The text
+search inside `users` and `impact` is only a check on the name asked for.
 
 ## Rules
 
@@ -88,7 +89,7 @@ TypeScript and Rust keep their present resolvers, mapped to levels, with one new
   every method call is matched by name only (`rust/resolve.rs`, `member`).
 - **TypeScript:** an import by package name is followed when exactly one indexed `package.json` has that `name` and the
   repository declares it as its own package: the root's `workspaces` covers it, or the importer depends on it by
-  `workspace:`, `file:` or `link:`. It leads to the file `exports`, `types` or `main` gives. If the declaration is
+  `workspace:`, `file:` or `link:` (two more fields to store from `package.json`: no text, as today). It leads to the file `exports`, `types` or `main` gives. If the declaration is
   missing, or that file is not indexed, as with build output, the package's definitions of the name are `possible`,
   because the installed package may be another one. `tsc` judges the rule on a fixture where a junction stands for the
   installer's link. Today such an import is called `external`.
@@ -223,7 +224,7 @@ JavaScript, Python, Go and Java keep their present by-name facts until their tur
 | G2 Agent comparison | At least 12 tasks, half of them flow or impact, 3 runs each: `rg` only, provemap, and one existing graph tool. Correctness scored without knowing the arm | Below | Never measured |
 | G3 Precision | Goldens per language and level, references that leave their definition scope reported apart. Also reported: the share of code files with a link from another file | The floors above, `exact` with a Wilson lower bound of 0.98; TypeScript and Rust recall not below today's; one held-out run at the end | `resolved` 1.000 on development corpora; the Python trial above |
 | G4 Equality | One seeded lane over all languages, one test per invalidation rule, the corpus differentials | Incremental equals full | Holds |
-| G5 Cost | CodeGraph tree and this repository, development machine | Until step 4: not worse than today. From step 4, *initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured. In the profile, on a busier machine: 69–187 s, and 1–91 s for an edit |
+| G5 Cost | CodeGraph tree and this repository, development machine | Until step 4: not worse than today. From step 4, *initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured. In the profile, on a busier machine: 69–191 s, and 1–91 s for an edit |
 
 The safety tests (path confinement, read-only surface, no network) stay as they are.
 
