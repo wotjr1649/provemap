@@ -24,25 +24,27 @@ pull-request tier; what runs where is in "Test tiers" and "CI".
 
 ## Changes
 
-- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says when
-  they are approved and how they are used.
-- One branch per task and a pull request into `main`. For a task that belongs to a change, its `status.md` is updated in
-  the same pull request with the step, proof and next action.
+- A change's folder `docs/changes/<id>/` holds `intent.md`, `spec.md`, `plan.md` and `status.md`; AGENTS.md says how
+  `status.md` is used.
+- One branch per task and a pull request into `main`. The proof goes in the pull-request description; no status log is
+  written per pull request.
 - A pull request that changes `Cargo.lock` lists every new or changed package with its publication date.
 
 ## Review and merge
 
-1. A read-only reviewer agent that did not write the change checks the pull request against AGENTS.md and, when it
-   belongs to a change, that change's records.
+1. A review is required when the pull request changes the store, the linker, answers, the MCP surface, path safety,
+   dependencies or a gate; other pull requests need none. A read-only reviewer agent that did not write the change checks
+   it against AGENTS.md and, when it belongs to a change, that change's records.
 2. The reviewer's report is posted verbatim, unedited by the author, as a pull-request comment headed
    `Reviewer report`, naming the head commit SHA it
    reviewed and listing each finding with its resolution. Comments from accounts other than the repository owner's
    do not count.
-3. The pull request is ready when the latest `Reviewer report` names the current head SHA and ends with
-   `0 open findings`, and the nightly gate (step 5) allows the merge. Whether an agent may merge it is decided by AGENTS.md.
+3. The pull request is ready when the nightly gate (step 5) allows the merge and, where a review is required, the latest
+   `Reviewer report` names the current head SHA and ends with `0 open findings`. Whether an agent may merge it is decided
+   by AGENTS.md. A merge uses `gh pr merge --merge --match-head-commit <sha>`, so that a later push is not merged unseen.
 4. Before each push, run `git fetch`, check that `git diff --stat origin/main...HEAD` shows only intended files, and scan
    the diff for secrets and host paths with a search that prints only file and line, never the matched text.
-5. **Nightly gate.** A nightly failure blocks the next merge (spec B11) until it is fixed or the owner decides. A green `ci`
+5. **Nightly gate.** A nightly failure blocks the next merge (0002 spec B11) until it is fixed or the owner decides. A green `ci`
    does not carry this, because a nightly can fail after `ci` finished: immediately before the merge command, run
    `pwsh -NoProfile -File scripts/nightly-gate.ps1` (it reads the runs of `nightly.yml` on `main` with `gh`). The merge
    may go ahead only when
@@ -327,7 +329,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 Obligations that have no test yet, with the step whose pull request adds their rows (so every 0001 A and 0002 B criterion is
 somewhere): 0001 A4(b) (S7), A6 and A7 (S9), remaining A8 scoring (S6), A9 (S7), A11 notices and `dumpbin` (0001 P10); 0002 B2, B3 and B5
 (S4), B6 (S7), B7 to B9 (S8), B10 (S3), B12 (S9), B13 (S10). B11 is this section. 0002 B1 (S5) is covered by the
-`provemap-engine:test/detect` row (the pull-request proof is recorded in the change's `status.md`).
+`provemap-engine:test/detect` row (the pull-request proof is recorded in the pull-request description).
 
 **Acceptance commands** (exact head, on the development machine; `--locked` on every cargo command, long runs under `jobrun`).
 First `git fetch`, then require `git rev-parse HEAD` to print the head under acceptance and `git status --porcelain` to print

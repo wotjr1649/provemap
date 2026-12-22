@@ -1,6 +1,6 @@
 # Corpus allow-list: docs/development.md ("Corpora and oracles") and archive/pre-0003:docs/changes/0001-poc/plan.md ("Inputs").
 # Only corpora listed here on main, with entries merged under the owner's approval, are used; changes need the owner's
-# approval (AGENTS.md, D-023). Fetch with `cargo run -p provemap-eval --locked -- fetch <id>`.
+# approval (AGENTS.md). Fetch with `cargo run -p provemap-eval --locked -- fetch <id>`.
 #
 # id           "<language>-" followed by the repository name, lower-cased, with "_" replaced by "-".
 # tree_digest  BLAKE3 (hex) of the lines "<BLAKE3 hex of the file> <relative path>\n" of every regular file kept after
