@@ -566,7 +566,7 @@ const IDENTITY: &str = "schema=7
 detector=1
 extractor.rust=2
 resolver.rust=1
-extractor.typescript=2
+extractor.typescript=3
 resolver.typescript=3
 extractor.go=1
 resolver.go=1

@@ -3488,12 +3488,12 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "0a4638fa0e85cf2b5bb82983d91a3e4fffc957874c592bd2c0fc41fe62c9651a"
+        "9ef497d158c6604f636b52f26621545b43bbbc7733c89e21603ad694c136ae2d"
     );
     assert_eq!(
         history.lines().count(),
-        10,
-        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition and the recursion bounds append one more each"
+        11,
+        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition, the end of stored configuration text and the recursion bounds append one more each"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);

@@ -25,7 +25,7 @@ use std::sync::Mutex;
 pub use modules::{IndexFs, outside_root_specifier};
 
 /// Bump whenever the facts the TypeScript extractor stores for the same bytes change (architecture §2, engine identity).
-pub const EXTRACTOR_VERSION: u32 = 2;
+pub const EXTRACTOR_VERSION: u32 = 3;
 /// Bump whenever the edge the TypeScript binder gives the same graph changes.
 pub const RESOLVER_VERSION: u32 = 3;
 
@@ -72,7 +72,12 @@ impl Extractor for TypeScript {
                 (symbols, sites)
             }
             "json" => (json_symbols(path, text), vec![]),
-            "gitignore" => (vec![config_symbol(path, text)], vec![]),
+            "gitignore" => {
+                // past 64 KiB it keeps no text, so it may ignore anything
+                let keep = text.len() <= crate::settings::get().graph.typescript.ignore_text_bytes;
+                let rules = keep.then(|| text.to_string());
+                (vec![config_symbol(path, text.len(), rules)], vec![])
+            }
             _ => (vec![], vec![]),
         })
     }
@@ -179,7 +184,7 @@ pub(crate) mod kind {
     /// A file as a module: the target of a namespace import, `import x = require(…)`, `export * as ns` and a JSON
     /// import; its name span is the empty span at the start of the file.
     pub const MODULE: &str = "module";
-    /// The text of a resolution input in the signature, for module resolution.
+    /// What module resolution reads of an input, in the signature: the store's own data, never answered.
     pub const CONFIG: &str = "config";
     pub const FUNCTION: &str = "function";
     pub const CLASS: &str = "class";
@@ -352,7 +357,11 @@ fn json_symbols(path: &str, text: &str) -> Vec<Symbol> {
         parent: None,
     }];
     if is_config(name) || extendable(text) {
-        out.push(config_symbol(path, text));
+        out.push(config_symbol(
+            path,
+            text.len(),
+            Some(resolution_fields(text)),
+        ));
     }
     out
 }
@@ -443,11 +452,90 @@ pub(crate) const IGNORE_TEXT_BYTES: usize = 64 << 10;
 /// The most decoded UTF-8 bytes of a `.json` file a `tsconfig` may extend whatever its name.
 pub(crate) const EXTENDABLE_JSON_BYTES: usize = 64 << 10;
 
-/// A resolution input's text in a `config` symbol; a `.gitignore` past 64 KiB keeps none (so it may ignore anything).
-fn config_symbol(path: &str, text: &str) -> Symbol {
+/// What resolution reads of a JSON configuration file, as JSON. Its other fields (scripts, dependencies, server
+/// definitions and the credentials in them) are never stored.
+fn resolution_fields(text: &str) -> String {
+    use serde_json::Value;
+    const READ: [&str; 14] = [
+        // tsconfig and jsconfig
+        "extends",
+        "files",
+        "include",
+        "exclude",
+        "references",
+        "compilerOptions",
+        // package.json
+        "name",
+        "type",
+        "types",
+        "typings",
+        "main",
+        "exports",
+        "imports",
+        "typesVersions",
+    ];
+    let (mut kept, refused) = match modules::parse_jsonc(text) {
+        Some(Value::Object(fields)) => (fields, false),
+        // each reads as its text does: a value that is no config, an object `serde_json` alone refuses, or no JSON
+        Some(_) => return "[]".into(),
+        None => match fields_only(&modules::strip_jsonc(text), &READ) {
+            Some(fields) => (fields, true),
+            None => return "{".into(),
+        },
+    };
+    kept.retain(|field, _| READ.contains(&field.as_str()));
+    // `allow_js` counts a config that names the option anywhere, as in a script's `tsc --allowJs`
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("allowjs") || lower.contains("checkjs") {
+        kept.insert("allowJs".into(), true.into());
+    }
+    let mut json = Value::Object(kept).to_string();
+    if refused {
+        // nesting past its limit or a lone surrogate, which `oxc_resolver` reads: a lone surrogate keeps the other
+        // readers refusing it
+        let comma = if json == "{}" { "" } else { "," };
+        json.replace_range(..1, &format!(r#"{{"":"\ud800"{comma}"#));
+    }
+    // `oxc_resolver` refuses comments and trailing commas in a `package.json`; a comment keeps such a file refused
+    match serde_json::from_str::<serde::de::IgnoredAny>(text.trim_start_matches('\u{feff}')) {
+        Ok(_) => json,
+        Err(_) => format!("/**/{json}"),
+    }
+}
+
+/// The fields in `read` of the object `json`, whatever its other fields hold: `serde_json` skips those without its
+/// depth limit and without pairing their surrogates.
+fn fields_only(json: &str, read: &[&str]) -> Option<serde_json::Map<String, serde_json::Value>> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct Fields<'a>(&'a [&'a str]);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = serde_json::Map<String, serde_json::Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if self.0.contains(&key.as_str()) {
+                    out.insert(key, map.next_value()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(out)
+        }
+    }
+    let mut d = serde_json::Deserializer::from_str(json);
+    let fields = d.deserialize_map(Fields(read)).ok()?;
+    d.end().ok()?;
+    Some(fields)
+}
+
+/// A resolution input as a `config` symbol, holding what resolution reads of it.
+fn config_symbol(path: &str, len: usize, read: Option<String>) -> Symbol {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let keep = !name.ends_with(".gitignore")
-        || text.len() <= crate::settings::get().graph.typescript.ignore_text_bytes;
     Symbol {
         kind: kind::CONFIG.into(),
         name: name.into(),
@@ -455,9 +543,9 @@ fn config_symbol(path: &str, text: &str) -> Symbol {
         name_span: Span { start: 0, end: 0 },
         item_span: Span {
             start: 0,
-            end: text.len() as u32,
+            end: len as u32,
         },
-        signature: keep.then(|| text.to_string()),
+        signature: read,
         visibility: None,
         attributes: vec![],
         parent: None,
@@ -485,6 +573,29 @@ pub(crate) fn is_config(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_config_keeps_only_what_resolution_reads_and_reads_as_its_text_does() {
+        for (text, kept) in [
+            (
+                r##"{"scripts": {"a": "b"}, "type": "module", "exports": {"import": "./i", "default": "./d"}}"##,
+                r##"{"type":"module","exports":{"import":"./i","default":"./d"}}"##,
+            ),
+            (r#"{"mcpServers": {"s": {"env": {"T": "x"}}}}"#, "{}"),
+            // comments and trailing commas: read by tsc, refused by oxc_resolver in a package.json
+            ("{\"main\": \"a\", // PLACEHOLDER\n}", r#"/**/{"main":"a"}"#),
+            // a script may pass the option tsc would read from a config
+            (
+                r#"{"scripts": {"b": "tsc --allowJs"}}"#,
+                r#"{"allowJs":true}"#,
+            ),
+            ("[\"PLACEHOLDER\"]", "[]"),
+            ("{\"PLACEHOLDER\": ", "{"),
+        ] {
+            assert_eq!(resolution_fields(text), kept, "{text}");
+        }
+        assert!(modules::parse_jsonc("{").is_none());
+    }
 
     #[test]
     fn qualifiers_round_trip_and_split_into_names() {
