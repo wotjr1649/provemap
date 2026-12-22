@@ -499,11 +499,14 @@ fn resolution_fields(text: &str) -> String {
         "imports",
         "typesVersions",
     ];
-    let mut kept = match modules::parse_jsonc(text) {
-        Some(Value::Object(fields)) => fields,
-        // each reads as its text does: a value that is no config, or no JSON at all
+    let (mut kept, refused) = match modules::parse_jsonc(text) {
+        Some(Value::Object(fields)) => (fields, false),
+        // each reads as its text does: a value that is no config, an object `serde_json` alone refuses, or no JSON
         Some(_) => return "[]".into(),
-        None => return "{".into(),
+        None => match fields_only(&modules::strip_jsonc(text), &READ) {
+            Some(fields) => (fields, true),
+            None => return "{".into(),
+        },
     };
     kept.retain(|field, _| READ.contains(&field.as_str()));
     // `allow_js` counts a config that names the option anywhere, as in a script's `tsc --allowJs`
@@ -511,12 +514,48 @@ fn resolution_fields(text: &str) -> String {
     if lower.contains("allowjs") || lower.contains("checkjs") {
         kept.insert("allowJs".into(), true.into());
     }
-    let json = Value::Object(kept).to_string();
+    let mut json = Value::Object(kept).to_string();
+    if refused {
+        // nesting past its limit or a lone surrogate, which `oxc_resolver` reads: a lone surrogate keeps the other
+        // readers refusing it
+        let comma = if json == "{}" { "" } else { "," };
+        json.replace_range(..1, &format!(r#"{{"":"\ud800"{comma}"#));
+    }
     // `oxc_resolver` refuses comments and trailing commas in a `package.json`; a comment keeps such a file refused
-    match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+    match serde_json::from_str::<serde::de::IgnoredAny>(text.trim_start_matches('\u{feff}')) {
         Ok(_) => json,
         Err(_) => format!("/**/{json}"),
     }
+}
+
+/// The fields in `read` of the object `json`, whatever its other fields hold: `serde_json` skips those without its
+/// depth limit and without pairing their surrogates.
+fn fields_only(json: &str, read: &[&str]) -> Option<serde_json::Map<String, serde_json::Value>> {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+    struct Fields<'a>(&'a [&'a str]);
+    impl<'de> Visitor<'de> for Fields<'_> {
+        type Value = serde_json::Map<String, serde_json::Value>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if self.0.contains(&key.as_str()) {
+                    out.insert(key, map.next_value()?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(out)
+        }
+    }
+    let mut d = serde_json::Deserializer::from_str(json);
+    let fields = d.deserialize_map(Fields(read)).ok()?;
+    d.end().ok()?;
+    Some(fields)
 }
 
 /// A resolution input as a `config` symbol, holding what resolution reads of it.

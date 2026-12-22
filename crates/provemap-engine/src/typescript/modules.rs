@@ -535,6 +535,11 @@ fn dir_of(rel: &str) -> &str {
 
 /// JSON with comments and trailing commas, as `tsconfig` files are written, read as JSON.
 pub(super) fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(&strip_jsonc(text)).ok()
+}
+
+/// The text without its comments, trailing commas and byte order mark.
+pub(super) fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
@@ -605,8 +610,7 @@ pub(super) fn parse_jsonc(text: &str) -> Option<serde_json::Value> {
         }
         i += 1;
     }
-    let cleaned = cleaned.trim_start_matches('\u{feff}');
-    serde_json::from_str(cleaned).ok()
+    cleaned.trim_start_matches('\u{feff}').to_string()
 }
 
 /// What a config and the configs it extends say about the files it holds and how it resolves, with tsc's inheritance
