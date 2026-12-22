@@ -1,6 +1,6 @@
 # Runs one half of the pull-request test run, or proves that the two halves together are the whole run. CI runs the halves as
 # the parallel jobs `test-heavy` and `test-rest` (spec B11: the clock is wall time, so jobs that run side by side count once).
-#   pwsh -NoProfile -File scripts/run-tests.ps1 -Part heavy|rest   run one half (cargo test, then the 60-second rule)
+#   pwsh -NoProfile -File scripts/run-tests.ps1 -Part heavy|rest   run one half (cargo test, then the 60-second report)
 #   pwsh -NoProfile -File scripts/run-tests.ps1 -Verify            list the tests of both halves and of the whole run and compare
 # $heavy names the integration-test targets of the heavy half, chosen by their CI times so that the halves finish together; the
 # rest half is every other test target, the unit tests of the library and the binaries, and the doc tests, computed from
@@ -43,10 +43,10 @@ if ($Part) {
         cargo @command | Tee-Object -FilePath $log -Append
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    # A test that runs over 60 seconds prints a warning (libtest); in the pull-request tier that fails the job.
-    if (Select-String -LiteralPath $log -Pattern 'has been running for over 60 seconds' -Quiet) {
-        throw 'a pull-request-tier test ran over 60 seconds (docs/development.md, "Test tiers")'
-    }
+    # A test that runs over 60 seconds prints a line (libtest). It is reported, not failed (docs/development.md, "Test tiers").
+    $slow = @(Select-String -LiteralPath $log -Pattern 'test (.+?) has been running for over 60 seconds' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+    if ($slow.Count -gt 0) { "::warning::pull-request-tier test(s) ran over 60 seconds: $($slow -join ', ')" }
     exit 0
 }
 

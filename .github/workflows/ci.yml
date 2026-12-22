@@ -119,11 +119,11 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  # The pull-request test run is split over two parallel jobs so that the run stays inside the 600 s of spec B11 (the clock is wall
-  # time). scripts/run-tests.ps1 names the four slowest integration-test targets for `test-heavy`; `test-rest` runs every other
-  # test target, the unit tests and the doc tests, and proves with -Verify that the two halves together are exactly `cargo test
-  # --workspace --locked`. Both run the 60-second rule. `test-heavy` only reads the cargo cache; `test-rest` builds every test
-  # target (the tier-table check and -Verify need them) and is the job that saves it.
+  # The pull-request test run is split over two parallel jobs to shorten the run, whose wall time is reported against the
+  # 600 s of spec B11. scripts/run-tests.ps1 names the four slowest integration-test targets for `test-heavy`; `test-rest`
+  # runs every other test target, the unit tests and the doc tests, and proves with -Verify that the two halves together are
+  # exactly `cargo test --workspace --locked`. Both report tests over 60 seconds. `test-heavy` only reads the cargo cache;
+  # `test-rest` builds every test target (the tier-table check and -Verify need them) and is the job that saves it.
   test-heavy:
     runs-on: windows-2025
     steps:
@@ -185,7 +185,7 @@ jobs:
       # The two halves list every test of the workspace, each once.
       - name: Test split
         run: ./scripts/run-tests.ps1 -Verify
-      # A test that runs over 60 seconds prints a warning (libtest); in the pull-request tier that fails the job.
+      # A test that runs over 60 seconds is named in a warning; it does not fail the job.
       - name: Test (rest half)
         run: ./scripts/run-tests.ps1 -Part rest
       - name: Save cargo cache
@@ -315,7 +315,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The required check. Keep the job id `ci` with no `name:` and no matrix, so the check is named exactly `ci`. It passes
-  # only when every job above succeeded (failure, cancelled and skipped all fail) and the run is inside the time budget.
+  # only when every job above succeeded (failure, cancelled and skipped all fail). The time budget is only reported.
   # `actions: read` is for the budget step, which reads this run's job times.
   ci:
     needs: [fmt-policy, clippy, test-heavy, test-rest, eval]
@@ -335,40 +335,47 @@ jobs:
           $bad = @($expected | Where-Object { $needs[$_].result -ne 'success' })
           if ($bad.Count -gt 0) { throw "not successful: $(($bad | ForEach-Object { "$_ ($($needs[$_].result))" }) -join ', ')" }
           "all required jobs succeeded: $($expected -join ', ')"
-      # B11 (spec): the whole required workload of the run, setup included, within 600 s. The clock runs from the earliest
-      # start of a required job (every job but `linux` and this one; jobs of all attempts are listed, so a re-run of failed
-      # jobs keeps the first attempt's start) to this step, the last of the job; 15 s cover the job's completion. Queue time
-      # before a job starts is reported, not counted. The completed run's total is read from the API afterwards and recorded
-      # in the pull request (docs/development.md, "CI").
+      # B11 (spec): the whole required workload of the run, setup included, has a budget of 600 s. By the owner's decision of
+      # 2026-12-22 the time is reported: going over, or failing to measure it, is a warning and fails nothing. The clock runs
+      # from the earliest start of a required job (every job but `linux` and this one; jobs of all attempts are listed, so a
+      # re-run of failed jobs keeps the first attempt's start) to this step, the last of the job; 15 s cover the job's
+      # completion. Queue time before a job starts is reported, not counted. The completed run's total is read from the API
+      # afterwards and recorded in the pull request (docs/development.md, "CI").
       - name: Time budget (B11)
         if: ${{ always() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $limit = 600; $margin = 15
-          $jq = '.jobs[] | [.name, (.run_attempt | tostring), (.created_at | fromdateiso8601 | tostring), (if .started_at then (.started_at | fromdateiso8601 | tostring) else "" end), (if .completed_at then (.completed_at | fromdateiso8601 | tostring) else "" end)] | @tsv'
-          $listing = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=all&per_page=100" --paginate --jq $jq
-          if ($LASTEXITCODE -ne 0) { throw "gh api failed with exit code $LASTEXITCODE" }
-          $jobs = @($listing | Where-Object { $_ } | ForEach-Object {
-              $c = $_ -split "`t"
-              [pscustomobject]@{ Name = $c[0]; Attempt = $c[1]; Created = [long]$c[2]; Started = if ($c[3]) { [long]$c[3] } else { $null }; Completed = if ($c[4]) { [long]$c[4] } else { $null } }
-            } | Where-Object { $_.Name -ne 'linux' -and $_.Name -ne 'ci' })
-          $started = @($jobs | Where-Object { $null -ne $_.Started })
-          if ($started.Count -eq 0) { throw 'no required job has started: cannot measure the run' }
-          $first = ($started | Measure-Object -Property Started -Minimum).Minimum
-          # The clock is read after the API answer is parsed, so the time spent getting it counts.
-          $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-          $elapsed = $now - $first
-          $queue = $first - ($jobs | Measure-Object -Property Created -Minimum).Minimum
-          $rows = $jobs | Sort-Object Started | ForEach-Object {
-              $q = if ($null -ne $_.Started) { $_.Started - $_.Created } else { 'not started' }
-              $r = if ($null -ne $_.Completed -and $null -ne $_.Started) { $_.Completed - $_.Started } else { 'unfinished' }
-              "| $($_.Name) | $($_.Attempt) | $q | $r |"
-            }
-          $summary = @('### Time budget (B11)', '', "Required workload so far: $elapsed s of $limit s (margin $margin s); queue before the first job: $queue s.", '', '| job | attempt | queue s | run s |', '|---|---|---|---|') + $rows
-          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-          $summary
-          if ($elapsed + $margin -gt $limit) { throw "B11: $elapsed s elapsed (+ $margin s margin) exceeds $limit s; record the run, do not re-run it for time" }
+          try {
+            $limit = 600; $margin = 15
+            $jq = '.jobs[] | [.name, (.run_attempt | tostring), (.created_at | fromdateiso8601 | tostring), (if .started_at then (.started_at | fromdateiso8601 | tostring) else "" end), (if .completed_at then (.completed_at | fromdateiso8601 | tostring) else "" end)] | @tsv'
+            $listing = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?filter=all&per_page=100" --paginate --jq $jq
+            if ($LASTEXITCODE -ne 0) { throw "gh api failed with exit code $LASTEXITCODE" }
+            $jobs = @($listing | Where-Object { $_ } | ForEach-Object {
+                $c = $_ -split "`t"
+                [pscustomobject]@{ Name = $c[0]; Attempt = $c[1]; Created = [long]$c[2]; Started = if ($c[3]) { [long]$c[3] } else { $null }; Completed = if ($c[4]) { [long]$c[4] } else { $null } }
+              } | Where-Object { $_.Name -ne 'linux' -and $_.Name -ne 'ci' })
+            $started = @($jobs | Where-Object { $null -ne $_.Started })
+            if ($started.Count -eq 0) { throw 'no required job has started: cannot measure the run' }
+            $first = ($started | Measure-Object -Property Started -Minimum).Minimum
+            # The clock is read after the API answer is parsed, so the time spent getting it counts.
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            $elapsed = $now - $first
+            $queue = $first - ($jobs | Measure-Object -Property Created -Minimum).Minimum
+            $rows = $jobs | Sort-Object Started | ForEach-Object {
+                $q = if ($null -ne $_.Started) { $_.Started - $_.Created } else { 'not started' }
+                $r = if ($null -ne $_.Completed -and $null -ne $_.Started) { $_.Completed - $_.Started } else { 'unfinished' }
+                "| $($_.Name) | $($_.Attempt) | $q | $r |"
+              }
+            $summary = @('### Time budget (B11)', '', "Required workload so far: $elapsed s of $limit s (margin $margin s); queue before the first job: $queue s.", '', '| job | attempt | queue s | run s |', '|---|---|---|---|') + $rows
+            $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            $summary
+            if ($elapsed + $margin -gt $limit) { "::warning::B11: $elapsed s elapsed (+ $margin s margin) exceeds $limit s; record the run, do not re-run it for time" }
+          } catch {
+            "::warning::B11: the run time could not be measured: $("$_" -replace '[\r\n]+', ' ')"
+          }
+          # A failed gh call must not fail the step through the runner's exit-code check.
+          exit 0
 
   # Informational, not required: keeps the code building and passing its tests on Linux.
   linux:

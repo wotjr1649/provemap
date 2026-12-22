@@ -175,23 +175,27 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 ## CI
 
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
-  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest` (the whole
-  workspace test run in two halves that run side by side, the tier-table check, the split check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
-  `differential-ts`, `mutation-ts-must-fail`, `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
-  cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
-  with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
-  informational and not part of `ci`.
-- **Test split.** `scripts/run-tests.ps1` runs the pull-request test run in two halves, the parallel jobs `test-heavy` and
-  `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the integration-test
-  targets named in the script's `$heavy` list (`conformance_mixed_seeded`, `conformance_mixed_tier1_seeded`, `conformance_matrix`,
-  `conformance_matrix_tier1`, `conformance_matrix_mixed`, `differential`, `conformance_seeded`: the slowest by CI time, balanced against the
-  rest; the matrix and mixed seeded tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs every other test target, the unit
-  tests of the library and the binaries, and the doc tests, computed from `cargo metadata`, so a new test target runs in
-  `test-rest` and cannot be left out. Both halves use `--workspace --locked` and then apply the 60-second rule to their own log.
-  `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists every test of each half and of `cargo test --workspace
-  --locked` and fails when a test is in neither half, in both, or only in a half; and the tier-table check. Moving a target
-  between the halves changes `$heavy` and is a change to `scripts/` and `.github/` (owner approval); it moves no test out of
-  the pull-request tier. `test-heavy` only restores the cargo cache; `test-rest` saves it on a push to `main`.
+  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest`
+  (the whole workspace test run in two halves that run side by side, the tier-table check, the split check and the
+  60-second report) and `eval` (one leg each for `differential`, `mutation`, `differential-ts`, `mutation-ts-must-fail`,
+  `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
+  `windows-2025`. It passes only when every one of them succeeded (failure, cancelled and skipped all fail; a dropped
+  job fails it). It also reports the time budget (below), which fails nothing. It keeps the job id `ci` with no `name:`
+  and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is informational
+  and not part of `ci`.
+- **Test split.** `scripts/run-tests.ps1` runs the pull-request test run in two halves, the parallel jobs `test-heavy`
+  and `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the
+  integration-test targets named in the script's `$heavy` list (`conformance_mixed_seeded`,
+  `conformance_mixed_tier1_seeded`, `conformance_matrix`, `conformance_matrix_tier1`, `conformance_matrix_mixed`,
+  `differential`, `conformance_seeded`: the slowest by CI time, balanced against the rest; the matrix and mixed seeded
+  tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs
+  every other test target, the unit tests of the library and the binaries, and the doc tests, computed from `cargo
+  metadata`, so a new test target runs in `test-rest` and cannot be left out. Both halves use `--workspace --locked` and
+  then apply the 60-second report to their own log. `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists
+  every test of each half and of `cargo test --workspace --locked` and fails when a test is in neither half, in both, or
+  only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
+  `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
+  the cargo cache; `test-rest` saves it on a push to `main`.
 - Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
@@ -209,14 +213,15 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
   `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
   there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
-- **Time budget (spec B11).** A `ci` run's whole required workload, setup included, finishes within 600 s. The clock runs
-  from the earliest `started_at` of the run's required jobs (every job except `linux` and `ci`; the jobs of all attempts
-  are listed, so a re-run of failed jobs keeps the first attempt's start) to the last step of `ci`, which fails the run when
-  that elapsed time plus 15 s (the job's completion) exceeds 600 s; late-starting jobs count, queue time before a job starts is
-  only reported. Its step summary lists each job's queue and run seconds. The person merging reads the completed run's total
-  from the API (`gh api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the
-  `ci` job's `completed_at`) and records it in the pull request; a recorded total over 600 s is a B11 failure even when `ci`
-  was green. A run over budget is recorded, never re-run for time, and the owner decides what changes.
+- **Time budget (spec B11).** A `ci` run's whole required workload, setup included, has a budget of 600 s. By the
+  owner's decision of 2026-12-22, which replaces the time limit of 0002 B11, the time is reported and going over it
+  fails nothing. The clock runs from the earliest `started_at` of the run's required jobs (every job except `linux` and
+  `ci`; the jobs of all attempts are listed, so a re-run of failed jobs keeps the first attempt's start) to the last
+  step of `ci`, which writes a warning when that elapsed time plus 15 s (the job's completion) exceeds 600 s, or when
+  the time cannot be measured; late-starting jobs count, queue time before a job starts is only reported. Its step
+  summary lists each job's queue and run seconds. The person merging reads the completed run's total from the API (`gh
+  api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the `ci` job's
+  `completed_at`) and records it in the pull request, also when it is over 600 s. A run is never re-run for time.
 - **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
   every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
   was not found; keys name the job group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and
@@ -239,11 +244,13 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 
 1. No obligation leaves the PR tier without the owner's approval recorded in the change's `status.md` (B11). The PR tier keeps
    every check, seed count and mutation test; nightly only adds.
-2. The PR tier's total is at most 600 s (see "CI"); `cargo test --workspace --locked` stays at about 2 minutes locally. A
-   **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly: <reason>"]` and gets a NIGHTLY
-   row from the start. An **existing** PR test that crosses 60 s makes its test job (`test-heavy` or `test-rest`) fail (libtest's "has been running for
-   over 60 seconds") and stays in the PR tier: the slowdown is a design question for the owner, and moving a test to another
-   tier needs the owner's approval recorded in `status.md`.
+2. The PR tier's budget is 600 s (see "CI"; reported, not enforced); `cargo test --workspace --locked` stays at about 2
+   minutes locally. A **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly:
+   <reason>"]` and gets a NIGHTLY row from the start. An **existing** PR test that crosses 60 s (libtest's "has been
+   running for over 60 seconds") is named in a warning of its test job (`test-heavy` or `test-rest`), which does not
+   fail for it, and stays in the PR tier: moving a test to another tier needs the owner's approval recorded in
+   `status.md`. Both time limits are reported only, by the owner's decision of 2026-12-22, which replaces the time
+   limits of 0002 B11 and of the test tiers.
 3. `scripts/check-test-tiers.ps1` (run by the `test-rest` job) fails when a Cargo test target or an `#[ignore]` test has no row in
    the table below, when a row names neither, when an ignored test's row is not NIGHTLY, or when a row lacks a tier, a
    command or a criterion. It proves that the inventory is covered. It never authorises moving a test or gate to another
