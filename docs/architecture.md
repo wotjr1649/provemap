@@ -446,8 +446,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   - `cfg` is evaluated only for `test` and `debug_assertions` (true) with `not`, `all` and `any`, nested at most 128
     levels (a deeper predicate counts as an unknown condition). Items, statements,
     match arms, enum variants and fields under other conditions get `cfg_unknown`, and a `use` or glob import under one
-    is followed but proves nothing. `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with
-    `external`.
+    is followed but proves nothing. The attributes `cfg_attr` lists are not read under a false condition and otherwise
+    as if written alone, except that under an unknown one a `path` also leaves the item `cfg_unknown`; its levels count
+    toward the 128, and past them the item is unknown and may expand to items. `std`, `core`, `alloc`, the prelude and
+    dependencies are `unresolved` with `external`.
   - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
     `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
     nearest one, an inherited edition from the nearest workspace. Without a readable edition, use paths and

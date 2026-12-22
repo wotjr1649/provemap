@@ -2215,6 +2215,223 @@ fn a_cut_cfg_predicate_does_not_link_to_a_disabled_item() {
     );
 }
 
+/// A root `f`, and per attribute a module that glob-imports it beside an `f` under that attribute. Gives the status of
+/// each module's call, keeping those that differ from `resolved` to the module's own `f` when `present`, and from
+/// `candidate` / `cfg_unknown` when not: rustc may then reach the root `f`, so the local one is not proven.
+fn misread_items(name: &str, attributes: &[&str], present: bool) -> Vec<String> {
+    let mut lib = "pub fn f() {}\n".to_string();
+    for (n, a) in attributes.iter().enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use super::*;\n    {a}\n    pub fn f() {{}}\n    pub fn h() {{ f /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(name, &[("Cargo.toml", manifest), ("src/lib.rs", &lib)]);
+    let want = if present {
+        ("resolved", None)
+    } else {
+        ("candidate", Some("cfg_unknown"))
+    };
+    attributes
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("^f /*{n}*/"));
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, a)| a.chars().take(100).collect())
+        .collect()
+}
+
+/// A `cfg` behind `cfg_attr` is a `cfg` of the item when the condition holds, nothing when it does not, and leaves the
+/// item unknown when the condition is unknown and the `cfg` not known to hold.
+#[test]
+fn a_cfg_behind_cfg_attr_is_read() {
+    let out = [
+        "#[cfg_attr(test, cfg(not(test)))]",
+        "#[cfg_attr(all(), cfg(not(test)))]",
+        "#[cfg_attr(test, inline, cfg(not(test)))]",
+        "#[cfg_attr(test, cfg(test), cfg(not(test)),)]",
+        "#[cfg_attr(test, cfg_attr(debug_assertions, cfg(not(test))))]",
+        r#"#[cfg_attr(feature = "x", cfg(not(test)))]"#,
+        r#"#[cfg_attr(feature = "x", cfg_attr(test, cfg(windows)))]"#,
+        r#"#[cfg_attr(version("1,)"), cfg(not(test)))]"#,
+        r#"#[cfg_attr(test, doc = "a, (b", cfg(not(test)))]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_attr_out", &out, false),
+        Vec::<String>::new()
+    );
+    let present = [
+        "#[cfg_attr(not(test), cfg(not(test)))]",
+        "#[cfg_attr(test, cfg(test))]",
+        r#"#[cfg_attr(feature = "x", cfg(test))]"#,
+        "#[cfg_attr(test, inline, must_use, unsafe(no_mangle))]",
+        "#[cfg_attr(not(test), cfg_attr(test, cfg(not(test))))]",
+        // nothing listed
+        "#[cfg_attr]",
+        "#[cfg_attr(test)]",
+        r#"#[cfg_attr = "x"]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_attr_present", &present, true),
+        Vec::<String>::new()
+    );
+}
+
+/// A predicate the evaluator does not know is consumed whole, its parentheses, strings and comments included: it
+/// stays unknown and its neighbours are read as usual.
+#[test]
+fn an_unknown_cfg_predicate_is_consumed_whole() {
+    let out = [
+        r#"#[cfg(any(all(version("9999"), test), feature = "x"))]"#,
+        r#"#[cfg(any(foo(",)", test), windows))]"#,
+        r#"#[cfg(any(feature = "a\", test, \"b", windows))]"#,
+        r##"#[cfg(any(feature = r#"a", test, "b"#, windows))]"##,
+        "#[cfg(any(windows, /* test, */ unix))]",
+        "#[cfg(any(test(unix), windows))]",
+        r#"#[cfg(not(any(version("9999"), test)))]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_unread_out", &out, false),
+        Vec::<String>::new()
+    );
+    let present = [
+        r#"#[cfg(any(version("9999"), test))]"#,
+        r#"#[cfg(any(foo(")"), test))]"#,
+        r#"#[cfg(all(any(version("9999"), test), debug_assertions))]"#,
+        "#[cfg(all(test, /* not(test), */ debug_assertions))]",
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_unread_present", &present, true),
+        Vec::<String>::new()
+    );
+}
+
+/// An inner `cfg_attr` disables the file it is in.
+#[test]
+fn an_inner_cfg_attr_is_read() {
+    let g = Graph::new(
+        "rs_cfg_attr_inner",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "mod gone;\npub fn h() { gone::g /*1*/(); }\n"),
+            (
+                "src/gone.rs",
+                "#![cfg_attr(test, cfg(not(test)))]\npub fn g() {}\n",
+            ),
+        ],
+    );
+    g.is(
+        ("src/lib.rs", "^g /*1*/"),
+        "candidate",
+        Some("cfg_unknown"),
+        &[("src/gone.rs", "pub fn ^g")],
+    );
+}
+
+/// `path` behind `cfg_attr` names the module's file when the condition holds; under an unknown one the file is not
+/// proven.
+#[test]
+fn a_path_behind_cfg_attr_is_read() {
+    let lib = "#[cfg_attr(test, path = \"mock.rs\")]\nmod net;\n\
+        #[cfg_attr(not(test), path = \"mock.rs\")]\nmod db;\n\
+        #[cfg_attr(feature = \"x\", path = \"mock.rs\")]\nmod io;\n\
+        #[cfg_attr(test, path = \"one.rs\", path = \"two.rs\")]\nmod num;\n\
+        pub fn h() { net::f /*1*/(); db::g /*2*/(); io::i /*3*/(); num::n /*4*/(); }\n";
+    let g = Graph::new(
+        "rs_cfg_attr_path",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/net.rs", "pub fn f() {}\n"),
+            ("src/mock.rs", "pub fn f() {}\n"),
+            ("src/db.rs", "pub fn g() {}\n"),
+            ("src/io.rs", "pub fn i() {}\n"),
+            ("src/num.rs", "pub fn n() {}\n"),
+            ("src/one.rs", "pub fn n() {}\n"),
+            ("src/two.rs", "pub fn n() {}\n"),
+        ],
+    );
+    g.resolves(("src/lib.rs", "^f /*1*/"), ("src/mock.rs", "pub fn ^f"));
+    g.resolves(("src/lib.rs", "^g /*2*/"), ("src/db.rs", "pub fn ^g"));
+    g.is(
+        ("src/lib.rs", "^i /*3*/"),
+        "candidate",
+        Some("cfg_unknown"),
+        &[("src/io.rs", "pub fn ^i")],
+    );
+    g.resolves(("src/lib.rs", "^n /*4*/"), ("src/one.rs", "pub fn ^n"));
+}
+
+/// Sibling of `attribute_macros_may_define_module_items`: an attribute macro behind `cfg_attr` may expand to items
+/// unless its condition is known not to hold.
+#[test]
+fn an_attribute_macro_behind_cfg_attr_may_define_items() {
+    let attributes = [
+        "#[cfg_attr(test, gen::items)]",
+        "#[cfg_attr(test, items)]",
+        r#"#[cfg_attr(feature = "x", inline, ::gen::items(a, b))]"#,
+        "#[cfg_attr(not(test), gen::items)]",
+        "#[cfg_attr(test, rustfmt::skip, derive(Clone))]",
+        "#[unsafe(no_mangle)]",
+    ];
+    let mut lib = "mod other { pub fn helper() {} }\n".to_string();
+    for (n, a) in attributes.iter().enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use crate::other::*;\n    {a}\n    pub fn base() {{}}\n    pub fn u() {{ helper /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_cfg_attr_macro",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let status: Vec<String> = (0..attributes.len())
+        .map(|n| g.edge("src/lib.rs", &format!("^helper /*{n}*/")).0)
+        .collect();
+    assert_eq!(
+        status,
+        [
+            "candidate",
+            "candidate",
+            "candidate",
+            "resolved",
+            "resolved",
+            "resolved"
+        ]
+    );
+}
+
+/// Architecture §7: `cfg_attr` levels count toward the 128, and one past it is not read, however deep it goes.
+#[test]
+fn cfg_attr_is_read_down_to_128_levels() {
+    let nest = |n: usize, inner: &str| {
+        format!("#[{}{inner}{}]", "cfg_attr(test, ".repeat(n), ")".repeat(n))
+    };
+    let present = [nest(128, "cfg(test)")];
+    assert_eq!(
+        misread_items("rs_cfg_attr_128", &[&present[0]], true),
+        Vec::<String>::new()
+    );
+    let out = [
+        nest(128, "cfg(not(test))"),
+        nest(129, "cfg(test)"),
+        nest(10_000, "cfg(not(test))"),
+    ];
+    let out: Vec<&str> = out.iter().map(String::as_str).collect();
+    assert_eq!(
+        misread_items("rs_cfg_attr_129", &out, false),
+        Vec::<String>::new()
+    );
+}
+
 /// The bound of architecture §7: a predicate nested 128 levels is evaluated, one nested 129 is unknown.
 #[test]
 fn cfg_predicates_are_evaluated_down_to_128_levels() {
