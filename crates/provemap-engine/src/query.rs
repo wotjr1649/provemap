@@ -453,7 +453,9 @@ fn explore(
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                     })?;
                 json!({"kind": kind, "name": name, "qualified_name": qn, "language": language,
-                       "span": span(ns, ne), "item_span": span(is, ie), "signature": signature})
+                       "span": span(ns, ne), "item_span": span(is, ie),
+                       // a config's holds what resolution reads of the file, which is not for an answer
+                       "signature": signature.filter(|_| kind != crate::typescript::kind::CONFIG)})
             }
             "a" => {
                 let (text, end): (Option<String>, i64) = c

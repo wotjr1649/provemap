@@ -5391,3 +5391,75 @@ fn unlisted_tokens_after_import_and_require_are_unknown_when_gated() {
         assert_eq!(got, x_resolved(), "{plain:?}");
     }
 }
+
+/// A JSON file's text is its owner's: scripts, server definitions and the credentials in them. Neither an answer nor the
+/// store holds more of it than the fields resolution reads.
+#[test]
+fn configuration_text_is_neither_answered_nor_stored() {
+    let g = Graph::new(
+        "ts_config_text",
+        &[
+            (
+                "package.json",
+                r##"{"name": "app", "scripts": {"deploy": "PLACEHOLDER_SCRIPT"}, "imports": {"#a": "./a.ts"}}"##,
+            ),
+            (
+                ".mcp.json",
+                r#"{"mcpServers": {"s": {"command": "x", "env": {"TOKEN": "PLACEHOLDER_TOKEN"}}}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"zzz": ["./a.ts"]}}, "note": "PLACEHOLDER_NOTE"}"#,
+            ),
+            ("tsconfig.broken.json", r#"{"note": "PLACEHOLDER_BROKEN""#),
+            (".gitignore", "PLACEHOLDER_IGNORED/\n"),
+            ("a.ts", "export function f(): 2 {\n    return 2;\n}\n"),
+            (
+                "main.ts",
+                "import { f } from 'zzz';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    let mut reader = Reader::open(&g.data).unwrap();
+    for query in [
+        "package.json",
+        ".mcp.json",
+        "tsconfig.json",
+        "tsconfig.broken.json",
+        ".gitignore",
+    ] {
+        let answer = reader
+            .read(|c| {
+                provemap_engine::query::page(
+                    c,
+                    "explore",
+                    &serde_json::json!({ "query": query }),
+                    0,
+                    20,
+                )
+            })
+            .unwrap()
+            .value;
+        let items = answer["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["kind"] == "config"), "{answer}");
+        for i in items.iter().filter(|i| i["kind"] == "config") {
+            assert!(i["signature"].is_null(), "{i}");
+        }
+        assert!(!answer.to_string().contains("PLACEHOLDER"), "{answer}");
+    }
+    let stored: Vec<String> = reader
+        .read(|c| {
+            Ok(
+                c.prepare("SELECT path FROM symbols WHERE signature LIKE '%PLACEHOLDER%'")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?,
+            )
+        })
+        .unwrap()
+        .value;
+    // the walk's rules are data resolution reads; they are stored, never answered
+    assert_eq!(stored, [".gitignore"]);
+    // what resolution reads is still there
+    let edge = g.try_edge("main.ts", "r = ^f()").unwrap();
+    assert_eq!(edge.0, "resolved", "{edge:?}");
+}

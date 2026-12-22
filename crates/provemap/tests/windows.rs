@@ -246,6 +246,50 @@ fn both_protocols() {
     }
 }
 
+/// A data, configuration or key file is answered by name and path: a client's own read rules do not bind this server.
+#[test]
+fn only_code_and_documents_are_quoted() {
+    let f = Fixture::new();
+    let files = [
+        (".env", "TOKEN=PLACEHOLDER\n"),
+        (".env.local", "TOKEN=PLACEHOLDER\n"),
+        ("server.pem", "PLACEHOLDER\n"),
+        ("credentials", "PLACEHOLDER\n"),
+        ("settings.yaml", "token: PLACEHOLDER\n"),
+        ("Cargo.toml", "# PLACEHOLDER\n[package]\nname = \"x\"\n"),
+        ("terraform.tfvars", "token = \"PLACEHOLDER\"\n"),
+        (
+            ".mcp.json",
+            r#"{"mcpServers": {"s": {"env": {"TOKEN": "PLACEHOLDER"}}}}"#,
+        ),
+        (
+            "package.json",
+            r#"{"name": "x", "scripts": {"a": "PLACEHOLDER"}}"#,
+        ),
+    ];
+    for (path, text) in files {
+        f.put(path, text);
+    }
+    let mut s = Server::launch(&f, false);
+    s.ready();
+    for (path, _) in files {
+        let a = s.call("explore", json!({"query": path}));
+        assert!(
+            a["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["path"] == path),
+            "{path}: {a}"
+        );
+        assert!(!a.to_string().contains("PLACEHOLDER"), "{path}: {a}");
+    }
+    for path in ["main.rs", "src.ts", "guide.md"] {
+        let a = s.call("explore", json!({"query": path}));
+        assert!(a["items"][0]["snippet"].is_string(), "{path}: {a}");
+    }
+}
+
 #[test]
 fn writer_handover() {
     let f = Fixture::new();
