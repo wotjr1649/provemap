@@ -3287,8 +3287,8 @@ fn a_skipped_or_excluded_config_equals_a_full_build() {
     check(&base, &root, &data, "full4");
 }
 
-const F1: &str = "export function f(): 1 { return 1; }\n";
-const F2: &str = "export function f(): 2 { return 2; }\n";
+const ONE: &str = "export function f(): 1 { return 1; }\n";
+const TWO: &str = "export function f(): 2 { return 2; }\n";
 const MAIN_X: &str = "import { f } from 'x';\nexport const r = f();\n";
 
 /// Asserts that the import binding and the call of `f` in a file are both not proven.
@@ -3314,8 +3314,8 @@ fn ignore_rules_match_any_case_on_windows() {
                 "src/TSConfig.json",
                 r#"{"compilerOptions": {"paths": {"x": ["../b.ts"]}}}"#,
             ),
-            ("a.ts", F1),
-            ("b.ts", F2),
+            ("a.ts", ONE),
+            ("b.ts", TWO),
             ("src/main.ts", MAIN_X),
         ],
     );
@@ -3338,8 +3338,8 @@ fn ignore_rules_match_any_case_on_windows() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"module": "nodenext"}}"#,
             ),
-            ("a.ts", F1),
-            ("b.ts", F2),
+            ("a.ts", ONE),
+            ("b.ts", TWO),
             (
                 "src/main.ts",
                 "import { f } from 'selfpkg';\nexport const r = f();\n",
@@ -3418,8 +3418,8 @@ fn compiler_option_names_match_exactly() {
                 "package.json",
                 r#"{"name": "selfpkg", "exports": {".": {"require": "./b.ts", "import": "./a.ts"}}}"#,
             ),
-            ("a.ts", F1),
-            ("b.ts", F2),
+            ("a.ts", ONE),
+            ("b.ts", TWO),
             ("main.ts", selfpkg),
         ],
     );
@@ -3432,8 +3432,8 @@ fn compiler_option_names_match_exactly() {
                 r#"{"compilerOptions": {"module": "nodenext", "paths": {"x": ["./a.ts"]}, "Paths": {"x": ["./b.ts"]}}}"#,
             ),
             ("package.json", r#"{"type": "module"}"#),
-            ("a.ts", F1),
-            ("b.ts", F2),
+            ("a.ts", ONE),
+            ("b.ts", TWO),
             ("main.ts", MAIN_X),
         ],
     );
@@ -3449,8 +3449,8 @@ fn compiler_option_names_match_exactly() {
                 "package.json",
                 r#"{"name": "selfpkg", "exports": {".": {"dev": "./b.ts", "default": "./a.ts"}}}"#,
             ),
-            ("a.ts", F1),
-            ("b.ts", F2),
+            ("a.ts", ONE),
+            ("b.ts", TWO),
             ("main.ts", selfpkg),
         ],
     );
@@ -3482,8 +3482,8 @@ fn paths_take_the_first_pattern_with_the_longest_prefix() {
                     ),
                 ),
                 ("package.json", r#"{"type": "module"}"#),
-                ("a/f.ts", F1),
-                ("b/f.ts", F2),
+                ("a/f.ts", ONE),
+                ("b/f.ts", TWO),
                 (
                     "main.ts",
                     "import { f } from 'x/f.js';\nexport const r = f();\n",
@@ -3505,8 +3505,8 @@ fn modules_the_walk_hides_may_be_the_answer() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"paths": {"x": ["./build/x.ts", "./src/x.ts"]}}}"#,
             ),
-            ("build/x.ts", F1),
-            ("src/x.ts", F2),
+            ("build/x.ts", ONE),
+            ("src/x.ts", TWO),
             ("main.ts", MAIN_X),
         ],
     );
@@ -3519,8 +3519,8 @@ fn modules_the_walk_hides_may_be_the_answer() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"paths": {"x/*": ["./gen/*", "./src/*"]}}}"#,
             ),
-            ("gen/a.ts", F1),
-            ("src/a.ts", F2),
+            ("gen/a.ts", ONE),
+            ("src/a.ts", TWO),
             (
                 "main.ts",
                 "import { f } from 'x/a';\nexport const r = f();\n",
@@ -3530,8 +3530,8 @@ fn modules_the_walk_hides_may_be_the_answer() {
     unknown_f(&g, "main.ts");
     let rel = "import { f } from './a';\nexport const r = f();\n";
     for (name, ignore, a) in [
-        ("ts_r8_hidden_ignored", "a.ts\n", F1.to_string()),
-        ("ts_r8_hidden_skipped", "", format!("{F1}\0")),
+        ("ts_r8_hidden_ignored", "a.ts\n", ONE.to_string()),
+        ("ts_r8_hidden_skipped", "", format!("{ONE}\0")),
     ] {
         let g = Graph::new(
             name,
@@ -3548,8 +3548,8 @@ fn modules_the_walk_hides_may_be_the_answer() {
         "ts_r8_hidden_file_before_dir",
         &[
             (".gitignore", "/lib.ts\n"),
-            ("lib.ts", F1),
-            ("lib/index.ts", F2),
+            ("lib.ts", ONE),
+            ("lib/index.ts", TWO),
             (
                 "main.ts",
                 "import { f } from './lib';\nexport const r = f();\n",
@@ -3567,7 +3567,7 @@ fn modules_the_walk_hides_may_be_the_answer() {
                 r#"{"compilerOptions": {"module": "nodenext"}}"#,
             ),
             ("package.json", r#"{"type": "module"}"#),
-            ("a.ts", F1),
+            ("a.ts", ONE),
             ("a.d.ts", "export declare function f(): 2;\n"),
             (
                 "main.ts",
@@ -3592,7 +3592,7 @@ fn versioned_types_conditions_are_not_proven() {
                 "package.json",
                 r#"{"name": "selfpkg", "exports": {".": {"types@>=5": "./b.d.ts", "default": "./a.ts"}}}"#,
             ),
-            ("a.ts", F1),
+            ("a.ts", ONE),
             ("b.d.ts", "export declare function f(): 2;\n"),
             (
                 "main.ts",
@@ -3622,7 +3622,7 @@ fn self_references_into_the_out_dir_are_not_proven() {
                 "package.json",
                 r#"{"name": "selfpkg", "exports": {".": {"types": "./lib/index.d.ts", "default": "./lib/index.js"}}}"#,
             ),
-            ("src/index.ts", F1),
+            ("src/index.ts", ONE),
             ("lib/index.d.ts", "export declare function f(): 2;\n"),
             (
                 "src/main.ts",
@@ -3660,7 +3660,7 @@ fn unmodelled_resolution_options_are_not_proven() {
                     "tsconfig.json",
                     &format!(r#"{{"compilerOptions": {options}}}"#),
                 ),
-                ("a.ts", F1),
+                ("a.ts", ONE),
                 (
                     "main.ts",
                     "import { f } from './a';\nexport const r = f();\n",
@@ -3697,7 +3697,7 @@ fn unmodelled_resolution_options_are_not_proven() {
                 "package.json",
                 r##"{"type": "module", "imports": {"#/*": "./src/*"}}"##,
             ),
-            ("src/a.ts", F1),
+            ("src/a.ts", ONE),
             (
                 "main.ts",
                 "import { f } from '#/a.ts';\nexport const r = f();\n",
@@ -3711,8 +3711,8 @@ fn unmodelled_resolution_options_are_not_proven() {
             &format!("ts_r8_dir_{}", main.len()),
             &[
                 ("lib/package.json", &format!(r#"{{"main": "{main}"}}"#)),
-                ("lib/index.ts", F1),
-                ("lib/x.ts", F2),
+                ("lib/index.ts", ONE),
+                ("lib/x.ts", TWO),
                 (
                     "main.ts",
                     "import { f } from './lib';\nexport const r = f();\n",
@@ -3736,7 +3736,7 @@ fn paths_substitutions_with_an_extension_are_tried_as_written() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"paths": {"x": ["./x.js"]}}}"#,
             ),
-            ("x.ts", F1),
+            ("x.ts", ONE),
             ("x.js", "export function f() { return 1; }\n"),
             ("main.ts", &main("x")),
         ],
@@ -3759,7 +3759,7 @@ fn paths_substitutions_with_an_extension_are_tried_as_written() {
                     &format!(r#"{{"compilerOptions": {options}}}"#),
                 ),
                 ("package.json", "{}"),
-                ("y.ts", F1),
+                ("y.ts", ONE),
                 ("y.d.ts", "export declare function f(): 2;\n"),
                 ("main.ts", &main("y")),
             ],
@@ -3861,7 +3861,7 @@ fn ambient_modules_win_over_resolved_files() {
             name,
             &[
                 setup,
-                ("a.ts", F1),
+                ("a.ts", ONE),
                 (
                     "types.d.ts",
                     &format!("declare module '{spec}' {{ export function f(): 2; }}\n"),
@@ -3887,7 +3887,7 @@ fn ambient_modules_win_over_resolved_files() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
             ),
-            ("a.ts", F1),
+            ("a.ts", ONE),
             (
                 "aug.ts",
                 "export {};\ndeclare module 'x' { export function g(): 2; }\n",
@@ -3910,7 +3910,7 @@ fn dot_names_are_not_relative() {
                 r#"{"compilerOptions": {"module": "nodenext"}}"#,
             ),
             ("package.json", r#"{"type": "module"}"#),
-            (".lib/a.ts", F1),
+            (".lib/a.ts", ONE),
             (
                 "main.ts",
                 "import { f } from '.lib/a.js';\nexport const r = f();\n",
@@ -3927,8 +3927,8 @@ fn dot_names_are_not_relative() {
                 "tsconfig.json",
                 r#"{"compilerOptions": {"paths": {".lib/*": ["./src/*"]}}}"#,
             ),
-            ("src/a.ts", F1),
-            (".lib/a.ts", F2),
+            ("src/a.ts", ONE),
+            (".lib/a.ts", TWO),
             (
                 "main.ts",
                 "import { f } from '.lib/a';\nexport const r = f();\n",
@@ -3949,7 +3949,7 @@ fn long_extends_chains_are_bounded() {
                 r#"{"extends": "./c/c1.json", "compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#
                     .into(),
             ),
-            ("a.ts".into(), F1.into()),
+            ("a.ts".into(), ONE.into()),
             ("main.ts".into(), MAIN_X.into()),
         ];
         for i in 1..n {
@@ -3987,7 +3987,7 @@ fn ambient_modules_of_installed_packages_win() {
         r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
     );
     let main = ("main.ts", MAIN_X);
-    let g = Graph::new("ts_pk_none", &[paths, ("a.ts", F1), main]);
+    let g = Graph::new("ts_pk_none", &[paths, ("a.ts", ONE), main]);
     g.resolves(("main.ts", "r = ^f()"), ("a.ts", "function ^f"));
     for (name, decl, proven) in [
         (
@@ -4016,7 +4016,7 @@ fn ambient_modules_of_installed_packages_win() {
             name,
             &[
                 paths,
-                ("a.ts", F1),
+                ("a.ts", ONE),
                 ("node_modules/lib/index.d.ts", decl),
                 main,
             ],
@@ -4040,7 +4040,7 @@ fn ambient_modules_of_installed_packages_win() {
                 "package.json",
                 r#"{"name": "selfpkg", "exports": {".": "./a.ts"}}"#,
             ),
-            ("a.ts", F1),
+            ("a.ts", ONE),
             (
                 "node_modules/lib/node_modules/dep/types.d.ts",
                 "declare module 'selfpkg';\n",
@@ -4076,7 +4076,7 @@ fn package_scans_past_their_bounds_are_unknown() {
             name,
             &[
                 paths,
-                ("a.ts", F1),
+                ("a.ts", ONE),
                 ("node_modules/lib/index.d.ts", decl),
                 ("main.ts", MAIN_X),
             ],
@@ -5390,4 +5390,227 @@ fn unlisted_tokens_after_import_and_require_are_unknown_when_gated() {
         );
         assert_eq!(got, x_resolved(), "{plain:?}");
     }
+}
+
+/// A JSON file's text is its owner's: scripts, server definitions and the credentials in them. Neither an answer nor the
+/// store holds more of it than the fields resolution reads.
+#[test]
+fn configuration_text_is_neither_answered_nor_stored() {
+    let g = Graph::new(
+        "ts_config_text",
+        &[
+            (
+                "package.json",
+                r##"{"name": "app", "scripts": {"deploy": "PLACEHOLDER_SCRIPT"}, "imports": {"#a": "./a.ts"}}"##,
+            ),
+            (
+                ".mcp.json",
+                r#"{"mcpServers": {"s": {"command": "x", "env": {"TOKEN": "PLACEHOLDER_TOKEN"}}}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"paths": {"zzz": ["./a.ts"]}}, "note": "PLACEHOLDER_NOTE"}"#,
+            ),
+            ("tsconfig.broken.json", r#"{"note": "PLACEHOLDER_BROKEN""#),
+            (".gitignore", "PLACEHOLDER_IGNORED/\n"),
+            ("a.ts", "export function f(): 2 {\n    return 2;\n}\n"),
+            (
+                "main.ts",
+                "import { f } from 'zzz';\nexport const r = f();\n",
+            ),
+        ],
+    );
+    let mut reader = Reader::open(&g.data).unwrap();
+    for query in [
+        "package.json",
+        ".mcp.json",
+        "tsconfig.json",
+        "tsconfig.broken.json",
+        ".gitignore",
+    ] {
+        let answer = reader
+            .read(|c| {
+                provemap_engine::query::page(
+                    c,
+                    "explore",
+                    &serde_json::json!({ "query": query }),
+                    0,
+                    20,
+                )
+            })
+            .unwrap()
+            .value;
+        let items = answer["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["kind"] == "config"), "{answer}");
+        for i in items.iter().filter(|i| i["kind"] == "config") {
+            assert!(i["signature"].is_null(), "{i}");
+        }
+        assert!(!answer.to_string().contains("PLACEHOLDER"), "{answer}");
+    }
+    let stored: Vec<String> = reader
+        .read(|c| {
+            Ok(
+                c.prepare("SELECT path FROM symbols WHERE signature LIKE '%PLACEHOLDER%'")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?,
+            )
+        })
+        .unwrap()
+        .value;
+    // the walk's rules are data resolution reads; they are stored, never answered
+    assert_eq!(stored, [".gitignore"]);
+    // what resolution reads is still there
+    let edge = g.try_edge("main.ts", "r = ^f()").unwrap();
+    assert_eq!(edge.0, "resolved", "{edge:?}");
+}
+
+fn imports_f(spec: &str) -> String {
+    format!("import {{ f }} from '{spec}';\nexport const r = f();\n")
+}
+
+/// Review 5, B1: the stored configuration is the one tsc reads: a later duplicate key wins, and an integer too large
+/// for `simd-json` does not make the file unreadable (targets from tsc 7.0.2 `--traceResolution`).
+#[test]
+fn a_duplicate_key_or_a_huge_integer_resolves_as_tsc_does() {
+    let big = "123456789012345678901234567890";
+    let cases = [
+        (
+            "#a",
+            "package.json",
+            r##"{"name":"app","imports":{"#a":"./a.ts"},"imports":{"#a":"./b.ts"}}"##.to_string(),
+            "b.ts",
+        ),
+        (
+            "./lib",
+            "lib/package.json",
+            r#"{"types":"./a.ts","types":"./b.ts"}"#.to_string(),
+            "lib/b.ts",
+        ),
+        (
+            "#a",
+            "package.json",
+            format!(r##"{{"name":"app","n":{big},"imports":{{"#a":"./a.ts"}}}}"##),
+            "a.ts",
+        ),
+        (
+            "./lib",
+            "lib/package.json",
+            format!(r#"{{"n":{big},"types":"./a.ts"}}"#),
+            "lib/a.ts",
+        ),
+    ];
+    for (i, (spec, manifest, text, target)) in cases.into_iter().enumerate() {
+        let dir = manifest.strip_suffix("package.json").unwrap();
+        let (a, b) = (format!("{dir}a.ts"), format!("{dir}b.ts"));
+        let g = Graph::new(
+            &format!("ts_review5_b1_{i}"),
+            &[
+                ("tsconfig.json", "{}"),
+                (manifest, &text),
+                (&a, ONE),
+                (&b, TWO),
+                ("main.ts", &imports_f(spec)),
+            ],
+        );
+        g.resolves(("main.ts", "r = ^f()"), (target, "function ^f"));
+    }
+}
+
+/// Review 5, S1: a `package.json` provemap cannot read (nesting past `serde_json`'s limit, a lone surrogate) leaves
+/// what its specifiers name unknown: not a missing or an external module.
+#[test]
+fn a_manifest_that_cannot_be_read_is_unknown_not_missing() {
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    for (i, extra) in [deep.as_str(), r#""\ud800""#].into_iter().enumerate() {
+        for (j, (spec, manifest, field)) in [
+            ("./lib", "lib/package.json", r#""types":"./a.ts""#),
+            ("#a", "package.json", r##""imports":{"#a":"./lib/a.ts"}"##),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!(r#"{{{field},"x":{extra}}}"#);
+            for (k, config) in [None, Some(("tsconfig.json", "{}"))]
+                .into_iter()
+                .enumerate()
+            {
+                let main = imports_f(spec);
+                let mut files = vec![
+                    (manifest, text.as_str()),
+                    ("lib/a.ts", ONE),
+                    (
+                        "lib/use.ts",
+                        "import { f } from './a';\nexport const q = f();\n",
+                    ),
+                    ("main.ts", &main),
+                ];
+                files.extend(config);
+                let g = Graph::new(&format!("ts_review5_s1_{i}{j}{k}"), &files);
+                g.is(
+                    ("main.ts", "r = ^f()"),
+                    "unresolved",
+                    Some("cfg_unknown"),
+                    &[],
+                );
+                // an import that reads no field of the manifest is resolved
+                g.resolves(("lib/use.ts", "q = ^f()"), ("lib/a.ts", "function ^f"));
+            }
+        }
+    }
+}
+
+/// Review 5, S2: each field of a configuration that resolution reads is stored; without it one of these imports, or
+/// another test of this file, answers differently.
+#[test]
+fn a_stored_configuration_keeps_what_resolution_reads() {
+    // the entry a `package.json` names for its directory, over its `index`
+    for field in ["types", "typings"] {
+        let g = Graph::new(
+            &format!("ts_review5_s2_{field}"),
+            &[
+                ("tsconfig.json", "{}"),
+                ("lib/package.json", &format!(r#"{{"{field}":"./a.ts"}}"#)),
+                ("lib/a.ts", ONE),
+                ("lib/index.ts", TWO),
+                ("main.ts", &imports_f("./lib")),
+            ],
+        );
+        g.resolves(("main.ts", "r = ^f()"), ("lib/a.ts", "function ^f"));
+    }
+    // `typesVersions` redirects in a way provemap does not follow
+    let g = Graph::new(
+        "ts_review5_s2_types_versions",
+        &[
+            ("tsconfig.json", "{}"),
+            (
+                "lib/package.json",
+                r#"{"types":"./a.ts","typesVersions":{"*":{"*":["ts/*"]}}}"#,
+            ),
+            ("lib/a.ts", ONE),
+            ("lib/ts/a.ts", TWO),
+            ("main.ts", &imports_f("./lib")),
+        ],
+    );
+    g.is(
+        ("main.ts", "r = ^f()"),
+        "unresolved",
+        Some("cfg_unknown"),
+        &[],
+    );
+    // tsc refuses a trailing comma in a `package.json` (7.0.2: `./lib` is not resolved), and so must what is stored
+    let g = Graph::new(
+        "ts_review5_s2_trailing_comma",
+        &[
+            ("tsconfig.json", "{}"),
+            ("lib/package.json", r#"{"types":"./a.ts",}"#),
+            ("lib/a.ts", ONE),
+            ("main.ts", &imports_f("./lib")),
+        ],
+    );
+    g.not_resolved(("main.ts", "r = ^f()"));
+    // a config that only names `allowJs`, as in a script, may take JavaScript files into the program
+    let script: &[u8] = br#"{"scripts": {"check": "tsc --allowJs"}}"#;
+    let module: &[u8] = b"module 'x' { export function f() { return 1; } }\n";
+    let with = [("package.json", script), ("side.js", module)];
+    assert_eq!(x_after_js("ts_review5_s2_allow_js", &with), x_unknown());
 }

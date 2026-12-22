@@ -1,10 +1,11 @@
 use crate::{Project, mcp};
 use anyhow::{Result, ensure};
 use provemap_engine::{
+    detect::{Kind, kind_of},
     display_text,
     fresh::read_fresh,
-    index::{Decoded, decode, hash},
-    query, settings,
+    index::{Decoded, Extractor, decode, hash},
+    markdown, query, settings,
     store::{self, MinVersion},
 };
 use serde_json::{Value, json};
@@ -52,11 +53,23 @@ fn decode_key(s: &str) -> Result<String> {
     Ok(raw)
 }
 
+/// Adds the source of each item in a file an extractor reads as code or a document. Any other file (data, configuration,
+/// `.env`, a key) may hold credentials and is answered by name and path: a client's own read rules do not bind this server.
 fn snippets(items: &mut Value, files: &BTreeMap<String, String>) {
+    let owners = markdown::mixed();
+    let quoted = |path: &str| {
+        owners
+            .language(path)
+            .and_then(kind_of)
+            .is_some_and(|k| k != Kind::Data)
+    };
     if let Some(list) = items.as_array_mut() {
         for item in list {
             let span = &item["item_span"];
-            if let Some(text) = item["path"].as_str().and_then(|p| files.get(p))
+            if let Some(text) = item["path"]
+                .as_str()
+                .filter(|p| quoted(p))
+                .and_then(|p| files.get(p))
                 && let (Some(a), Some(b)) = (span["start_byte"].as_u64(), span["end_byte"].as_u64())
                 && let Some(part) =
                     text.get(a as usize..if b == 0 { text.len() } else { b as usize })
