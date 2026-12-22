@@ -175,23 +175,27 @@ the static review remain of that barrier. A tool that cannot meet one is not run
 ## CI
 
 - The required check `ci` is the job `ci` of `.github/workflows/ci.yml`: it aggregates the Windows jobs `fmt-policy`
-  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest` (the whole
-  workspace test run in two halves that run side by side, the tier-table check, the split check and the 60-second rule) and `eval` (one leg each for `differential`, `mutation`,
-  `differential-ts`, `mutation-ts-must-fail`, `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on `windows-2025`. It passes only when every one of them succeeded (failure,
-  cancelled and skipped all fail; a dropped job fails it) and the run is inside the time budget. It keeps the job id `ci`
-  with no `name:` and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is
-  informational and not part of `ci`.
-- **Test split.** `scripts/run-tests.ps1` runs the pull-request test run in two halves, the parallel jobs `test-heavy` and
-  `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the integration-test
-  targets named in the script's `$heavy` list (`conformance_mixed_seeded`, `conformance_mixed_tier1_seeded`, `conformance_matrix`,
-  `conformance_matrix_tier1`, `conformance_matrix_mixed`, `differential`, `conformance_seeded`: the slowest by CI time, balanced against the
-  rest; the matrix and mixed seeded tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs every other test target, the unit
-  tests of the library and the binaries, and the doc tests, computed from `cargo metadata`, so a new test target runs in
-  `test-rest` and cannot be left out. Both halves use `--workspace --locked` and then apply the 60-second rule to their own log.
-  `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists every test of each half and of `cargo test --workspace
-  --locked` and fails when a test is in neither half, in both, or only in a half; and the tier-table check. Moving a target
-  between the halves changes `$heavy` and is a change to `scripts/` and `.github/` (owner approval); it moves no test out of
-  the pull-request tier. `test-heavy` only restores the cargo cache; `test-rest` saves it on a push to `main`.
+  (format, the prebuilt `cargo-deny` and its checks, the grammar revision check), `clippy`, `test-heavy` and `test-rest`
+  (the whole workspace test run in two halves that run side by side, the tier-table check, the split check and the
+  60-second report) and `eval` (one leg each for `differential`, `mutation`, `differential-ts`, `mutation-ts-must-fail`,
+  `mutation-ts-2-a`, `mutation-ts-2-b`, `mutation-ts-6-a`, `mutation-ts-6-b`, `a1-rust` and `a1-typescript`), all on
+  `windows-2025`. It passes only when every one of them succeeded (failure, cancelled and skipped all fail; a dropped
+  job fails it). It also reports the time budget (below), which fails nothing. It keeps the job id `ci` with no `name:`
+  and no matrix, so the check is named exactly `ci`. The job `linux` (ubuntu-24.04: build and tests) is informational
+  and not part of `ci`.
+- **Test split.** `scripts/run-tests.ps1` runs the pull-request test run in two halves, the parallel jobs `test-heavy`
+  and `test-rest` (spec B11 measures wall time, so jobs that run side by side count once). `test-heavy` runs the
+  integration-test targets named in the script's `$heavy` list (`conformance_mixed_seeded`,
+  `conformance_mixed_tier1_seeded`, `conformance_matrix`, `conformance_matrix_tier1`, `conformance_matrix_mixed`,
+  `differential`, `conformance_seeded`: the slowest by CI time, balanced against the rest; the matrix and mixed seeded
+  tests are split into binaries of at most four CPU-bound tests, which cargo runs one after another); `test-rest` runs
+  every other test target, the unit tests of the library and the binaries, and the doc tests, computed from `cargo
+  metadata`, so a new test target runs in `test-rest` and cannot be left out. Both halves use `--workspace --locked` and
+  then apply the 60-second report to their own log. `test-rest` also runs `scripts/run-tests.ps1 -Verify`, which lists
+  every test of each half and of `cargo test --workspace --locked` and fails when a test is in neither half, in both, or
+  only in a half; and the tier-table check. Moving a target between the halves changes `$heavy` and is a change to
+  `scripts/` and `.github/` (owner approval); it moves no test out of the pull-request tier. `test-heavy` only restores
+  the cargo cache; `test-rest` saves it on a push to `main`.
 - Workflows pin actions by commit SHA (official actions only: checkout and cache), use `permissions: contents: read` (the
   job `ci` adds `actions: read` to read its own run's job times), check out with `persist-credentials: false`, never use
   `pull_request_target` or `workflow_run` with a pull-request checkout, and never open pull requests.
@@ -209,14 +213,15 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
   `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
   there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
-- **Time budget (spec B11).** A `ci` run's whole required workload, setup included, finishes within 600 s. The clock runs
-  from the earliest `started_at` of the run's required jobs (every job except `linux` and `ci`; the jobs of all attempts
-  are listed, so a re-run of failed jobs keeps the first attempt's start) to the last step of `ci`, which fails the run when
-  that elapsed time plus 15 s (the job's completion) exceeds 600 s; late-starting jobs count, queue time before a job starts is
-  only reported. Its step summary lists each job's queue and run seconds. The person merging reads the completed run's total
-  from the API (`gh api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the
-  `ci` job's `completed_at`) and records it in the pull request; a recorded total over 600 s is a B11 failure even when `ci`
-  was green. A run over budget is recorded, never re-run for time, and the owner decides what changes.
+- **Time budget (spec B11).** A `ci` run's whole required workload, setup included, has a budget of 600 s. By the
+  owner's decision of 2026-12-22, which replaces the time limit of 0002 B11, the time is reported and going over it
+  fails nothing. The clock runs from the earliest `started_at` of the run's required jobs (every job except `linux` and
+  `ci`; the jobs of all attempts are listed, so a re-run of failed jobs keeps the first attempt's start) to the last
+  step of `ci`, which writes a warning when that elapsed time plus 15 s (the job's completion) exceeds 600 s, or when
+  the time cannot be measured; late-starting jobs count, queue time before a job starts is only reported. Its step
+  summary lists each job's queue and run seconds. The person merging reads the completed run's total from the API (`gh
+  api repos/wotjr1649/provemap/actions/runs/<id>/jobs?filter=all`: earliest required `started_at` to the `ci` job's
+  `completed_at`) and records it in the pull request, also when it is over 600 s. A run is never re-run for time.
 - **Cache.** Cargo's registry index and cache, the git database and `target` are restored by `actions/cache/restore` on
   every run and saved by `actions/cache/save` only on a push to `main` (never by a pull request) and only when the key
   was not found; keys name the job group, the runner image and the hash of `rust-toolchain.toml`, `Cargo.lock` and
@@ -239,11 +244,13 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 
 1. No obligation leaves the PR tier without the owner's approval recorded in the change's `status.md` (B11). The PR tier keeps
    every check, seed count and mutation test; nightly only adds.
-2. The PR tier's total is at most 600 s (see "CI"); `cargo test --workspace --locked` stays at about 2 minutes locally. A
-   **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly: <reason>"]` and gets a NIGHTLY
-   row from the start. An **existing** PR test that crosses 60 s makes its test job (`test-heavy` or `test-rest`) fail (libtest's "has been running for
-   over 60 seconds") and stays in the PR tier: the slowdown is a design question for the owner, and moving a test to another
-   tier needs the owner's approval recorded in `status.md`.
+2. The PR tier's budget is 600 s (see "CI"; reported, not enforced); `cargo test --workspace --locked` stays at about 2
+   minutes locally. A **new** stress or observation test that runs over 60 s is written `#[ignore = "nightly:
+   <reason>"]` and gets a NIGHTLY row from the start. An **existing** PR test that crosses 60 s (libtest's "has been
+   running for over 60 seconds") is named in a warning of its test job (`test-heavy` or `test-rest`), which does not
+   fail for it, and stays in the PR tier: moving a test to another tier needs the owner's approval recorded in
+   `status.md`. Both time limits are reported only, by the owner's decision of 2026-12-22, which replaces the time
+   limits of 0002 B11 and of the test tiers.
 3. `scripts/check-test-tiers.ps1` (run by the `test-rest` job) fails when a Cargo test target or an `#[ignore]` test has no row in
    the table below, when a row names neither, when an ignored test's row is not NIGHTLY, or when a row lacks a tier, a
    command or a criterion. It proves that the inventory is covered. It never authorises moving a test or gate to another
@@ -262,7 +269,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `tier-table` | PR | same | `pwsh -NoProfile -File scripts/check-test-tiers.ps1` | 0002 B11 (inventory covered) | job `test-rest` |
 | `test-split` | PR | same | `pwsh -NoProfile -File scripts/run-tests.ps1 -Verify` | 0002 B11 (the two test jobs together run every test once) | job `test-rest` |
 | `provemap-engine:lib` | PR | same | `cargo test --workspace --locked` | engine unit tests, and the query-plan guard of the partition-row check (I7: primary-key seeks, no fact-table scan). It also has seven real-transition checks of the watch loop's periodic deadline and deferred BUSY paths, driven by explicit instants and no sleeps (0002 O5 retry coverage) | 80 run, 1 ignored (below) |
-| `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 6 tests |
+| `provemap-engine:test/confine` | PR | same | same | 0001 A10 (confined module, each caller) | 7 tests |
 | `provemap-engine:test/data_location` | PR | same | same | 0002 B10 (data location: default-mode placement, pin, initialization protocol, owner record, placed writer and reader; Windows) | 32 tests |
 | `provemap-engine:test/detect` | PR | same | same | 0002 B1, S5: the pinned Linguist data, its exact-shape reader and converter, the committed table and its independent check (D1–D9); the detector against the hand-written manifest (T1–T7b); the assigned language in the graph, the tier guard and the O-5 locked-file contract (T8–T16, T20a, T22); the language status (`store::language_status`, `detect::LANGUAGES`): counts, kinds and tiers against the manifest, versions, partition sets, tier-0 and tier-2 resolution, both data placements, `\\?\` roots, the four settings, corrupt metadata, identity unchanged (T17–T26); 0002 S5 follow-up (partition record and row integrity, design revision 3): a lost partition record on a published graph in the status and for every writer, a loss during an attempt refused at commit, the explicit rebuild equal to a fresh build, rows that contradict the stored set refused by the reader and by the writer (V1, V2), repeated partition names (I1–I6, with I2b) | 50 tests (the 43 earlier ones took about 4 s; the 7 added are in `.scratch/s5-notes/integrity-ready.md`) |
 | `provemap-engine:test/differential` | PR | same | same | 0001 A2 on the toy extractor and its invalidator mutation test; the same on the toy pair under dispatch (0002 S4: `mixed_toy_incremental_equals_full`, 50 seeds, and `mixed_toy_mutation`: rules 1 and 2 fail a seed, rule 6 is silent) | 4 tests (about 35 s together, in parallel) |
@@ -293,7 +300,7 @@ Rules (owner decisions of 2026-12-11 and spec B11):
 | `provemap-engine:doc` | PR | same | same | none (no tests) | key kept so a first doc test needs no new row |
 | `provemap:bin/provemap` | PR | same | same | CLI and protocol entry points | |
 | `provemap:test/windows` | PR | same | same | S7 synthetic product runs with private temporary settings and local data, B6, A4(b) and A9 protocol coverage | Windows only |
-| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | 147 tests, 14 of them in `heading_reference`; two others create a real link and fail locally with Windows error 1314 without the privilege (the CI runner has it) |
+| `provemap-eval:bin/provemap-eval` | PR | same | same | evaluation tooling; the committed goldens match `eval/goldens/SHA256SUMS`; the allow-list validator (Markdown language, history pairs, cross-entry rules, `corpora/history_tests.rs`); `fetch --pin` and `history-replay` in process (`history/tests.rs`: planning refusals before any network call, staged retrieval with an exclusive target claim, the private replay root, limits, failure injection through seams, exact output grammar; 0002 S6A.2, synthetic inputs only); the test-only integrity checks of the P7 heading reference (`heading_reference.rs`, 0002 S6, P7) | 147 tests, 14 of them in `heading_reference`; two others create a real directory link with a junction, which needs no privilege |
 | `provemap-eval:test/a1_exit` | PR | same | same | 0001 A1 command exit code and kept mismatches; a fixture root is a new directory even when an earlier process left one of a reused name | 5 tests |
 | `provemap-eval:test/corpus_roles` | PR | same | same | held-out fetch refusals (legacy and Markdown) and the load refusal of history on a held-out corpus (through `fetch` only); language and role guards of the evaluation commands (golden, a1, edit-cost, differential, freshness session), legacy and Markdown, `fetch` of a development Markdown corpus is not refused and not tested here; the `golden-typescript` check of every id before tsc starts; the inventory of CLI commands (it proves command names only, not behaviour); `fetch --pin` and `history-replay` refuse before any fetch (every pin of the list has a local tree, so a regressed guard stops at the offline digest check); `--pin` and `--alt` exclude each other; offline, on synthetic lists (0002 S6A.1, S6A.2) | 11 tests; launches only the built `provemap-eval`, with absent absolute tool paths |
 | `provemap-eval:test/history_replay` | PR | same | same | `fetch --pin` and `history-replay` as users run them: a cache holding a tree for every pin, so no row can reach the network; exact stdout, exit codes and file-system effects of refusals, replays, kept roots and failures; the fixture-name look-up (0002 S6A.2) | 8 tests, one Windows-only; launches only the built `provemap-eval`, with a cleared environment |
