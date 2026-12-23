@@ -1062,11 +1062,13 @@ fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap
     const DECLARED: &str = "d.path = b.path AND b.signature = 'local' || char(9) || d.name_start
         AND d.name_start >= b.item_start AND d.name_start < b.item_end AND d.kind NOT IN ('export', 'export_star')";
     let sql = format!(
-        "WITH b AS MATERIALIZED (SELECT * FROM symbols AS s WHERE ({cond}) AND {} AND NOT {}),
+        "WITH every AS NOT MATERIALIZED (SELECT * FROM symbols AS s WHERE ({cond}) AND {}),
+         -- the forms whose reference may be elsewhere in the statement; an import's is always at its name
+         b AS MATERIALIZED (SELECT * FROM every WHERE kind IN ('{use_}', '{export}')),
          own(path, kind, qn, ord, site_path, site_start, site_end, site_kind) AS (
              -- an import, an export specifier and a `use` without `as` have the reference at their own name
              SELECT b.path, b.kind, b.qualified_name, b.ordinal, x.path, x.start, x.end, x.kind
-             FROM b JOIN sites x ON {NAMED}
+             FROM every AS b JOIN sites x ON {NAMED}
              UNION ALL
              -- `use a::b as c`: the last segment of the path, the one of that name closest before `as`
              SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind
@@ -1097,9 +1099,10 @@ fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap
              ON y.path = to_path AND y.kind = to_kind AND y.qualified_name = to_qn AND y.ordinal = to_ord
          WHERE NOT {} AND NOT coalesce({}, 0)",
         binding_sql("s.kind"),
-        local_sql("s"),
         binding_sql("to_kind"),
-        local_sql("y")
+        local_sql("y"),
+        use_ = crate::rust::kind::USE,
+        export = crate::typescript::kind::EXPORT,
     );
     let key = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Key> {
         Ok(Key {
@@ -1183,9 +1186,14 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
     };
     let mut declares = declared(&keys);
     if bare || !declares {
-        let (name, dotted) = spoken(text);
-        cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
-        p.extend([name, dotted]);
+        if bare {
+            // every symbol of the name, whatever its qualified name
+            cond = "qualified_name = ?1 OR name = ?1".to_owned();
+        } else {
+            let (name, dotted) = spoken(text);
+            cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
+            p.extend([name, dotted]);
+        }
         keys = symbol_keys(c, &cond, &p)?;
         // exact qualified names first
         keys.sort_by_key(|k| k.qualified_name != text);
