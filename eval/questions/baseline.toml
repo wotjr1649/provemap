@@ -3,7 +3,7 @@
 status = "BASELINE (not a pass)"
 product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
-eval_commit = "49e8769d023f2c0b3318a6d7d15f5d49f794e12e"
+eval_commit = "f5efd441c72deec166a88e7c145f1be8cb3def39"
 eval_sources_changed = false
 provemap = "provemap 0.1.0"
 provemap_blake3 = "531f572a1aa687315f150efe096f9c0cc20311ab50ee2939433cdb707ae14c81"
@@ -21,7 +21,7 @@ questions_blake3 = "9bbe96fb55d4a7a3f3dbbc77790db627fada4d011afab7ba52455ed75920
 name = "graphify"
 repository = "https://github.com/Graphify-Labs/graphify"
 commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
-questions_blake3 = "37eddcac391e68e4753bfe5427ace7a34345648aa698bc138d934dd6dfc791d2"
+questions_blake3 = "b2e81746cfbd8213f5f75ad9b80588d8afe09db9d3076a10626c6110b1c2917f"
 
 [[tree]]
 name = "provemap"
