@@ -635,7 +635,7 @@ fn an_omitted_count_that_cannot_be_true_excuses_nothing() {
                      "from":{"path":"z.rs","span":{"start_line":9},"name":"g"}}));
     assert_eq!(verdict(&four, deep, json!({"omitted":2})), Verdict::Partial);
 
-    // A listed `possible` or unlinked line of another definition is no place of the question (T1, T3).
+    // A listed `possible` or unlinked line of another definition leaves room for a true count (T1, T3).
     for more in [json!({"omitted":1}), json!({"omitted":1,"total":2})] {
         let listed = vec![edge("a.rs", 3, "resolved"), edge("c.rs", 9, "candidate")];
         assert_eq!(verdict(&two, listed, more), Verdict::Partial);
@@ -644,6 +644,12 @@ fn an_omitted_count_that_cannot_be_true_excuses_nothing() {
     assert_eq!(
         verdict(&two, listed, json!({"omitted":1})),
         Verdict::Partial
+    );
+    // A shown line under `wrong` is in the bound, so it takes its room there (review 20, note 3).
+    let trap_shown = vec![edge("a.rs", 3, "resolved"), edge("c.rs", 9, "candidate")];
+    assert_eq!(
+        verdict(&two, trap_shown, json!({"omitted":2})),
+        Verdict::Wrong
     );
 }
 
@@ -699,6 +705,24 @@ fn test_lines_only_counted_are_part_of_omitted() {
         let a = read("relations", &body.to_string(), false, usize::MAX);
         score(&q, &a).verdict
     };
+    // The stated total is no less than the links the answer shows, test lines up to their uses included.
+    for (total, due) in [
+        (55, Verdict::Wrong),
+        (79, Verdict::Wrong),
+        (80, Verdict::Partial),
+    ] {
+        assert_eq!(verdict(0, json!({"omitted":114,"total":total})), due);
+    }
+    for tests in [101, 105] {
+        assert_eq!(
+            verdict(tests, json!({"omitted":13,"total":180})),
+            Verdict::Wrong
+        );
+        assert_eq!(
+            verdict(tests, json!({"omitted":13,"total":181})),
+            Verdict::Partial
+        );
+    }
     // 13 direct users left out and 101 test lines given as a count; the answer's total counts links.
     assert_eq!(
         verdict(0, json!({"omitted":114,"total":150})),
@@ -758,7 +782,7 @@ fn a_step_run_can_write_its_record() {
 }
 
 #[test]
-fn a_stated_total_lies_between_the_links_and_every_use() {
+fn a_stated_total_lies_between_the_links_shown_and_every_use() {
     // Two uses, one of which a rule can link (T7).
     let verdict = |total: u64| {
         let rows = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")];
@@ -876,4 +900,61 @@ fn a_call_that_fails_on_an_unseen_question_says_nothing_of_it() {
     q.group = "added".into();
     let shown = scored(&q, None, failing).err().unwrap();
     assert!(shown.to_string().contains("s3cret"));
+}
+
+/// A question of step 2 whose 15 uses a rule of that step can link, asked at step 1 (review 20, EARLY).
+#[test]
+fn a_true_total_of_no_links_before_a_questions_step_is_not_wrong() {
+    let facts: Vec<String> = (1..=15)
+        .map(|n| format!("{{ at = [\"cli.py:{n}\"], symbol = \"f\", need = \"link\" }}"))
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"G3x\"\ntype = \"Q2\"\nstep = 2\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 15\nfact = [ {} ]\n",
+        "0".repeat(40),
+        facts.join(", ")
+    );
+    let q = parse(&text).unwrap().question.remove(0);
+    let listed = (1..=15).map(|n| edge("cli.py", n, "candidate")).collect();
+    let score = score(&q, &answer(listed, json!({"total":0})));
+    let rows = [Row {
+        tree: "t",
+        q: &q,
+        score,
+    }];
+    assert_eq!(unmet(&rows, 1), Vec::<String>::new());
+    assert_eq!(
+        rows[0].score.verdict,
+        Verdict::Partial,
+        "{}",
+        rows[0].score.note
+    );
+}
+
+/// One of two provable links is missed and the total says so (review 20, MISS).
+#[test]
+fn a_true_total_of_fewer_links_than_provable_is_not_wrong() {
+    let mut both = question();
+    both.fact[1].need = Need::Link;
+    let verdict = |rows| score(&both, &answer(rows, json!({"total":1}))).verdict;
+    let one = || vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")];
+    assert_eq!(verdict(one()), Verdict::Partial);
+    // A link to an indirect user is no place of the question, and one place shown twice is one.
+    let mut deeper = one();
+    deeper.push(edge("z.rs", 9, "resolved"));
+    deeper[2]["depth"] = json!(2);
+    deeper.push(edge("a.rs", 3, "resolved"));
+    assert_eq!(verdict(deeper), Verdict::Partial);
+}
+
+/// The links of the route the answer does not take are not asked of its total (review 20, ROUTE).
+#[test]
+fn a_true_total_of_one_route_is_not_wrong() {
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 3\nfact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
+        "0".repeat(40)
+    );
+    let q = parse(&text).unwrap().question.remove(0);
+    let taken = vec![edge("z.rs", 1, "resolved"), edge("x.rs", 1, "resolved")];
+    let score = score(&q, &answer(taken, json!({"total":2})));
+    assert_eq!(score.verdict, Verdict::Correct, "{}", score.note);
 }

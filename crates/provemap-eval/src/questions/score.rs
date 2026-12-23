@@ -1,7 +1,7 @@
 //! Scoring of one answer (change 0003, spec G1). The rules are in eval/questions/README.md.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -247,6 +247,17 @@ fn matches(c: &Claim, f: &Fact) -> bool {
     })
 }
 
+/// How many distinct places the answer shows among the claims `of` picks.
+fn shown_places(a: &Answer, of: impl Fn(&Claim) -> bool) -> u64 {
+    let places: BTreeSet<(&str, u64)> = a
+        .claims
+        .iter()
+        .filter(|c| of(c))
+        .map(|c| (c.path.as_str(), c.line))
+        .collect();
+    places.len() as u64
+}
+
 /// Whether the link of `c` leads where the fact says, or the fact does not say.
 fn leads_to(c: &Claim, f: &Fact) -> bool {
     f.to.as_deref().is_none_or(|to| {
@@ -377,15 +388,20 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     // Places the answer lacks: a fact is one, a test file as many lines as are short.
     let mut places = missing.len() as u64;
     let mut test_lines = 0;
+    let mut test_links = 0;
     let symbol = q.fact.first().map_or("", |f| f.symbol.as_str());
     for file in &q.file {
-        let lines: BTreeSet<u64> = a
-            .claims
-            .iter()
-            .filter(|c| c.path == file.path && c.name == symbol)
-            .map(|c| c.line)
-            .collect();
+        // The lines of the file the answer shows, and whether each is a link.
+        let mut lines = BTreeMap::new();
+        for c in &a.claims {
+            if c.path == file.path && c.name == symbol {
+                *lines.entry(c.line).or_insert(false) |= c.link;
+            }
+        }
         test_lines += file.uses.min(lines.len() as u64);
+        test_links += file
+            .uses
+            .min(lines.values().filter(|link| **link).count() as u64);
         if lines.len() as u64 >= file.uses {
             found += 1;
         } else {
@@ -404,12 +420,14 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     if let Some(c) = wrong_target(q, a) {
         violations.push(format!("wrong target at {}:{}", c.path, c.line));
     }
-    // By the spec an answer's total counts links only and a question's every use, so the stated one lies between.
-    let links = q.fact.iter().filter(|f| f.need == Need::Link).count() as u64;
+    // A stated total is no less than the places of the question the answer itself shows as links, and no more than the
+    // question's total, which counts every use.
+    let of_fact = |c: &Claim| q.fact.iter().any(|f| matches(c, f));
+    let linked = shown_places(a, |c| c.link && of_fact(c)) + test_links;
     if let (Some(said), Some(uses)) = (a.total, q.total)
-        && !(links..=uses).contains(&said)
+        && !(linked..=uses).contains(&said)
     {
-        violations.push(format!("says {said} in total, not {links} to {uses}"));
+        violations.push(format!("says {said} in total, not {linked} to {uses}"));
     }
     // Only these views list uses of a name, which `complete` says are all linked or accounted for.
     let linking = matches!(
@@ -435,16 +453,11 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
             ),
         };
     }
-    // Only a stated count excuses a cut, and only one that can be true: with the places of the question the answer
-    // shows, in any status and at any depth, it does not exceed the question's total and the same-name lines under
-    // `wrong`, which that total leaves out.
-    let shown: BTreeSet<(&str, u64)> = a
-        .claims
-        .iter()
-        .filter(|c| q.fact.iter().any(|f| matches(c, f)))
-        .map(|c| (c.path.as_str(), c.line))
-        .collect();
-    let shown = shown.len() as u64 + test_lines;
+    // Only a stated count excuses a cut, and only one that can be true: with the places the answer shows of the
+    // question and under `wrong`, in any status and at any depth, it does not exceed the question's total and its `wrong`
+    // places, which that total leaves out.
+    let of_wrong = |c: &Claim| q.wrong.iter().any(|w| matches(c, &w.fact()));
+    let shown = shown_places(a, |c| of_fact(c) || of_wrong(c)) + test_lines;
     let traps: usize = q.wrong.iter().map(|w| w.at.len()).sum();
     let can_be_true = |n: u64| {
         q.total.is_none_or(|uses| {

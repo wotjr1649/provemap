@@ -37,8 +37,8 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
   A bare `truncated` excuses nothing, with or without a `total`.
   `omitted` is one number: the places that use the name and were left out or only counted, `possible` ones and test
   lines given as a count per file included; no comment, string or document lines and no indirect users. It counts only
-  when it can be true: the places of the question that the answer shows (in any status, at any depth) plus `omitted` do
-  not exceed the question's `total` plus its `wrong` places.
+  when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any depth) plus
+  `omitted` do not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
@@ -46,8 +46,9 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
   place is shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
-By the spec an answer's total counts links only and a question's `total` every use, so a stated total is wrong when it
-is above the question's `total` or below the number of its `link` facts.
+A stated total is wrong when it is above the question's `total`, or below the number of places of the question (test-file
+lines included) that the answer itself shows as links inside the budget. Links to other places, such as indirect users,
+are not counted.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
 is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
