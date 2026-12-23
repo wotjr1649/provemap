@@ -31,23 +31,27 @@ unless every `recorded` question of steps 1 to N is correct, no answer is wrong,
 
 Only what ends inside the answer budget counts, rows and statements alike: 4,000 characters with a view, 12,000 without.
 
+A **use** is a line of code that uses the name: not an import, definition, comment, string, document or `data` line, and
+a line with two uses is one. `total`, the `lines` under `file`, a stated total, `omitted` and a count per file all count
+uses.
+
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
   warning names the missing file, or it says in `omitted` how many places it left out, at least as many as are missing.
   A bare `truncated` excuses nothing, with or without a `total`.
-  `omitted` is one number: the places that use the name and were left out or only counted, `possible` ones and test
-  lines given as a count per file included; no comment, string or document lines and no indirect users. It counts only
-  when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any depth) plus
-  `omitted` do not exceed the question's `total` plus its `wrong` places.
+  `omitted` is one number: the uses that were left out or only counted, `possible` ones and test lines given as a count
+  per file included; no indirect users. For a question without `total` it counts the places the question asks for. It
+  counts only when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any
+  depth) plus `omitted` do not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
-  line, or (views users, uses, impact, path) any fact is named without a link. `complete` means what spec.md says: every
-  place is shown with its line.
+  line, or (views users, uses, impact, path) any fact or listed line is named without a link. `complete` means what
+  spec.md says: every place is shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
 A stated total is wrong when it is above the question's `total`, or below the number of places of the question
-(test-file lines included) that the answer itself shows as links inside the budget. Links to other places, such as
+(listed test lines included) that the answer itself shows as links inside the budget. Links to other places, such as
 indirect users, are not counted.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
@@ -70,7 +74,7 @@ step = 1                    # the step whose rules must answer it
 text = "Who calls `parse`?"
 query = "parse"             # the names in the question, or its words
 view = "users"              # users, uses, impact, path, outline or drift; left out when there is none
-total = 2                   # the lines that use the name; needed for Q2 and Q4
+total = 2                   # the number of uses; needed for Q2 and Q4
 fact = [
   { at = ["src/a.rs:12"], symbol = "parse", need = "link" },   # the name on that line
   { at = ["src/b.rs:7"], symbol = "parse" },                   # listed: no rule can prove it
@@ -86,17 +90,18 @@ fact = [
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
   as many facts each.
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
-- `total` (the lines that use the name; a line with two uses is one) is needed for a Q2 or Q4 question; without it a
-  stated `omitted` cannot be checked.
-- `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. A question with
-  `total` lists under `wrong` every line that uses another item of the same name and not the one asked about. `today`
-  names the call today's tools get; without it the view decides.
-- A use is written once: no fact or `wrong` place lies in a `file` path, no path stands twice under `file`, and no two
-  facts or `wrong` places give one name on one line (a bare path is every line of its file), except facts of two routes
-  or with two `to` targets.
-- With `total`, every fact and `wrong` place is a `path:line` outside documents (`.md`), a fact has one place in `at`,
-  and no line stands twice among them, whatever the names and the `to`; facts of two routes may share a line. `total`
-  is the number of those lines: the facts (those without a route plus those of one route) and the `uses` under `file`.
+- `total` (the number of uses) is needed for a Q2 or Q4 question; without it a stated `omitted` cannot be checked.
+- `file = [{ path, lines = [12, 30] }]` (test files of a question with more than 30 uses) lists the lines of a file
+  that are uses, and only a row at a listed line counts for the file. A use there under another name, such as an import
+  alias, is written as a fact.
+- `file` and `wrong` are optional. A question with `total` lists under `wrong` every line that uses another item of the
+  same name and not the one asked about. `today` names the call today's tools get; without it the view decides.
+- A use is written once: no path stands twice under `file` and no line twice in `lines`, no fact or `wrong` place is a
+  listed line (both may lie elsewhere in such a file), and no two facts or `wrong` places give one name on one line (a
+  bare path is every line of its file), except facts of two routes or with two different `to` targets.
+- With `total`, there is no `route`, every fact and `wrong` place is a `path:line`, a fact has one place in `at`, and no
+  line stands twice among them, whatever the names and the `to`. Neither they nor `file` name what provemap reads as a
+  Markdown document (such as `.md`, `.markdown` or `.scd`). `total` is the number of facts plus listed lines.
 
 ## Unseen questions
 

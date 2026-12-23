@@ -391,22 +391,21 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     let mut test_links = 0;
     let symbol = q.fact.first().map_or("", |f| f.symbol.as_str());
     for file in &q.file {
-        // The lines of the file the answer shows, and whether each is a link.
+        // The listed lines of the file the answer shows, and whether each is a link. No other line counts for one.
         let mut lines = BTreeMap::new();
         for c in &a.claims {
-            if c.path == file.path && c.name == symbol {
+            if c.path == file.path && c.name == symbol && file.lines.contains(&c.line) {
                 *lines.entry(c.line).or_insert(false) |= c.link;
             }
         }
-        test_lines += file.uses.min(lines.len() as u64);
-        test_links += file
-            .uses
-            .min(lines.values().filter(|link| **link).count() as u64);
-        if lines.len() as u64 >= file.uses {
+        let uses = file.lines.len() as u64;
+        test_lines += lines.len() as u64;
+        test_links += lines.values().filter(|link| **link).count() as u64;
+        if lines.len() as u64 == uses {
             found += 1;
         } else {
             missing.push(&file.path);
-            places += file.uses - lines.len() as u64;
+            places += uses - lines.len() as u64;
         }
     }
     let mut violations = Vec::new();
@@ -436,6 +435,8 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     );
     let listed_only = short.contains("listed, not linked");
     let unlined = a.claims.iter().any(|c| c.site && c.line == 0);
+    // A line of a test file is a use as a fact is.
+    let unlinked = unlinked || test_links < test_lines;
     if a.complete && (!missing.is_empty() || a.cut || unlined || listed_only || linking && unlinked)
     {
         violations.push("says complete".into());

@@ -458,7 +458,7 @@ fn a_use_written_twice_is_refused() {
     let asked = |facts: &[String], wrongs: &[String], files: &[&str]| {
         let files: String = files
             .iter()
-            .map(|path| format!("{{ path = \"{path}\", uses = 1 }}, "))
+            .map(|path| format!("{{ path = \"{path}\", lines = [1] }}, "))
             .collect();
         parse(&format!(
             "{base}fact = [ {} ]\nwrong = [ {} ]\nfile = [ {files}]\n",
@@ -475,6 +475,8 @@ fn a_use_written_twice_is_refused() {
         &[wrong("a.rs:9")],
         &["t.rs", "u.rs"]
     ));
+    // A fact and a `wrong` place may lie elsewhere in a file whose lines are listed.
+    assert!(asked(&[fact("t.rs:2", "")], &[wrong("t.rs:3")], &["t.rs"]));
     // Two names on a line, two targets, two routes through one line.
     assert!(asked(&[one.clone(), other.clone()], &[], &[]));
     let to = |target: &str| fact("a.rs:1", &format!(", to = \"{target}\""));
@@ -485,7 +487,7 @@ fn a_use_written_twice_is_refused() {
 
     let accepted: Vec<&str> = [
         (
-            "a fact in a counted file",
+            "a fact on a listed line",
             asked(&[fact("t.rs:1", "")], &[], &["t.rs"]),
         ),
         (
@@ -493,14 +495,18 @@ fn a_use_written_twice_is_refused() {
             asked(&[fact("t.rs", "")], &[], &["t.rs"]),
         ),
         (
-            "a wrong place in a counted file",
-            asked(std::slice::from_ref(&one), &[wrong("t.rs:9")], &["t.rs"]),
+            "a wrong place on a listed line",
+            asked(std::slice::from_ref(&one), &[wrong("t.rs:1")], &["t.rs"]),
         ),
         (
             "a file counted twice",
             asked(std::slice::from_ref(&one), &[], &["t.rs", "t.rs"]),
         ),
         ("a fact twice", asked(&[one.clone(), one.clone()], &[], &[])),
+        (
+            "a fact with a target and one without",
+            asked(&[to("b.rs:1"), one.clone()], &[], &[]),
+        ),
         (
             "a fact twice in one route",
             asked(
@@ -554,13 +560,12 @@ fn with_a_total_every_place_is_a_line_that_stands_once() {
         .is_ok()
     };
     let one = fact("\"a.rs:1\"", "f", "");
-    let via = |route: &str| fact("\"a.rs:1\"", "f", &format!(", route = \"{route}\""));
     let to = |target: &str| fact("\"a.rs:1\"", "f", &format!(", to = \"{target}\""));
 
-    // Two facts of different routes may share a line, and a wrong entry may name several.
+    // A wrong entry may name several lines.
     assert!(asked(
         Some(1),
-        &[via("a"), via("b")],
+        std::slice::from_ref(&one),
         &[wrong("\"a.rs:8\", \"a.rs:9\"", "f")]
     ));
     let forms = [
@@ -625,21 +630,15 @@ fn a_total_is_the_number_of_lines_outside_documents() {
         .is_ok()
     };
     let (one, two) = (fact("a.rs:1", ""), fact("a.rs:2", ""));
-    let routes = [
-        fact("z.rs:1", ""),
-        fact("x.rs:1", ", route = \"a\""),
-        fact("y.rs:1", ", route = \"b\""),
-    ];
-    let counted = "{ path = \"t.rs\", uses = 2 }";
+    let counted = "{ path = \"t.rs\", lines = [1, 2] }";
 
-    // Facts, those of one route only, and the uses of the counted files.
+    // The facts and the listed lines.
     assert!(asked(
         "total = 3\n",
         std::slice::from_ref(&one),
         &[],
         counted
     ));
-    assert!(asked("total = 2\n", &routes, &[], ""));
     let forms = [
         (
             "a fact in a document",
@@ -654,6 +653,24 @@ fn a_total_is_the_number_of_lines_outside_documents() {
             vec![wrong("A.MD:3")],
         ),
         (
+            "a fact in a .markdown document",
+            "total = 1\n",
+            vec![fact("docs/a.markdown:3", "")],
+            vec![],
+        ),
+        (
+            "a fact in a .MDWN document",
+            "total = 1\n",
+            vec![fact("a.MDWN:3", "")],
+            vec![],
+        ),
+        (
+            "a fact in a .scd document",
+            "total = 1\n",
+            vec![fact("a.Scd:3", "")],
+            vec![],
+        ),
+        (
             "a total above the lines",
             "total = 2\n",
             vec![one.clone()],
@@ -662,13 +679,17 @@ fn a_total_is_the_number_of_lines_outside_documents() {
         (
             "a total below the lines",
             "total = 1\n",
-            vec![one, two],
+            vec![one.clone(), two],
             vec![],
         ),
         (
-            "a total of both routes",
+            "a route",
             "total = 3\n",
-            routes.to_vec(),
+            vec![
+                one.clone(),
+                fact("x.rs:1", ", route = \"a\""),
+                fact("y.rs:1", ", route = \"b\""),
+            ],
             vec![],
         ),
     ];
@@ -678,6 +699,22 @@ fn a_total_is_the_number_of_lines_outside_documents() {
         assert!(asked("", facts, wrongs, ""), "{what}");
         if asked(total, facts, wrongs, "") {
             accepted.push(*what);
+        }
+    }
+    for (what, total, files) in [
+        (
+            "a line listed twice",
+            "total = 3\n",
+            "{ path = \"t.rs\", lines = [1, 1] }",
+        ),
+        (
+            "lines of a document",
+            "total = 2\n",
+            "{ path = \"t.md\", lines = [1] }",
+        ),
+    ] {
+        if asked(total, std::slice::from_ref(&fact("a.rs:1", "")), &[], files) {
+            accepted.push(what);
         }
     }
     assert_eq!(accepted, Vec::<&str>::new());
@@ -792,12 +829,12 @@ fn added_and_unseen_questions_need_their_share() {
 }
 
 #[test]
-fn a_test_file_needs_its_number_of_uses() {
+fn a_test_file_needs_each_of_its_lines() {
     let mut q = question();
     q.total = None;
     q.file = vec![FileUses {
         path: "t.rs".into(),
-        uses: 2,
+        lines: vec![1, 2],
     }];
     let with = |lines: &[u64]| {
         let mut edges = right();
@@ -806,6 +843,7 @@ fn a_test_file_needs_its_number_of_uses() {
     };
     assert_eq!(with(&[1]), Verdict::Wrong);
     assert_eq!(with(&[1, 2]), Verdict::Correct);
+    assert_eq!(with(&[1, 3]), Verdict::Wrong);
 }
 
 #[test]
@@ -928,9 +966,10 @@ fn test_lines_only_counted_are_part_of_omitted() {
         })
         .collect();
     let text = format!(
-        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X4\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 194\nfact = [ {} ]\nfile = [ {{ path = \"t.rs\", uses = 101 }} ]\n",
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X4\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 194\nfact = [ {} ]\nfile = [ {{ path = \"t.rs\", lines = {:?} }} ]\n",
         "0".repeat(40),
-        facts.join(", ")
+        facts.join(", "),
+        (1..=101).collect::<Vec<u64>>()
     );
     let q = parse(&text).unwrap().question.remove(0);
     let verdict = |tests: u64, more: Value| {
@@ -943,7 +982,7 @@ fn test_lines_only_counted_are_part_of_omitted() {
         let a = read("relations", &body.to_string(), false, usize::MAX);
         score(&q, &a).verdict
     };
-    // The stated total is no less than the links the answer shows, test lines up to their uses included.
+    // The stated total is no less than the links the answer shows, the listed test lines included.
     for (total, due) in [
         (55, Verdict::Wrong),
         (79, Verdict::Wrong),
@@ -969,7 +1008,7 @@ fn test_lines_only_counted_are_part_of_omitted() {
     assert_eq!(verdict(0, json!({"omitted":115})), Verdict::Wrong);
     assert_eq!(verdict(101, json!({"omitted":13})), Verdict::Partial);
     assert_eq!(verdict(101, json!({"omitted":14})), Verdict::Wrong);
-    // Lines of a test file beyond its uses are no places of the question.
+    // Lines of a test file that are not listed are no places of the question.
     assert_eq!(verdict(105, json!({"omitted":13})), Verdict::Partial);
     // A test line shown as a candidate and then as a link is a link (review 21, note 1).
     let twice = vec![edge("t.rs", 1, "candidate"), edge("t.rs", 1, "resolved")];
@@ -1188,15 +1227,212 @@ fn a_true_total_of_fewer_links_than_provable_is_not_wrong() {
     assert_eq!(verdict(deeper), Verdict::Partial);
 }
 
-/// The links of the route the answer does not take are not asked of its total (review 20, ROUTE).
+/// The links of the route the answer does not take are not asked of its total (review 20, ROUTE): with routes there
+/// is no total to hold a stated one against.
 #[test]
-fn a_true_total_of_one_route_is_not_wrong() {
-    let text = format!(
-        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 2\nfact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
-        "0".repeat(40)
-    );
-    let q = parse(&text).unwrap().question.remove(0);
+fn a_question_with_routes_has_no_total() {
+    let text = |total: &str| {
+        format!(
+            "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\n{total}fact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
+            "0".repeat(40)
+        )
+    };
+    assert!(parse(&text("total = 3\n")).is_err());
+    let q = parse(&text("")).unwrap().question.remove(0);
     let taken = vec![edge("z.rs", 1, "resolved"), edge("x.rs", 1, "resolved")];
     let score = score(&q, &answer(taken, json!({"total":2})));
     assert_eq!(score.verdict, Verdict::Correct, "{}", score.note);
+}
+
+/// Who uses `f`? Two lines of code, a use in a test file through the alias `g`, two more lines of that file, and two
+/// uses of another item of the name, one in the code and one in the test file.
+fn every_form() -> Question {
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X6\"\ntype = \"Q2\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 5\nfact = [\n  {{ at = [\"a.rs:3\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"b.rs:7\"], symbol = \"f\" }},\n  {{ at = [\"t.rs:20\"], symbol = \"g\" }},\n]\nfile = [ {{ path = \"t.rs\", lines = [10, 11] }} ]\nwrong = [\n  {{ at = [\"c.rs:9\"], symbol = \"f\", need = \"link\", why = \"another f\" }},\n  {{ at = [\"t.rs:7\"], symbol = \"f\", need = \"link\", why = \"another f\" }},\n]\n",
+        "0".repeat(40)
+    );
+    parse(&text).unwrap().question.remove(0)
+}
+
+/// Every form of an answer against the verdict README gives it (review 23; the letters are its probes).
+#[test]
+fn every_form_of_answer_gets_the_readmes_verdict() {
+    use Verdict::{Correct as C, Partial as P, Wrong as W};
+    let q = every_form();
+    let link = |path, line| edge(path, line, "resolved");
+    let listed = |path, line| edge(path, line, "candidate");
+    let import = |path, line| {
+        let mut row = edge(path, line, "resolved");
+        row["kind"] = json!("imports");
+        row
+    };
+    let alias = || {
+        let mut row = link("t.rs", 20);
+        row["from"]["name"] = json!("g");
+        row
+    };
+    let (a, b, t10, t11) = (
+        || link("a.rs", 3),
+        || listed("b.rs", 7),
+        || link("t.rs", 10),
+        || link("t.rs", 11),
+    );
+    let all = || vec![a(), b(), alias(), t10(), t11()];
+    let linked = || vec![a(), link("b.rs", 7), alias(), t10(), t11()];
+    let no_b = || vec![a(), alias(), t10(), t11()];
+    let no_t = || vec![a(), b(), alias(), t10()];
+    let no_alias = || vec![a(), b(), t10(), t11()];
+    let plus = |mut rows: Vec<Value>, more: Vec<Value>| {
+        rows.extend(more);
+        rows
+    };
+    let complete = || json!({"complete":true});
+    let omitted = |n: u64| json!({"omitted":n});
+    let total = |n: u64| json!({"total":n});
+    let plain = || json!({});
+    let forms: Vec<(&str, Vec<Value>, Value, Verdict)> = vec![
+        ("every use shown", all(), plain(), C),
+        ("every use linked and complete", linked(), complete(), C),
+        ("one only listed and complete", all(), complete(), W),
+        (
+            "a test line only listed and complete",
+            vec![a(), link("b.rs", 7), alias(), t10(), listed("t.rs", 11)],
+            complete(),
+            W,
+        ),
+        (
+            "a test line only listed",
+            vec![a(), b(), alias(), t10(), listed("t.rs", 11)],
+            plain(),
+            C,
+        ),
+        (
+            "a link fact only listed",
+            vec![listed("a.rs", 3), b(), alias(), t10(), t11()],
+            plain(),
+            P,
+        ),
+        ("missing in code", no_b(), plain(), W),
+        ("missing in code, omitted 1", no_b(), omitted(1), P),
+        ("missing in code, omitted 0", no_b(), omitted(0), W),
+        (
+            "missing in code, only truncated",
+            no_b(),
+            json!({"truncated":true}),
+            W,
+        ),
+        (
+            "missing in code, a warning names the file",
+            no_b(),
+            json!({"unchecked":{"files":["b.rs"]}}),
+            P,
+        ),
+        ("missing in code and complete", no_b(), complete(), W),
+        ("missing in a test file", no_t(), plain(), W),
+        (
+            "A1: missing in a test file, its import shown",
+            plus(no_t(), vec![import("t.rs", 1)]),
+            plain(),
+            W,
+        ),
+        (
+            "A1c: the same and complete",
+            plus(
+                vec![a(), link("b.rs", 7), alias(), t10()],
+                vec![import("t.rs", 1)],
+            ),
+            complete(),
+            W,
+        ),
+        (
+            "A6: missing in a test file, a comment line of it shown",
+            plus(no_t(), vec![listed("t.rs", 2)]),
+            plain(),
+            W,
+        ),
+        ("missing in a test file, omitted 1", no_t(), omitted(1), P),
+        (
+            "A3: the same, its import shown",
+            plus(no_t(), vec![import("t.rs", 1)]),
+            omitted(1),
+            P,
+        ),
+        (
+            "A4: two missing in a test file, its import shown, omitted 1",
+            vec![a(), b(), alias(), import("t.rs", 1)],
+            omitted(1),
+            W,
+        ),
+        (
+            "H1: another item of the name linked in a test file, a use missing",
+            plus(no_t(), vec![link("t.rs", 7)]),
+            plain(),
+            W,
+        ),
+        (
+            "H1c: the same and complete",
+            plus(
+                vec![a(), link("b.rs", 7), alias(), t10()],
+                vec![link("t.rs", 7)],
+            ),
+            complete(),
+            W,
+        ),
+        (
+            "another item of the name linked in the code",
+            plus(all(), vec![link("c.rs", 9)]),
+            plain(),
+            W,
+        ),
+        (
+            "another item of the name listed",
+            plus(all(), vec![listed("c.rs", 9), listed("t.rs", 7)]),
+            plain(),
+            C,
+        ),
+        (
+            "import lines shown too",
+            plus(all(), vec![import("a.rs", 1), import("t.rs", 1)]),
+            plain(),
+            C,
+        ),
+        (
+            "comment lines shown too",
+            plus(all(), vec![listed("a.rs", 2), listed("t.rs", 2)]),
+            plain(),
+            C,
+        ),
+        ("B1: the alias use shown", all(), plain(), C),
+        ("the alias use missing", no_alias(), plain(), W),
+        (
+            "the alias use missing, omitted 1",
+            no_alias(),
+            omitted(1),
+            P,
+        ),
+        ("the right total", all(), total(5), C),
+        ("the total of the links shown", all(), total(4), C),
+        (
+            "I1: a total that counts an import",
+            plus(all(), vec![import("a.rs", 1)]),
+            total(6),
+            W,
+        ),
+        ("a total below the links shown", all(), total(3), W),
+        (
+            "omitted more than is missing, as far as it can be true",
+            no_b(),
+            omitted(3),
+            P,
+        ),
+        ("omitted that cannot be true", no_b(), omitted(4), W),
+    ];
+    let differ: Vec<String> = forms
+        .into_iter()
+        .filter_map(|(what, rows, more, readme)| {
+            let got = score(&q, &answer(rows, more)).verdict;
+            (got != readme).then(|| format!("{what}: {got:?}, README says {readme:?}"))
+        })
+        .collect();
+    assert_eq!(differ, Vec::<String>::new());
 }

@@ -29,7 +29,7 @@ query = "fold_case"
 view = "users"
 today = { tool = "relations", args = { target = "fold_case", direction = "in", kinds = ["calls"] } }
 total = 39
-found = "git grep -n at 0c13d84: -w fold_case -- crates; imports, the definition and the value pass at watch.rs:120 left out; each line read"
+found = "git grep -n at 0c13d84: -w fold_case -- crates; imports and the definition left out, the value pass at watch.rs:120 counted; each line read"
 fact = [
   { at = ["crates/provemap-engine/src/confine.rs:208"], symbol = "fold_case", need = "link", found = "call line" },
   { at = ["crates/provemap-engine/src/confine.rs:209"], symbol = "fold_case", need = "link", found = "call line" },
