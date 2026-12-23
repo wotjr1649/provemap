@@ -2395,6 +2395,31 @@ fn an_import_that_repeats_a_declared_name_stands_for_its_definition() {
 }
 
 #[test]
+fn an_alias_the_resolver_cannot_choose_keeps_a_name_ambiguous() {
+    let data = graph(
+        "unchosen_alias",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\n"),
+            (
+                "src/lib.rs",
+                "pub fn alone() {}\npub mod a;\npub mod d;\npub mod e;\n",
+            ),
+            (
+                "src/a.rs",
+                "#[cfg(unix)]\npub fn other() {}\n#[cfg(windows)]\npub fn other() {}\n",
+            ),
+            (
+                "src/d.rs",
+                "use crate::a::other as alone;\npub fn go() {\n    alone();\n}\n",
+            ),
+            // leads nowhere in the repository, so it stays left out
+            ("src/e.rs", "use other_crate::alone;\n"),
+        ],
+    );
+    assert_eq!(found(&data, "alone"), "src/lib.rs alone, src/d.rs d::alone");
+}
+
+#[test]
 fn a_name_that_stands_for_hundreds_of_definitions_is_still_explored() {
     let modules: Vec<_> = (0..520)
         .flat_map(|i| {

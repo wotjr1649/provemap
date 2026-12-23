@@ -467,7 +467,7 @@ fn explore(
         ))?
         .query_row([called], |r| r.get(0))?;
     let aliases = if aliased {
-        alias_definitions(c, "name = ?1", &[called.to_owned()])?
+        alias_definitions(c, "name = ?1", &[called.to_owned()])?.0
     } else {
         HashMap::new()
     };
@@ -1087,8 +1087,13 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bo
 
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
 /// site, or for `export default` of a declaration the declared item. A binding whose own site is not proven has no entry.
+/// With them, the bindings whose own site leads somewhere in the repository: it has a `resolved` or `candidate` edge.
 /// One statement, as a name can be bound in a thousand files.
-fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap<Key, Key>> {
+fn alias_definitions(
+    c: &Connection,
+    cond: &str,
+    p: &[String],
+) -> Result<(HashMap<Key, Key>, HashSet<Key>)> {
     // the reference at the binding's own name
     const NAMED: &str = "x.path = b.path AND x.start = b.name_start AND x.end = b.name_end";
     // a declaration inside the binding's own statement that its signature points at
@@ -1120,19 +1125,22 @@ fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap
                  AND NOT EXISTS (SELECT 1 FROM symbols d WHERE {DECLARED})
                  AND (SELECT count(*) FROM sites z WHERE z.path = b.path AND z.start >= b.item_start
                      AND z.start < b.item_end) = 1),
-         target(path, kind, qn, ord, to_path, to_kind, to_qn, to_ord) AS (
-             SELECT own.path, own.kind, own.qn, own.ord, t.path, t.kind, t.qualified_name, t.ordinal
+         target(path, kind, qn, ord, proven, to_path, to_kind, to_qn, to_ord) AS (
+             SELECT own.path, own.kind, own.qn, own.ord, e.status = 'resolved', t.path, t.kind, t.qualified_name,
+                 t.ordinal
              FROM own JOIN edges e ON e.site_path = own.site_path AND e.site_start = own.site_start
-                 AND e.site_end = own.site_end AND e.site_kind = own.site_kind AND e.status = 'resolved'
+                 AND e.site_end = own.site_end AND e.site_kind = own.site_kind
+                 AND e.status IN ('resolved', 'candidate')
              JOIN edge_targets t ON t.site_path = e.site_path AND t.site_start = e.site_start
                  AND t.site_end = e.site_end AND t.site_kind = e.site_kind
              UNION ALL
              -- `export default function f() {{}}`: the declaration itself
-             SELECT b.path, b.kind, b.qualified_name, b.ordinal, d.path, d.kind, d.qualified_name, d.ordinal
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, 1, d.path, d.kind, d.qualified_name, d.ordinal
              FROM b JOIN symbols d ON {DECLARED} WHERE b.kind = 'export')
-         SELECT target.* FROM target LEFT JOIN symbols y
-             ON y.path = to_path AND y.kind = to_kind AND y.qualified_name = to_qn AND y.ordinal = to_ord
-         WHERE NOT {} AND NOT coalesce({}, 0)",
+         SELECT target.path, target.kind, qn, ord, proven AND NOT {} AND NOT coalesce({}, 0), to_path, to_kind, to_qn,
+             to_ord
+         FROM target LEFT JOIN symbols y
+             ON y.path = to_path AND y.kind = to_kind AND y.qualified_name = to_qn AND y.ordinal = to_ord",
         binding_sql("s.kind"),
         binding_sql("to_kind"),
         local_sql("y"),
@@ -1149,20 +1157,28 @@ fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap
     };
     let rows = c
         .prepare_cached(&sql)?
-        .query_map(params_from_iter(p), |r| Ok((key(r, 0)?, key(r, 4)?)))?
+        .query_map(params_from_iter(p), |r| {
+            Ok((key(r, 0)?, r.get::<_, bool>(4)?, key(r, 5)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // a binding with two different targets stands for neither
     let mut targets: HashMap<Key, Option<Key>> = HashMap::new();
-    for (binding, to) in rows {
+    let mut leads = HashSet::new();
+    for (binding, stands, to) in rows {
+        leads.insert(binding.clone());
+        if !stands {
+            continue;
+        }
         let entry = targets.entry(binding).or_insert_with(|| Some(to.clone()));
         if entry.as_ref() != Some(&to) {
             *entry = None;
         }
     }
-    Ok(targets
+    let stands = targets
         .into_iter()
         .filter_map(|(binding, to)| Some((binding, to?)))
-        .collect())
+        .collect();
+    Ok((stands, leads))
 }
 
 /// `keys` as a JSON array for `json_each`: `[path, kind, qualified name, ordinal]` each.
@@ -1204,8 +1220,8 @@ fn order_definitions(c: &Connection, name: &str, keys: &mut Vec<Key>) -> Result<
 /// What a name names. A bare name is every definition of that name; a longer one is its exact qualified name, and with
 /// none that declares something also a `Type::method` / `Type.method` ending; with none of those, `file:name`. An import,
 /// use or export binding with a proven definition stands for it, whatever its qualified name; one without stays a match
-/// of its own, unless a declared name beside it leaves it found by its name only. Definitions come before bindings, and
-/// nothing is chosen among several.
+/// of its own. It is left out only when it is found by its name only, beside a declared one, and its own reference leads
+/// nowhere in the repository. Definitions come before bindings, and nothing is chosen among several.
 fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
     let text = text.strip_suffix("()").unwrap_or(text);
     let bare = !text.contains(['.', ':']);
@@ -1249,10 +1265,10 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
         p = vec![name, dotted, fold_case(&file.replace('\\', "/"))];
         (keys, aliased) = symbol_keys(c, &cond, &p)?;
     }
-    let aliases = if aliased {
+    let (aliases, leads) = if aliased {
         alias_definitions(c, &cond, &p)?
     } else {
-        HashMap::new()
+        Default::default()
     };
     let (mut definitions, mut bindings) = (vec![], vec![]);
     let mut seen = HashSet::new();
@@ -1261,8 +1277,8 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
         if bound {
             match aliases.get(&key) {
                 Some(definition) => (key, bound) = (definition.clone(), false),
-                // found by its name only, beside a declared one: it defines nothing of that name
-                None if declares && key.qualified_name != text => continue,
+                // found by its name only, beside a declared one, and leading nowhere in the repository
+                None if declares && key.qualified_name != text && !leads.contains(&key) => continue,
                 None => {}
             }
         }
