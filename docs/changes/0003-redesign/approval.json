@@ -12,13 +12,13 @@
       "source": "chat"
     },
     "design": {
-      "id": "912788018ae765c6",
+      "id": "19ba2975d56b9214",
       "files": [
         "intent.md",
         "plan.md",
         "spec.md"
       ],
-      "digest": "80d42f9abb9a398cef3fe21bbf06bb3c0bb0acdc2e35253bca50394dd00387b0",
+      "digest": "2abe0aa4409d37efda9e39c59ab5da63a5c22e426fca36e2396a7b44ad370255",
       "date": "2026-12-23",
       "by": "owner",
       "source": "chat"
