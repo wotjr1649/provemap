@@ -452,7 +452,9 @@ fn every_command_is_classified() {
             GOLDEN_TS.0.to_owned(),
         ])
         .collect();
-    let exempt_top = ["fetch-candidate", "freshness", "help"].map(String::from);
+    // `questions` and `cost` read the trees their question files name, by local clone, and no pin of the corpus list.
+    let exempt_top =
+        ["cost", "fetch-candidate", "freshness", "help", "questions"].map(String::from);
     let want: BTreeSet<String> = covered_top.iter().cloned().chain(exempt_top).collect();
     assert_eq!(
         names(&["--help"]),

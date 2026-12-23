@@ -1,0 +1,281 @@
+# Question suite (change 0003, G1). Every fact was read from the source at the pinned commit, never from a provemap answer.
+# Format: eval/questions/README.md. The tree is read as text; it is never built or run and no file of it is copied here.
+tree = "provemap"
+repository = "https://github.com/wotjr1649/provemap"
+commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
+licence = "MIT"
+
+[[question]]
+id = "P1"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Which definitions have a name that starts with `admit_for`?"
+query = "admit_for"
+today = { tool = "explore", args = { query = "admit_for" } }
+found = "git grep -n at 0c13d84: -E \"fn admit_for\\w*\""
+fact = [
+  { at = ["crates/provemap-engine/src/data_dir.rs:456"], symbol = "admit_for_writer", need = "listed", found = "definition read in source", first = true },
+  { at = ["crates/provemap-engine/src/data_dir.rs:466"], symbol = "admit_for_reader", need = "listed", found = "definition read in source", first = true },
+]
+
+[[question]]
+id = "P2"
+group = "recorded"
+type = "Q2"
+step = 1
+text = "Who calls `fold_case`?"
+query = "fold_case"
+view = "users"
+today = { tool = "relations", args = { target = "fold_case", direction = "in", kinds = ["calls"] } }
+total = 39
+found = "git grep -n at 0c13d84: -w fold_case -- crates; imports and the definition left out, the value pass at watch.rs:120 counted; each line read"
+fact = [
+  { at = ["crates/provemap-engine/src/confine.rs:208"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:209"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:227"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:228"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:248"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:272"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/confine.rs:754"], symbol = "fold_case", need = "listed", found = "inside #[cfg(windows)] mod platform" },
+  { at = ["crates/provemap-engine/src/confine.rs:755"], symbol = "fold_case", need = "listed", found = "inside #[cfg(windows)] mod platform" },
+  { at = ["crates/provemap-engine/src/data_dir.rs:446"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/discover.rs:57"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/discover.rs:58"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:773"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1350"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1357"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1439"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1444"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1878"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/index.rs:1881"], symbol = "fold_case", need = "listed", found = "inside format!" },
+  { at = ["crates/provemap-engine/src/markdown/resolve.rs:94"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/markdown/resolve.rs:424"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/markdown/resolve.rs:126"], symbol = "fold_case", need = "listed", found = "inside format!" },
+  { at = ["crates/provemap-engine/src/markdown/resolve.rs:432"], symbol = "fold_case", need = "listed", found = "inside format!" },
+  { at = ["crates/provemap-engine/src/pin.rs:97"], symbol = "fold_case", need = "listed", found = "inside #[cfg(windows)] mod imp" },
+  { at = ["crates/provemap-engine/src/pin.rs:98"], symbol = "fold_case", need = "listed", found = "inside #[cfg(windows)] mod imp" },
+  { at = ["crates/provemap-engine/src/query.rs:282"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/query.rs:339"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/query.rs:369"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/query.rs:1144"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/store.rs:831"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/store.rs:1408"], symbol = "fold_case", need = "listed", found = "inside params!" },
+  { at = ["crates/provemap-engine/src/typescript/modules.rs:36"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-engine/src/watch.rs:475"], symbol = "fold_case", need = "listed", found = "inside matches!" },
+  { at = ["crates/provemap-engine/src/watch.rs:120"], symbol = "fold_case", need = "link", found = "passed as a value to map, imported name" },
+  { at = ["crates/provemap-eval/src/fetch.rs:211"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-eval/src/history.rs:133"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-eval/src/history.rs:254"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap-eval/src/history.rs:830"], symbol = "fold_case", need = "link", found = "call line" },
+  { at = ["crates/provemap/src/main.rs:166"], symbol = "fold_case", need = "listed", found = "inside ensure!" },
+  { at = ["crates/provemap/src/main.rs:167"], symbol = "fold_case", need = "listed", found = "inside ensure!" },
+]
+
+[[question]]
+id = "P3"
+group = "recorded"
+type = "Q2"
+step = 2
+text = "Who calls `begin_startup`?"
+query = "begin_startup"
+view = "users"
+today = { tool = "relations", args = { target = "begin_startup", direction = "in" } }
+total = 2
+found = "git grep -n at 0c13d84: -w begin_startup; receiver `w` comes from Writer::open_placed (main.rs, read)"
+fact = [
+  { at = ["crates/provemap/src/main.rs:198"], symbol = "begin_startup", need = "link", found = "method call line" },
+  { at = ["crates/provemap/src/main.rs:212"], symbol = "begin_startup", need = "link", found = "method call line" },
+]
+
+[[question]]
+id = "P4"
+group = "recorded"
+type = "Q3"
+step = 1
+text = "What does `run` in crates/provemap/src/answer.rs call?"
+query = "crates/provemap/src/answer.rs:run"
+view = "uses"
+today = { tool = "relations", args = { target = "crates/provemap/src/answer.rs:run", direction = "out" } }
+found = "answer.rs lines 80-295 read; each repository function found with git grep \"fn <name>\""
+fact = [
+  { at = ["crates/provemap/src/answer.rs:81", "crates/provemap/src/answer.rs:145"], symbol = "validate", need = "link", to = "crates/provemap/src/mcp.rs:88", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:82"], symbol = "get", need = "link", to = "crates/provemap-engine/src/settings.rs:210", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:135", "crates/provemap/src/answer.rs:222"], symbol = "hash", need = "link", to = "crates/provemap-engine/src/index.rs:645", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:150"], symbol = "decode_key", need = "link", to = "crates/provemap/src/answer.rs:36", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:154"], symbol = "reader", need = "listed", to = "crates/provemap/src/main.rs:192", found = "method call on a value; call line" },
+  { at = ["crates/provemap/src/answer.rs:155"], symbol = "read_fresh", need = "link", to = "crates/provemap-engine/src/fresh.rs:75", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:162"], symbol = "read_version", need = "link", to = "crates/provemap-engine/src/store.rs:655", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:165", "crates/provemap/src/answer.rs:282"], symbol = "cursor", need = "link", to = "crates/provemap/src/answer.rs:70", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:169", "crates/provemap/src/answer.rs:187", "crates/provemap/src/answer.rs:188"], symbol = "meta", need = "link", to = "crates/provemap-engine/src/store.rs:450", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:170"], symbol = "completion", need = "link", to = "crates/provemap-engine/src/store.rs:158", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:175", "crates/provemap/src/answer.rs:184"], symbol = "page", need = "link", to = "crates/provemap-engine/src/query.rs:33", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:179"], symbol = "line_span", need = "link", to = "crates/provemap-engine/src/store.rs:387", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:186"], symbol = "add_coordinates", need = "link", to = "crates/provemap-engine/src/store.rs:406", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:260", "crates/provemap/src/answer.rs:261", "crates/provemap/src/answer.rs:262"], symbol = "count", need = "link", to = "crates/provemap/src/answer.rs:76", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:221"], symbol = "read_up_to", need = "listed", to = "crates/provemap-engine/src/confine.rs:478", found = "method call on a value; call line" },
+  { at = ["crates/provemap/src/answer.rs:136"], symbol = "path", need = "listed", to = "crates/provemap-engine/src/confine.rs:254", found = "method call inside json!," },
+  { at = ["crates/provemap/src/answer.rs:223"], symbol = "decode", need = "link", to = "crates/provemap-engine/src/index.rs:591", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:245"], symbol = "snippets", need = "link", to = "crates/provemap/src/answer.rs:55", found = "call line in answer.rs" },
+  { at = ["crates/provemap/src/answer.rs:252"], symbol = "index_state", need = "listed", to = "crates/provemap-engine/src/store.rs:135", found = "method call on a value; call line" },
+  { at = ["crates/provemap/src/answer.rs:275"], symbol = "escape", need = "link", to = "crates/provemap/src/answer.rs:17", found = "call line in answer.rs" },
+]
+
+[[question]]
+id = "P5"
+group = "recorded"
+type = "Q4"
+step = 1
+text = "What breaks if `Placement` changes?"
+query = "Placement"
+view = "impact"
+today = { tool = "relations", args = { target = "Placement", direction = "in", depth = 2 } }
+total = 29
+found = "git grep -n at 0c13d84: -w Placement; imports, the definition and StoreError::Placement left out; direct users only"
+fact = [
+  { at = ["crates/provemap-engine/src/data_dir.rs:458"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/data_dir.rs:468"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/data_dir.rs:477"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/placement.rs:35"], symbol = "Placement", need = "listed", found = "inside #[cfg(not(windows))] fn" },
+  { at = ["crates/provemap-engine/src/placement.rs:75"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] fn" },
+  { at = ["crates/provemap-engine/src/placement.rs:81"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] fn" },
+  { at = ["crates/provemap-engine/src/placement.rs:82"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] fn" },
+  { at = ["crates/provemap-engine/src/store.rs:696"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/store.rs:707"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/store.rs:1792"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/src/store.rs:1799"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap/src/main.rs:134"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap/src/main.rs:179"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap/src/main.rs:183"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/tests/conformance/b5.rs:52"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/tests/conformance/b5.rs:68"], symbol = "Placement", need = "link", found = "type use line" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:55"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:56"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:373"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3825"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3827"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3834"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3841"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3851"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3859"], symbol = "Placement", need = "listed", found = "inside #[cfg(windows)] test" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:78"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:81"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:84"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:279"], symbol = "Placement", need = "listed", found = "test file is #![cfg(windows)]" },
+]
+wrong = [
+  { at = ["crates/provemap/src/main.rs:277"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap/src/main.rs:345"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:89"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/detect.rs:3828"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:90"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/store_support/mod.rs:135"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+]
+
+[[question]]
+id = "P6"
+group = "recorded"
+type = "Q6"
+step = 1
+text = "What is in crates/provemap/src/main.rs?"
+query = "crates/provemap/src/main.rs"
+view = "outline"
+today = { tool = "explore", args = { query = "crates/provemap/src/main.rs" } }
+found = "git grep -n at 0c13d84: struct|enum|fn lines of the file, then read; the fn nested in parse_settings left out"
+fact = [
+  { at = ["crates/provemap/src/main.rs:30"], symbol = "Cli", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:38"], symbol = "Action", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:68"], symbol = "Event", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:74"], symbol = "parse_settings", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:132"], symbol = "Project", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:139"], symbol = "open", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:192"], symbol = "reader", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:195"], symbol = "acquire", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:203"], symbol = "status", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:206"], symbol = "index", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:231"], symbol = "serve", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:274"], symbol = "hook", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:309"], symbol = "run", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/main.rs:341"], symbol = "main", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "P7"
+group = "recorded"
+type = "Q8"
+step = 1
+text = "Which documents mention `PROVEMAP_HOME`?"
+query = "PROVEMAP_HOME"
+today = { tool = "explore", args = { query = "PROVEMAP_HOME" } }
+found = "git grep -n at 0c13d84: -n PROVEMAP_HOME; the four Markdown files"
+fact = [
+  { at = ["docs/architecture.md"], symbol = "PROVEMAP_HOME", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/changes/0001-poc/queue-o8-o10-proposal.md"], symbol = "PROVEMAP_HOME", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/changes/0001-poc/status.md"], symbol = "PROVEMAP_HOME", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/decisions.md"], symbol = "PROVEMAP_HOME", need = "listed", found = "grep hit in the file" },
+]
+
+[[question]]
+id = "P8"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Where is cursor pagination handled?"
+query = "where is cursor pagination handled"
+today = { tool = "explore", args = { query = "where is cursor pagination handled" } }
+found = "answer.rs read: `cursor` builds the token, `run` checks and emits it"
+fact = [
+  { at = ["crates/provemap/src/answer.rs:70"], symbol = "cursor", need = "listed", found = "definition read in source" },
+  { at = ["crates/provemap/src/answer.rs:80"], symbol = "run", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "P9"
+group = "added"
+type = "Q4"
+step = 1
+text = "What breaks if `overlaps` changes, and which tests cover it?"
+query = "overlaps"
+view = "impact"
+total = 9
+found = "git grep -n at 0c13d84: -w overlaps -- crates; direct users only"
+fact = [
+  { at = ["crates/provemap-engine/src/confine.rs:216"], symbol = "overlaps", need = "link", found = "call by crate path" },
+  { at = ["crates/provemap-engine/src/placement.rs:268"], symbol = "overlaps", need = "listed", found = "inside #[cfg(windows)] fn" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:230"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:231"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:232"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:233"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:234"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:235"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+  { at = ["crates/provemap-engine/tests/data_location.rs:236"], symbol = "overlaps", need = "listed", found = "in assert!, test file is #![cfg(windows)]" },
+]
+
+[[question]]
+id = "P10"
+group = "added"
+type = "Q5"
+step = 1
+text = "How does `user_file` reach `local_components`?"
+query = "user_file -> local_components"
+view = "path"
+found = "confine.rs user_file and local_path and data_dir.rs overlaps read: two shortest chains"
+fact = [
+  { at = ["crates/provemap-engine/src/confine.rs:195"], symbol = "local_path", need = "link", to = "crates/provemap-engine/src/confine.rs:174", route = "a", found = "user_file calls local_path" },
+  { at = ["crates/provemap-engine/src/confine.rs:178"], symbol = "local_components", need = "link", to = "crates/provemap-engine/src/confine.rs:150", route = "a", found = "local_path calls local_components" },
+  { at = ["crates/provemap-engine/src/confine.rs:216"], symbol = "overlaps", need = "link", to = "crates/provemap-engine/src/data_dir.rs:443", route = "b", found = "user_file calls overlaps" },
+  { at = ["crates/provemap-engine/src/data_dir.rs:445"], symbol = "local_components", need = "link", to = "crates/provemap-engine/src/confine.rs:150", route = "b", found = "overlaps calls local_components" },
+]
+
+[[question]]
+id = "P11"
+group = "added"
+type = "Q8"
+step = 1
+text = "Which documents mention `open_placed`?"
+query = "open_placed"
+found = "git grep -n at 0c13d84: -l -w open_placed -- '*.md'"
+fact = [
+  { at = ["docs/architecture.md"], symbol = "open_placed", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/changes/0002-multilang/status.md"], symbol = "open_placed", need = "listed", found = "grep hit in the file" },
+]

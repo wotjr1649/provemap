@@ -1,0 +1,74 @@
+# Reference figures of change 0003, step 1a (spec G5). Written by `provemap-eval cost`; one machine under the
+# load shown, not a formal measurement and not a pass.
+# Assembled from two runs with the same build: one for provemap, one for codegraph. An earlier codegraph run edited
+# files below src/bin, which the product does not index (6 edits never answered); it is not used.
+# The machine was shared and every batch ran while other work used it (busy shares below, provemap's own processor time
+# included): provemap answered at 23-28% busy and was built at 38-85%, codegraph at 72-85% and 58-77%. The answer times
+# of the two trees are therefore not comparable, and neither is a quiet-machine figure. Answer times cycle through the
+# recorded calls, refused ones included.
+# Measured before the command recorded eval_commit and provemap_blake3: the cost tool was not committed then. The binary
+# file measured was written before both runs and not after; its BLAKE3 is the provemap_blake3 of baseline.toml.
+# source_bytes (tracked .rs, .ts, .tsx, .mts, .cts and .md files outside the ignored directories) was added later from
+# the blob sizes of the pinned commits.
+status = "REFERENCE (not a pass)"
+product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
+product_sources_changed = false
+provemap = "provemap 0.1.0"
+rustc = "rustc 1.100.1 (20ddd0171 2026-11-25)"
+git = "git version 2.55.0.windows.3"
+platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
+processors = 16
+
+[[tree]]
+name = "provemap"
+commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
+source_bytes = 4386575
+source_bytes_by_language = { rust = 3294604, typescript = 6246, markdown = 1085725 }
+edited_files = "100 edits, one file each in path order, over 109 indexed sources"
+build_seconds = [54.260, 64.177, 65.571, 43.417, 24.148]
+build_seconds_median = { median = 54.260, spread = 41.423 }
+build_busy_percent = [82.000, 85.000, 84.000, 74.000, 38.000]
+build_peak_working_set_bytes = { median = 284676096.000, spread = 1196032.000 }
+build_peak_private_bytes = { median = 283611136.000, spread = 1413120.000 }
+database_bytes = { median = 101810260.000, spread = 0.000 }
+answer_batches = 5
+answer_queries_per_batch = 50
+answer_p50_ms = { median = 10.041, spread = 0.824 }
+answer_p95_ms = { median = 17.064, spread = 2.831 }
+answer_busy_percent = [23.000, 28.000, 26.000, 26.000, 25.000]
+edit_batches = 5
+edits_per_batch = 20
+edit_p50_seconds = { median = 0.816, spread = 1.194 }
+edit_p95_seconds = { median = 1.679, spread = 2.064 }
+edit_max_seconds = { median = 2.679, spread = 3.150 }
+edits_not_answered_in_600_s = 0
+edit_busy_percent = [28.000, 41.000, 67.000, 63.000, 80.000]
+serve_peak_working_set_bytes = 121933824
+serve_peak_private_bytes = 112390144
+
+[[tree]]
+name = "codegraph"
+commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
+source_bytes = 26477125
+source_bytes_by_language = { rust = 1307491, typescript = 22336278, markdown = 2833356 }
+edited_files = "100 edits, one file each in path order, over 344 indexed sources"
+build_seconds = [160.031, 200.742, 218.151, 145.280, 134.972]
+build_seconds_median = { median = 160.031, spread = 83.179 }
+build_busy_percent = [68.000, 75.000, 77.000, 61.000, 58.000]
+build_peak_working_set_bytes = { median = 1199296512.000, spread = 2707456.000 }
+build_peak_private_bytes = { median = 1257869312.000, spread = 2039808.000 }
+database_bytes = { median = 453808212.000, spread = 0.000 }
+answer_batches = 5
+answer_queries_per_batch = 50
+answer_p50_ms = { median = 31.837, spread = 13.726 }
+answer_p95_ms = { median = 66.660, spread = 27.294 }
+answer_busy_percent = [74.000, 72.000, 75.000, 85.000, 82.000]
+edit_batches = 5
+edits_per_batch = 20
+edit_p50_seconds = { median = 3.428, spread = 0.941 }
+edit_p95_seconds = { median = 4.868, spread = 1.762 }
+edit_max_seconds = { median = 5.424, spread = 3.064 }
+edits_not_answered_in_600_s = 0
+edit_busy_percent = [76.000, 71.000, 73.000, 62.000, 76.000]
+serve_peak_working_set_bytes = 438960128
+serve_peak_private_bytes = 439279616

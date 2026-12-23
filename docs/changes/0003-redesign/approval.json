@@ -12,14 +12,14 @@
       "source": "chat"
     },
     "design": {
-      "id": "2e4e71daa57ad72e",
+      "id": "19ba2975d56b9214",
       "files": [
         "intent.md",
         "plan.md",
         "spec.md"
       ],
-      "digest": "860da6911018028f72c015a7c6788eed68a3b027a869d075d2580d5df07e1e04",
-      "date": "2026-12-22",
+      "digest": "2abe0aa4409d37efda9e39c59ab5da63a5c22e426fca36e2396a7b44ad370255",
+      "date": "2026-12-23",
       "by": "owner",
       "source": "chat"
     }

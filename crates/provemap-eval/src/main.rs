@@ -3,6 +3,7 @@
 
 mod a1;
 mod corpora;
+mod cost;
 mod differential;
 mod differential_ts;
 mod editcost;
@@ -15,7 +16,9 @@ mod history;
 mod index;
 mod kinds;
 mod markdown_replay;
+mod questions;
 mod scip;
+mod serve;
 mod tsgolden;
 
 use std::io::Write;
@@ -208,6 +211,11 @@ enum Command {
         #[command(subcommand)]
         mode: FreshnessMode,
     },
+    /// Ask a provemap binary the question suite of change 0003 and score the answers (spec G1;
+    /// eval/questions/README.md). Trees are cloned and read; nothing of them is built or run.
+    Questions(questions::Options),
+    /// Measure build, edit-to-answer and answer time, database size and peak memory on pinned trees (spec G5).
+    Cost(cost::Options),
 }
 
 #[derive(Subcommand)]
@@ -353,6 +361,8 @@ fn fetch_cmd(
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Questions(o) => questions::run(&o)?,
+        Command::Cost(o) => cost::run(&o)?,
         Command::MarkdownReplay => markdown_replay::run(),
         Command::Fetch {
             ids,

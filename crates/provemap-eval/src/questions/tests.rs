@@ -1,0 +1,1443 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
+use super::suite::Call;
+use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
+use super::{
+    Options, Row, budget, detail, head, incomplete, refuse_held_out, results, run, scored, table,
+    unmet,
+};
+
+fn question() -> Question {
+    let text = r#"
+tree = "t"
+repository = "r"
+commit = "0123456789012345678901234567890123456789"
+licence = "MIT"
+[[question]]
+id = "X1"
+type = "Q2"
+step = 1
+text = "Who calls `f`?"
+query = "f"
+view = "users"
+total = 2
+fact = [
+  { at = ["a.rs:3"], symbol = "f", need = "link" },
+  { at = ["b.rs:7"], symbol = "f" },
+]
+wrong = [ { at = ["c.rs:9"], symbol = "f", need = "link", why = "another f" } ]
+"#;
+    parse(text).unwrap().question.remove(0)
+}
+
+fn edge(path: &str, line: u64, status: &str) -> Value {
+    json!({"direction":"in","status":status,
+           "from":{"path":path,"span":{"start_line":line},"name":"f"}})
+}
+
+/// An answer of today's `relations` with these edges, plus what `more` adds to it.
+fn answer(edges: Vec<Value>, more: Value) -> Answer {
+    let mut body =
+        json!({"target_resolution":{"status":"resolved"},"edges":edges,"truncated":false});
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    read("relations", &body.to_string(), false, VIEW_CHARS)
+}
+
+fn right() -> Vec<Value> {
+    vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")]
+}
+
+#[test]
+fn every_fact_named_is_correct() {
+    let s = score(&question(), &answer(right(), json!({})));
+    assert_eq!(
+        (s.verdict, s.found, s.wanted),
+        (Verdict::Correct, 2, 2),
+        "{}",
+        s.note
+    );
+}
+
+#[test]
+fn a_link_only_listed_is_partial() {
+    let edges = vec![edge("a.rs", 3, "candidate"), edge("b.rs", 7, "candidate")];
+    assert_eq!(
+        score(&question(), &answer(edges, json!({}))).verdict,
+        Verdict::Partial
+    );
+}
+
+#[test]
+fn a_cut_excuses_only_a_stated_number_of_places_inside_the_budget() {
+    let q = question();
+    let shown = || vec![edge("a.rs", 3, "resolved")];
+    let verdict = |edges, more| score(&q, &answer(edges, more)).verdict;
+    assert_eq!(verdict(shown(), json!({"truncated":true})), Verdict::Wrong);
+    // A right total beside the flag says how many links there are, not how many places are missing.
+    let counted = json!({"total":2,"truncated":true});
+    assert_eq!(verdict(shown(), counted), Verdict::Wrong);
+    assert_eq!(verdict(shown(), json!({"omitted":1})), Verdict::Partial);
+    // Two facts missing, one place said to be left out.
+    let elsewhere = vec![edge("c.rs", 1, "resolved")];
+    assert_eq!(verdict(elsewhere, json!({"omitted":1})), Verdict::Wrong);
+    // The count ends beyond the budget.
+    let mut beyond = shown();
+    beyond.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
+    assert_eq!(verdict(beyond, json!({"omitted":1})), Verdict::Wrong);
+}
+
+#[test]
+fn a_silent_miss_an_empty_success_and_a_wrong_link_are_wrong() {
+    let q = question();
+    let one = answer(vec![edge("a.rs", 3, "resolved")], json!({}));
+    assert_eq!(score(&q, &one).verdict, Verdict::Wrong);
+    assert_eq!(
+        score(&q, &answer(vec![], json!({}))).verdict,
+        Verdict::Wrong
+    );
+    let mut edges = right();
+    edges.push(edge("c.rs", 9, "resolved"));
+    assert_eq!(score(&q, &answer(edges, json!({}))).verdict, Verdict::Wrong);
+    let totalled = answer(right(), json!({"total":3}));
+    assert_eq!(score(&q, &totalled).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn a_false_complete_is_wrong_even_when_cut() {
+    let a = answer(
+        vec![edge("a.rs", 3, "resolved")],
+        json!({"complete":true,"truncated":true}),
+    );
+    assert_eq!(score(&question(), &a).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn only_a_warning_that_names_the_gap_excuses() {
+    let q = question();
+    let edges = || vec![edge("a.rs", 3, "resolved")];
+    let named = answer(
+        edges(),
+        json!({"skipped":{"count":1,"files":[{"path":"b.rs","reason":"x"}]}}),
+    );
+    assert_eq!(score(&q, &named).verdict, Verdict::Partial);
+    let other = answer(
+        edges(),
+        json!({"skipped":{"count":1,"files":[{"path":"d.rs","reason":"x"}]}}),
+    );
+    assert_eq!(score(&q, &other).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn what_ends_beyond_the_budget_does_not_count() {
+    let filler = edge(&"z".repeat(VIEW_CHARS), 1, "resolved");
+    let mut edges = vec![edge("a.rs", 3, "resolved"), filler];
+    edges.push(edge("b.rs", 7, "candidate"));
+    let a = answer(edges, json!({}));
+    assert_eq!(a.claims.len(), 1);
+    assert_eq!(score(&question(), &a).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn a_refusal_is_none() {
+    let q = question();
+    let refused = json!({"target_resolution":{"status":"not_found"},"edges":[]});
+    let a = read("relations", &refused.to_string(), false, VIEW_CHARS);
+    assert_eq!(score(&q, &a).verdict, Verdict::None);
+    assert_eq!(
+        score(&q, &read("relations", "no", true, VIEW_CHARS)).verdict,
+        Verdict::None
+    );
+}
+
+#[test]
+fn every_fact_of_one_route_is_enough_and_halves_of_two_are_not() {
+    let mut q = question();
+    q.wrong.clear();
+    q.total = None;
+    let fact = |at: &str, route: &str| Fact {
+        at: vec![at.into()],
+        symbol: "f".into(),
+        need: Need::Listed,
+        first: false,
+        to: None,
+        route: Some(route.into()),
+        found: String::new(),
+    };
+    q.fact = vec![
+        fact("a.rs:1", "a"),
+        fact("a.rs:2", "a"),
+        fact("b.rs:1", "b"),
+        fact("b.rs:2", "b"),
+    ];
+    let linked = |places: &[(&str, u64)]| {
+        let edges = places
+            .iter()
+            .map(|(p, n)| edge(p, *n, "resolved"))
+            .collect();
+        score(&q, &answer(edges, json!({})))
+    };
+    let whole = linked(&[("b.rs", 1), ("b.rs", 2)]);
+    assert_eq!(
+        (whole.verdict, whole.found, whole.wanted),
+        (Verdict::Correct, 2, 2),
+        "{}",
+        whole.note
+    );
+    assert_eq!(linked(&[("a.rs", 1), ("b.rs", 2)]).verdict, Verdict::Wrong);
+
+    // The best verdict of a route counts, not the route with the most facts met: a whole short route beats a longer
+    // one met in part, and a route that is all there but only listed beats a half-linked one.
+    q.fact.extend([fact("b.rs:3", "b"), fact("b.rs:4", "b")]);
+    let short = [
+        ("a.rs", 1),
+        ("a.rs", 2),
+        ("b.rs", 1),
+        ("b.rs", 2),
+        ("b.rs", 3),
+    ];
+    let edges = short.iter().map(|(p, n)| edge(p, *n, "resolved")).collect();
+    let s = score(&q, &answer(edges, json!({})));
+    assert_eq!((s.verdict, s.found, s.wanted), (Verdict::Correct, 2, 2));
+    q.fact.truncate(4);
+    q.fact.iter_mut().for_each(|f| f.need = Need::Link);
+    let edges = vec![
+        edge("a.rs", 1, "candidate"),
+        edge("a.rs", 2, "candidate"),
+        edge("b.rs", 1, "resolved"),
+    ];
+    assert_eq!(
+        score(&q, &answer(edges, json!({}))).verdict,
+        Verdict::Partial
+    );
+}
+
+#[test]
+fn a_named_definition_stands_before_imports() {
+    let mut q = question();
+    q.fact.truncate(1);
+    q.fact[0].need = Default::default();
+    q.fact[0].first = true;
+    let item = |kind: &str, line: u64| json!({"kind":kind,"name":"f","path":"a.rs","span":{"start_line":line}});
+    let explore = |items: Vec<Value>| {
+        let body = json!({"items":items,"truncated":true}).to_string();
+        read("explore", &body, false, VIEW_CHARS)
+    };
+    assert_eq!(
+        score(&q, &explore(vec![item("fn", 3), item("use", 1)])).verdict,
+        Verdict::Correct
+    );
+    assert_eq!(
+        score(&q, &explore(vec![item("use", 1), item("fn", 3)])).verdict,
+        Verdict::Partial
+    );
+    // A cut name search does not say that the definition is among the cut rows.
+    assert_eq!(
+        score(&q, &explore(vec![item("use", 1)])).verdict,
+        Verdict::Wrong
+    );
+}
+
+#[test]
+fn a_step_needs_its_recorded_questions_and_no_wrong_answer() {
+    let q = question();
+    let row = |edges| Row {
+        tree: "t",
+        q: &q,
+        score: score(&q, &answer(edges, json!({}))),
+    };
+    assert!(unmet(&[row(right())], 1).is_empty());
+    assert_eq!(unmet(&[row(vec![])], 1), ["X1 is wrong"]);
+}
+
+#[test]
+fn the_committed_questions_name_the_reviewed_trees() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let suites = super::suite::load(&root.join("eval/questions"), &[]).unwrap();
+    let corpora = crate::corpora::load(&root.join("eval/corpora.toml")).unwrap();
+    for s in suites.iter().filter(|s| s.tree != "provemap") {
+        let c = corpora.iter().find(|c| c.id == s.tree);
+        let c = c.unwrap_or_else(|| panic!("{} is not in eval/corpora.toml", s.tree));
+        assert_eq!(
+            (&c.repository, &c.commit, &c.licence),
+            (&s.repository, &s.commit, &s.licence),
+            "{}",
+            s.tree
+        );
+        assert!(!c.held_out, "{}", s.tree);
+    }
+    let of = |group: &str| {
+        suites
+            .iter()
+            .flat_map(|s| &s.question)
+            .filter(|q| q.group == group)
+            .collect::<Vec<_>>()
+    };
+    // Spec G1: 31 recorded questions, 25 from step 1 and 30 from step 2, and at least 12 added for Q4, Q5 and Q8.
+    let recorded = of("recorded");
+    let from = |step| {
+        recorded
+            .iter()
+            .filter(|q| (1..=step).contains(&q.step.unwrap_or(0)))
+            .count()
+    };
+    assert_eq!((recorded.len(), from(1), from(2)), (31, 25, 30));
+    let added = of("added");
+    assert!(added.len() >= 12);
+    assert!(
+        added
+            .iter()
+            .all(|q| ["Q4", "Q5", "Q8"].contains(&q.kind.as_str()))
+    );
+}
+
+#[test]
+fn complete_is_wrong_when_a_fact_is_only_listed_or_a_place_was_cut() {
+    let q = question();
+    let listed = answer(right(), json!({"complete":true}));
+    assert_eq!(score(&q, &listed).verdict, Verdict::Wrong);
+    let linked = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "resolved")];
+    let cut = answer(linked.clone(), json!({"complete":true,"truncated":true}));
+    assert_eq!(score(&q, &cut).verdict, Verdict::Wrong);
+    // Every place is shown with its line.
+    let mut bare = linked.clone();
+    bare.push(json!({"direction":"in","status":"resolved","from":{"path":"d.rs","name":"f"}}));
+    let bare = answer(bare, json!({"complete":true}));
+    assert_eq!(score(&q, &bare).verdict, Verdict::Wrong);
+    let whole = answer(linked, json!({"complete":true}));
+    assert_eq!(score(&q, &whole).verdict, Verdict::Correct);
+    // Without a view, a `link` fact that is only listed is just as open.
+    let mut plain = question();
+    plain.view = None;
+    let open = vec![edge("a.rs", 3, "candidate"), edge("b.rs", 7, "candidate")];
+    let open = answer(open, json!({"complete":true}));
+    assert_eq!(score(&plain, &open).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn a_warning_whose_own_entry_is_beyond_the_budget_does_not_count() {
+    // `b.rs` stands inside the budget in a row of another line; the warning naming it does not.
+    let edges = vec![
+        edge("a.rs", 3, "resolved"),
+        edge("b.rs", 8, "resolved"),
+        edge(&"z".repeat(VIEW_CHARS), 1, "resolved"),
+    ];
+    let pending = json!({"pending":{"count":1,"files":["b.rs"]}});
+    assert_eq!(
+        score(&question(), &answer(edges, pending)).verdict,
+        Verdict::Wrong
+    );
+}
+
+/// What does `g` call? `f`, defined at b.rs:1, at a.rs:5.
+fn uses_question() -> Question {
+    let text = r#"
+tree = "t"
+repository = "r"
+commit = "0123456789012345678901234567890123456789"
+licence = "MIT"
+[[question]]
+id = "X2"
+type = "Q3"
+step = 1
+text = "What does `g` call?"
+query = "g"
+view = "uses"
+fact = [ { at = ["a.rs:5"], symbol = "f", need = "link", to = "b.rs:1" } ]
+"#;
+    parse(text).unwrap().question.remove(0)
+}
+
+fn call_to(path: &str, line: u64, status: &str) -> Value {
+    json!({"direction":"out","status":status,
+           "from":{"path":"a.rs","span":{"start_line":5},"name":"f"},
+           "to":{"path":path,"span":{"start_line":line},"name":"f"}})
+}
+
+#[test]
+fn a_link_from_the_right_line_to_another_target_is_wrong() {
+    let q = uses_question();
+    let verdict = |e| score(&q, &answer(vec![e], json!({}))).verdict;
+    assert_eq!(verdict(call_to("b.rs", 1, "resolved")), Verdict::Correct);
+    assert_eq!(verdict(call_to("c.rs", 9, "resolved")), Verdict::Wrong);
+    assert_eq!(verdict(call_to("c.rs", 9, "candidate")), Verdict::Partial);
+}
+
+#[test]
+fn a_bare_path_fact_needs_its_symbol_in_the_row() {
+    let mut q = question();
+    q.view = None;
+    q.total = None;
+    q.wrong.clear();
+    q.fact.truncate(1);
+    q.fact[0].at = vec!["docs/a.md".into()];
+    q.fact[0].need = Need::Listed;
+    q.fact[0].symbol = "parse".into();
+    let row = |name: &str, snippet: &str| {
+        let item = json!({"kind":"section","name":name,"path":"docs/a.md","snippet":snippet});
+        let body = json!({"items":[item],"truncated":false}).to_string();
+        score(&q, &read("explore", &body, false, PLAIN_CHARS)).verdict
+    };
+    assert_eq!(row("Install", "run the parser"), Verdict::Wrong);
+    assert_eq!(row("Install", "call parse here"), Verdict::Correct);
+    assert_eq!(row("parse", ""), Verdict::Correct);
+}
+
+/// A suite of `n` questions of one group, numbered from `from`.
+fn suite_of(group: &str, from: usize, n: usize, step: u8) -> Suite {
+    let mut text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\ngroup = \"{group}\"\n",
+        "0".repeat(40)
+    );
+    for i in from..from + n {
+        text += &format!(
+            "[[question]]\nid = \"N{i}\"\ntype = \"Q1\"\nstep = {step}\nnote = \"n\"\ntext = \"t\"\nquery = \"q\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\n"
+        );
+    }
+    parse(&text).unwrap()
+}
+
+#[test]
+fn a_step_is_judged_only_on_the_whole_suite() {
+    let whole = |recorded_step_1, unseen| {
+        vec![
+            suite_of("recorded", 0, recorded_step_1, 1),
+            suite_of("recorded", 100, 5, 2),
+            suite_of("recorded", 200, 1, 0),
+            suite_of("added", 300, 12, 1),
+            suite_of("unseen", 400, unseen, 1),
+        ]
+    };
+    let repos = HashMap::from([("t".to_owned(), PathBuf::from("."))]);
+    for step in [1, 2] {
+        assert!(
+            incomplete(&whole(25, 10), &repos, step).is_empty(),
+            "{step}"
+        );
+    }
+    let no_unseen = incomplete(&whole(25, 9), &repos, 1);
+    assert_eq!(no_unseen, ["unseen: 9 of at least 10"]);
+    let short = incomplete(&whole(24, 10), &repos, 1);
+    assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 24 of 25"]);
+    let no_tree = incomplete(&whole(25, 10), &HashMap::new(), 1);
+    assert_eq!(no_tree, ["--repo t=<path>"]);
+}
+
+#[test]
+fn a_question_that_counts_uses_needs_a_total() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\nstep = 1\n",
+        "0".repeat(40)
+    );
+    for group in ["recorded", "added", "unseen"] {
+        let parsed = |more: &str| parse(&format!("{base}group = \"{group}\"\n{more}"));
+        for kind in ["Q2", "Q4"] {
+            let question = format!("type = \"{kind}\"\n");
+            assert!(parsed(&question).is_err(), "{kind} {group}");
+            assert!(parsed(&format!("{question}total = 1\n")).is_ok());
+        }
+        assert!(parsed("type = \"Q1\"\n").is_ok());
+    }
+}
+
+/// The scorer would count such a line twice (review 21, R21-1).
+#[test]
+fn a_use_written_twice_is_refused() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, more: &str| format!("{{ at = [\"{at}\"], symbol = \"f\"{more} }}, ");
+    let wrong =
+        |at: &str| format!("{{ at = [\"{at}\"], symbol = \"f\", need = \"link\", why = \"w\" }}, ");
+    let asked = |facts: &[String], wrongs: &[String], files: &[&str]| {
+        let files: String = files
+            .iter()
+            .map(|path| format!("{{ path = \"{path}\", lines = [1] }}, "))
+            .collect();
+        parse(&format!(
+            "{base}fact = [ {} ]\nwrong = [ {} ]\nfile = [ {files}]\n",
+            facts.concat(),
+            wrongs.concat()
+        ))
+        .is_ok()
+    };
+    let (one, two) = (fact("a.rs:1", ""), fact("a.rs:2", ""));
+    let other = fact("a.rs:1", "").replace("\"f\"", "\"g\"");
+
+    assert!(asked(
+        &[one.clone(), two],
+        &[wrong("a.rs:9")],
+        &["t.rs", "u.rs"]
+    ));
+    // A fact and a `wrong` place may lie elsewhere in a file whose lines are listed.
+    assert!(asked(&[fact("t.rs:2", "")], &[wrong("t.rs:3")], &["t.rs"]));
+    // Two names on a line, two targets, two routes through one line.
+    assert!(asked(&[one.clone(), other.clone()], &[], &[]));
+    let to = |target: &str| fact("a.rs:1", &format!(", to = \"{target}\""));
+    assert!(asked(&[to("b.rs:1"), to("c.rs:1")], &[], &[]));
+    let via = |route: &str| fact("a.rs:1", &format!(", route = \"{route}\""));
+    assert!(asked(&[via("a"), via("b")], &[], &[]));
+    assert!(asked(&[other], &[wrong("a.rs:1")], &[]));
+
+    let accepted: Vec<&str> = [
+        (
+            "a fact on a listed line",
+            asked(&[fact("t.rs:1", "")], &[], &["t.rs"]),
+        ),
+        (
+            "a bare fact in a counted file",
+            asked(&[fact("t.rs", "")], &[], &["t.rs"]),
+        ),
+        (
+            "a wrong place on a listed line",
+            asked(std::slice::from_ref(&one), &[wrong("t.rs:1")], &["t.rs"]),
+        ),
+        (
+            "a file counted twice",
+            asked(std::slice::from_ref(&one), &[], &["t.rs", "t.rs"]),
+        ),
+        ("a fact twice", asked(&[one.clone(), one.clone()], &[], &[])),
+        (
+            "a fact with a target and one without",
+            asked(&[to("b.rs:1"), one.clone()], &[], &[]),
+        ),
+        (
+            "a fact twice in one route",
+            asked(
+                &[one.clone(), via("a"), fact("a.rs:5", ", route = \"b\"")],
+                &[],
+                &[],
+            ),
+        ),
+        (
+            "a fact and its file",
+            asked(&[one.clone(), fact("a.rs", "")], &[], &[]),
+        ),
+        (
+            "a fact under wrong",
+            asked(std::slice::from_ref(&one), &[wrong("a.rs:1")], &[]),
+        ),
+        (
+            "a fact in a wrong file",
+            asked(std::slice::from_ref(&one), &[wrong("a.rs")], &[]),
+        ),
+        (
+            "a wrong place twice",
+            asked(&[one], &[wrong("a.rs:9"), wrong("a.rs:9")], &[]),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, ok)| ok.then_some(what))
+    .collect();
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+/// Where `total` is given it counts lines: a fact is one line, and a line stands once (fix9).
+#[test]
+fn with_a_total_every_place_is_a_line_that_stands_once() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, name: &str, more: &str| {
+        format!("{{ at = [{at}], symbol = \"{name}\"{more} }}, ")
+    };
+    let wrong = |at: &str, name: &str| {
+        format!("{{ at = [{at}], symbol = \"{name}\", need = \"link\", why = \"w\" }}, ")
+    };
+    let asked = |total: Option<usize>, facts: &[String], wrongs: &[String]| {
+        let total = total.map_or(String::new(), |n| format!("total = {n}\n"));
+        let (facts, wrongs) = (facts.concat(), wrongs.concat());
+        parse(&format!(
+            "{base}{total}fact = [ {facts} ]\nwrong = [ {wrongs} ]\n"
+        ))
+        .is_ok()
+    };
+    let one = fact("\"a.rs:1\"", "f", "");
+    let to = |target: &str| fact("\"a.rs:1\"", "f", &format!(", to = \"{target}\""));
+
+    // A wrong entry may name several lines.
+    assert!(asked(
+        Some(1),
+        std::slice::from_ref(&one),
+        &[wrong("\"a.rs:8\", \"a.rs:9\"", "f")]
+    ));
+    let forms = [
+        ("a bare fact", vec![fact("\"a.rs\"", "f", "")], vec![]),
+        (
+            "a bare wrong place",
+            vec![one.clone()],
+            vec![wrong("\"b.rs\"", "f")],
+        ),
+        (
+            "a fact with two places",
+            vec![fact("\"a.rs:1\", \"a.rs:2\"", "f", "")],
+            vec![],
+        ),
+        (
+            "two names on a line",
+            vec![one.clone(), fact("\"a.rs:1\"", "g", "")],
+            vec![],
+        ),
+        (
+            "two targets from a line",
+            vec![to("b.rs:1"), to("c.rs:1")],
+            vec![],
+        ),
+        (
+            "a fact and another name wrong",
+            vec![one.clone()],
+            vec![wrong("\"a.rs:1\"", "g")],
+        ),
+        (
+            "two names wrong on a line",
+            vec![one],
+            vec![wrong("\"a.rs:9\"", "f"), wrong("\"a.rs:9\"", "g")],
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (what, facts, wrongs) in &forms {
+        // Without a total each of them stays a question.
+        assert!(asked(None, facts, wrongs), "{what}");
+        if asked(Some(facts.len()), facts, wrongs) {
+            accepted.push(*what);
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+/// Where `total` is given it is the number of the question's lines, none of them in a document (fix9, the addition).
+#[test]
+fn a_total_is_the_number_of_lines_outside_documents() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, more: &str| format!("{{ at = [\"{at}\"], symbol = \"f\"{more} }}, ");
+    let wrong =
+        |at: &str| format!("{{ at = [\"{at}\"], symbol = \"f\", need = \"link\", why = \"w\" }}, ");
+    let asked = |total: &str, facts: &[String], wrongs: &[String], files: &str| {
+        let (facts, wrongs) = (facts.concat(), wrongs.concat());
+        parse(&format!(
+            "{base}{total}fact = [ {facts} ]\nwrong = [ {wrongs} ]\nfile = [ {files} ]\n"
+        ))
+        .is_ok()
+    };
+    let (one, two) = (fact("a.rs:1", ""), fact("a.rs:2", ""));
+    let counted = "{ path = \"t.rs\", lines = [1, 2] }";
+
+    // The facts and the listed lines.
+    assert!(asked(
+        "total = 3\n",
+        std::slice::from_ref(&one),
+        &[],
+        counted
+    ));
+    let forms = [
+        (
+            "a fact in a document",
+            "total = 1\n",
+            vec![fact("docs/a.md:3", "")],
+            vec![],
+        ),
+        (
+            "a wrong place in a document",
+            "total = 1\n",
+            vec![one.clone()],
+            vec![wrong("A.MD:3")],
+        ),
+        (
+            "a fact in a .markdown document",
+            "total = 1\n",
+            vec![fact("docs/a.markdown:3", "")],
+            vec![],
+        ),
+        (
+            "a fact in a .MDWN document",
+            "total = 1\n",
+            vec![fact("a.MDWN:3", "")],
+            vec![],
+        ),
+        (
+            "a fact in a .scd document",
+            "total = 1\n",
+            vec![fact("a.Scd:3", "")],
+            vec![],
+        ),
+        (
+            "a total above the lines",
+            "total = 2\n",
+            vec![one.clone()],
+            vec![],
+        ),
+        (
+            "a total below the lines",
+            "total = 1\n",
+            vec![one.clone(), two],
+            vec![],
+        ),
+        (
+            "a route",
+            "total = 3\n",
+            vec![
+                one.clone(),
+                fact("x.rs:1", ", route = \"a\""),
+                fact("y.rs:1", ", route = \"b\""),
+            ],
+            vec![],
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (what, total, facts, wrongs) in &forms {
+        // Without a total each of them stays a question.
+        assert!(asked("", facts, wrongs, ""), "{what}");
+        if asked(total, facts, wrongs, "") {
+            accepted.push(*what);
+        }
+    }
+    for (what, total, files) in [
+        (
+            "a file that lists no line",
+            "",
+            "{ path = \"t.rs\", lines = [] }",
+        ),
+        (
+            "a line listed twice",
+            "total = 3\n",
+            "{ path = \"t.rs\", lines = [1, 1] }",
+        ),
+        (
+            "lines of a document",
+            "total = 2\n",
+            "{ path = \"t.md\", lines = [1] }",
+        ),
+    ] {
+        if asked(total, std::slice::from_ref(&fact("a.rs:1", "")), &[], files) {
+            accepted.push(what);
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+#[test]
+fn a_question_file_that_hides_a_question_is_refused() {
+    let base = "tree = \"t\"\nrepository = \"r\"\ncommit = \"0000000000000000000000000000000000000000\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]\n";
+    let with = |more: &str| parse(&format!("{base}{more}"));
+    assert!(with("type = \"Q1\"\nstep = 1\n").is_ok());
+    for bad in [
+        "type = \"Q1\"\nstep = 1\ngroup = \"ownr\"\n",
+        "type = \"Q9\"\nstep = 1\n",
+        "type = \"Q1\"\n",
+        "type = \"Q1\"\nstep = 0\n",
+        "type = \"Q3\"\nstep = 1\nview = \"path\"\n",
+    ] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+
+    // One route alone is a misspelling, not a choice.
+    let one = base.replace("symbol = \"f\" }", "symbol = \"f\", route = \"a\" }");
+    assert!(parse(&format!("{one}type = \"Q1\"\nstep = 1\n")).is_err());
+
+    // No route or two, with as many facts each.
+    let routed = |names: &[&str]| {
+        let facts: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("{{ at = [\"a.rs:{i}\"], symbol = \"f\", route = \"{n}\" }}"))
+            .collect();
+        let facts = format!("fact = [ {} ]", facts.join(", "));
+        let text = base.replace("fact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]", &facts);
+        parse(&format!("{text}type = \"Q1\"\nstep = 1\n")).is_ok()
+    };
+    assert!(routed(&["a", "b"]) && routed(&["a", "a", "b", "b"]));
+    for names in [
+        &["a", "a", "b", "B"][..],
+        &["a", "A", "b", "b"],
+        &["a", "a", "b"],
+    ] {
+        assert!(!routed(names), "{names:?}");
+    }
+    // A link of a Q3 question says where it must lead.
+    let call = |to: &str| {
+        let fact = format!("symbol = \"f\", need = \"link\"{to} }}");
+        let text = base.replace("symbol = \"f\" }", &fact);
+        parse(&format!("{text}type = \"Q3\"\nstep = 1\nview = \"uses\"\n")).is_ok()
+    };
+    assert!(call(", to = \"b.rs:1\"") && !call(""));
+
+    // A file given besides the suite holds the unseen questions, and says so.
+    let dir = std::env::temp_dir().join(format!("provemap-eval-test-load-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("suite")).unwrap();
+    let file = dir.join("unseen.toml");
+    std::fs::write(&file, format!("{base}type = \"Q1\"\nstep = 1\n")).unwrap();
+    let out = load(&dir.join("suite"), std::slice::from_ref(&file));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.is_err_and(|e| format!("{e:#}").contains("group = \"unseen\"")));
+}
+
+#[test]
+fn a_held_out_tree_is_refused() {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpora.toml");
+    let corpora = crate::corpora::load(&list).unwrap();
+    let held = corpora.iter().find(|c| c.held_out).unwrap();
+    let mut suite = suite_of("unseen", 0, 1, 1);
+    assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_ok());
+    suite.repository = format!("{}.git", held.repository.to_uppercase());
+    assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_err());
+    suite.repository = "r".into();
+    suite.commit = held.commit.clone();
+    assert!(refuse_held_out(&[suite], &corpora).is_err());
+}
+
+// One test for each rule that review 17 could turn off with every test still passing.
+
+#[test]
+fn a_due_recorded_question_must_be_correct() {
+    let q = question();
+    let edges = vec![edge("a.rs", 3, "candidate"), edge("b.rs", 7, "candidate")];
+    let row = Row {
+        tree: "t",
+        q: &q,
+        score: score(&q, &answer(edges, json!({}))),
+    };
+    assert_eq!(unmet(&[row], 1), ["X1 is partial"]);
+}
+
+#[test]
+fn added_and_unseen_questions_need_their_share() {
+    for group in ["added", "unseen"] {
+        let mut q = question();
+        q.group = group.into();
+        let unmet_with = |correct: usize, step| {
+            let rows: Vec<Row> = (0..10)
+                .map(|i| {
+                    let status = if i < correct { "resolved" } else { "candidate" };
+                    let edges = vec![edge("a.rs", 3, status), edge("b.rs", 7, "candidate")];
+                    Row {
+                        tree: "t",
+                        q: &q,
+                        score: score(&q, &answer(edges, json!({}))),
+                    }
+                })
+                .collect();
+            !unmet(&rows, step).is_empty()
+        };
+        assert!(unmet_with(5, 1) && !unmet_with(6, 1), "{group}");
+        assert!(unmet_with(8, 2) && !unmet_with(9, 2), "{group}");
+    }
+}
+
+#[test]
+fn a_test_file_needs_each_of_its_lines() {
+    let mut q = question();
+    q.total = None;
+    q.file = vec![FileUses {
+        path: "t.rs".into(),
+        lines: vec![1, 2],
+    }];
+    let with = |lines: &[u64]| {
+        let mut edges = right();
+        edges.extend(lines.iter().map(|n| edge("t.rs", *n, "resolved")));
+        score(&q, &answer(edges, json!({}))).verdict
+    };
+    assert_eq!(with(&[1]), Verdict::Wrong);
+    assert_eq!(with(&[1, 2]), Verdict::Correct);
+    assert_eq!(with(&[1, 3]), Verdict::Wrong);
+}
+
+#[test]
+fn a_view_has_the_smaller_budget() {
+    let mut q = question();
+    assert_eq!(budget(&q), VIEW_CHARS);
+    assert_eq!((VIEW_CHARS, PLAIN_CHARS), (4_000, 12_000));
+    q.view = None;
+    assert_eq!(budget(&q), PLAIN_CHARS);
+}
+
+#[test]
+fn a_line_fact_needs_its_symbol() {
+    let other = json!({"direction":"in","status":"resolved",
+                       "from":{"path":"a.rs","span":{"start_line":3},"name":"g"}});
+    let a = answer(vec![other, edge("b.rs", 7, "candidate")], json!({}));
+    let s = score(&question(), &a);
+    assert_eq!((s.verdict, s.found), (Verdict::Wrong, 1));
+}
+
+#[test]
+fn a_row_of_a_test_file_stands_behind_a_named_definition() {
+    let mut q = question();
+    q.fact.truncate(1);
+    q.fact[0].need = Need::Listed;
+    q.fact[0].first = true;
+    let item = |path: &str, line: u64| json!({"kind":"fn","name":"f","path":path,"span":{"start_line":line}});
+    let items = vec![item("tests/x.rs", 1), item("a.rs", 3)];
+    let body = json!({"items":items,"truncated":false}).to_string();
+    let a = read("explore", &body, false, VIEW_CHARS);
+    assert_eq!(score(&q, &a).verdict, Verdict::Partial);
+}
+
+/// Who uses `f`? Four lines of a.rs, which is all there is.
+fn four_places() -> Question {
+    let facts: Vec<String> = (1..=4)
+        .map(|n| format!("{{ at = [\"a.rs:{n}\"], symbol = \"f\" }}"))
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X3\"\ntype = \"Q2\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 4\nfact = [ {} ]\n",
+        "0".repeat(40),
+        facts.join(", ")
+    );
+    parse(&text).unwrap().question.remove(0)
+}
+
+#[test]
+fn an_omitted_count_that_cannot_be_true_excuses_nothing() {
+    let verdict = |q: &Question, edges, more| score(q, &answer(edges, more)).verdict;
+    let two = question();
+    let other = vec![edge("c.rs", 1, "resolved")];
+    assert_eq!(verdict(&two, other, json!({"omitted":5})), Verdict::Wrong);
+
+    let four = four_places();
+    let rows = || vec![edge("a.rs", 1, "resolved"), edge("a.rs", 2, "resolved")];
+    for more in [json!({"omitted":2}), json!({"omitted":2,"total":4})] {
+        assert_eq!(verdict(&four, rows(), more), Verdict::Partial);
+    }
+    for more in [json!({"omitted":3}), json!({"omitted":3,"total":4})] {
+        assert_eq!(verdict(&four, rows(), more), Verdict::Wrong);
+    }
+    // An indirect user is no place the total counts.
+    let mut deep = rows();
+    deep.push(json!({"direction":"in","depth":2,"status":"resolved",
+                     "from":{"path":"z.rs","span":{"start_line":9},"name":"g"}}));
+    assert_eq!(verdict(&four, deep, json!({"omitted":2})), Verdict::Partial);
+
+    // A listed `possible` or unlinked line of another definition leaves room for a true count (T1, T3).
+    for more in [json!({"omitted":1}), json!({"omitted":1,"total":2})] {
+        let listed = vec![edge("a.rs", 3, "resolved"), edge("c.rs", 9, "candidate")];
+        assert_eq!(verdict(&two, listed, more), Verdict::Partial);
+    }
+    let listed = vec![edge("a.rs", 3, "resolved"), edge("x.js", 5, "unresolved")];
+    assert_eq!(
+        verdict(&two, listed, json!({"omitted":1})),
+        Verdict::Partial
+    );
+    // A shown line under `wrong` is in the bound, so it takes its room there (review 20, note 3).
+    let trap_shown = vec![edge("a.rs", 3, "resolved"), edge("c.rs", 9, "candidate")];
+    assert_eq!(
+        verdict(&two, trap_shown, json!({"omitted":2})),
+        Verdict::Wrong
+    );
+}
+
+/// A left-out `possible` line of a same-name definition is among the question's `wrong` places (T6).
+#[test]
+fn a_left_out_same_name_line_fits_within_the_traps() {
+    let mut trapped = four_places();
+    trapped.wrong = question().wrong;
+    trapped.wrong[0].at = vec!["e.rs:9".into()];
+    let listed: Vec<Value> = (1..=3).map(|n| edge("a.rs", n, "resolved")).collect();
+    let a = answer(listed, json!({"omitted":2}));
+    assert_eq!(score(&trapped, &a).verdict, Verdict::Partial);
+}
+
+/// Rows marked indirect still show their places (T5).
+#[test]
+fn a_depth_does_not_hide_a_shown_place_from_the_count() {
+    let verdict = |q: &Question, edges, more| score(q, &answer(edges, more)).verdict;
+    let four = four_places();
+    let rows = || vec![edge("a.rs", 1, "resolved"), edge("a.rs", 2, "resolved")];
+    let deep = || {
+        let mut rows = rows();
+        rows.iter_mut().for_each(|r| r["depth"] = json!(2));
+        rows
+    };
+    for more in [json!({"omitted":3}), json!({"omitted":4,"total":4})] {
+        assert_eq!(verdict(&four, deep(), more), Verdict::Wrong);
+    }
+}
+
+/// C5's figures: 93 direct users, 56 of them links, and 101 lines of one test file; 194 uses.
+#[test]
+fn test_lines_only_counted_are_part_of_omitted() {
+    let facts: Vec<String> = (1..=93)
+        .map(|n| {
+            let need = if n <= 56 { "link" } else { "listed" };
+            format!("{{ at = [\"a.rs:{n}\"], symbol = \"f\", need = \"{need}\" }}")
+        })
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X4\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 194\nfact = [ {} ]\nfile = [ {{ path = \"t.rs\", lines = {:?} }} ]\n",
+        "0".repeat(40),
+        facts.join(", "),
+        (1..=101).collect::<Vec<u64>>()
+    );
+    let q = parse(&text).unwrap().question.remove(0);
+    let verdict = |tests: u64, more: Value| {
+        let mut edges: Vec<Value> = (1..=80).map(|n| edge("a.rs", n, "resolved")).collect();
+        edges.extend((1..=tests).map(|n| edge("t.rs", n, "resolved")));
+        let mut body = json!({"target_resolution":{"status":"resolved"},"edges":edges});
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let a = read("relations", &body.to_string(), false, usize::MAX);
+        score(&q, &a).verdict
+    };
+    // The stated total is no less than the links the answer shows, the listed test lines included.
+    for (total, due) in [
+        (55, Verdict::Wrong),
+        (79, Verdict::Wrong),
+        (80, Verdict::Partial),
+    ] {
+        assert_eq!(verdict(0, json!({"omitted":114,"total":total})), due);
+    }
+    for tests in [101, 105] {
+        assert_eq!(
+            verdict(tests, json!({"omitted":13,"total":180})),
+            Verdict::Wrong
+        );
+        assert_eq!(
+            verdict(tests, json!({"omitted":13,"total":181})),
+            Verdict::Partial
+        );
+    }
+    // 13 direct users left out and 101 test lines given as a count; the answer's total counts links.
+    assert_eq!(
+        verdict(0, json!({"omitted":114,"total":150})),
+        Verdict::Partial
+    );
+    assert_eq!(verdict(0, json!({"omitted":115})), Verdict::Wrong);
+    assert_eq!(verdict(101, json!({"omitted":13})), Verdict::Partial);
+    assert_eq!(verdict(101, json!({"omitted":14})), Verdict::Wrong);
+    // Lines of a test file that are not listed are no places of the question.
+    assert_eq!(verdict(105, json!({"omitted":13})), Verdict::Partial);
+    // A test line shown as a candidate and then as a link is a link (review 21, note 1).
+    let twice = vec![edge("t.rs", 1, "candidate"), edge("t.rs", 1, "resolved")];
+    let a = answer(twice, json!({"omitted":193,"total":0}));
+    assert_eq!(score(&q, &a).verdict, Verdict::Wrong);
+}
+
+#[test]
+fn complete_is_judged_on_use_sites_only() {
+    let q = uses_question();
+    for status in ["resolved", "candidate"] {
+        // The target of another line is a module, which has no line.
+        let module = json!({"direction":"out","status":status,
+                            "from":{"path":"a.rs","span":{"start_line":6},"name":"m"},
+                            "to":{"path":"d.rs","name":"d"}});
+        let rows = vec![call_to("b.rs", 1, "resolved"), module];
+        let a = answer(rows, json!({"complete":true}));
+        assert_eq!(score(&q, &a).verdict, Verdict::Correct, "{status}");
+    }
+}
+
+#[test]
+fn a_record_of_a_step_says_met_or_not_met_and_names_its_inputs() {
+    let mut suite = suite_of("recorded", 0, 1, 1);
+    suite.digest = "abc".into();
+    let record = |step| head(std::slice::from_ref(&suite), "eval_commit = \"c\"\n", step);
+    for (step, status) in [
+        (Some((1, true)), "step 1 met"),
+        (Some((2, false)), "step 2 not met"),
+    ] {
+        let out = record(step);
+        assert!(out.contains(&format!("status = \"{status}\"")), "{out}");
+        assert!(out.contains("eval_commit") && out.contains("questions_blake3 = \"abc\""));
+        assert!(!out.contains("BASELINE"), "{out}");
+    }
+    assert!(record(None).contains("status = \"BASELINE (not a pass)\""));
+}
+
+#[test]
+fn a_step_run_can_write_its_record() {
+    let command = <Options as clap::Args>::augment_args(clap::Command::new("questions"));
+    let args = [
+        "questions",
+        "--bin",
+        "p",
+        "--step",
+        "1",
+        "--record",
+        "r.toml",
+    ];
+    assert!(command.try_get_matches_from(args).is_ok());
+}
+
+#[test]
+fn a_stated_total_lies_between_the_links_shown_and_every_use() {
+    // Two uses, one of which a rule can link (T7).
+    let verdict = |total: u64| {
+        let rows = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")];
+        score(&question(), &answer(rows, json!({"total":total}))).verdict
+    };
+    assert_eq!(
+        [verdict(0), verdict(1), verdict(2), verdict(3)],
+        [
+            Verdict::Wrong,
+            Verdict::Correct,
+            Verdict::Correct,
+            Verdict::Wrong
+        ]
+    );
+}
+
+#[test]
+fn a_total_beyond_the_budget_is_not_read() {
+    let rows = json!([
+        edge("a.rs", 3, "resolved"),
+        edge(&"z".repeat(VIEW_CHARS), 1, "resolved")
+    ]);
+    let body = format!(r#"{{"omitted":1,"edges":{rows},"total":99}}"#);
+    let a = read("relations", &body, false, VIEW_CHARS);
+    assert_eq!(score(&question(), &a).verdict, Verdict::Partial);
+}
+
+#[test]
+fn a_run_tells_only_the_numbers_of_the_unseen_questions() {
+    let mut suite = suite_of("unseen", 700, 2, 1);
+    suite.digest = "d1ge5t".into();
+    let rows: Vec<Row> = suite
+        .question
+        .iter()
+        .map(|q| Row {
+            tree: "t",
+            q,
+            score: score(
+                q,
+                &answer(vec![edge("secret.rs", 3, "resolved")], json!({})),
+            ),
+        })
+        .collect();
+    let suites = std::slice::from_ref(&suite);
+    let told = [
+        table(&rows, suites),
+        head(suites, "", Some((1, false))) + &results(&rows),
+        unmet(&rows, 1).join(", "),
+    ];
+    for out in &told {
+        assert!(!out.contains("N70") && !out.contains("a.rs"), "{out}");
+    }
+    assert!(told[0].contains("unseen: 0 correct, 0 partial, 2 wrong, 0 none"));
+    assert!(told[0].contains("d1ge5t") && told[1].contains("d1ge5t"));
+    assert!(told[1].contains("[unseen_answers]") && told[1].contains("wrong = 2"));
+    // Of the file itself, only the digest.
+    assert!(
+        told[1].contains("[[unseen]]") && !told[1].contains("commit ="),
+        "{}",
+        told[1]
+    );
+    assert!(told[2].contains("unseen: 2 wrong"), "{}", told[2]);
+    // The one who drew them gets the rest.
+    let drawer = detail(suites, &rows);
+    assert!(
+        drawer.contains("N700") && drawer.contains("silent miss"),
+        "{drawer}"
+    );
+}
+
+#[test]
+fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir =
+        std::env::temp_dir().join(format!("provemap-eval-test-hidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unseen.toml");
+    std::fs::write(&file, "text = \"Who calls s3cret\n").unwrap();
+    let options = |detail| Options {
+        suite: root.join("eval/questions"),
+        questions: vec![file.clone()],
+        repos: Vec::new(),
+        bin: "provemap".into(),
+        corpora: root.join("eval/corpora.toml"),
+        step: None,
+        record: None,
+        detail,
+    };
+    let why = dir.join("why.txt");
+    let shown = run(&options(None)).unwrap_err();
+    let kept = run(&options(Some(why.clone()))).unwrap_err();
+    let written = std::fs::read_to_string(&why);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for e in [shown, kept] {
+        assert!(!format!("{e:#}").contains("s3cret"), "{e:#}");
+    }
+    assert!(written.unwrap().contains("s3cret"));
+}
+
+#[test]
+fn a_call_that_fails_on_an_unseen_question_says_nothing_of_it() {
+    let mut q = question();
+    q.group = "unseen".into();
+    let why = std::env::temp_dir().join(format!(
+        "provemap-eval-test-call-{}.txt",
+        std::process::id()
+    ));
+    let failing = |_: &Call| -> anyhow::Result<(String, bool)> { anyhow::bail!("error: s3cret") };
+    let unseen = scored(&q, Some(&why), failing).err().unwrap();
+    let written = std::fs::read_to_string(&why);
+    std::fs::remove_file(&why).unwrap();
+    assert!(!format!("{unseen:#}").contains("s3cret"), "{unseen:#}");
+    assert!(written.unwrap().contains("s3cret"));
+    // Any other question keeps its error.
+    q.group = "added".into();
+    let shown = scored(&q, None, failing).err().unwrap();
+    assert!(shown.to_string().contains("s3cret"));
+}
+
+/// A question of step 2 whose 15 uses a rule of that step can link, asked at step 1 (review 20, EARLY).
+#[test]
+fn a_true_total_of_no_links_before_a_questions_step_is_not_wrong() {
+    let facts: Vec<String> = (1..=15)
+        .map(|n| format!("{{ at = [\"cli.py:{n}\"], symbol = \"f\", need = \"link\" }}"))
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"G3x\"\ntype = \"Q2\"\nstep = 2\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 15\nfact = [ {} ]\n",
+        "0".repeat(40),
+        facts.join(", ")
+    );
+    let q = parse(&text).unwrap().question.remove(0);
+    let listed = (1..=15).map(|n| edge("cli.py", n, "candidate")).collect();
+    let score = score(&q, &answer(listed, json!({"total":0})));
+    let rows = [Row {
+        tree: "t",
+        q: &q,
+        score,
+    }];
+    assert_eq!(unmet(&rows, 1), Vec::<String>::new());
+    assert_eq!(
+        rows[0].score.verdict,
+        Verdict::Partial,
+        "{}",
+        rows[0].score.note
+    );
+}
+
+/// One of two provable links is missed and the total says so (review 20, MISS).
+#[test]
+fn a_true_total_of_fewer_links_than_provable_is_not_wrong() {
+    let mut both = question();
+    both.fact[1].need = Need::Link;
+    let verdict = |rows| score(&both, &answer(rows, json!({"total":1}))).verdict;
+    let one = || vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")];
+    assert_eq!(verdict(one()), Verdict::Partial);
+    // A link to an indirect user is no place of the question, and one place shown twice is one.
+    let mut deeper = one();
+    deeper.push(edge("z.rs", 9, "resolved"));
+    deeper[2]["depth"] = json!(2);
+    deeper.push(edge("a.rs", 3, "resolved"));
+    assert_eq!(verdict(deeper), Verdict::Partial);
+}
+
+/// The links of the route the answer does not take are not asked of its total (review 20, ROUTE): with routes there
+/// is no total to hold a stated one against.
+#[test]
+fn a_question_with_routes_has_no_total() {
+    let text = |total: &str| {
+        format!(
+            "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\n{total}fact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
+            "0".repeat(40)
+        )
+    };
+    assert!(parse(&text("total = 3\n")).is_err());
+    let q = parse(&text("")).unwrap().question.remove(0);
+    let taken = vec![edge("z.rs", 1, "resolved"), edge("x.rs", 1, "resolved")];
+    let score = score(&q, &answer(taken, json!({"total":2})));
+    assert_eq!(score.verdict, Verdict::Correct, "{}", score.note);
+}
+
+/// Who uses `f`? Two lines of code, a use in a test file through the alias `g`, two more lines of that file, and two
+/// uses of another item of the name, one in the code and one in the test file.
+fn every_form() -> Question {
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X6\"\ntype = \"Q2\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 5\nfact = [\n  {{ at = [\"a.rs:3\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"b.rs:7\"], symbol = \"f\" }},\n  {{ at = [\"t.rs:20\"], symbol = \"g\" }},\n]\nfile = [ {{ path = \"t.rs\", lines = [10, 11] }} ]\nwrong = [\n  {{ at = [\"c.rs:9\"], symbol = \"f\", need = \"link\", why = \"another f\" }},\n  {{ at = [\"t.rs:7\"], symbol = \"f\", need = \"link\", why = \"another f\" }},\n]\n",
+        "0".repeat(40)
+    );
+    parse(&text).unwrap().question.remove(0)
+}
+
+/// Every form of an answer against the verdict README gives it (review 23; the letters are its probes).
+#[test]
+fn every_form_of_answer_gets_the_readmes_verdict() {
+    use Verdict::{Correct as C, Partial as P, Wrong as W};
+    let q = every_form();
+    let link = |path, line| edge(path, line, "resolved");
+    let listed = |path, line| edge(path, line, "candidate");
+    let import = |path, line| {
+        let mut row = edge(path, line, "resolved");
+        row["kind"] = json!("imports");
+        row
+    };
+    let alias = || {
+        let mut row = link("t.rs", 20);
+        row["from"]["name"] = json!("g");
+        row
+    };
+    let (a, b, t10, t11) = (
+        || link("a.rs", 3),
+        || listed("b.rs", 7),
+        || link("t.rs", 10),
+        || link("t.rs", 11),
+    );
+    let all = || vec![a(), b(), alias(), t10(), t11()];
+    let linked = || vec![a(), link("b.rs", 7), alias(), t10(), t11()];
+    let no_b = || vec![a(), alias(), t10(), t11()];
+    let no_t = || vec![a(), b(), alias(), t10()];
+    let no_alias = || vec![a(), b(), t10(), t11()];
+    let plus = |mut rows: Vec<Value>, more: Vec<Value>| {
+        rows.extend(more);
+        rows
+    };
+    let complete = || json!({"complete":true});
+    let omitted = |n: u64| json!({"omitted":n});
+    let total = |n: u64| json!({"total":n});
+    let plain = || json!({});
+    let forms: Vec<(&str, Vec<Value>, Value, Verdict)> = vec![
+        ("every use shown", all(), plain(), C),
+        ("every use linked and complete", linked(), complete(), C),
+        ("one only listed and complete", all(), complete(), W),
+        (
+            "a test line only listed and complete",
+            vec![a(), link("b.rs", 7), alias(), t10(), listed("t.rs", 11)],
+            complete(),
+            W,
+        ),
+        (
+            "a test line only listed",
+            vec![a(), b(), alias(), t10(), listed("t.rs", 11)],
+            plain(),
+            C,
+        ),
+        (
+            "a link fact only listed",
+            vec![listed("a.rs", 3), b(), alias(), t10(), t11()],
+            plain(),
+            P,
+        ),
+        ("missing in code", no_b(), plain(), W),
+        ("missing in code, omitted 1", no_b(), omitted(1), P),
+        ("missing in code, omitted 0", no_b(), omitted(0), W),
+        (
+            "missing in code, only truncated",
+            no_b(),
+            json!({"truncated":true}),
+            W,
+        ),
+        (
+            "missing in code, a warning names the file",
+            no_b(),
+            json!({"unchecked":{"files":["b.rs"]}}),
+            P,
+        ),
+        ("missing in code and complete", no_b(), complete(), W),
+        ("missing in a test file", no_t(), plain(), W),
+        (
+            "A1: missing in a test file, its import shown",
+            plus(no_t(), vec![import("t.rs", 1)]),
+            plain(),
+            W,
+        ),
+        (
+            "A1c: the same and complete",
+            plus(
+                vec![a(), link("b.rs", 7), alias(), t10()],
+                vec![import("t.rs", 1)],
+            ),
+            complete(),
+            W,
+        ),
+        (
+            "A6: missing in a test file, a comment line of it shown",
+            plus(no_t(), vec![listed("t.rs", 2)]),
+            plain(),
+            W,
+        ),
+        ("missing in a test file, omitted 1", no_t(), omitted(1), P),
+        (
+            "A3: the same, its import shown",
+            plus(no_t(), vec![import("t.rs", 1)]),
+            omitted(1),
+            P,
+        ),
+        (
+            "A4: two missing in a test file, its import shown, omitted 1",
+            vec![a(), b(), alias(), import("t.rs", 1)],
+            omitted(1),
+            W,
+        ),
+        (
+            "H1: another item of the name linked in a test file, a use missing",
+            plus(no_t(), vec![link("t.rs", 7)]),
+            plain(),
+            W,
+        ),
+        (
+            "H1c: the same and complete",
+            plus(
+                vec![a(), link("b.rs", 7), alias(), t10()],
+                vec![link("t.rs", 7)],
+            ),
+            complete(),
+            W,
+        ),
+        (
+            "another item of the name linked in the code",
+            plus(all(), vec![link("c.rs", 9)]),
+            plain(),
+            W,
+        ),
+        (
+            "another item of the name listed",
+            plus(all(), vec![listed("c.rs", 9), listed("t.rs", 7)]),
+            plain(),
+            C,
+        ),
+        (
+            "import lines shown too",
+            plus(all(), vec![import("a.rs", 1), import("t.rs", 1)]),
+            plain(),
+            C,
+        ),
+        (
+            "comment lines shown too",
+            plus(all(), vec![listed("a.rs", 2), listed("t.rs", 2)]),
+            plain(),
+            C,
+        ),
+        ("B1: the alias use shown", all(), plain(), C),
+        ("the alias use missing", no_alias(), plain(), W),
+        (
+            "the alias use missing, omitted 1",
+            no_alias(),
+            omitted(1),
+            P,
+        ),
+        ("the right total", all(), total(5), C),
+        ("the total of the links shown", all(), total(4), C),
+        (
+            "I1: a total that counts an import",
+            plus(all(), vec![import("a.rs", 1)]),
+            total(6),
+            W,
+        ),
+        ("a total below the links shown", all(), total(3), W),
+        (
+            "omitted more than is missing, as far as it can be true",
+            no_b(),
+            omitted(3),
+            P,
+        ),
+        ("omitted that cannot be true", no_b(), omitted(4), W),
+    ];
+    let differ: Vec<String> = forms
+        .into_iter()
+        .filter_map(|(what, rows, more, readme)| {
+            let got = score(&q, &answer(rows, more)).verdict;
+            (got != readme).then(|| format!("{what}: {got:?}, README says {readme:?}"))
+        })
+        .collect();
+    assert_eq!(differ, Vec::<String>::new());
+}

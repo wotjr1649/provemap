@@ -67,12 +67,12 @@ Each step ends with something the owner can use or a decision.
 |---|---|---|
 | 0 Reset | Archive tag `archive/pre-0003` (done, at `0c13d84`). A new docs/STATUS.md takes over every owner approval still in force, those of repository settings in the owner's words, and every open obligation; only the owner ends one. Then delete 18 files: the records of 0001 and 0002 except five contracts the present code follows, the feature ledger and the first research note. The five stay until step 3: `tier1-adapter.md`, both `spec.md`, `settings-limit-inventory.md` and `o5-design.md`. Rewrite AGENTS.md, README, decisions and the merge rules of docs/development.md; mend links | The rules above are in force; README claims only what exists; no broken link |
 | Before 1 | No data, configuration or key file is quoted: branch `fix/config-text-in-answers` (`8f32a71`), from `main`, independent of this redesign. On top of it, `fix/narrow-invalidation`: an edit re-resolves only the files it can reach, one test per rule. `chore/no-symlink-tests`: no test creates a symbolic link | Each merged with the owner's approval |
-| 1 Answers | On the present graph and store: source line of each place, stated completeness, ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; the question suite; a profile of build, update and answer time and of memory | G1's limits for this step; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
+| 1 Answers | On the present graph and store: source line of each place, stated completeness, ignore list, file roles, newlines, target forms, word queries, no locals in search, text cross-check, outline, impact, paths that say where they stop, compact text, one tool; a short guidance for agents, compared in G2; the question suite; a profile of build, update and answer time and of memory | G1's limits for this step; first G2 run on the TypeScript and Rust trees; **the owner decides whether to continue** |
 | 2 Levels and Python | On the present store: the levels, first as a mapping of today's states by decider and reason; the state without a macro reason; Rust methods on known receivers; TypeScript imports of a package of the same repository; the linker with Python and its blind sample (spec, G3). Three pull requests | G1, G3, G4; second G2 run; **stop rule applied** |
 | 3 Remove | The deletions above. A pull request only deletes, or only swaps a part for its smaller replacement. May start once step 1 is decided; step 2 does not wait for it | `ci` green; A1 and equality results unchanged |
 | 4 Store and speed | Local failure scope; then the changes listed in "What the profile showed". One change per pull request | G5's initial limits; G1, G3 and G4 unchanged |
 | 5 SQL | The T-SQL corpus of the spec; T-SQL objects and links, then code to SQL; section-scoped document mentions | Q7 questions added to G1 and passing |
-| 6 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; an instruction block only if G2 shows a gain with it | Used in the owner's daily work; the held-out G3 run |
+| 6 Breadth and use | Remaining languages in the owner's order, one pull request each; one command that prints host configuration; the guidance of step 1 for further hosts, if G2 showed a gain with it | Used in the owner's daily work; the held-out G3 run |
 
 ### What the profile showed
 
@@ -124,7 +124,7 @@ One Windows test job, one accuracy and equality job, one lint and licence job. N
 | `possible` lists are long and hide the answer | They are counted and cut before links; G1 scores inside the budget |
 | Narrower invalidation or not storing locals changes TypeScript and Rust results | Each is its own change, after a profile, with A1 and equality compared before and after |
 | A deletion removes a needed guard | Deletion-only pull requests; goldens and equality must not move; the archive tag keeps the code |
-| The question suite is tuned to four trees | The unseen questions of G1 |
+| The question suite is tuned to four trees | The unseen questions of G1 limit tuning to the known questions; for other trees, the held-out run of G3 and the owner's daily work |
 | G2 costs tokens | The owner approves each run's size first |
 | Language front ends grow like the reference tools' | The 400-line limit is a decision point |
 

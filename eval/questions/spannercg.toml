@@ -1,0 +1,289 @@
+# Question suite (change 0003, G1). Every fact was read from the source at the pinned commit, never from a provemap answer.
+# Format: eval/questions/README.md. The tree is read as text; it is never built or run and no file of it is copied here.
+tree = "spannercg"
+repository = "https://github.com/cloudspannerecosystem/spannercg"
+commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
+licence = "MIT"
+
+[[question]]
+id = "S1"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Which definitions have a name that starts with `SpannerSto`?"
+query = "SpannerSto"
+today = { tool = "explore", args = { query = "SpannerSto" } }
+found = "git grep -n at 4ef0fe2: -E \"(class|interface) SpannerSto\\w*\""
+fact = [
+  { at = ["src/db/spanner-store.ts:292"], symbol = "SpannerStore", need = "listed", found = "definition read in source", first = true },
+  { at = ["src/db/spanner-store.ts:129"], symbol = "SpannerStoreOptions", need = "listed", found = "definition read in source", first = true },
+]
+
+[[question]]
+id = "S2"
+group = "recorded"
+type = "Q2"
+step = 1
+text = "Who calls `shardOfPath`?"
+query = "shardOfPath"
+view = "users"
+today = { tool = "relations", args = { target = "shardOfPath", direction = "in", kinds = ["calls"] } }
+total = 4
+found = "git grep -n at 4ef0fe2: -w shardOfPath; imports, comment and definition left out"
+fact = [
+  { at = ["src/db/spanner-push-auto.ts:266"], symbol = "shardOfPath", need = "link", found = "call of the imported function" },
+  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", found = "call in the same file" },
+  { at = ["__tests__/spanner-shard-omni.test.ts:68"], symbol = "shardOfPath", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/spanner-shard-omni.test.ts:112"], symbol = "shardOfPath", need = "link", found = "call line in a test, imported by an import statement" },
+]
+
+[[question]]
+id = "S3"
+group = "recorded"
+type = "Q2"
+step = 1
+text = "Who calls `pushToSpanner`?"
+query = "pushToSpanner"
+view = "users"
+today = { tool = "relations", args = { target = "pushToSpanner", direction = "in" } }
+total = 21
+found = "git grep -n at 4ef0fe2: -E \"(\\.|\\b)pushToSpanner\\(\" -- src scripts __tests__; the definition and a structural type left out"
+fact = [
+  { at = ["src/bin/codegraph.ts:681"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["src/bin/codegraph.ts:1550"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["src/bin/codegraph.ts:1722"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/batchwrite-recovery-omni.test.ts:454"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/batchwrite-recovery-omni.test.ts:478"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-drift-chain-omni.test.ts:138"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-drift-chain-omni.test.ts:208"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-drift-chain-omni.test.ts:240"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:71"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:99"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:107"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:110"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:121"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/registry-job-lifecycle-omni.test.ts:134"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/scip-guard.test.ts:366"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/scip-guard.test.ts:510"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/scip-guard.test.ts:566"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/scip-guard.test.ts:620"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/spanner-attach.test.ts:162"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/spanner-attach.test.ts:245"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+  { at = ["__tests__/spanner-attach.test.ts:262"], symbol = "pushToSpanner", need = "listed", found = "method call on a value" },
+]
+
+[[question]]
+id = "S4"
+group = "recorded"
+type = "Q3"
+step = 1
+text = "What does `pushGraphToSpanner` call?"
+query = "pushGraphToSpanner"
+view = "uses"
+today = { tool = "relations", args = { target = "pushGraphToSpanner", direction = "out" } }
+found = "spanner-push.ts lines 221-381 read; each repository function found with git grep"
+fact = [
+  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", to = "src/db/spanner-push.ts:212", found = "same file" },
+  { at = ["src/db/spanner-push.ts:255"], symbol = "computePushDiff", need = "link", to = "src/db/spanner-push.ts:444", found = "same file" },
+  { at = ["src/db/spanner-push.ts:256", "src/db/spanner-push.ts:285", "src/db/spanner-push.ts:297", "src/db/spanner-push.ts:344", "src/db/spanner-push.ts:355", "src/db/spanner-push.ts:366"], symbol = "tlog", need = "link", to = "src/ui/timing-log.ts:21", found = "imported function" },
+  { at = ["src/db/spanner-push.ts:261", "src/db/spanner-push.ts:374"], symbol = "stampMetadata", need = "link", to = "src/db/spanner-push.ts:644", found = "same file" },
+  { at = ["src/db/spanner-push.ts:343"], symbol = "pushFileSlabs", need = "link", to = "src/db/spanner-push.ts:493", found = "same file" },
+  { at = ["src/db/spanner-push.ts:354"], symbol = "pushFileContents", need = "link", to = "src/db/spanner-push.ts:553", found = "same file" },
+  { at = ["src/db/spanner-push.ts:365"], symbol = "restoreIncomingEdges", need = "link", to = "src/db/spanner-push.ts:591", found = "same file" },
+  { at = ["src/db/spanner-push.ts:274"], symbol = "hasAnyGraphRows", need = "listed", to = "src/db/spanner-store.ts:1693", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:282"], symbol = "filterPathsWithRemoteNodes", need = "listed", to = "src/db/spanner-store.ts:1704", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:296"], symbol = "deleteFiles", need = "listed", to = "src/db/spanner-store.ts:2630", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:337"], symbol = "addSplitPoints", need = "listed", to = "src/db/spanner-store.ts:475", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:373"], symbol = "setMetadata", need = "listed", to = "src/db/queries.ts:3013", found = "method of the value queries" },
+]
+
+[[question]]
+id = "S5"
+group = "recorded"
+type = "Q4"
+step = 1
+text = "What breaks if `SpannerStore` changes?"
+query = "SpannerStore"
+view = "impact"
+today = { tool = "relations", args = { target = "SpannerStore", direction = "in", depth = 2 } }
+total = 146
+found = "git grep -n at 4ef0fe2: -w SpannerStore; comments, imports and the definition left out; direct users only"
+fact = [
+  { at = ["src/bin/codegraph.ts:1675"], symbol = "SpannerStore", need = "listed", found = "value use, the name is bound by a dynamic import()" },
+  { at = ["src/bin/codegraph.ts:1826"], symbol = "SpannerStore", need = "listed", found = "type use, the name is bound by a dynamic import()" },
+  { at = ["src/bin/codegraph.ts:1831"], symbol = "SpannerStore", need = "listed", found = "value use, the name is bound by a dynamic import()" },
+  { at = ["src/context/index.ts:471"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/memory-mirror.ts:81"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/memory-mirror.ts:87"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/memory-mirror.ts:588"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-hydrate.ts:127"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-hydrate.ts:449"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-preflight.ts:162"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push-auto.ts:150"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push-worker.ts:48"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:74"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:77"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:93"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:95"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:98"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:224"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:447"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:495"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:554"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:593"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-push.ts:645"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:423"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:428"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:436"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:451"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:561"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:567"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:585"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:591"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:632"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2363"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2371"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2522"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2570"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2571"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2595"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2598"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2659"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2744"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2783"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/db/spanner-store.ts:2786"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:197"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:216"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:250"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:545"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:2608"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/index.ts:2613"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/portal/collect.ts:340"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/portal/collect.ts:342"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:86"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:90"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:166"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:185"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:236"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:237"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:242"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/registry/drop-repo.ts:243"], symbol = "SpannerStore", need = "link", found = "type use line" },
+]
+file = [
+  { path = "__tests__/batchwrite-byte-cap-omni.test.ts", lines = [43, 44, 62, 67] },
+  { path = "__tests__/batchwrite-idempotency.test.ts", lines = [273, 279, 498, 499, 500, 501] },
+  { path = "__tests__/batchwrite-recovery-omni.test.ts", lines = [80, 122, 143, 172, 415, 442] },
+  { path = "__tests__/cli-cross-repo-omni.test.ts", lines = [132] },
+  { path = "__tests__/cloud-smoke.test.ts", lines = [240, 538] },
+  { path = "__tests__/cross-repo-failures-omni.test.ts", lines = [165, 241, 387, 410] },
+  { path = "__tests__/cross-repo-mcp-omni.test.ts", lines = [140] },
+  { path = "__tests__/delete-files-concurrent.test.ts", lines = [124] },
+  { path = "__tests__/drop-repo-omni.test.ts", lines = [66, 139, 167, 168, 183, 194, 208, 209, 220, 244, 245, 259, 260] },
+  { path = "__tests__/engineer-attach-omni.test.ts", lines = [115] },
+  { path = "__tests__/full-journey-omni.test.ts", lines = [174] },
+  { path = "__tests__/multi-repo-explore-omni.test.ts", lines = [213] },
+  { path = "__tests__/registry-chaos-omni.test.ts", lines = [101] },
+  { path = "__tests__/registry-failure-matrix-omni.test.ts", lines = [122, 203, 262, 401] },
+  { path = "__tests__/registry-job-lifecycle-omni.test.ts", lines = [127, 128, 152] },
+  { path = "__tests__/registry-plumbing-omni.test.ts", lines = [27] },
+  { path = "__tests__/restore-incoming-scoped.test.ts", lines = [108] },
+  { path = "__tests__/scip-sync-omni.test.ts", lines = [72, 78] },
+  { path = "__tests__/spanner-attach.test.ts", lines = [143, 166, 271, 287] },
+  { path = "__tests__/spanner-clamp.test.ts", lines = [65, 76, 79, 80] },
+  { path = "__tests__/spanner-client.test.ts", lines = [441] },
+  { path = "__tests__/spanner-push-auto-omni.test.ts", lines = [56, 57, 58, 61, 105, 121] },
+  { path = "__tests__/spanner-shard-omni.test.ts", lines = [57, 63, 64] },
+  { path = "__tests__/spanner-store.test.ts", lines = [56, 117] },
+  { path = "__tests__/stamp-dominant-cache.test.ts", lines = [89, 115] },
+  { path = "__tests__/stateless-writer-omni.test.ts", lines = [111, 116, 145, 169, 184, 199, 257, 279] },
+  { path = "__tests__/stored-source-omni.test.ts", lines = [122, 138, 148, 209] },
+]
+
+[[question]]
+id = "S6"
+group = "recorded"
+type = "Q6"
+step = 1
+text = "What is in src/db/spanner-push.ts?"
+query = "src/db/spanner-push.ts"
+view = "outline"
+today = { tool = "explore", args = { query = "src/db/spanner-push.ts" } }
+found = "git grep -n at 4ef0fe2: the top-level function and type lines of the file, then read; constants and nested functions left out"
+fact = [
+  { at = ["src/db/spanner-push.ts:46"], symbol = "RawSqlite", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:50"], symbol = "PushResult", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:74"], symbol = "openOrCreateSpannerStore", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:111"], symbol = "gitHead", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:132"], symbol = "extractorVersion", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:144"], symbol = "loadFileRefs", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:164"], symbol = "sqliteRowToNode", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:192"], symbol = "sqliteRowToEdge", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:212"], symbol = "shardOfPath", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:221"], symbol = "pushGraphToSpanner", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:386"], symbol = "PushDiff", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:413"], symbol = "computeFingerprint", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:428"], symbol = "localSlabContext", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:444"], symbol = "computePushDiff", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:493"], symbol = "pushFileSlabs", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:553"], symbol = "pushFileContents", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:591"], symbol = "restoreIncomingEdges", need = "listed", found = "definition line read" },
+  { at = ["src/db/spanner-push.ts:644"], symbol = "stampMetadata", need = "listed", found = "definition line read" },
+]
+
+[[question]]
+id = "S8"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Where is the Spanner schema DDL generated?"
+query = "where is the Spanner schema DDL generated"
+today = { tool = "explore", args = { query = "where is the Spanner schema DDL generated" } }
+found = "git grep -n at 4ef0fe2: -w getSpannerSchemaDDL"
+fact = [
+  { at = ["src/db/spanner-store.ts:148"], symbol = "getSpannerSchemaDDL", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "S9"
+group = "added"
+type = "Q4"
+step = 1
+text = "What breaks if `getSpannerSchemaDDL` changes, and which tests cover it?"
+query = "getSpannerSchemaDDL"
+view = "impact"
+total = 2
+found = "git grep -n at 4ef0fe2: -w getSpannerSchemaDDL; direct users only"
+fact = [
+  { at = ["src/db/spanner-store.ts:445"], symbol = "getSpannerSchemaDDL", need = "link", found = "call in the same file" },
+  { at = ["__tests__/delete-files-concurrent.test.ts:189"], symbol = "getSpannerSchemaDDL", need = "link", found = "call line in a test, imported by an import statement" },
+]
+
+[[question]]
+id = "S10"
+group = "added"
+type = "Q5"
+step = 1
+text = "How does `pushToSpanner` reach `shardOfPath`?"
+query = "pushToSpanner -> shardOfPath"
+view = "path"
+found = "index.ts pushToSpanner and spanner-push.ts pushGraphToSpanner read"
+fact = [
+  { at = ["src/index.ts:2364", "src/index.ts:2515"], symbol = "pushGraphToSpanner", need = "link", to = "src/db/spanner-push.ts:221", found = "pushToSpanner calls it" },
+  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", to = "src/db/spanner-push.ts:212", found = "pushGraphToSpanner calls it, inside its arrow inMyShard" },
+]
+
+[[question]]
+id = "S11"
+group = "added"
+type = "Q8"
+step = 1
+text = "Which references in BUNDLING.md are broken?"
+query = "BUNDLING.md"
+view = "drift"
+found = "every relative Markdown link of the four trees checked against git ls-tree"
+fact = [
+  { at = ["BUNDLING.md:44"], symbol = "install.sh", need = "listed", found = "target not in the tree" },
+  { at = ["BUNDLING.md:48"], symbol = "scripts/npm-shim.js", need = "listed", found = "target not in the tree" },
+  { at = ["BUNDLING.md:56"], symbol = "install.ps1", need = "listed", found = "target not in the tree" },
+  { at = ["BUNDLING.md:62"], symbol = ".github/workflows/release.yml", need = "listed", found = "target not in the tree" },
+]
