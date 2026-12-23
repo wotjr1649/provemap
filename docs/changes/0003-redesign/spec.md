@@ -249,7 +249,7 @@ JavaScript, Python, Go and Java keep their present by-name facts until their tur
 
 | Gate | Test | Pass | Today |
 |---|---|---|---|
-| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 25 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. Of the added questions, and of at least 10 the owner writes and the implementer does not see: 60% correct after step 1, 85% after step 2 (*initial*, each group) | 3 correct, 6 wrong |
+| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 25 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. Of the added questions, and of at least 10 *unseen* ones (below): 60% correct after step 1, 85% after step 2 (*initial*, each group) | 3 correct, 6 wrong |
 | G2 Agent comparison | At least 12 tasks, half of them flow or impact, 3 runs each: `rg` only, provemap, and one existing graph tool. Correctness scored without knowing the arm | Below | Never measured |
 | G3 Precision | Goldens per language and level, references that leave their definition scope reported apart. Also reported: the share of code files with a link from another file | The floors above, `exact` with a Wilson lower bound of 0.98; TypeScript and Rust recall not below today's; one held-out run at the end | `resolved` 1.000 on development corpora; the Python trial above |
 | G4 Equality | One seeded lane over all languages, one test per invalidation rule, the corpus differentials | Incremental equals full | Holds |
@@ -269,6 +269,12 @@ pyright would be a second judge if the owner allows it. Its call hierarchy is no
 **G1 is run by rule.** The question text is fixed. `query` is the names in the question, or its words when it names
 none; `view` is fixed by the question's type. A wrong answer is excused only by a warning that names the gap that
 caused it.
+
+**The unseen questions** come from what agents really looked for: searches and file reads in the owner's Claude Code and
+Codex sessions, in Bash and in PowerShell. Someone other than the implementer draws them at random from those that ask
+one of Q1 to Q8 of one of the four trees, checks the expected facts against the source, and fixes the list before any
+answer is scored. The implementer does not see it before the step is judged. The file stays outside the repository, and
+no text of a session enters the repository. The owner may add questions of their own.
 
 **G5's limits** are kept although no run has met them all; plan.md, "What the profile showed", says what is needed.
 
@@ -294,6 +300,14 @@ provemap *gains* over another arm on flow and impact tasks when one of these hol
 
 A task fails when most of its runs give a wrong or incomplete answer. The difference is taken per task between medians
 of its runs, and counts only when its 95% bootstrap interval, resampled over tasks, excludes zero.
+
+**Does the agent choose provemap by itself?** The product exists so that a coding agent asks it instead of searching and
+reading files, without the user saying so. So the provemap arm runs twice: installed only, and installed with a short
+guidance that says when to ask provemap and when `rg` is better. It gives no order and blocks nothing, because an agent
+told to use a graph as its primary tool cost 48% more in one test. Each run records whether and how often the agent
+chose provemap, its searches (`grep`, `rg`, `git grep`, `findstr`, `Select-String`, the host's own search tool), its file
+reads (`cat`, `head`, `tail`, `sed`, `type`, `Get-Content`, the host's own read tool) and its tokens. Some tasks run on
+Codex with PowerShell, the others on Claude Code. The guidance ships only if it brings a gain over "installed only".
 
 For every task the run also records what the agent searched after a provemap answer. That is the list of what the
 answer lacked, and the first thing to fix.
