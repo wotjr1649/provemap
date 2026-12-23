@@ -1043,7 +1043,8 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bo
         "SELECT path, kind, qualified_name, ordinal, {} AND (s.kind IN ('{}', '{}') OR EXISTS (SELECT 1
              FROM edge_targets t WHERE t.site_path = s.path AND t.site_start = s.name_start AND t.site_end = s.name_end))
          FROM symbols AS s WHERE ({cond}) AND NOT {}
-         ORDER BY path, name_start, kind, ordinal",
+         -- `+path`: ordered by the key itself, SQLite reads the whole table rather than the index of the name
+         ORDER BY +path, name_start, kind, ordinal",
         binding_sql("s.kind"),
         crate::rust::kind::USE,
         crate::typescript::kind::EXPORT,
