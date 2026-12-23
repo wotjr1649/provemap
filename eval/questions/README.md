@@ -35,7 +35,7 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
   a right `total` beside `truncated`). A bare `truncated` excuses nothing.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the total is wrong, or the answer says `complete` and a fact is missing,
-  a place was cut, or (views users, uses, impact, path) a fact is named without a link.
+  a `link` fact is only listed, a place was cut, or (views users, uses, impact, path) any fact is named without a link.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and

@@ -276,6 +276,12 @@ fn complete_is_wrong_when_a_fact_is_only_listed_or_a_place_was_cut() {
     assert_eq!(score(&q, &cut).verdict, Verdict::Wrong);
     let whole = answer(linked, json!({"complete":true}));
     assert_eq!(score(&q, &whole).verdict, Verdict::Correct);
+    // Without a view, a `link` fact that is only listed is just as open.
+    let mut plain = question();
+    plain.view = None;
+    let open = vec![edge("a.rs", 3, "candidate"), edge("b.rs", 7, "candidate")];
+    let open = answer(open, json!({"complete":true}));
+    assert_eq!(score(&plain, &open).verdict, Verdict::Wrong);
 }
 
 #[test]

@@ -405,7 +405,8 @@ pub fn score(q: &Question, a: &Answer) -> Score {
         q.view.as_deref(),
         Some("users" | "uses" | "impact" | "path")
     );
-    if a.complete && (!missing.is_empty() || a.cut || linking && unlinked) {
+    let listed_only = short.contains("listed, not linked");
+    if a.complete && (!missing.is_empty() || a.cut || listed_only || linking && unlinked) {
         violations.push("says complete".into());
     }
     if !violations.is_empty() {
