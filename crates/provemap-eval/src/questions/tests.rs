@@ -185,6 +185,31 @@ fn every_fact_of_one_route_is_enough_and_halves_of_two_are_not() {
         whole.note
     );
     assert_eq!(linked(&[("a.rs", 1), ("b.rs", 2)]).verdict, Verdict::Wrong);
+
+    // The best verdict of a route counts, not the route with the most facts met: a whole short route beats a longer
+    // one met in part, and a route that is all there but only listed beats a half-linked one.
+    q.fact.extend([fact("b.rs:3", "b"), fact("b.rs:4", "b")]);
+    let short = [
+        ("a.rs", 1),
+        ("a.rs", 2),
+        ("b.rs", 1),
+        ("b.rs", 2),
+        ("b.rs", 3),
+    ];
+    let edges = short.iter().map(|(p, n)| edge(p, *n, "resolved")).collect();
+    let s = score(&q, &answer(edges, json!({})));
+    assert_eq!((s.verdict, s.found, s.wanted), (Verdict::Correct, 2, 2));
+    q.fact.truncate(4);
+    q.fact.iter_mut().for_each(|f| f.need = Need::Link);
+    let edges = vec![
+        edge("a.rs", 1, "candidate"),
+        edge("a.rs", 2, "candidate"),
+        edge("b.rs", 1, "resolved"),
+    ];
+    assert_eq!(
+        score(&q, &answer(edges, json!({}))).verdict,
+        Verdict::Partial
+    );
 }
 
 #[test]
@@ -274,6 +299,11 @@ fn complete_is_wrong_when_a_fact_is_only_listed_or_a_place_was_cut() {
     let linked = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "resolved")];
     let cut = answer(linked.clone(), json!({"complete":true,"truncated":true}));
     assert_eq!(score(&q, &cut).verdict, Verdict::Wrong);
+    // Every place is shown with its line.
+    let mut bare = linked.clone();
+    bare.push(json!({"direction":"in","status":"resolved","from":{"path":"d.rs","name":"f"}}));
+    let bare = answer(bare, json!({"complete":true}));
+    assert_eq!(score(&q, &bare).verdict, Verdict::Wrong);
     let whole = answer(linked, json!({"complete":true}));
     assert_eq!(score(&q, &whole).verdict, Verdict::Correct);
     // Without a view, a `link` fact that is only listed is just as open.
@@ -407,6 +437,10 @@ fn a_question_file_that_hides_a_question_is_refused() {
     ] {
         assert!(with(bad).is_err(), "{bad}");
     }
+
+    // One route alone is a misspelling, not a choice.
+    let one = base.replace("symbol = \"f\" }", "symbol = \"f\", route = \"a\" }");
+    assert!(parse(&format!("{one}type = \"Q1\"\nstep = 1\n")).is_err());
 
     // A file given besides the suite is the owner's, and says so.
     let dir = std::env::temp_dir().join(format!("provemap-eval-test-load-{}", std::process::id()));

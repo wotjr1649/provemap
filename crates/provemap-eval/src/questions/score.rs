@@ -345,18 +345,28 @@ fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
 }
 
 pub fn score(q: &Question, a: &Answer) -> Score {
-    // The route with the most facts met, then the fewest missing, then the first by name.
+    // Each route is judged by itself: the best verdict counts, then the most facts found.
+    let rank = |v| match v {
+        Verdict::Correct => 0,
+        Verdict::Partial => 1,
+        _ => 2,
+    };
+    routes(q)
+        .iter()
+        .map(|facts| judge(q, a, met(facts, a)))
+        .min_by_key(|s| (rank(s.verdict), Reverse(s.found)))
+        .expect("routes is never empty")
+}
+
+/// The score of an answer against one fact set, of which it has `met`.
+fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     let Met {
         wanted: facts,
         mut found,
         mut missing,
         short,
         unlinked,
-    } = routes(q)
-        .iter()
-        .map(|facts| met(facts, a))
-        .min_by_key(|m| (Reverse(m.found), m.missing.len()))
-        .expect("routes is never empty");
+    } = met;
     let wanted = facts + q.file.len();
     let done = |verdict, found, note: String| Score {
         verdict,
@@ -406,7 +416,9 @@ pub fn score(q: &Question, a: &Answer) -> Score {
         Some("users" | "uses" | "impact" | "path")
     );
     let listed_only = short.contains("listed, not linked");
-    if a.complete && (!missing.is_empty() || a.cut || listed_only || linking && unlinked) {
+    let unlined = a.claims.iter().any(|c| c.line == 0);
+    if a.complete && (!missing.is_empty() || a.cut || unlined || listed_only || linking && unlinked)
+    {
         violations.push("says complete".into());
     }
     if !violations.is_empty() {

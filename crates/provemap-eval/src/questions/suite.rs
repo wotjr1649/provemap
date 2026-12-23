@@ -186,6 +186,11 @@ fn check(q: &Question) -> Result<()> {
         q.step != Some(0) || q.note.is_some(),
         "{id}: step = 0 needs a note that says why"
     );
+    let routes: HashSet<&str> = q.fact.iter().filter_map(|f| f.route.as_deref()).collect();
+    ensure!(
+        routes.len() != 1,
+        "{id}: one route alone is no choice between routes"
+    );
     for f in &q.fact {
         let hop = q.view.as_deref() == Some("path");
         ensure!(
