@@ -22,8 +22,9 @@ Scope is a list of questions, not a list of languages. A feature that serves non
 | Q7 | Which procedures and tables does this code touch, and the reverse? | No |
 | Q8 | Which documents describe X, and which references broke? | Drift works; the reverse is hard to ask |
 
-Strings, configuration values and plain text belong to `rg`; provemap says so instead of returning nothing. The text
-search inside `users` and `impact` is only a check on the name asked for.
+Free text and configuration values belong to `rg`; provemap says so instead of returning nothing. Its own text search
+covers only the name asked for: as a check inside `users` and `impact`, and as the answer for a name without a
+definition ("Answers").
 
 ## Rules
 
@@ -135,19 +136,21 @@ could change that answer.
 - **One read-only MCP tool,** `explore(query, view?)`, with the same commands on the CLI. `status` is CLI only.
   - Without `view`: words, symbols, a path, or `A -> B`. Returns the best definitions with source, the links among
     them, users, documents and impact.
-  - `view` is `users`, `uses`, `impact`, `path`, `outline` or `drift`, across code, SQL and documents. Returns
-    `file:line` lines, each with its source line, because a bare position makes the agent open the file again.
+  - `view` is `users`, `uses`, `impact`, `path`, `outline` or `drift`, across code, SQL and documents. Places are
+    grouped by file (its repository path), then by the definition around them, each with its line number, level and
+    source line, because a bare position makes the agent open the file again. "Many places" is the one exception.
   - CodeGraph removed its separate trace tool because agents rarely picked it. G2 records which views agents use; an
     unused one is removed.
-- **An answer says whether it is complete, and on what ground.** `complete` appears only when every text line that uses
-  the name is accounted for (linked, a use of another definition, a comment or a string), no file that could hold a use
-  is unread or unparsed, and nothing was cut. It means complete *by name*: a name computed at run time is not covered.
-  Otherwise the answer lists what is open, with its lines. A wrong `complete` is a wrong answer in G1.
+- **An answer says whether it is complete, and on what ground.** `complete` appears only when every text line that
+  uses the name is accounted for (linked, a use of another definition, a comment or a string), no file that could hold
+  a use is unread or unparsed, and every place is shown with its line number, none left out or only counted. It means
+  complete *by name*: a name computed at run time is not covered. Otherwise the answer lists what is open, with its
+  lines. A wrong `complete` is a wrong answer in G1.
 - **What an answer leaves open, the agent goes after.** So a path answer gives every route, or their number and how the
   others differ, and an impact answer says which functions on the way have no user.
 - **The tool description states two facts,** not an order: `users` and `impact` already include the text search for the
   name, and an answer says when it is complete. Telling agents to prefer a graph tool raised cost by 48% in one test.
-- Plain text, grouped by symbol, without byte offsets or internal keys. Source lines carry their line number, so
+- Plain text, grouped by file and definition, without byte offsets or internal keys. Source lines carry their line number, so
   repository text cannot pass for an answer line; names and paths stay escaped.
 - **Any reasonable target works:** bare method name, `Type::method`, `Type.method`, `file:name`, `name()`. An import
   alias stands for its definition. Several matches are listed, definitions first.
@@ -163,13 +166,35 @@ could change that answer.
   unknown receiver) and `possible` targets. "No path" is said only when no end was left open.
 - **Text cross-check:** `users` and `impact` also search the indexed code and document files, linked language or not,
   for lines that use the name like the link kind (a call, an import), without its definitions. The answer gives the
-  number of unlinked lines and the first few; above 50 (*initial*), the number per directory. Lines that name it only in
-  a comment, string or document are listed after them: a rename must change those too, and in one study every graph arm
-  failed on such a comment. "No users" is said only when links, `possible` users and unlinked lines are all zero.
-  Matching lines in `data` files are only counted.
+  number of unlinked lines and lists them as places marked `text`; "Many places" applies to them too. Lines that name
+  it only in a comment, string or document are listed after them: a rename must change those too, and in one study
+  every graph arm failed on such a comment. "No users" is said only when links, `possible` users and unlinked lines
+  are all zero. Matching lines in `data` files are only counted.
+- **A name without a definition** (an environment variable, a setting, a key) is answered from the text.
+  - When: the query is one token without spaces that holds a capital letter, a digit, `_`, `-` or `.`; it is no path;
+    and it reaches no definition in any form of "Any reasonable target works", an import alias included, case
+    included. Definitions that only start with it are listed first.
+  - What: the lines of indexed code and document files that contain the token with no letter, digit or `_` beside it,
+    grouped as in a view, in the order of the roles, and marked `text`. They are not links and count in no path, impact
+    or link total. `users` and `impact` give the same answer; the other views say that there is no definition.
+  - Matches in `data` files are only counted, and a test covers this route as it does the others. A credential written in
+    source code can be found this way by the name of its key, as with `rg`.
+  - Without a match, "Words" applies.
 - **Budget** (*initial*): 1,000 tokens with a `view` (the trial's answers took 175 to 910), 3,000 without, a token counted as four characters. It does not grow
   with the repository, because answer size is a main cost. Named definitions come first; one that is too long is cut to
   its signature and first lines, with the lines to read next. A cut answer says what was cut and how to get it.
+- **Many places:** when the list of a `users`, `impact` or text answer does not fit the budget, detail is dropped
+  before places, only as much as needed, and the answer says what was dropped. The order: (1) source lines, from the
+  end of the list; (2) the lines of tests, which become a count per test file and level; (3) the names of the
+  definitions around the places, from the end; (4) places: lines that name it only in a comment, string or document
+  first, then `possible` ones, indirect users from the farthest, test files, other unlinked lines (counted per
+  directory) and direct users, each time with the number left out. A place still listed keeps its file, line number
+  and level, so links, `possible` targets and text matches are never mixed. The longest recorded question has 93
+  direct users in 86 definitions and 101 lines in 36 test files: about 5,300 characters with every name, 2,800 with
+  none (estimates). `uses` drops only source lines, and then places from the end, with their number; the names of what
+  is used stay.
+- **The line format** of an answer is written in docs/architecture.md with the change that introduces it, and a test
+  reads the example below by it; G1's scorer reads the same format.
 - **No answer quotes a `data` file:** it, or a definition in it, is shown by name and path only. The rule names what may
   be quoted, not what may not, so an unknown kind of file is safe. A client's own ignore rules do not bind an MCP
   server, and CodeGraph once printed a password this way. provemap did too, by two routes: the first 1,024 characters of
@@ -186,13 +211,17 @@ Example (illustrative):
 
 ```text
 explore fold_case view=users                       graph 42, current
-fold_case  fn  confine.rs:120
-  exact   Root::resolve        confine.rs:210   let key = fold_case(name);
-  scoped  Watcher::classify    watch.rs:88      if fold_case(&rel) == self.data {
-2 functions, 2 lines; tests: confine.rs (3)
+fold_case  fn  src/confine.rs:120
+src/confine.rs
+  Root::resolve       210  exact   let key = fold_case(name);
+src/watch.rs
+  Watcher::classify   88   scoped  if fold_case(&rel) == self.data {
+tests/confine.rs
+  folds_names         31   exact   assert_eq(fold_case("A"), "a");
+3 functions, 3 lines, 1 of them in tests
 NOT complete, 2 lines open:
-  possible, unknown receiver   cli.rs:41        opts.fold_case(arg)
-  text only, inside a macro    main.rs:166      check!(fold_case(a), b);
+  possible, unknown receiver   src/cli.rs:41    opts.fold_case(arg)
+  text only, inside a macro    src/main.rs:166  check!(fold_case(a), b);
 ```
 
 ### SQL and documents
