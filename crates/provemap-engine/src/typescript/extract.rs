@@ -65,6 +65,8 @@ struct Scope {
     parent: Option<usize>,
     /// Where `var` declarations go: functions, modules, namespaces and static blocks.
     hoist: bool,
+    /// The body of a namespace or module: what it declares is no local.
+    module: bool,
     /// The top level of a script file, or `declare global`: its declarations are global.
     global: bool,
     /// Code past the depth bound below may declare any name here.
@@ -452,6 +454,17 @@ impl<'t> Ex<'t> {
         s
     }
 
+    /// Whether a scope or one around it is neither the file nor a namespace or module body.
+    fn in_body(&self, mut s: usize) -> bool {
+        while let Some(parent) = self.scopes[s].parent {
+            if !self.scopes[s].module {
+                return true;
+            }
+            s = parent;
+        }
+        false
+    }
+
     fn hoist_scope(&self, mut s: usize) -> usize {
         while !self.scopes[s].hoist {
             match self.scopes[s].parent {
@@ -510,6 +523,11 @@ impl<'t> Ex<'t> {
         attributes: Vec<String>,
     ) -> usize {
         let text = self.text(name);
+        let mut attributes = attributes;
+        // a variable of a function or block, at any depth below the module or a namespace
+        if kind == kind::VARIABLE && self.in_body(scope) {
+            attributes.push("local".to_string());
+        }
         let exported = exported || self.scopes[scope].implicit;
         let v = self.visibility(scope, exported);
         let i = self.add_symbol(kind, text, span(name), item, None, v, attributes);
@@ -706,6 +724,7 @@ impl<'t> Ex<'t> {
                 // `declare global { … }`: a block of global declarations
                 if let Some(block) = named(n).into_iter().find(|c| c.kind() == "statement_block") {
                     let gs = self.open(block, sc, true);
+                    self.scopes[gs].module = true;
                     self.scopes[gs].global = true;
                     self.merge_global(gs);
                     let saved = (std::mem::take(&mut self.names), self.parent.take());
@@ -1372,6 +1391,7 @@ impl<'t> Ex<'t> {
                 let v = self.visibility(sc, ex);
                 let i = self.add_symbol(kind::AMBIENT_MODULE, &t, span(name), n, None, v, vec![]);
                 let ms = self.open(n, sc, true);
+                self.scopes[ms].module = true;
                 self.scopes[ms].merge = Some((MERGE_OPAQUE, sc, String::new()));
                 self.scopes[ms].implicit = body.is_some_and(|b| !export_declarations(b));
                 if let Some(b) = body {
@@ -1385,6 +1405,7 @@ impl<'t> Ex<'t> {
                         .is_some_and(|p| p.kind() == "ambient_declaration") =>
             {
                 let gs = self.open(n, sc, true);
+                self.scopes[gs].module = true;
                 self.scopes[gs].global = true;
                 self.merge_global(gs);
                 if let Some(b) = body {
@@ -1397,6 +1418,7 @@ impl<'t> Ex<'t> {
             "identifier" => {
                 let i = self.declare(sc, name, kind::NAMESPACE, n, ex, vec![]);
                 let ns = self.open(n, sc, true);
+                self.scopes[ns].module = true;
                 self.merge_body(ns, MERGE_NS, sc, name);
                 self.scopes[ns].implicit =
                     self.ambient(n) && body.is_some_and(|b| !export_declarations(b));
@@ -1425,6 +1447,7 @@ impl<'t> Ex<'t> {
                 parts.reverse();
                 let first = self.declare(sc, parts[0], kind::NAMESPACE, n, ex, vec![]);
                 let ns = self.open(n, sc, true);
+                self.scopes[ns].module = true;
                 self.scopes[ns].merge = Some((MERGE_OPAQUE, sc, String::new()));
                 self.scopes[ns].implicit =
                     self.ambient(n) && body.is_some_and(|b| !export_declarations(b));

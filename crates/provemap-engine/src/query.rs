@@ -196,7 +196,22 @@ fn in_counts(c: &Connection, key: &Key) -> Result<Value> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// bindings
+// locals and bindings
+
+/// The condition on a `symbols` row `t` that it is a local or a parameter. Such a row is stored for the resolvers, is no
+/// search result, and shows in an answer only when it is asked for by position.
+fn local_sql(t: &str) -> String {
+    use crate::{rust::kind as rust, typescript::kind as ts};
+    format!(
+        "({t}.kind IN ('{}', '{}', '{}') OR {t}.kind = '{}' AND {t}.attributes NOT LIKE '%\"property\"%'
+         OR {t}.kind = '{}' AND {t}.attributes LIKE '%\"local\"%')",
+        rust::LOCAL,
+        rust::GENERIC,
+        ts::TYPE_PARAMETER,
+        ts::PARAMETER,
+        ts::VARIABLE
+    )
+}
 
 /// The condition on the symbol kind `column` that it only binds a name to something declared elsewhere.
 fn binding_sql(column: &str) -> String {
@@ -212,16 +227,39 @@ fn binding_sql(column: &str) -> String {
     )
 }
 
+fn is_local(c: &Connection, key: &Key) -> Result<bool> {
+    let sql = format!(
+        "SELECT {} FROM symbols AS s WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
+        local_sql("s")
+    );
+    Ok(c.prepare_cached(&sql)?
+        .query_row(
+            params![key.path, key.kind, key.qualified_name, key.ordinal],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// The symbols of files, for the innermost definition around a site.
 #[derive(Default)]
-struct Owners(HashMap<String, Vec<(Key, i64, i64)>>);
+struct Owners {
+    /// A local may own a site only when the answer was asked for by position.
+    locals: bool,
+    files: HashMap<String, Vec<(Key, i64, i64)>>,
+}
 
 impl Owners {
     fn symbols(&mut self, c: &Connection, path: &str) -> Result<&Vec<(Key, i64, i64)>> {
-        if !self.0.contains_key(path) {
-            let mut stmt = c.prepare_cached(
-                "SELECT kind, qualified_name, ordinal, item_start, item_end FROM symbols WHERE path = ?1",
-            )?;
+        if !self.files.contains_key(path) {
+            let hidden = if self.locals {
+                String::new()
+            } else {
+                format!(" AND NOT {}", local_sql("s"))
+            };
+            let mut stmt = c.prepare_cached(&format!(
+                "SELECT kind, qualified_name, ordinal, item_start, item_end FROM symbols AS s WHERE path = ?1{hidden}"
+            ))?;
             let rows = stmt
                 .query_map([path], |r| {
                     Ok((
@@ -236,9 +274,9 @@ impl Owners {
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            self.0.insert(path.into(), rows);
+            self.files.insert(path.into(), rows);
         }
-        Ok(&self.0[path])
+        Ok(&self.files[path])
     }
 
     /// The definition with the smallest item span that contains the site (ties: the later start, then key order).
@@ -370,7 +408,9 @@ fn explore(
     );
     let sym = |rank: u8, cond: String| {
         format!(
-            "SELECT 's', path, kind, qualified_name, ordinal, name_start, {rank} FROM symbols WHERE {cond}"
+            "SELECT 's', path, kind, qualified_name, ordinal, name_start, {rank} FROM symbols AS s
+             WHERE ({cond}) AND NOT {}",
+            local_sql("s")
         )
     };
     let mut hits = vec![
@@ -467,7 +507,9 @@ fn explore(
         let from = "FROM names_fts JOIN names n ON n.id = names_fts.rowid";
         hits.push(format!(
             "SELECT 's', s.path, s.kind, s.qualified_name, s.ordinal, s.name_start, 3 {from}
-             JOIN symbols s ON s.path = n.path AND (s.name = n.text OR s.qualified_name = n.text) WHERE names_fts MATCH {pm}"
+             JOIN symbols s ON s.path = n.path AND (s.name = n.text OR s.qualified_name = n.text) WHERE names_fts MATCH {pm}
+             AND NOT {}",
+            local_sql("s")
         ));
         hits.push(format!(
             "SELECT 'a', a.path, '@anchor', a.anchor, 0, a.start,
@@ -615,6 +657,8 @@ const EDGE_COLS: &str = "e.site_path, e.site_start, e.site_end, e.site_kind, e.k
 struct EdgeFilter {
     kinds: Vec<String>,
     statuses: Vec<String>,
+    /// Whether edges that lead only to locals are wanted.
+    locals: bool,
 }
 
 impl EdgeFilter {
@@ -627,8 +671,24 @@ impl EdgeFilter {
         if !self.statuses.is_empty() {
             out += &format!(" AND e.status IN ({})", in_list(p, &self.statuses));
         }
+        if !self.locals {
+            out += &without_local_edges();
+        }
         out
     }
+}
+
+/// The clause on the edge alias `e` that drops an edge whose targets are all locals.
+fn without_local_edges() -> String {
+    const SITE: &str =
+        "x.site_path = e.site_path AND x.site_start = e.site_start AND x.site_end = e.site_end
+         AND x.site_kind = e.site_kind";
+    format!(
+        " AND (NOT EXISTS (SELECT 1 FROM edge_targets x WHERE {SITE}) OR EXISTS (SELECT 1 FROM edge_targets x
+         LEFT JOIN symbols y ON y.path = x.path AND y.kind = x.kind AND y.qualified_name = x.qualified_name
+              AND y.ordinal = x.ordinal WHERE {SITE} AND NOT coalesce({}, 0)))",
+        local_sql("y")
+    )
 }
 
 fn edge_rows(c: &Connection, sql: &str, p: Vec<Sql>) -> Result<Vec<EdgeRow>> {
@@ -752,6 +812,17 @@ fn out_edges(
         }
         _ => owned_edges(c, owners, key, filter, need),
     }
+}
+
+/// The targets an answer lists: without the locals, unless it was asked for by position.
+fn shown_targets(c: &Connection, e: &EdgeRow, locals: bool) -> Result<Vec<Key>> {
+    let mut out = vec![];
+    for key in edge_targets(c, e)? {
+        if locals || !is_local(c, &key)? {
+            out.push(key);
+        }
+    }
+    Ok(out)
 }
 
 fn edge_targets(c: &Connection, e: &EdgeRow) -> Result<Vec<Key>> {
@@ -969,11 +1040,12 @@ fn file_sql(column: &str, folded: &str) -> String {
     )
 }
 
-/// The symbols that meet `cond`.
+/// The definitions and bindings (never locals) that meet `cond`.
 fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<Vec<Key>> {
     let sql = format!(
-        "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE {cond}
-         ORDER BY path, name_start, kind, ordinal"
+        "SELECT path, kind, qualified_name, ordinal FROM symbols AS s WHERE ({cond}) AND NOT {}
+         ORDER BY path, name_start, kind, ordinal",
+        local_sql("s")
     );
     Ok(c.prepare_cached(&sql)?
         .query_map(params_from_iter(p), |r| {
@@ -1047,7 +1119,7 @@ fn binding_definition(c: &Connection, key: &Key) -> Result<Option<Key>> {
         })
         .optional()?;
     match target {
-        Some(t) if !is_binding(c, &t.kind)? => Ok(Some(t)),
+        Some(t) if !is_binding(c, &t.kind)? && !is_local(c, &t)? => Ok(Some(t)),
         _ => Ok(None),
     }
 }
@@ -1136,14 +1208,22 @@ fn relations(
             .filter(|d| (1..=3).contains(d))
             .ok_or_else(|| invalid("depth must be 1 to 3"))?,
     };
-    let filter = EdgeFilter {
+    let mut filter = EdgeFilter {
         kinds: list_arg(args, "kinds")?,
         statuses: list_arg(args, "status")?,
+        locals: false,
     };
     let line = args
         .get("line_span")
         .and_then(|v| Some((v.get("start_byte")?.as_i64()?, v.get("end_byte")?.as_i64()?)));
     let (resolution, root) = resolve_target(c, args)?;
+    // a file, a line of it, or the key of a local: the place itself is asked about
+    let by_position = resolution["how"] == "line"
+        || match &root {
+            Some(key) => key.kind == "@file" || is_local(c, key)?,
+            None => false,
+        };
+    filter.locals = by_position;
     collect_paths(&resolution, paths);
     let mut body = Map::new();
     body.insert("target_resolution".into(), resolution);
@@ -1153,7 +1233,10 @@ fn relations(
     };
     paths.insert(root.path.clone());
     let need = offset + limit + 1;
-    let mut owners = Owners::default();
+    let mut owners = Owners {
+        locals: by_position,
+        ..Owners::default()
+    };
     let mut hops: Vec<Hop> = vec![];
     let mut seen_sites: HashSet<Site> = HashSet::new();
     let mut visited: HashSet<Key> = HashSet::from([root.clone()]);
@@ -1212,7 +1295,7 @@ fn relations(
             for hop in &layer {
                 if hop.outgoing {
                     if hop.row.status != "unresolved" {
-                        next.extend(edge_targets(c, &hop.row)?);
+                        next.extend(shown_targets(c, &hop.row, by_position)?);
                     }
                 } else {
                     next.insert(
@@ -1258,7 +1341,7 @@ fn relations(
         if let Some(n) = e.count {
             edge["count"] = json!(n);
         }
-        let targets = edge_targets(c, e)?;
+        let targets = shown_targets(c, e, by_position)?;
         match e.status.as_str() {
             "resolved" => {
                 let key = targets

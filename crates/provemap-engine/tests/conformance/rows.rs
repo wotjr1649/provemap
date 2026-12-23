@@ -977,6 +977,24 @@ fn check_explore(data: &Path, key: &Value) -> Result<(), String> {
         _ => qn.to_string(),
     };
     let items = all_pages(data, "explore", &json!({"query": query}), "items", 7)?;
+    // a local is no search result (spec 0003, facts and linking 6)
+    let local: bool = read(data, |c| {
+        c.query_row(
+            "SELECT count(*) FROM symbols WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3
+             AND (kind IN ('local', 'generic', 'type_parameter')
+                  OR kind = 'parameter' AND attributes NOT LIKE '%\"property\"%'
+                  OR kind = 'variable' AND attributes LIKE '%\"local\"%')",
+            [path, kind, qn],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+    });
+    if local {
+        return match items.iter().any(|i| i["key"] == *key) {
+            true => Err(format!("explore {query:?} returns the local {key}")),
+            false => Ok(()),
+        };
+    }
     let at = items
         .iter()
         .position(|i| i["key"] == *key)

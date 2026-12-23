@@ -838,7 +838,7 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
   heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
-  do for `relations`, and an import alias matches its definition. Ranking:
+  do for `relations`, and an import alias matches its definition. Locals and parameters are not results. Ranking:
   exact qualified name, exact name, prefix, trigram; within one rank definitions before bindings (import, use,
   export), then by role (code, documents, tests, then fixtures and generated files, then data), then
   `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
@@ -862,6 +862,11 @@ qualified names; when none of the matches declares something (there is none, or 
 bindings), also against the names and their `Type::method` / `Type.method` endings, and each binding whose definition
 is proven stands for it; when still nothing matches, as `file:name`, where `file` is a path or its last parts.
 Several matches are listed as candidates, definitions first, and none is chosen.
+
+**Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
+and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
+search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
+target or as the owner of a site. Asked by position (a file, `path:line`, or a local's key) all of them are there.
 
 **Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
 list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source

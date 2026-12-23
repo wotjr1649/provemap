@@ -2213,3 +2213,80 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         );
     }
 }
+
+#[test]
+fn locals_and_parameters_are_answered_only_by_position() {
+    let data = graph(
+        "locals",
+        &[
+            (
+                "l.ts",
+                "export const shared = 1;\nexport class Box {\n    constructor(private width: number) {\n        const scratch = width;\n    }\n}\nexport function take<Kind>(arg: number) {\n    const inner = arg + shared;\n    return inner;\n}\nif (shared) {\n    const blocked = 2;\n}\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn f(param: u32) -> u32 {\n    let local = param;\n    local\n}\n",
+            ),
+        ],
+    );
+    for name in [
+        "inner", "arg", "scratch", "blocked", "Kind", "param", "local",
+    ] {
+        let answer = ask(&data, "explore", json!({"query": name}));
+        assert_eq!(answer["items"], json!([]), "{name}");
+        assert_eq!(found(&data, name), "not_found", "{name}");
+    }
+    assert_eq!(found(&data, "shared"), "l.ts shared");
+    let answer = ask(&data, "explore", json!({"query": "width"}));
+    let kinds: Vec<_> = answer["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["parameter"], "a parameter property is a member");
+
+    let targets = |target: Value| -> Vec<String> {
+        let answer = ask(
+            &data,
+            "relations",
+            json!({"target": target, "direction": "out"}),
+        );
+        let edges = answer["edges"].as_array().unwrap();
+        let mut names: Vec<_> = edges
+            .iter()
+            .filter_map(|e| e["to"]["key"]["qualified_name"].as_str())
+            .map(String::from)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    assert_eq!(targets(json!("take")), ["shared"]);
+    assert_eq!(targets(json!("f")), Vec::<String>::new());
+    let answer = ask(&data, "explore", json!({"query": "f"}));
+    assert_eq!(
+        answer["items"][0]["edge_counts"]["resolved"],
+        json!(0),
+        "{answer}"
+    );
+    // asked by position, they are there, and their keys can be followed
+    assert!(targets(json!("l.ts")).contains(&"take.arg".to_string()));
+    let file = ask(
+        &data,
+        "relations",
+        json!({"target": "src/lib.rs", "direction": "out"}),
+    );
+    let edges = file["edges"].as_array().unwrap();
+    let key = edges
+        .iter()
+        .map(|e| e["to"]["key"].clone())
+        .find(|k| k["kind"] == json!("local"))
+        .unwrap();
+    let users = ask(
+        &data,
+        "relations",
+        json!({"target": key, "direction": "in"}),
+    );
+    assert!(!users["edges"].as_array().unwrap().is_empty(), "{users}");
+}
