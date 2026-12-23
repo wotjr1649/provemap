@@ -46,9 +46,9 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
   place is shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
-A stated total is wrong when it is above the question's `total`, or below the number of places of the question (test-file
-lines included) that the answer itself shows as links inside the budget. Links to other places, such as indirect users,
-are not counted.
+A stated total is wrong when it is above the question's `total`, or below the number of places of the question
+(test-file lines included) that the answer itself shows as links inside the budget. Links to other places, such as
+indirect users, are not counted.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
 is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
