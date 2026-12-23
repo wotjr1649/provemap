@@ -2126,6 +2126,42 @@ fn explore_orders_by_role_and_status_counts_roles() {
     );
 }
 
+#[test]
+fn full_name_matches_are_one_rank_ordered_by_role() {
+    let top = "export function parse() {}\n";
+    let data = graph(
+        "full_name_order",
+        &[
+            ("src/z.rs", "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n"),
+            ("src/top.ts", top),
+            ("src/render.ts", "export function render() {}\n"),
+            ("src/use.ts", "import { parse } from \"./top\";\n"),
+            (
+                "tests/a.ts",
+                "import { render as parse } from \"../src/render\";\n",
+            ),
+            ("tests/b.ts", top),
+            ("docs.md", "# parse\n"),
+            ("src/longer.ts", "export function parser() {}\n"),
+        ],
+    );
+    let answer = ask(&data, "explore", json!({"query": "parse"}));
+    // definitions before bindings, then code, documents and tests, then the exact qualified name before the others
+    assert_eq!(
+        paths(&answer),
+        [
+            "src/top.ts",
+            "src/render.ts",
+            "src/z.rs",
+            "docs.md",
+            "tests/b.ts",
+            "src/use.ts",
+            "tests/a.ts",
+            "src/longer.ts",
+        ]
+    );
+}
+
 const FORMS: [(&str, &str); 5] = [
     (
         "src/lib.rs",

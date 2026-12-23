@@ -963,8 +963,81 @@ fn target_strings(edge: &Value) -> Vec<String> {
     out
 }
 
-/// `explore` finds `key` by its own name form, ranks exact qualified-name matches before every other match, and its counts agree
-/// with the edges `relations` lists.
+/// Whether `item` matches the whole of `query`: its path, its heading, or its qualified name, name or
+/// `Type::method` / `Type.method` ending.
+fn full_name(item: &Value, query: &str) -> bool {
+    let text = |field: &str| item[field].as_str().unwrap_or_default();
+    match text("kind") {
+        "file" => text("qualified_name").eq_ignore_ascii_case(query),
+        "anchor" => text("name") == query,
+        _ => {
+            let dotted = |s: &str| s.replace("::", ".");
+            let (spoken, qn) = (dotted(query), dotted(text("qualified_name")));
+            text("qualified_name") == query
+                || text("name") == query
+                || spoken.rsplit('.').next() == Some(text("name"))
+                    && (qn == spoken || qn.ends_with(&format!(".{spoken}")))
+        }
+    }
+}
+
+/// Where an item stands among the full-name matches: a binding after the definitions, then its role (a definition in a test
+/// range of its file is a test), then whether only its name matches, then its path and position.
+fn place_of(data: &Path, item: &Value, query: &str) -> (bool, u8, bool, String, i64) {
+    let text = |field: &str| item[field].as_str().unwrap_or_default();
+    let path = text("path").to_string();
+    let start = item["span"]["start_byte"].as_i64().unwrap();
+    let (role, tests): (String, String) = read(data, |c| {
+        c.query_row(
+            "SELECT role, test_spans FROM files WHERE path = ?1",
+            [&path],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    });
+    let mut role = match role.as_str() {
+        "code" => 0,
+        "document" => 1,
+        "test" => 2,
+        "fixture" | "generated" => 3,
+        _ => 4,
+    };
+    let tests: Vec<(i64, i64)> = serde_json::from_str(&tests).unwrap();
+    let symbol = !matches!(text("kind"), "file" | "anchor");
+    if symbol && tests.iter().any(|&(s, e)| s <= start && start < e) {
+        role = role.max(2);
+    }
+    let binding = matches!(
+        text("kind"),
+        "use" | "use_glob" | "import" | "import_alias" | "export" | "export_star"
+    );
+    (binding, role, text("qualified_name") != query, path, start)
+}
+
+fn check_order(data: &Path, query: &str, items: &[Value]) -> Result<(), String> {
+    let first_other = items
+        .iter()
+        .position(|i| !full_name(i, query))
+        .unwrap_or(items.len());
+    if items.iter().skip(first_other).any(|i| full_name(i, query)) {
+        return Err(format!(
+            "explore {query:?}: a match of the full name ranks after another match"
+        ));
+    }
+    let places: Vec<_> = items[..first_other]
+        .iter()
+        .map(|i| place_of(data, i, query))
+        .collect();
+    if !places.is_sorted() {
+        return Err(format!(
+            "explore {query:?}: the matches of the full name are out of order: {places:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// `explore` finds `key` by its own name form, ranks the matches of the full name before every other match and orders them
+/// (definitions before bindings, then role, then an exact qualified name before the others, then path and position), and its
+/// counts agree with the edges `relations` lists.
 fn check_explore(data: &Path, key: &Value) -> Result<(), String> {
     let (path, kind, qn) = (
         key["path"].as_str().unwrap(),
@@ -1006,17 +1079,7 @@ fn check_explore(data: &Path, key: &Value) -> Result<(), String> {
             ));
         }
     } else {
-        let exact = |i: &Value| {
-            i["qualified_name"] == json!(qn)
-                && i["kind"] != json!("anchor")
-                && i["kind"] != json!("file")
-        };
-        let first_other = items.iter().position(|i| !exact(i)).unwrap_or(items.len());
-        if items.iter().skip(first_other).any(exact) {
-            return Err(format!(
-                "explore {query:?}: an exact qualified-name match ranks after another match"
-            ));
-        }
+        check_order(data, &query, &items)?;
     }
     let item = &items[at];
     let out = all_pages(

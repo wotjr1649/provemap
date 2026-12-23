@@ -449,7 +449,7 @@ fn explore(
                 &bind(&mut p, Sql::Text(fold_case(&file.replace('\\', "/"))))
             )
         );
-        hits.push(sym(0, cond));
+        hits.push(sym(1, cond));
     }
     // an import alias stands for its definition
     let bindings = symbol_keys(
@@ -461,13 +461,6 @@ fn explore(
     for binding in bindings {
         definitions.extend(binding_definition(c, &binding)?);
     }
-    // with nothing declared under that exact name, what an alias stands for is as good as an exact match
-    let declared = symbol_keys(
-        c,
-        &format!("qualified_name = ?1 AND NOT {}", binding_sql("kind")),
-        &[called.to_owned()],
-    )?;
-    let alias_rank = u8::from(!declared.is_empty());
     for key in definitions {
         let cond = format!(
             "path = {} AND kind = {} AND qualified_name = {} AND ordinal = {}",
@@ -476,7 +469,7 @@ fn explore(
             bind(&mut p, Sql::Text(key.qualified_name)),
             bind(&mut p, Sql::Integer(key.ordinal))
         );
-        hits.push(sym(alias_rank, cond));
+        hits.push(sym(1, cond));
     }
     // path#anchor: every split at a '#', since a path may contain one
     for (i, _) in q.match_indices('#') {
@@ -534,9 +527,10 @@ fn explore(
          SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r, {ROLE_ORDER} AS o
          FROM hit JOIN files f ON f.path = hit.path{lang}
          GROUP BY hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start
-         ORDER BY r, {}, o, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
+         ORDER BY max(r, 1), {}, o, r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
         hits.join(" UNION ALL "),
-        // definitions before the bindings that only name them
+        // Ranks 0 (an exact qualified name or path) and 1 (every other match of the full name) are one rank: within it the
+        // definitions come before the bindings, then the role orders, and only then the exact one goes first.
         binding_sql("hit.kind")
     );
     let rows = c
