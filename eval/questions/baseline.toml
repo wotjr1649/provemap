@@ -3,7 +3,7 @@
 status = "BASELINE (not a pass)"
 product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
-eval_commit = "99556735bf5203947a068f6d5721d8e7a84326a2"
+eval_commit = "bd39fa18241a1db9cacfc9263c83341ac3df3aa2"
 eval_sources_changed = false
 provemap = "provemap 0.1.0"
 provemap_blake3 = "531f572a1aa687315f150efe096f9c0cc20311ab50ee2939433cdb707ae14c81"
@@ -15,25 +15,25 @@ platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
 name = "codegraph"
 repository = "https://github.com/colbymchenry/codegraph"
 commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
-questions_blake3 = "55ac434a35cd3da368fd8410a0e9eea63d773876cdd4655a310ebffc75c82c63"
+questions_blake3 = "9bbe96fb55d4a7a3f3dbbc77790db627fada4d011afab7ba52455ed75920e58e"
 
 [[tree]]
 name = "graphify"
 repository = "https://github.com/Graphify-Labs/graphify"
 commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
-questions_blake3 = "9ac550ac8545ba62e9d0a0f12c174708fa09ac0518b4a6651a0d4bc2c345f7c9"
+questions_blake3 = "37eddcac391e68e4753bfe5427ace7a34345648aa698bc138d934dd6dfc791d2"
 
 [[tree]]
 name = "provemap"
 repository = "https://github.com/wotjr1649/provemap"
 commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
-questions_blake3 = "7f3672793af22cc4a1e22cfabefc3b668f78a7a11d1874477d93c18ed6b65bec"
+questions_blake3 = "4b09462ffc9a3cf7516c11df1dc327e75ba3aee22189484e855ed464f6ee3759"
 
 [[tree]]
 name = "spannercg"
 repository = "https://github.com/cloudspannerecosystem/spannercg"
 commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
-questions_blake3 = "3462dc3221fe89eb42cd0367d491358ebaff5a3ae21316d12ae11ec09d8259b7"
+questions_blake3 = "2b8f771ba814d7431294c2a209d75141f2a47dfbb31b7d0e02cc5549018b6db5"
 
 [[result]]
 id = "C1"
