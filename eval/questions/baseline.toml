@@ -3,7 +3,7 @@
 status = "BASELINE (not a pass)"
 product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
-eval_commit = "11540e83893d9cb8e6e23527416adee736f49ac8"
+eval_commit = "d73bb1fdfb0457c1767189b93444cc292e1a27c2"
 eval_sources_changed = false
 provemap = "provemap 0.1.0"
 provemap_blake3 = "531f572a1aa687315f150efe096f9c0cc20311ab50ee2939433cdb707ae14c81"
@@ -21,13 +21,13 @@ questions_blake3 = "55ac434a35cd3da368fd8410a0e9eea63d773876cdd4655a310ebffc75c8
 name = "graphify"
 repository = "https://github.com/Graphify-Labs/graphify"
 commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
-questions_blake3 = "2a070ee31c01a4b979d3f4cf942cabd8d2378552473e24e6852fec2c3021a888"
+questions_blake3 = "9ac550ac8545ba62e9d0a0f12c174708fa09ac0518b4a6651a0d4bc2c345f7c9"
 
 [[tree]]
 name = "provemap"
 repository = "https://github.com/wotjr1649/provemap"
 commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
-questions_blake3 = "1cf8a08281f68c42f9e3eeeaa074256293123f905636b3cb975754d6e9ac6d3b"
+questions_blake3 = "7f3672793af22cc4a1e22cfabefc3b668f78a7a11d1874477d93c18ed6b65bec"
 
 [[tree]]
 name = "spannercg"
