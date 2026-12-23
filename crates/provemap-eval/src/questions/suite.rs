@@ -48,7 +48,7 @@ pub struct Question {
     pub query: String,
     pub view: Option<String>,
     pub today: Option<Call>,
-    /// The number of uses of the name, where the question asks for all of them: the lines of code that use it (README).
+    /// The number of uses of what the question asks about, where it asks for all of them (README, "use").
     pub total: Option<u64>,
     pub note: Option<String>,
     #[allow(dead_code, reason = "recorded for reviewers")]
@@ -98,7 +98,7 @@ pub struct Fact {
     pub found: String,
 }
 
-/// A test file and its lines that use the name, where a question has more than 30 uses.
+/// A test file and its lines that are uses, where a question has more than 30 uses.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileUses {

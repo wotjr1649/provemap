@@ -419,8 +419,8 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     if let Some(c) = wrong_target(q, a) {
         violations.push(format!("wrong target at {}:{}", c.path, c.line));
     }
-    // A stated total is no less than the places of the question the answer itself shows as links, and no more than the
-    // question's total, which counts the lines that use the name.
+    // A stated total counts linked uses: no less than the places of the question the answer itself shows as links, and
+    // no more than the question's total, which counts every use.
     let of_fact = |c: &Claim| q.fact.iter().any(|f| matches(c, f));
     let linked = shown_places(a, |c| c.link && of_fact(c)) + test_links;
     if let (Some(said), Some(uses)) = (a.total, q.total)
@@ -428,7 +428,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     {
         violations.push(format!("says {said} in total, not {linked} to {uses}"));
     }
-    // Only these views list uses of a name, which `complete` says are all linked or accounted for.
+    // Only these views list uses, which `complete` says are all linked or accounted for.
     let linking = matches!(
         q.view.as_deref(),
         Some("users" | "uses" | "impact" | "path")

@@ -31,10 +31,11 @@ unless every `recorded` question of steps 1 to N is correct, no answer is wrong,
 
 Only what ends inside the answer budget counts, rows and statements alike: 4,000 characters with a view, 12,000 without.
 
-A **use** is a line of code that uses the name, through an import alias too (the alias stands for its definition): not
-an import, definition, comment, string, document or `data` line, and a line with two uses is one. A line that takes
-the value is a use; a use of a variable or parameter that holds it is not. `total`, the `lines` under `file`, a stated
-total, `omitted` and a count per file all count uses.
+A **use** is a line of code that uses the item or items the question asks about, by the name or through an import alias
+(the alias stands for its definition): not an import (a binding from a dynamic `import()` is one), definition, comment,
+string, document or `data` line, and a line with two uses is one. A line that takes the value is a use; a use of a
+variable or parameter that holds it is not. `total`, the `lines` under `file`, `omitted` and a count per file all count
+uses; a stated total counts linked uses.
 
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
@@ -51,9 +52,9 @@ total, `omitted` and a count per file all count uses.
   spec.md says: every place is shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
-A stated total is wrong when it is above the question's `total`, or below the number of places of the question
-(listed test lines included) that the answer itself shows as links inside the budget. Links to other places, such as
-indirect users, are not counted.
+A stated total counts linked uses, so it is wrong when it is above the question's `total`, or below the number of
+places of the question (listed test lines included) that the answer itself shows as links inside the budget. Links to
+other places, such as indirect users, are not counted.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
 is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
@@ -95,8 +96,9 @@ fact = [
 - `file = [{ path, lines = [12, 30] }]` (test files of a question with more than 30 uses) lists the lines of a file
   that are uses, and only a row at a listed line counts for the file. A use there through an import alias is written as
   a fact.
-- `file` and `wrong` are optional. A question with `total` lists under `wrong` every line that uses another item of the
-  same name and not the one asked about. `today` names the call today's tools get; without it the view decides.
+- `file` and `wrong` are optional. A question with `total` lists under `wrong` the lines where another item of the same
+  name is used as the asked item is (for a method, a call of that name), so that a link from them could be taken for
+  it. `today` names the call today's tools get; without it the view decides.
 - A use is written once: no path stands twice under `file` and no line twice in `lines`, no fact or `wrong` place is a
   listed line (both may lie elsewhere in such a file), and no two facts or `wrong` places give one name on one line (a
   bare path is every line of its file), except facts of two routes or with two different `to` targets.
