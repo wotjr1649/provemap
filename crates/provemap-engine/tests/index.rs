@@ -202,6 +202,8 @@ fn sample(root: &std::path::Path) {
     put(root, "target/t.toy", "def hidden\n");
     put(root, "node_modules/n.toy", "def hidden\n");
     put(root, "Build/x.toy", "def hidden\n");
+    // a built-in name in another case
+    put(root, "sub/Node_Modules/n.toy", "def hidden\n");
     // the evidence that makes target/ a build directory
     put(root, "Cargo.toml", "");
     put(root, "nested/n.toy", "def hidden\n");

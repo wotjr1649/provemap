@@ -118,7 +118,10 @@ impl<'a> Rules<'a> {
                     format!("{dir}/Cargo.toml")
                 };
                 match self.root.exists(&manifest) {
-                    Ok(found) => Ok(found),
+                    // a directory of that name is no manifest
+                    Ok(found) => Ok(found
+                        && std::fs::symlink_metadata(self.root.path().join(&manifest))
+                            .is_ok_and(|m| m.is_file())),
                     Err(ReadError::Refused(_)) => Ok(false),
                     Err(ReadError::Io(_)) => Err(()),
                 }
@@ -126,9 +129,11 @@ impl<'a> Rules<'a> {
             n if n == fold_case("bin") || n == fold_case("obj") => {
                 // `dir` is admitted, so it is no link
                 for entry in std::fs::read_dir(self.root.path().join(dir)).map_err(drop)? {
-                    let file = entry.map_err(drop)?.file_name();
-                    let file = file.to_string_lossy().to_ascii_lowercase();
-                    if DOTNET_PROJECTS.iter().any(|e| file.ends_with(e)) {
+                    let entry = entry.map_err(drop)?;
+                    let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if DOTNET_PROJECTS.iter().any(|e| file.ends_with(e))
+                        && entry.file_type().map_err(drop)?.is_file()
+                    {
                         return Ok(true);
                     }
                 }

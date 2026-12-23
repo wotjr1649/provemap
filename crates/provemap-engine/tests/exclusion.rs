@@ -384,6 +384,8 @@ fn build_directories_are_skipped_by_git_rules_or_by_evidence() {
         "app/bin/a.toy",
         "app/obj/o.toy",
         "node_modules/m.toy",
+        "lib/target/l.toy",
+        "proj/bin/p.toy",
     ];
     for (name, git, expected) in [
         (
@@ -394,14 +396,22 @@ fn build_directories_are_skipped_by_git_rules_or_by_evidence() {
                 "app/obj/o.toy",
                 "build/b.toy",
                 "crate/target/t.toy",
+                "lib/target/l.toy",
                 "plain/target/p.toy",
+                "proj/bin/p.toy",
                 "src/bin/tool.toy",
             ],
         ),
         (
             "excl_evidence",
             false,
-            vec!["build/b.toy", "plain/target/p.toy", "src/bin/tool.toy"],
+            vec![
+                "build/b.toy",
+                "lib/target/l.toy",
+                "plain/target/p.toy",
+                "proj/bin/p.toy",
+                "src/bin/tool.toy",
+            ],
         ),
     ] {
         let root = tmp(name).join("root");
@@ -410,6 +420,9 @@ fn build_directories_are_skipped_by_git_rules_or_by_evidence() {
         }
         put(&root, "crate/Cargo.toml", "");
         put(&root, "app/App.CSPROJ", "");
+        // a directory with the name of a manifest or project file is no evidence
+        put(&root, "lib/Cargo.toml/keep", "");
+        put(&root, "proj/d.CSPROJ/keep", "");
         put(&root, ".gitignore", "dist/\n");
         if git {
             put(&root, ".git/HEAD", "ref: refs/heads/main\n");
