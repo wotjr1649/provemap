@@ -195,6 +195,23 @@ fn in_counts(c: &Connection, key: &Key) -> Result<Value> {
     Ok(counts_json(counts[0], counts[1], None))
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// bindings
+
+/// The condition on the symbol kind `column` that it only binds a name to something declared elsewhere.
+fn binding_sql(column: &str) -> String {
+    use crate::{rust::kind as rust, typescript::kind as ts};
+    format!(
+        "{column} IN ('{}', '{}', '{}', '{}', '{}', '{}')",
+        rust::USE,
+        rust::USE_GLOB,
+        ts::IMPORT,
+        ts::IMPORT_ALIAS,
+        ts::EXPORT,
+        ts::EXPORT_STAR
+    )
+}
+
 /// The symbols of files, for the innermost definition around a site.
 #[derive(Default)]
 struct Owners(HashMap<String, Vec<(Key, i64, i64)>>);
@@ -345,18 +362,24 @@ fn explore(
         bind(&mut p, Sql::Text(format!("{q}\u{10FFFF}"))),
         bind(&mut p, Sql::Text(fold_case(q))),
     );
+    // `name()` asks for `name`
+    let called = q.strip_suffix("()").unwrap_or(q);
+    let (ps, pshi) = (
+        bind(&mut p, Sql::Text(called.into())),
+        bind(&mut p, Sql::Text(format!("{called}\u{10FFFF}"))),
+    );
     let sym = |rank: u8, cond: String| {
         format!(
             "SELECT 's', path, kind, qualified_name, ordinal, name_start, {rank} FROM symbols WHERE {cond}"
         )
     };
     let mut hits = vec![
-        sym(0, format!("qualified_name = {pq}")),
-        sym(1, format!("name = {pq}")),
-        sym(2, format!("name >= {pq} AND name < {phi}")),
+        sym(0, format!("qualified_name = {ps}")),
+        sym(1, format!("name = {ps}")),
+        sym(2, format!("name >= {ps} AND name < {pshi}")),
         sym(
             2,
-            format!("qualified_name >= {pq} AND qualified_name < {phi}"),
+            format!("qualified_name >= {ps} AND qualified_name < {pshi}"),
         ),
         format!(
             "SELECT 'f', path, '@file', path, 0, 0, CASE WHEN path = {pq} THEN 0 ELSE 1 END FROM files WHERE folded_path = {pfold}"
@@ -365,6 +388,56 @@ fn explore(
             "SELECT 'f', path, '@file', path, 0, 0, 2 FROM files WHERE path >= {pq} AND path < {phi}"
         ),
     ];
+    let (name, dotted) = spoken(called);
+    if name != called {
+        let cond = spoken_sql(
+            &bind(&mut p, Sql::Text(name)),
+            &bind(&mut p, Sql::Text(dotted)),
+        );
+        hits.push(sym(1, cond));
+    }
+    if let Some((file, rest)) = file_form(called) {
+        let (name, dotted) = spoken(rest);
+        let cond = format!(
+            "{} AND {}",
+            spoken_sql(
+                &bind(&mut p, Sql::Text(name)),
+                &bind(&mut p, Sql::Text(dotted))
+            ),
+            file_sql(
+                "path",
+                &bind(&mut p, Sql::Text(fold_case(&file.replace('\\', "/"))))
+            )
+        );
+        hits.push(sym(0, cond));
+    }
+    // an import alias stands for its definition
+    let bindings = symbol_keys(
+        c,
+        &format!("name = ?1 AND {}", binding_sql("kind")),
+        &[called.to_owned()],
+    )?;
+    let mut definitions = BTreeSet::new();
+    for binding in bindings {
+        definitions.extend(binding_definition(c, &binding)?);
+    }
+    // with nothing declared under that exact name, what an alias stands for is as good as an exact match
+    let declared = symbol_keys(
+        c,
+        &format!("qualified_name = ?1 AND NOT {}", binding_sql("kind")),
+        &[called.to_owned()],
+    )?;
+    let alias_rank = u8::from(!declared.is_empty());
+    for key in definitions {
+        let cond = format!(
+            "path = {} AND kind = {} AND qualified_name = {} AND ordinal = {}",
+            bind(&mut p, Sql::Text(key.path)),
+            bind(&mut p, Sql::Text(key.kind)),
+            bind(&mut p, Sql::Text(key.qualified_name)),
+            bind(&mut p, Sql::Integer(key.ordinal))
+        );
+        hits.push(sym(alias_rank, cond));
+    }
     // path#anchor: every split at a '#', since a path may contain one
     for (i, _) in q.match_indices('#') {
         let (path, anchor) = (&q[..i], &q[i + 1..]);
@@ -419,8 +492,10 @@ fn explore(
          SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r, {ROLE_ORDER} AS o
          FROM hit JOIN files f ON f.path = hit.path{lang}
          GROUP BY hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start
-         ORDER BY r, o, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
-        hits.join(" UNION ALL ")
+         ORDER BY r, {}, o, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
+        hits.join(" UNION ALL "),
+        // definitions before the bindings that only name them
+        binding_sql("hit.kind")
     );
     let rows = c
         .prepare(&sql)?
@@ -852,12 +927,56 @@ fn resolve_target(c: &Connection, args: &Value) -> Result<(Value, Option<Key>)> 
             ));
         }
     }
-    // a qualified name
-    let mut stmt = c.prepare_cached(
-        "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE qualified_name = ?1 ORDER BY path, name_start, kind, ordinal",
-    )?;
-    let mut keys = stmt
-        .query_map([text], |r| {
+    // a name, in any of the forms an agent writes it
+    let (how, mut keys) = named_targets(c, text)?;
+    Ok(match keys.len() {
+        0 => missing(reason),
+        1 => found(how, keys.remove(0)),
+        _ => ambiguous(how, keys),
+    })
+}
+
+/// The condition of `Type::method`, `Type.method` or a bare name on `symbols`: the name `?1`, and the qualified name
+/// ends with the dotted form `?2` (see [spoken]).
+fn spoken_sql(name: &str, dotted: &str) -> String {
+    format!(
+        "name = {name} AND (replace(qualified_name, '::', '.') = {dotted}
+         OR substr(replace(qualified_name, '::', '.'), -length({dotted}) - 1) = '.' || {dotted})"
+    )
+}
+
+/// The name and the dotted form of a target written `Type::method`, `Type.method` or `method`.
+fn spoken(text: &str) -> (String, String) {
+    let dotted = text.replace("::", ".");
+    let name = dotted.rsplit('.').next().unwrap_or_default().to_owned();
+    (name, dotted)
+}
+
+/// `file:name`, split at the last `:` that is not part of a `::`.
+fn file_form(text: &str) -> Option<(&str, &str)> {
+    let b = text.as_bytes();
+    let at = (1..b.len()).rev().find(|&i| {
+        b[i] == b':' && b[i - 1] != b':' && b.get(i + 1).is_some_and(|&next| next != b':')
+    })?;
+    Some((&text[..at], &text[at + 1..]))
+}
+
+/// The condition that `column` holds the path of an indexed file that `folded` names in full or by its last parts.
+fn file_sql(column: &str, folded: &str) -> String {
+    format!(
+        "{column} IN (SELECT path FROM files WHERE folded_path = {folded}
+         OR substr(folded_path, -length({folded}) - 1) = '/' || {folded})"
+    )
+}
+
+/// The symbols that meet `cond`.
+fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<Vec<Key>> {
+    let sql = format!(
+        "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE {cond}
+         ORDER BY path, name_start, kind, ordinal"
+    );
+    Ok(c.prepare_cached(&sql)?
+        .query_map(params_from_iter(p), |r| {
             Ok(Key {
                 path: r.get(0)?,
                 kind: r.get(1)?,
@@ -865,12 +984,122 @@ fn resolve_target(c: &Connection, args: &Value) -> Result<(Value, Option<Key>)> 
                 ordinal: r.get(3)?,
             })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(match keys.len() {
-        0 => missing(reason),
-        1 => found("qualified_name", keys.remove(0)),
-        _ => ambiguous("qualified_name", keys),
-    })
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn is_binding(c: &Connection, kind: &str) -> Result<bool> {
+    Ok(c.prepare_cached(&format!("SELECT {}", binding_sql("?1")))?
+        .query_row([kind], |r| r.get(0))?)
+}
+
+/// The definition an import, use or export binding stands for: the proven target of the last reference inside it to the
+/// name it binds or takes.
+fn binding_definition(c: &Connection, key: &Key) -> Result<Option<Key>> {
+    use crate::{rust::kind as rust, typescript::kind as ts};
+    let (name, start, end, signature): (String, i64, i64, Option<String>) = c
+        .prepare_cached(
+            "SELECT name, item_start, item_end, signature FROM symbols
+             WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
+        )?
+        .query_row(
+            params![key.path, key.kind, key.qualified_name, key.ordinal],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    let signature = signature.unwrap_or_default();
+    // the name it has where it is declared, when the binding renames it
+    let declared = match key.kind.as_str() {
+        rust::USE => signature.rsplit("::").next(),
+        ts::IMPORT => signature.split('\t').next(),
+        ts::IMPORT_ALIAS => signature.rsplit(['.', '\t']).next(),
+        ts::EXPORT => signature
+            .strip_prefix("from\t")
+            .and_then(|s| s.split('\t').next()),
+        _ => None,
+    };
+    let site: Option<(i64, i64, String)> = c
+        .prepare_cached(
+            "SELECT start, end, kind FROM sites WHERE path = ?1 AND start >= ?2 AND end <= ?3 AND name IN (?4, ?5)
+             ORDER BY start DESC, kind LIMIT 1",
+        )?
+        .query_row(
+            params![key.path, start, end, name, declared.unwrap_or(&name)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((start, end, site_kind)) = site else {
+        return Ok(None);
+    };
+    let target: Option<Key> = c
+        .prepare_cached(
+            "SELECT t.path, t.kind, t.qualified_name, t.ordinal FROM edges e JOIN edge_targets t
+             ON t.site_path = e.site_path AND t.site_start = e.site_start AND t.site_end = e.site_end
+                AND t.site_kind = e.site_kind
+             WHERE e.site_path = ?1 AND e.site_start = ?2 AND e.site_end = ?3 AND e.site_kind = ?4
+                AND e.status = 'resolved'",
+        )?
+        .query_row(params![key.path, start, end, site_kind], |r| {
+            Ok(Key {
+                path: r.get(0)?,
+                kind: r.get(1)?,
+                qualified_name: r.get(2)?,
+                ordinal: r.get(3)?,
+            })
+        })
+        .optional()?;
+    match target {
+        Some(t) if !is_binding(c, &t.kind)? => Ok(Some(t)),
+        _ => Ok(None),
+    }
+}
+
+/// What a name names: an exact qualified name; with none that declares something, also the name itself or a
+/// `Type::method` / `Type.method` ending, and then an import, use or export binding stands for its definition; with none
+/// of those, `file:name`. Definitions come before bindings, and nothing is chosen among several.
+fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
+    let text = text.strip_suffix("()").unwrap_or(text);
+    let mut how = "qualified_name";
+    let mut keys = symbol_keys(c, "qualified_name = ?1", &[text.to_owned()])?;
+    let mut declares = false;
+    for key in &keys {
+        declares |= !is_binding(c, &key.kind)?;
+    }
+    if !declares {
+        if keys.is_empty() {
+            how = "name";
+        }
+        let (name, dotted) = spoken(text);
+        keys.extend(symbol_keys(c, &spoken_sql("?1", "?2"), &[name, dotted])?);
+    }
+    if keys.is_empty()
+        && let Some((file, rest)) = file_form(text)
+    {
+        how = "file_name";
+        let (name, dotted) = spoken(rest);
+        let cond = format!("{} AND {}", spoken_sql("?1", "?2"), file_sql("path", "?3"));
+        let file = fold_case(&file.replace('\\', "/"));
+        keys = symbol_keys(c, &cond, &[name, dotted, file])?;
+    }
+    let (mut definitions, mut bindings) = (vec![], vec![]);
+    let mut seen = HashSet::new();
+    for mut key in keys {
+        let mut bound = is_binding(c, &key.kind)?;
+        // under a name something declares, a binding of that name stays a match of its own
+        if bound
+            && !declares
+            && let Some(definition) = binding_definition(c, &key)?
+        {
+            (key, bound) = (definition, false);
+        }
+        if seen.insert(key.clone()) {
+            if bound {
+                bindings.push(key);
+            } else {
+                definitions.push(key);
+            }
+        }
+    }
+    definitions.append(&mut bindings);
+    Ok((how, definitions))
 }
 
 /// A reference site: path, start, end, site kind, in the order the store sorts them.

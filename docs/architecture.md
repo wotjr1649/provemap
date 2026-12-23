@@ -837,13 +837,16 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   default 0), `cursor`.
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
-  heading text and paths only — not file bodies. Ranking, then `(path, start byte)`: exact qualified name, exact name,
-  prefix, trigram; within one rank by role (code, documents,
-  tests, then fixtures and generated files, then data), then `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
+  heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
+  do for `relations`, and an import alias matches its definition. Ranking:
+  exact qualified name, exact name, prefix, trigram; within one rank definitions before bindings (import, use,
+  export), then by role (code, documents, tests, then fixtures and generated files, then data), then
+  `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
   start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
   from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
   Only code and documents are quoted (§10, "Not quoted").
-- **`relations`**: input `target` (symbol key, qualified name, path, `path#anchor` or `path:line`), `direction`
+- **`relations`**: input `target` (symbol key, qualified name, name, `Type::method`, `Type.method`, `file:name`, any of
+  these followed by `()`, path, `path#anchor` or `path:line`), `direction`
   (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
   `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
@@ -853,6 +856,12 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
   `resolved` rests on (§7), and `roles`: file counts by language and role.
 - Server instructions stay under 4,096 characters and state facts only.
+
+**Target forms.** A key, `path#anchor`, `path:line` and a path are matched first. A name is then matched against
+qualified names; when none of the matches declares something (there is none, or only import, use and export
+bindings), also against the names and their `Type::method` / `Type.method` endings, and each binding whose definition
+is proven stands for it; when still nothing matches, as `file:name`, where `file` is a path or its last parts.
+Several matches are listed as candidates, definitions first, and none is chosen.
 
 **Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
 list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source

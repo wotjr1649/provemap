@@ -2125,3 +2125,91 @@ fn explore_orders_by_role_and_status_counts_roles() {
         })
     );
 }
+
+const FORMS: [(&str, &str); 5] = [
+    (
+        "src/lib.rs",
+        "mod shape;\nuse shape::Circle as Round;\npub fn run() -> u32 {\n    Round::new().area()\n}\n",
+    ),
+    (
+        "src/shape.rs",
+        "pub struct Circle;\nimpl Circle {\n    pub fn new() -> Circle {\n        Circle\n    }\n    pub fn area(&self) -> u32 {\n        1\n    }\n}\n",
+    ),
+    (
+        "web/a.ts",
+        "export class Store {\n    save() {}\n    keep() {}\n}\nexport function load() {}\n",
+    ),
+    (
+        "web/b.ts",
+        "import { load as fetchAll } from \"./a\";\nimport { load } from \"./a\";\nexport function go() {\n    fetchAll();\n    load();\n}\n",
+    ),
+    ("web/c.ts", "export class Other {\n    keep() {}\n}\n"),
+];
+
+fn found(data: &Path, target: &str) -> String {
+    let answer = ask(data, "relations", json!({"target": target}));
+    let r = &answer["target_resolution"];
+    let key = |k: &Value| {
+        format!(
+            "{} {}",
+            k["path"].as_str().unwrap(),
+            k["qualified_name"].as_str().unwrap()
+        )
+    };
+    match r["status"].as_str().unwrap() {
+        "resolved" => key(&r["key"]),
+        "ambiguous" => {
+            let all: Vec<_> = r["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(key)
+                .collect();
+            all.join(", ")
+        }
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn any_reasonable_form_of_a_target_reaches_the_definition() {
+    let data = graph("target_forms", &FORMS);
+    for (target, expected) in [
+        ("save", "web/a.ts Store.save"),
+        ("save()", "web/a.ts Store.save"),
+        ("Store.save", "web/a.ts Store.save"),
+        ("Store::save", "web/a.ts Store.save"),
+        ("a.ts:save", "web/a.ts Store.save"),
+        ("web/a.ts:Store.save()", "web/a.ts Store.save"),
+        ("Circle::area", "src/shape.rs shape::Circle::area"),
+        ("Circle.area", "src/shape.rs shape::Circle::area"),
+        ("shape.rs:area", "src/shape.rs shape::Circle::area"),
+        ("area()", "src/shape.rs shape::Circle::area"),
+        // an import alias stands for the definition; an import of the same name is listed after it
+        ("fetchAll", "web/a.ts load"),
+        ("load", "web/a.ts load, web/b.ts load"),
+        ("Round", "src/shape.rs shape::Circle"),
+        // several are listed, never one chosen
+        ("keep", "web/a.ts Store.keep, web/c.ts Other.keep"),
+        ("nothing::here", "not_found"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+    for (query, path, name) in [
+        ("Circle::area", "src/shape.rs", "area"),
+        ("Circle.area", "src/shape.rs", "area"),
+        ("area()", "src/shape.rs", "area"),
+        ("shape.rs:area", "src/shape.rs", "area"),
+        ("fetchAll", "web/a.ts", "load"),
+        ("Round", "src/shape.rs", "Circle"),
+        ("load", "web/a.ts", "load"),
+    ] {
+        let answer = ask(&data, "explore", json!({"query": query}));
+        let first = &answer["items"][0];
+        assert_eq!(
+            (first["path"].as_str(), first["name"].as_str()),
+            (Some(path), Some(name)),
+            "{query}: {answer}"
+        );
+    }
+}
