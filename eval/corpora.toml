@@ -1262,7 +1262,7 @@ held_out = false
 batch = 2
 executes = ["build_scripts", "proc_macros", "install_scripts", "triggers"]
 stripped = [".claude/skills/add-lang/SKILL.md", ".claude/skills/agent-eval/SKILL.md", ".claude/skills/agent-eval/corpus.json", "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md"]
-reviewer = "implementer agent, static read of the tree"
+reviewer = "Claude, independent static review 17"
 reviewed = 2026-12-23
 
 [[corpus]]
@@ -1276,7 +1276,7 @@ held_out = false
 batch = 2
 executes = ["build_scripts", "install_scripts"]
 stripped = ["AGENTS.md"]
-reviewer = "implementer agent, static read of the tree"
+reviewer = "Claude, independent static review 17"
 reviewed = 2026-12-23
 
 [[corpus]]
@@ -1288,7 +1288,7 @@ tree_digest = "1ebaa7d7fa1066d94ef2cfaf1afad0c54ade7094ccdf9b0c72e755d7d3398546"
 licence = "MIT"
 held_out = false
 batch = 2
-executes = ["build_scripts", "proc_macros", "triggers"]
+executes = ["build_scripts", "proc_macros", "install_scripts", "triggers"]
 stripped = ["plugin/.codex-plugin/.mcp.json", "plugin/rules/AGENTS.md"]
-reviewer = "implementer agent, static read of the tree"
+reviewer = "Claude, independent static review 17"
 reviewed = 2026-12-23

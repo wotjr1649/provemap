@@ -1,10 +1,11 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::score::{Answer, VIEW_CHARS, Verdict, read, score};
-use super::suite::{Fact, Need, Question, parse};
-use super::{Row, unmet};
+use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
+use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
+use super::{Row, budget, incomplete, refuse_held_out, unmet};
 
 fn question() -> Question {
     let text = r#"
@@ -69,9 +70,21 @@ fn a_link_only_listed_is_partial() {
 }
 
 #[test]
-fn a_cut_list_is_partial() {
-    let a = answer(vec![edge("a.rs", 3, "resolved")], json!({"truncated":true}));
-    assert_eq!(score(&question(), &a).verdict, Verdict::Partial);
+fn a_cut_excuses_only_a_stated_number_of_places_inside_the_budget() {
+    let q = question();
+    let shown = || vec![edge("a.rs", 3, "resolved")];
+    let verdict = |edges, more| score(&q, &answer(edges, more)).verdict;
+    assert_eq!(verdict(shown(), json!({"truncated":true})), Verdict::Wrong);
+    let counted = json!({"total":2,"truncated":true});
+    assert_eq!(verdict(shown(), counted.clone()), Verdict::Partial);
+    assert_eq!(verdict(shown(), json!({"omitted":1})), Verdict::Partial);
+    // Two facts missing, one place said to be left out.
+    let elsewhere = vec![edge("c.rs", 1, "resolved")];
+    assert_eq!(verdict(elsewhere, json!({"omitted":1})), Verdict::Wrong);
+    // The statement ends beyond the budget.
+    let mut long = shown();
+    long.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
+    assert_eq!(verdict(long, counted), Verdict::Wrong);
 }
 
 #[test]
@@ -147,6 +160,7 @@ fn every_fact_of_one_route_is_enough_and_halves_of_two_are_not() {
         symbol: "f".into(),
         need: Need::Listed,
         first: false,
+        to: None,
         route: Some(route.into()),
         found: String::new(),
     };
@@ -239,7 +253,7 @@ fn the_committed_questions_name_the_reviewed_trees() {
     let from = |step| {
         recorded
             .iter()
-            .filter(|q| (1..=step).contains(&q.step))
+            .filter(|q| (1..=step).contains(&q.step.unwrap_or(0)))
             .count()
     };
     assert_eq!((recorded.len(), from(1), from(2)), (31, 25, 30));
@@ -250,4 +264,250 @@ fn the_committed_questions_name_the_reviewed_trees() {
             .iter()
             .all(|q| ["Q4", "Q5", "Q8"].contains(&q.kind.as_str()))
     );
+}
+
+#[test]
+fn complete_is_wrong_when_a_fact_is_only_listed_or_a_place_was_cut() {
+    let q = question();
+    let listed = answer(right(), json!({"complete":true}));
+    assert_eq!(score(&q, &listed).verdict, Verdict::Wrong);
+    let linked = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "resolved")];
+    let cut = answer(linked.clone(), json!({"complete":true,"truncated":true}));
+    assert_eq!(score(&q, &cut).verdict, Verdict::Wrong);
+    let whole = answer(linked, json!({"complete":true}));
+    assert_eq!(score(&q, &whole).verdict, Verdict::Correct);
+}
+
+#[test]
+fn a_warning_whose_own_entry_is_beyond_the_budget_does_not_count() {
+    // `b.rs` stands inside the budget in a row of another line; the warning naming it does not.
+    let edges = vec![
+        edge("a.rs", 3, "resolved"),
+        edge("b.rs", 8, "resolved"),
+        edge(&"z".repeat(VIEW_CHARS), 1, "resolved"),
+    ];
+    let pending = json!({"pending":{"count":1,"files":["b.rs"]}});
+    assert_eq!(
+        score(&question(), &answer(edges, pending)).verdict,
+        Verdict::Wrong
+    );
+}
+
+/// What does `g` call? `f`, defined at b.rs:1, at a.rs:5.
+fn uses_question() -> Question {
+    let text = r#"
+tree = "t"
+repository = "r"
+commit = "0123456789012345678901234567890123456789"
+licence = "MIT"
+[[question]]
+id = "X2"
+type = "Q3"
+step = 1
+text = "What does `g` call?"
+query = "g"
+view = "uses"
+fact = [ { at = ["a.rs:5"], symbol = "f", need = "link", to = "b.rs:1" } ]
+"#;
+    parse(text).unwrap().question.remove(0)
+}
+
+fn call_to(path: &str, line: u64, status: &str) -> Value {
+    json!({"direction":"out","status":status,
+           "from":{"path":"a.rs","span":{"start_line":5},"name":"f"},
+           "to":{"path":path,"span":{"start_line":line},"name":"f"}})
+}
+
+#[test]
+fn a_link_from_the_right_line_to_another_target_is_wrong() {
+    let q = uses_question();
+    let verdict = |e| score(&q, &answer(vec![e], json!({}))).verdict;
+    assert_eq!(verdict(call_to("b.rs", 1, "resolved")), Verdict::Correct);
+    assert_eq!(verdict(call_to("c.rs", 9, "resolved")), Verdict::Wrong);
+    assert_eq!(verdict(call_to("c.rs", 9, "candidate")), Verdict::Partial);
+}
+
+#[test]
+fn a_bare_path_fact_needs_its_symbol_in_the_row() {
+    let mut q = question();
+    q.view = None;
+    q.total = None;
+    q.wrong.clear();
+    q.fact.truncate(1);
+    q.fact[0].at = vec!["docs/a.md".into()];
+    q.fact[0].need = Need::Listed;
+    q.fact[0].symbol = "parse".into();
+    let row = |name: &str, snippet: &str| {
+        let item = json!({"kind":"section","name":name,"path":"docs/a.md","snippet":snippet});
+        let body = json!({"items":[item],"truncated":false}).to_string();
+        score(&q, &read("explore", &body, false, PLAIN_CHARS)).verdict
+    };
+    assert_eq!(row("Install", "run the parser"), Verdict::Wrong);
+    assert_eq!(row("Install", "call parse here"), Verdict::Correct);
+    assert_eq!(row("parse", ""), Verdict::Correct);
+}
+
+/// A suite of `n` questions of one group, numbered from `from`.
+fn suite_of(group: &str, from: usize, n: usize, step: u8) -> Suite {
+    let mut text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\ngroup = \"{group}\"\n",
+        "0".repeat(40)
+    );
+    for i in from..from + n {
+        text += &format!(
+            "[[question]]\nid = \"N{i}\"\ntype = \"Q1\"\nstep = {step}\nnote = \"n\"\ntext = \"t\"\nquery = \"q\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\n"
+        );
+    }
+    parse(&text).unwrap()
+}
+
+#[test]
+fn a_step_is_judged_only_on_the_whole_suite() {
+    let whole = |recorded_step_1, owner| {
+        vec![
+            suite_of("recorded", 0, recorded_step_1, 1),
+            suite_of("recorded", 100, 5, 2),
+            suite_of("recorded", 200, 1, 0),
+            suite_of("added", 300, 12, 1),
+            suite_of("owner", 400, owner, 1),
+        ]
+    };
+    let repos = HashMap::from([("t".to_owned(), PathBuf::from("."))]);
+    for step in [1, 2] {
+        assert!(
+            incomplete(&whole(25, 10), &repos, step).is_empty(),
+            "{step}"
+        );
+    }
+    let no_owner = incomplete(&whole(25, 9), &repos, 1);
+    assert_eq!(no_owner, ["owner: 9 of at least 10"]);
+    let short = incomplete(&whole(24, 10), &repos, 1);
+    assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 24 of 25"]);
+    let no_tree = incomplete(&whole(25, 10), &HashMap::new(), 1);
+    assert_eq!(no_tree, ["--repo t=<path>"]);
+}
+
+#[test]
+fn a_question_file_that_hides_a_question_is_refused() {
+    let base = "tree = \"t\"\nrepository = \"r\"\ncommit = \"0000000000000000000000000000000000000000\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]\n";
+    let with = |more: &str| parse(&format!("{base}{more}"));
+    assert!(with("type = \"Q1\"\nstep = 1\n").is_ok());
+    for bad in [
+        "type = \"Q1\"\nstep = 1\ngroup = \"ownr\"\n",
+        "type = \"Q9\"\nstep = 1\n",
+        "type = \"Q1\"\n",
+        "type = \"Q1\"\nstep = 0\n",
+        "type = \"Q3\"\nstep = 1\nview = \"path\"\n",
+    ] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+
+    // A file given besides the suite is the owner's, and says so.
+    let dir = std::env::temp_dir().join(format!("provemap-eval-test-load-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("suite")).unwrap();
+    let file = dir.join("owner.toml");
+    std::fs::write(&file, format!("{base}type = \"Q1\"\nstep = 1\n")).unwrap();
+    let out = load(&dir.join("suite"), std::slice::from_ref(&file));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.is_err_and(|e| format!("{e:#}").contains("group = \"owner\"")));
+}
+
+#[test]
+fn a_held_out_tree_is_refused() {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpora.toml");
+    let corpora = crate::corpora::load(&list).unwrap();
+    let held = corpora.iter().find(|c| c.held_out).unwrap();
+    let mut suite = suite_of("owner", 0, 1, 1);
+    assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_ok());
+    suite.repository = format!("{}.git", held.repository.to_uppercase());
+    assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_err());
+    suite.repository = "r".into();
+    suite.commit = held.commit.clone();
+    assert!(refuse_held_out(&[suite], &corpora).is_err());
+}
+
+// One test for each rule that review 17 could turn off with every test still passing.
+
+#[test]
+fn a_due_recorded_question_must_be_correct() {
+    let q = question();
+    let edges = vec![edge("a.rs", 3, "candidate"), edge("b.rs", 7, "candidate")];
+    let row = Row {
+        tree: "t",
+        q: &q,
+        score: score(&q, &answer(edges, json!({}))),
+    };
+    assert_eq!(unmet(&[row], 1), ["X1 is partial"]);
+}
+
+#[test]
+fn added_and_owner_questions_need_their_share() {
+    for group in ["added", "owner"] {
+        let mut q = question();
+        q.group = group.into();
+        let unmet_with = |correct: usize, step| {
+            let rows: Vec<Row> = (0..10)
+                .map(|i| {
+                    let status = if i < correct { "resolved" } else { "candidate" };
+                    let edges = vec![edge("a.rs", 3, status), edge("b.rs", 7, "candidate")];
+                    Row {
+                        tree: "t",
+                        q: &q,
+                        score: score(&q, &answer(edges, json!({}))),
+                    }
+                })
+                .collect();
+            !unmet(&rows, step).is_empty()
+        };
+        assert!(unmet_with(5, 1) && !unmet_with(6, 1), "{group}");
+        assert!(unmet_with(8, 2) && !unmet_with(9, 2), "{group}");
+    }
+}
+
+#[test]
+fn a_test_file_needs_its_number_of_uses() {
+    let mut q = question();
+    q.total = None;
+    q.file = vec![FileUses {
+        path: "t.rs".into(),
+        uses: 2,
+    }];
+    let with = |lines: &[u64]| {
+        let mut edges = right();
+        edges.extend(lines.iter().map(|n| edge("t.rs", *n, "resolved")));
+        score(&q, &answer(edges, json!({}))).verdict
+    };
+    assert_eq!(with(&[1]), Verdict::Wrong);
+    assert_eq!(with(&[1, 2]), Verdict::Correct);
+}
+
+#[test]
+fn a_view_has_the_smaller_budget() {
+    let mut q = question();
+    assert_eq!(budget(&q), VIEW_CHARS);
+    assert_eq!((VIEW_CHARS, PLAIN_CHARS), (4_000, 12_000));
+    q.view = None;
+    assert_eq!(budget(&q), PLAIN_CHARS);
+}
+
+#[test]
+fn a_line_fact_needs_its_symbol() {
+    let other = json!({"direction":"in","status":"resolved",
+                       "from":{"path":"a.rs","span":{"start_line":3},"name":"g"}});
+    let a = answer(vec![other, edge("b.rs", 7, "candidate")], json!({}));
+    let s = score(&question(), &a);
+    assert_eq!((s.verdict, s.found), (Verdict::Wrong, 1));
+}
+
+#[test]
+fn a_row_of_a_test_file_stands_behind_a_named_definition() {
+    let mut q = question();
+    q.fact.truncate(1);
+    q.fact[0].need = Need::Listed;
+    q.fact[0].first = true;
+    let item = |path: &str, line: u64| json!({"kind":"fn","name":"f","path":path,"span":{"start_line":line}});
+    let items = vec![item("tests/x.rs", 1), item("a.rs", 3)];
+    let body = json!({"items":items,"truncated":false}).to_string();
+    let a = read("explore", &body, false, VIEW_CHARS);
+    assert_eq!(score(&q, &a).verdict, Verdict::Partial);
 }

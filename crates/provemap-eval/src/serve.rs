@@ -2,14 +2,40 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-/// The longest a build may take before the run gives up.
-const READY: Duration = Duration::from_secs(1200);
+/// The longest a build, or any one reply, may take before the run gives up.
+pub const READY: Duration = Duration::from_secs(1200);
+
+/// The exit of `child`, which is killed when it runs past `limit`.
+pub fn wait_within(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if start.elapsed() > limit {
+            child.kill()?;
+            child.wait()?;
+            bail!("still running after {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The next line of a reply, waited for no longer than `limit`.
+fn next_line(lines: &Receiver<std::io::Result<String>>, limit: Duration) -> Result<String> {
+    match lines.recv_timeout(limit) {
+        Ok(line) => Ok(line?),
+        Err(RecvTimeoutError::Timeout) => bail!("no reply after {limit:?}"),
+        Err(RecvTimeoutError::Disconnected) => bail!("provemap serve ended"),
+    }
+}
 
 /// A directory of this run, removed with what is in it.
 pub struct Scratch(pub PathBuf);
@@ -75,7 +101,7 @@ pub fn provemap(bin: &Path, state: &Path) -> Command {
 pub struct Session {
     pub child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    lines: Receiver<std::io::Result<String>>,
     next: u64,
 }
 
@@ -90,10 +116,19 @@ impl Session {
             .with_context(|| format!("starting {}", bin.display()))?;
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = BufReader::new(child.stdout.take().context("no stdout")?);
+        // A thread of its own, so that a reply can be waited for with a deadline.
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         let mut s = Session {
             child,
             stdin,
-            stdout,
+            lines,
             next: 0,
         };
         s.request(
@@ -115,13 +150,9 @@ impl Session {
         self.next += 1;
         let id = self.next;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let mut line = String::new();
+        let start = Instant::now();
         loop {
-            line.clear();
-            ensure!(
-                self.stdout.read_line(&mut line)? > 0,
-                "provemap serve ended"
-            );
+            let line = next_line(&self.lines, READY.saturating_sub(start.elapsed()))?;
             let mut reply: Value = serde_json::from_str(&line)?;
             if reply["id"] == id {
                 if let Some(e) = reply.get("error") {
@@ -164,5 +195,38 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use super::{next_line, wait_within};
+
+    #[test]
+    fn a_run_past_its_deadline_is_killed() {
+        // Waits for input that never comes.
+        let mut child = Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = child.stdin.take();
+        let out = wait_within(&mut child, Duration::from_millis(200));
+        assert!(out.is_err_and(|e| e.to_string().starts_with("still running")));
+        assert!(child.try_wait().unwrap().is_some());
+        drop(held);
+    }
+
+    #[test]
+    fn a_reply_that_never_comes_is_an_error() {
+        let (tx, rx) = channel();
+        assert!(next_line(&rx, Duration::from_millis(50)).is_err());
+        tx.send(Ok("x".to_owned())).unwrap();
+        assert_eq!(next_line(&rx, Duration::from_secs(1)).unwrap(), "x");
     }
 }

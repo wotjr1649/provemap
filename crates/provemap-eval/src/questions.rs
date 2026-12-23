@@ -1,9 +1,9 @@
-//! `questions`: the question suite of change 0003 (spec G1) against a provemap binary, or against recorded answers.
+//! `questions`: the question suite of change 0003 (spec G1) against a provemap binary.
 
 mod score;
 mod suite;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use serde_json::Value;
 
+use crate::corpora::{self, Corpus};
 use crate::serve::{Scratch, Session, checkout};
 use score::{PLAIN_CHARS, Score, VIEW_CHARS, Verdict};
 pub use suite::Call;
@@ -29,16 +30,16 @@ pub struct Options {
     #[arg(long = "repo", value_name = "TREE=PATH")]
     repos: Vec<String>,
     /// The provemap binary to ask.
-    #[arg(long, required_unless_present = "answers", conflicts_with = "answers")]
-    bin: Option<PathBuf>,
-    /// Score the recorded answers of this directory (`ans_<name>.json`) instead of asking.
     #[arg(long)]
-    answers: Option<PathBuf>,
+    bin: PathBuf,
+    /// The corpus list: a tree it holds out is refused.
+    #[arg(long, default_value = "eval/corpora.toml")]
+    corpora: PathBuf,
     /// Exit with a failure unless the threshold of this step is met. Without it the run is a baseline.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     step: Option<u8>,
     /// Write the baseline record here.
-    #[arg(long, conflicts_with_all = ["answers", "step"])]
+    #[arg(long, conflicts_with = "step")]
     baseline: Option<PathBuf>,
 }
 
@@ -60,6 +61,8 @@ pub fn recorded_calls(dir: &Path, tree: &str) -> Result<(String, Vec<Call>)> {
         .into_iter()
         .find(|s| s.tree == tree)
         .with_context(|| format!("no question file for {tree}"))?;
+    let list = corpora::load(Path::new("eval/corpora.toml"))?;
+    refuse_held_out(std::slice::from_ref(&suite), &list)?;
     let calls = suite
         .question
         .iter()
@@ -119,39 +122,6 @@ fn ask<'a>(suite: &'a Suite, repo: &Path, bin: &Path) -> Result<Vec<Row<'a>>> {
     Ok(rows)
 }
 
-/// The recorded answers of 2026-12-22: `ans_<name>.json` holds `calls.<id>.{text,isError}`.
-fn replay<'a>(suites: &'a [Suite], dir: &Path) -> Result<Vec<Row<'a>>> {
-    let mut files: BTreeMap<String, Value> = BTreeMap::new();
-    let mut rows = Vec::new();
-    for suite in suites {
-        for q in &suite.question {
-            let Some(recorded) = &q.recorded else {
-                continue;
-            };
-            let (name, id) = recorded
-                .split_once('/')
-                .with_context(|| format!("{}: recorded = {recorded}", q.id))?;
-            if !files.contains_key(name) {
-                let path = dir.join(format!("ans_{name}.json"));
-                let bytes =
-                    std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-                files.insert(name.to_owned(), serde_json::from_slice(&bytes)?);
-            }
-            let answer = &files[name]["calls"][id];
-            let text = answer["text"]
-                .as_str()
-                .with_context(|| format!("{recorded}: no recorded answer"))?;
-            let call = q.call().with_context(|| format!("{}: no call", q.id))?;
-            rows.push(Row {
-                tree: &suite.tree,
-                q,
-                score: judge(q, &call.tool, text, answer["isError"] == true),
-            });
-        }
-    }
-    Ok(rows)
-}
-
 fn table(rows: &[Row]) -> String {
     let mut out =
         String::from("id    tree       group     step  view     verdict  facts    note\n");
@@ -162,7 +132,7 @@ fn table(rows: &[Row]) -> String {
             r.q.id,
             r.tree,
             r.q.group,
-            r.q.step,
+            r.q.step.unwrap_or(0),
             r.q.view.as_deref().unwrap_or("-"),
             r.score.verdict.name(),
             format!("{}/{}", r.score.found, r.score.wanted),
@@ -193,7 +163,7 @@ fn table(rows: &[Row]) -> String {
 fn unmet(rows: &[Row], step: u8) -> Vec<String> {
     let mut why = Vec::new();
     for r in rows {
-        let due = r.q.group == "recorded" && (1..=step).contains(&r.q.step);
+        let due = r.q.group == "recorded" && (1..=step).contains(&r.q.step.unwrap_or(0));
         if due && r.score.verdict != Verdict::Correct {
             why.push(format!("{} is {}", r.q.id, r.score.verdict.name()));
         } else if r.score.verdict == Verdict::Wrong {
@@ -217,6 +187,50 @@ fn unmet(rows: &[Row], step: u8) -> Vec<String> {
     why
 }
 
+/// What `--step` lacks to judge the suite (spec G1); empty when it can.
+fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> Vec<String> {
+    let all: Vec<&Question> = suites.iter().flat_map(|s| &s.question).collect();
+    let of = |group: &str| all.iter().filter(|q| q.group == group).count();
+    let due = all
+        .iter()
+        .filter(|q| q.group == "recorded" && (1..=step).contains(&q.step.unwrap_or(0)))
+        .count();
+    let mut lacks = Vec::new();
+    if of("recorded") != 31 {
+        lacks.push(format!("recorded: {} of 31", of("recorded")));
+    }
+    let wanted = if step == 1 { 25 } else { 30 };
+    if due != wanted {
+        lacks.push(format!("due at step {step}: {due} of {wanted}"));
+    }
+    for (group, least) in [("added", 12), ("owner", 10)] {
+        if of(group) < least {
+            lacks.push(format!("{group}: {} of at least {least}", of(group)));
+        }
+    }
+    for s in suites {
+        let missing = format!("--repo {}=<path>", s.tree);
+        if !repos.contains_key(&s.tree) && !lacks.contains(&missing) {
+            lacks.push(missing);
+        }
+    }
+    lacks
+}
+
+/// A tree that the corpus list holds out is never asked.
+pub fn refuse_held_out(suites: &[Suite], corpora: &[Corpus]) -> Result<()> {
+    for s in suites {
+        let held = corpora.iter().find(|c| {
+            let one = std::slice::from_ref(*c);
+            c.held_out && corpora::listed(one, &s.repository, &s.commit).is_some()
+        });
+        if let Some(c) = held {
+            bail!("{}: {} is a held-out corpus", s.tree, c.id);
+        }
+    }
+    Ok(())
+}
+
 fn output(program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program)
         .args(args)
@@ -226,25 +240,35 @@ fn output(program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
-/// The commit, the state of the product's sources and the tools a measurement is bound to.
+/// The commits and the state of the sources, the binary and the tools a measurement is bound to.
 pub fn provenance(bin: &Path) -> Result<String> {
     let product = ["crates/provemap", "crates/provemap-engine", "Cargo.lock"];
+    // The scorer and the questions, without the records being written.
+    let scorer = [
+        "crates/provemap-eval",
+        "eval/questions",
+        ":(exclude)eval/questions/baseline.toml",
+        ":(exclude)eval/questions/cost.toml",
+    ];
     let commit = output(
         "git",
         &[&["log", "-1", "--format=%H", "--"][..], &product].concat(),
     )?;
-    let changed = output(
-        "git",
-        &[&["status", "--porcelain", "--"][..], &product].concat(),
-    )?;
     ensure!(!commit.is_empty(), "run from the repository root");
-    let version = output(&bin.to_string_lossy(), &["--version"])?;
+    let changed = |paths: &[&str]| -> Result<bool> {
+        let args = [&["status", "--porcelain", "--"][..], paths].concat();
+        Ok(!output("git", &args)?.is_empty())
+    };
+    let binary = std::fs::read(bin).with_context(|| format!("reading {}", bin.display()))?;
     let q = |s: &str| Value::from(s).to_string();
     Ok(format!(
-        "product_commit = {}\nproduct_sources_changed = {}\nprovemap = {}\nrustc = {}\ngit = {}\nplatform = {}\n",
+        "product_last_change = {}\nproduct_sources_changed = {}\neval_commit = {}\neval_sources_changed = {}\nprovemap = {}\nprovemap_blake3 = {}\nrustc = {}\ngit = {}\nplatform = {}\n",
         q(&commit),
-        !changed.is_empty(),
-        q(&version),
+        changed(&product)?,
+        q(&output("git", &["rev-parse", "HEAD"])?),
+        changed(&scorer)?,
+        q(&output(&bin.to_string_lossy(), &["--version"])?),
+        q(&blake3::hash(&binary).to_hex()),
         q(&output("rustc", &["--version"])?),
         q(&output("git", &["--version"])?),
         q(&format!(
@@ -262,7 +286,7 @@ pub fn provenance(bin: &Path) -> Result<String> {
 fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
     let q = |s: &str| Value::from(s).to_string();
     let mut out = String::from(
-        "# What today's answers score (change 0003, step 1a). Written by `provemap-eval questions --baseline`.\nstatus = \"BASELINE (not a pass)\"\n",
+        "# What today's answers score (change 0003, step 1a). Written by `provemap-eval questions --baseline`.\n# Each question is asked once and an `ambiguous` answer is not followed up, so today's tools may be understated.\nstatus = \"BASELINE (not a pass)\"\n",
     );
     out += &provenance(bin)?;
     for s in suites {
@@ -281,7 +305,7 @@ fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
             "\n[[result]]\nid = {}\ngroup = {}\nstep = {}\nverdict = {}\nfound = {}\nwanted = {}\nnote = {}\n",
             q(&r.q.id),
             q(&r.q.group),
-            r.q.step,
+            r.q.step.unwrap_or(0),
             q(r.score.verdict.name()),
             r.score.found,
             r.score.wanted,
@@ -291,29 +315,31 @@ fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Runs the suite. An error when the threshold asked for is not met.
+/// Runs the suite. An error when the threshold asked for is not met, or the suite cannot be judged.
 pub fn run(o: &Options) -> Result<()> {
     let suites = suite::load(&o.suite, &o.questions)?;
+    refuse_held_out(&suites, &corpora::load(&o.corpora)?)?;
     let repos = repositories(&o.repos)?;
-    let rows = match (&o.answers, &o.bin) {
-        (Some(dir), _) => replay(&suites, dir)?,
-        (None, Some(bin)) => {
-            let bin = std::path::absolute(bin)?;
-            let mut rows = Vec::new();
-            for suite in &suites {
-                let repo = repos
-                    .get(&suite.tree)
-                    .with_context(|| format!("--repo {}=<path> is needed", suite.tree))?;
-                eprintln!("asking {} at {}", suite.tree, suite.commit);
-                rows.extend(ask(suite, repo, &bin)?);
-            }
-            rows
-        }
-        (None, None) => bail!("--bin or --answers is needed"),
-    };
+    if let Some(step) = o.step {
+        let lacks = incomplete(&suites, &repos, step);
+        ensure!(
+            lacks.is_empty(),
+            "step {step} cannot be judged, the suite is not whole: {}",
+            lacks.join(", ")
+        );
+    }
+    let bin = std::path::absolute(&o.bin)?;
+    let mut rows = Vec::new();
+    for suite in &suites {
+        let repo = repos
+            .get(&suite.tree)
+            .with_context(|| format!("--repo {}=<path> is needed", suite.tree))?;
+        eprintln!("asking {} at {}", suite.tree, suite.commit);
+        rows.extend(ask(suite, repo, &bin)?);
+    }
     print!("{}", table(&rows));
-    if let (Some(path), Some(bin)) = (&o.baseline, &o.bin) {
-        std::fs::write(path, baseline(&rows, &suites, bin)?)?;
+    if let Some(path) = &o.baseline {
+        std::fs::write(path, baseline(&rows, &suites, &bin)?)?;
     }
     let Some(step) = o.step else {
         println!("BASELINE (not a pass)");

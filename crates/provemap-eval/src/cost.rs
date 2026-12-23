@@ -13,7 +13,7 @@ use clap::Args;
 use serde_json::{Value, json};
 
 use crate::questions::{provenance, recorded_calls, repositories};
-use crate::serve::{Scratch, Session, checkout, provemap};
+use crate::serve::{READY, Scratch, Session, checkout, provemap, wait_within};
 
 /// An edit that is still not answered after this is recorded as this long.
 const EDIT_LIMIT: Duration = Duration::from_secs(600);
@@ -160,7 +160,7 @@ fn build(bin: &Path, root: &Path, state: &Path) -> Result<Build> {
             .arg(root)
             .stdout(Stdio::null())
             .spawn()?;
-        let status = child.wait()?;
+        let status = wait_within(&mut child, READY)?;
         ensure!(status.success(), "provemap index: {status}");
         Ok((start.elapsed().as_secs_f64(), child))
     })?;
@@ -202,6 +202,39 @@ fn indexed(path: &str) -> bool {
         .any(|part| BUILT_IN.iter().any(|name| part.eq_ignore_ascii_case(name)))
 }
 
+/// The languages whose links are proven today, without JSON: the source that G5 sets the database against.
+const LINKED: [(&str, &[&str]); 3] = [
+    ("rust", &["rs"]),
+    ("typescript", &["ts", "mts", "cts", "tsx"]),
+    ("markdown", &["md"]),
+];
+
+/// Bytes of the tracked, indexed files of each linked language, as a TOML table and their sum.
+fn source_bytes(root: &Path) -> Result<(String, u64)> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .output()?;
+    ensure!(out.status.success(), "git ls-files: {}", out.status);
+    let mut bytes = [0; LINKED.len()];
+    for file in String::from_utf8(out.stdout)?.split('\0') {
+        let ext = Path::new(file).extension().and_then(|e| e.to_str());
+        let language = LINKED
+            .iter()
+            .position(|(_, all)| ext.is_some_and(|e| all.contains(&e)));
+        if let Some(i) = language.filter(|_| indexed(file)) {
+            bytes[i] += std::fs::metadata(root.join(file))?.len();
+        }
+    }
+    let each: Vec<String> = LINKED
+        .iter()
+        .zip(bytes)
+        .map(|((name, _), n)| format!("{name} = {n}"))
+        .collect();
+    Ok((format!("{{ {} }}", each.join(", ")), bytes.iter().sum()))
+}
+
 /// Appends a new function to a file and waits, through the watcher only, until a name search finds it. Seconds.
 fn edit(session: &mut Session, root: &Path, file: &str, n: usize) -> Result<f64> {
     let name = format!("provemap_cost_probe_{n}");
@@ -234,6 +267,8 @@ fn measure(o: &Options, bin: &Path, tree: &str, repo: &Path) -> Result<String> {
     let root = scratch.0.join("tree");
     checkout(repo, &commit, &root)?;
     let files = sources(&root, tree)?;
+    // Before the edits grow it.
+    let (by_language, source) = source_bytes(&root)?;
 
     let mut builds = Vec::new();
     for i in 0..o.builds {
@@ -295,11 +330,12 @@ fn measure(o: &Options, bin: &Path, tree: &str, repo: &Path) -> Result<String> {
     let mut out = String::new();
     write!(
         out,
-        "\n[[tree]]\nname = {}\ncommit = {}\nedited_files = {}\n",
+        "\n[[tree]]\nname = {}\ncommit = {}\nsource_bytes = {source}\nsource_bytes_by_language = {by_language}\nedited_files = {}\n",
         q(tree),
         q(&commit),
         q(&format!(
-            "the first of {} sources in path order",
+            "{} edits, one file each in path order, over {} indexed sources",
+            o.batches * o.edits,
             files.len()
         ))
     )?;
@@ -373,5 +409,37 @@ mod tests {
         assert!(super::indexed("src/db/binary.ts"));
         assert!(!super::indexed("src/bin/codegraph.ts"));
         assert!(!super::indexed("src/Build/a.ts"));
+    }
+
+    #[test]
+    fn source_bytes_are_the_tracked_indexed_files_of_linked_languages() {
+        let dir = crate::serve::Scratch::new("test-source-bytes").unwrap();
+        let root = dir.0.as_path();
+        let files = [
+            ("a.rs", "12345"),
+            ("b.json", "{}"),
+            ("c.md", "123"),
+            ("target/d.rs", "1"),
+            ("e.ts", "1"),
+        ];
+        std::fs::create_dir(root.join("target")).unwrap();
+        for (path, text) in files {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-f", "a.rs", "b.json", "c.md", "target"],
+        ] {
+            let git = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(git.success());
+        }
+        let (each, sum) = super::source_bytes(root).unwrap();
+        assert_eq!(each, "{ rust = 5, typescript = 0, markdown = 3 }");
+        assert_eq!(sum, 8);
     }
 }

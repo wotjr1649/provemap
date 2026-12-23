@@ -12,7 +12,6 @@ type = "Q1"
 step = 1
 text = "Which definitions have a name that starts with `build_from`?"
 query = "build_from"
-recorded = "graphify/q1"
 today = { tool = "explore", args = { query = "build_from" } }
 found = "git grep -n at 2229fd5: -E \"def build_from\\w*\""
 fact = [
@@ -28,7 +27,6 @@ step = 2
 text = "Who calls `make_id`?"
 query = "make_id"
 view = "users"
-recorded = "graphify/q2"
 today = { tool = "relations", args = { target = "make_id", direction = "in", kinds = ["calls"] } }
 total = 39
 found = "git grep -n at 2229fd5: -E \"(make_id|_shared_make_id)\\(\" -- *.py; comments, docstrings and strings left out; base._make_id is another function"
@@ -78,7 +76,6 @@ step = 2
 text = "Who calls `_StageTimer.mark`?"
 query = "_StageTimer.mark"
 view = "users"
-recorded = "graphify/q3"
 today = { tool = "relations", args = { target = "_StageTimer.mark", direction = "in" } }
 found = "git grep -n at 2229fd5: -E \"\\.mark\\(\" -- graphify/cli.py; `stages = _StageTimer(...)` read"
 fact = [
@@ -107,37 +104,36 @@ step = 2
 text = "What does `build_from_json` call?"
 query = "build_from_json"
 view = "uses"
-recorded = "graphify/q4"
 today = { tool = "relations", args = { target = "build_from_json", direction = "out" } }
 found = "build.py lines 1810-2670 read; each repository function found with git grep \"def <name>\"; nested functions _resolve_endpoint and _sf_ext and their calls left out"
 fact = [
-  { at = ["graphify/build.py:1840", "graphify/build.py:855"], symbol = "_coerce_non_string_ids", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1864", "graphify/build.py:729"], symbol = "_fold_node_aliases", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1887", "graphify/build.py:697"], symbol = "_normalize_hyperedge_members", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1888", "graphify/build.py:758"], symbol = "_fold_confidence", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1896", "graphify/build.py:820"], symbol = "_fold_edge_aliases", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1898", "graphify/build.py:904"], symbol = "_repair_extraction_field_types", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1899", "graphify/validate.py:10"], symbol = "validate_extraction", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1928", "graphify/build.py:1574"], symbol = "_semantic_id_remap", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1946", "graphify/build.py:1985", "graphify/build.py:845"], symbol = "_hashable", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:1952", "graphify/build.py:1768"], symbol = "_doc_twin_remap", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2008", "graphify/build.py:2015", "graphify/build.py:2375", "graphify/build.py:2379", "graphify/build.py:2391", "graphify/build.py:2614", "graphify/build.py:954"], symbol = "_norm_source_file", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2086", "graphify/build.py:2167", "graphify/build.py:1039"], symbol = "_is_file_node_label", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2093", "graphify/extractors/csharp.py:279"], symbol = "bare_csharp_method_label", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2095", "graphify/build.py:2130", "graphify/ids.py:221"], symbol = "make_id", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2122", "graphify/build.py:2166", "graphify/build.py:1065"], symbol = "_has_independent_semantic_evidence", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2153", "graphify/build.py:1053"], symbol = "_file_node_label_index", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2189", "graphify/build.py:378"], symbol = "_is_external_stub", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2238", "graphify/build.py:1427"], symbol = "_alias_index", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2190", "graphify/build.py:2192", "graphify/build.py:2197", "graphify/build.py:2632"], symbol = "_normalize_id", need = "link", found = "normalize_id imported as _normalize_id" },
-  { at = ["graphify/build.py:2313", "graphify/build.py:1535"], symbol = "_is_std_angle_include", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2330", "graphify/build.py:356"], symbol = "_mint_external_stub", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2364", "graphify/build.py:2380", "graphify/build.py:2549", "graphify/build.py:2562", "graphify/build.py:2566", "graphify/build.py:2576", "graphify/build.py:2578", "graphify/build.py:322"], symbol = "_fold_also_seen", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2377", "graphify/build.py:303"], symbol = "edge_evidence", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2457", "graphify/build.py:1368"], symbol = "_execution_wins", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2466", "graphify/build.py:2535", "graphify/build.py:1307"], symbol = "edge_data", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2665", "graphify/build.py:1144"], symbol = "_disambiguate_file_node_labels", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2668", "graphify/build.py:1165"], symbol = "_qualify_csharp_method_labels", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1840"], symbol = "_coerce_non_string_ids", need = "link", to = "graphify/build.py:855", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1864"], symbol = "_fold_node_aliases", need = "link", to = "graphify/build.py:729", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1887"], symbol = "_normalize_hyperedge_members", need = "link", to = "graphify/build.py:697", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1888"], symbol = "_fold_confidence", need = "link", to = "graphify/build.py:758", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1896"], symbol = "_fold_edge_aliases", need = "link", to = "graphify/build.py:820", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1898"], symbol = "_repair_extraction_field_types", need = "link", to = "graphify/build.py:904", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1899"], symbol = "validate_extraction", need = "link", to = "graphify/validate.py:10", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1928"], symbol = "_semantic_id_remap", need = "link", to = "graphify/build.py:1574", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1946", "graphify/build.py:1985"], symbol = "_hashable", need = "link", to = "graphify/build.py:845", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:1952"], symbol = "_doc_twin_remap", need = "link", to = "graphify/build.py:1768", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2008", "graphify/build.py:2015", "graphify/build.py:2375", "graphify/build.py:2379", "graphify/build.py:2391", "graphify/build.py:2614"], symbol = "_norm_source_file", need = "link", to = "graphify/build.py:954", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2086", "graphify/build.py:2167"], symbol = "_is_file_node_label", need = "link", to = "graphify/build.py:1039", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2093"], symbol = "bare_csharp_method_label", need = "link", to = "graphify/extractors/csharp.py:279", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2095", "graphify/build.py:2130"], symbol = "make_id", need = "link", to = "graphify/ids.py:221", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2122", "graphify/build.py:2166"], symbol = "_has_independent_semantic_evidence", need = "link", to = "graphify/build.py:1065", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2153"], symbol = "_file_node_label_index", need = "link", to = "graphify/build.py:1053", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2189"], symbol = "_is_external_stub", need = "link", to = "graphify/build.py:378", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2238"], symbol = "_alias_index", need = "link", to = "graphify/build.py:1427", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2190", "graphify/build.py:2192", "graphify/build.py:2197", "graphify/build.py:2632"], symbol = "_normalize_id", need = "link", to = "graphify/ids.py:65", found = "normalize_id imported as _normalize_id" },
+  { at = ["graphify/build.py:2313"], symbol = "_is_std_angle_include", need = "link", to = "graphify/build.py:1535", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2330"], symbol = "_mint_external_stub", need = "link", to = "graphify/build.py:356", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2364", "graphify/build.py:2380", "graphify/build.py:2549", "graphify/build.py:2562", "graphify/build.py:2566", "graphify/build.py:2576", "graphify/build.py:2578"], symbol = "_fold_also_seen", need = "link", to = "graphify/build.py:322", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2377"], symbol = "edge_evidence", need = "link", to = "graphify/build.py:303", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2457"], symbol = "_execution_wins", need = "link", to = "graphify/build.py:1368", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2466", "graphify/build.py:2535"], symbol = "edge_data", need = "link", to = "graphify/build.py:1307", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2665"], symbol = "_disambiguate_file_node_labels", need = "link", to = "graphify/build.py:1144", found = "call line in build_from_json" },
+  { at = ["graphify/build.py:2668"], symbol = "_qualify_csharp_method_labels", need = "link", to = "graphify/build.py:1165", found = "call line in build_from_json" },
 ]
 
 [[question]]
@@ -148,7 +144,6 @@ step = 2
 text = "What breaks if `build_from_json` changes?"
 query = "build_from_json"
 view = "impact"
-recorded = "graphify/q5"
 today = { tool = "relations", args = { target = "build_from_json", direction = "in", depth = 2 } }
 total = 301
 found = "git grep -n at 2229fd5: -E \"build_from_json\\(\" -- *.py; comments, docstrings, strings and imports left out; direct users only; and the value use at tests/test_build_scalar_fields.py:9"
@@ -256,7 +251,6 @@ step = 1
 text = "What is in graphify/affected.py?"
 query = "graphify/affected.py"
 view = "outline"
-recorded = "graphify/q6"
 today = { tool = "explore", args = { query = "graphify/affected.py" } }
 found = "git grep -n at 2229fd5: -E \"^\\s*(def|class) \" -- graphify/affected.py; constants left out"
 fact = [
@@ -287,7 +281,6 @@ type = "Q8"
 step = 1
 text = "Which documents mention `build_from_json`?"
 query = "build_from_json"
-recorded = "graphify/q7"
 today = { tool = "explore", args = { query = "build_from_json" } }
 found = "git grep -n at 2229fd5: -l -w build_from_json -- '*.md'"
 fact = [
@@ -371,9 +364,9 @@ id = "G8"
 group = "recorded"
 type = "Q1"
 step = 0
+note = "no step is assigned: the code says dedupe where the question says duplicate, and spec.md does not attempt synonyms"
 text = "How are duplicate nodes merged?"
 query = "how are duplicate nodes merged"
-recorded = "graphify/q8"
 today = { tool = "explore", args = { query = "how are duplicate nodes merged" } }
 found = "build.py and dedup.py read: the two functions that merge duplicate nodes (deduplicate_by_label is dormant)"
 fact = [
@@ -414,8 +407,8 @@ query = "graphify/build.py:build -> make_id"
 view = "path"
 found = "build.py read, one call per hop (other routes exist)"
 fact = [
-  { at = ["graphify/build.py:2742"], symbol = "build_from_json", need = "link", found = "build calls it" },
-  { at = ["graphify/build.py:2095", "graphify/build.py:2130"], symbol = "make_id", need = "link", found = "build_from_json calls it" },
+  { at = ["graphify/build.py:2742"], symbol = "build_from_json", need = "link", to = "graphify/build.py:1810", found = "build calls it" },
+  { at = ["graphify/build.py:2095", "graphify/build.py:2130"], symbol = "make_id", need = "link", to = "graphify/ids.py:221", found = "build_from_json calls it" },
 ]
 
 [[question]]

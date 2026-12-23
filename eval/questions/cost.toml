@@ -2,8 +2,15 @@
 # load shown, not a formal measurement and not a pass.
 # Assembled from two runs with the same build: one for provemap, one for codegraph. An earlier codegraph run edited
 # files below src/bin, which the product does not index (6 edits never answered); it is not used.
+# The machine was shared and every batch ran while other work used it (busy shares below, provemap's own processor time
+# included): provemap answered at 23-28% busy and was built at 38-85%, codegraph at 72-85% and 58-77%. The answer times
+# of the two trees are therefore not comparable, and neither is a quiet-machine figure. Answer times cycle through the
+# recorded calls, refused ones included.
+# Measured before the command recorded eval_commit and provemap_blake3: the cost tool was not committed then.
+# source_bytes (tracked .rs, .ts, .tsx, .mts, .cts and .md files outside the ignored directories) was added later from
+# the blob sizes of the pinned commits.
 status = "REFERENCE (not a pass)"
-product_commit = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
+product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
 provemap = "provemap 0.1.0"
 rustc = "rustc 1.100.1 (20ddd0171 2026-11-25)"
@@ -14,7 +21,9 @@ processors = 16
 [[tree]]
 name = "provemap"
 commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
-edited_files = "the first of 109 sources in path order"
+source_bytes = 4386575
+source_bytes_by_language = { rust = 3294604, typescript = 6246, markdown = 1085725 }
+edited_files = "100 edits, one file each in path order, over 109 indexed sources"
 build_seconds = [54.260, 64.177, 65.571, 43.417, 24.148]
 build_seconds_median = { median = 54.260, spread = 41.423 }
 build_busy_percent = [82.000, 85.000, 84.000, 74.000, 38.000]
@@ -39,7 +48,9 @@ serve_peak_private_bytes = 112390144
 [[tree]]
 name = "codegraph"
 commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
-edited_files = "the first of 344 sources in path order"
+source_bytes = 26477125
+source_bytes_by_language = { rust = 1307491, typescript = 22336278, markdown = 2833356 }
+edited_files = "100 edits, one file each in path order, over 344 indexed sources"
 build_seconds = [160.031, 200.742, 218.151, 145.280, 134.972]
 build_seconds_median = { median = 160.031, spread = 83.179 }
 build_busy_percent = [68.000, 75.000, 77.000, 61.000, 58.000]

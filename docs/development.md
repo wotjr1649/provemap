@@ -19,7 +19,9 @@ pwsh -NoProfile -File scripts/check-test-tiers.ps1
 ```
 
 The question suite of change 0003 (`eval/questions/README.md`) and the cost figures are not CI gates yet. They need
-local clones of the three other trees and a release build of `provemap`:
+local clones of the three other trees and a release build of `provemap`. Each tree is a full clone of its pinned commit,
+never stripped as a fetched corpus is, so files such as `AGENTS.md` are part of what is asked; a tree that
+`eval/corpora.toml` holds out is refused. Nothing of a tree is built or run.
 
 ```sh
 cargo run -p provemap-eval --locked -- questions --bin target/release/provemap.exe --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> --repo spannercg=<clone>

@@ -38,19 +38,15 @@ pub struct Question {
     #[serde(rename = "type")]
     pub kind: String,
     /// The step whose rules must answer it; 0 when none is assigned.
-    #[serde(default)]
-    pub step: u8,
+    pub step: Option<u8>,
     /// The fixed question text.
     #[allow(dead_code, reason = "recorded for reviewers")]
     pub text: String,
     pub query: String,
     pub view: Option<String>,
-    /// `<answer file>/<call id>` of the recorded evaluation.
-    pub recorded: Option<String>,
     pub today: Option<Call>,
     /// The number of uses, where the question asks for all of them.
     pub total: Option<u64>,
-    #[allow(dead_code, reason = "recorded for reviewers")]
     pub note: Option<String>,
     #[allow(dead_code, reason = "recorded for reviewers")]
     #[serde(default)]
@@ -90,6 +86,8 @@ pub struct Fact {
     /// A named definition: it stands before imports, locals and tests.
     #[serde(default)]
     pub first: bool,
+    /// The definition a link from `at` must reach, as `path:line`.
+    pub to: Option<String>,
     /// One of several right answers, such as one of two shortest paths: every fact of one route is enough.
     pub route: Option<String>,
     #[allow(dead_code, reason = "recorded for reviewers")]
@@ -127,6 +125,7 @@ impl Wrong {
             symbol: self.symbol.clone(),
             need: Need::Link,
             first: false,
+            to: None,
             route: None,
             found: String::new(),
         }
@@ -166,6 +165,45 @@ impl Question {
     }
 }
 
+/// Refuses what would drop a question from a count, or a link from its check.
+fn check(q: &Question) -> Result<()> {
+    let id = &q.id;
+    ensure!(
+        ["recorded", "added", "owner"].contains(&q.group.as_str()),
+        "{id}: unknown group {}",
+        q.group
+    );
+    ensure!(
+        matches!(q.kind.as_bytes(), [b'Q', b'1'..=b'8']),
+        "{id}: unknown type {}",
+        q.kind
+    );
+    ensure!(
+        q.group != "recorded" || q.step.is_some(),
+        "{id}: a recorded question needs step"
+    );
+    ensure!(
+        q.step != Some(0) || q.note.is_some(),
+        "{id}: step = 0 needs a note that says why"
+    );
+    for f in &q.fact {
+        let hop = q.view.as_deref() == Some("path");
+        ensure!(
+            f.to.is_some() || !(hop || (q.kind == "Q3" && f.need == Need::Link)),
+            "{id}: the link of {} needs `to`",
+            f.symbol
+        );
+        if let Some(to) = &f.to {
+            ensure!(
+                to.rsplit_once(':')
+                    .is_some_and(|(_, line)| line.parse::<u64>().is_ok()),
+                "{id}: to = {to} is not path:line"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn parse(text: &str) -> Result<Suite> {
     let mut s: Suite = toml::from_str(text)?;
     ensure!(
@@ -183,6 +221,7 @@ pub fn parse(text: &str) -> Result<Suite> {
         {
             bail!("{}: unknown view {v}", q.id);
         }
+        check(q)?;
     }
     Ok(s)
 }
@@ -198,13 +237,21 @@ pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
         }
     }
     paths.sort();
+    let own = paths.len();
     paths.extend_from_slice(more);
     let mut ids = HashSet::new();
     let mut out = Vec::new();
-    for p in paths {
+    for (i, p) in paths.iter().enumerate() {
         let text =
-            std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+            std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
         let mut suite = parse(&text).with_context(|| p.display().to_string())?;
+        ensure!(
+            i < own
+                || suite.group.as_deref() == Some("owner")
+                    && suite.question.iter().all(|q| q.group == "owner"),
+            "{}: a file given with --questions needs group = \"owner\", for every question",
+            p.display()
+        );
         suite.digest = blake3::hash(text.as_bytes()).to_hex().to_string();
         for q in &suite.question {
             ensure!(

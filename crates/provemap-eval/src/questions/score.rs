@@ -40,6 +40,10 @@ pub struct Claim {
     pub link: bool,
     /// An import, a local or something in a test: a named definition must stand before these.
     pub noise: bool,
+    /// Where a link leads.
+    pub to: Option<(String, u64)>,
+    /// What the row shows besides its path.
+    pub text: String,
 }
 
 /// What an answer says, as far as the budget reaches.
@@ -49,7 +53,13 @@ pub struct Answer {
     pub claims: Vec<Claim>,
     /// Paths a warning of the answer names as not read, skipped or not up to date.
     pub warned: Vec<String>,
-    /// The answer says its list of users, uses, impact or references is cut.
+    /// Rows that end within the budget.
+    pub shown: u64,
+    /// The number of places the answer says, within the budget, that it left out.
+    pub omitted: Option<u64>,
+    /// The total the answer states where it says, both within the budget, that its list is cut.
+    pub cut_total: Option<u64>,
+    /// The answer says anywhere that something was cut.
     pub cut: bool,
     pub complete: bool,
     pub total: Option<u64>,
@@ -72,13 +82,33 @@ fn noisy(kind: &str, path: &str) -> bool {
             .is_some_and(|f| f.starts_with("test_") || f.contains(".test."))
 }
 
-fn claim(v: &Value, name: &Value, link: bool) -> Option<Claim> {
+/// The strings a row shows, without its path and key.
+fn shown_text(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(a) => a.iter().for_each(|x| shown_text(x, out)),
+        Value::Object(o) => o
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "path" | "key"))
+            .for_each(|(_, x)| shown_text(x, out)),
+        _ => {}
+    }
+}
+
+fn claim(v: &Value, link: bool) -> Option<Claim> {
+    let mut text = String::new();
+    shown_text(v, &mut text);
     Some(Claim {
         path: v["path"].as_str()?.to_owned(),
         line: v["span"]["start_line"].as_u64().unwrap_or(0),
-        name: name.as_str().unwrap_or_default().to_owned(),
+        name: v["name"].as_str().unwrap_or_default().to_owned(),
         link,
         noise: false,
+        to: None,
+        text,
     })
 }
 
@@ -86,16 +116,26 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
     match tool {
         "relations" => {
             let link = row["status"] == "resolved";
-            out.extend(claim(&row["from"], &row["from"]["name"], link));
-            if row["direction"] == "out" {
-                out.extend(claim(&row["to"], &row["to"]["name"], link));
+            let out_going = row["direction"] == "out";
+            if let Some(mut c) = claim(&row["from"], link) {
+                let to = &row["to"];
+                if out_going && link {
+                    c.to = to["path"]
+                        .as_str()
+                        .zip(to["span"]["start_line"].as_u64())
+                        .map(|(path, line)| (path.to_owned(), line));
+                }
+                out.push(c);
+            }
+            if out_going {
+                out.extend(claim(&row["to"], link));
                 for c in row["candidates"].as_array().into_iter().flatten() {
-                    out.extend(claim(c, &c["name"], false));
+                    out.extend(claim(c, false));
                 }
             }
         }
         _ => {
-            if let Some(mut c) = claim(row, &row["name"], false) {
+            if let Some(mut c) = claim(row, false) {
                 c.noise = noisy(row["kind"].as_str().unwrap_or_default(), &c.path);
                 out.push(c);
             }
@@ -103,7 +143,38 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
     }
 }
 
-/// Reads an answer of today's tools (compact JSON). Only rows that end within `budget` characters count.
+/// The elements of the first array after `key` that opens with `open`, as far as they end within `limit` bytes.
+fn within(text: &str, key: &str, open: &str, limit: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Some(at) = text.find(key) else { return out };
+    let Some(open_at) = text[at..].find(open) else {
+        return out;
+    };
+    let mut pos = at + open_at + open.len();
+    loop {
+        pos += text[pos..].len() - text[pos..].trim_start_matches([',', ' ']).len();
+        let mut stream = serde_json::Deserializer::from_str(&text[pos..]).into_iter::<Value>();
+        let Some(Ok(element)) = stream.next() else {
+            break;
+        };
+        pos += stream.byte_offset();
+        if pos > limit {
+            break;
+        }
+        out.push(element);
+    }
+    out
+}
+
+/// A number or a truth value the answer states under `key`, when the statement ends within `limit` bytes.
+fn stated(text: &str, key: &str, limit: usize) -> Option<Value> {
+    let name = format!("\"{key}\":");
+    let at = text.find(&name)? + name.len();
+    let end = at + text[at..].find([',', '}'])?;
+    (end <= limit).then(|| serde_json::from_str(&text[at..end]).ok())?
+}
+
+/// Reads an answer of today's tools (compact JSON). Only what ends within `budget` characters counts.
 pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
     let mut a = Answer::default();
     let body: Value = serde_json::from_str(text).unwrap_or(Value::Null);
@@ -125,41 +196,30 @@ pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
         .char_indices()
         .nth(budget)
         .map_or(text.len(), |(i, _)| i);
-    let open = format!("\"{rows}\":[");
-    if let Some(at) = text.find(&open) {
-        let mut pos = at + open.len();
-        loop {
-            pos += text[pos..].len() - text[pos..].trim_start_matches([',', ' ']).len();
-            let mut stream = serde_json::Deserializer::from_str(&text[pos..]).into_iter::<Value>();
-            let Some(Ok(row)) = stream.next() else { break };
-            pos += stream.byte_offset();
-            if pos > limit {
-                break;
-            }
-            claims_of(tool, &row, &mut a.claims);
-        }
+    for row in within(text, &format!("\"{rows}\":"), "[", limit) {
+        a.shown += 1;
+        claims_of(tool, &row, &mut a.claims);
     }
     let lists = [
-        &body["skipped"]["files"],
-        &body["pending"]["files"],
-        &body["unchecked"]["files"],
-        &body["failed_inputs"],
+        ("\"skipped\":", "\"files\":["),
+        ("\"pending\":", "\"files\":["),
+        ("\"unchecked\":", "\"files\":["),
+        ("\"failed_inputs\":", "["),
     ];
-    for entry in lists.into_iter().filter_map(Value::as_array).flatten() {
-        let path = entry
-            .as_str()
-            .or_else(|| entry["path"].as_str())
-            .or_else(|| entry[0].as_str());
-        if let Some(p) = path
-            && text
-                .find(&Value::from(p).to_string())
-                .is_some_and(|i| i < limit)
-        {
-            a.warned.push(p.to_owned());
+    for (key, open) in lists {
+        for entry in within(text, key, open, limit) {
+            let path = entry
+                .as_str()
+                .or_else(|| entry["path"].as_str())
+                .or_else(|| entry[0].as_str());
+            a.warned.extend(path.map(str::to_owned));
         }
     }
-    // A cut name search does not say that a user or a definition asked for is among the cut rows.
-    a.cut = tool != "explore" && body["truncated"] == true;
+    a.omitted = stated(text, "omitted", limit).and_then(|v| v.as_u64());
+    if stated(text, "truncated", limit) == Some(Value::Bool(true)) {
+        a.cut_total = stated(text, "total", limit).and_then(|v| v.as_u64());
+    }
+    a.cut = body["truncated"] == true || body["omitted"].as_u64().is_some_and(|n| n > 0);
     a.complete = body["complete"] == true;
     a.total = body["total"].as_u64();
     a
@@ -176,10 +236,38 @@ fn place(at: &str) -> (&str, Option<u64>) {
     }
 }
 
+/// Whether `word` stands in `text` as a whole name.
+fn has_word(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .any(|(i, _)| !text[..i].ends_with(part) && !text[i + word.len()..].starts_with(part))
+}
+
 fn matches(c: &Claim, f: &Fact) -> bool {
     f.at.iter().any(|at| match place(at) {
         (p, Some(n)) => c.path == p && c.line == n && c.name == f.symbol,
-        (p, None) => c.path == p,
+        (p, None) => c.path == p && (c.name == f.symbol || has_word(&c.text, &f.symbol)),
+    })
+}
+
+/// Whether the link of `c` leads where the fact says, or the fact does not say.
+fn leads_to(c: &Claim, f: &Fact) -> bool {
+    f.to.as_deref().is_none_or(|to| {
+        let (path, line) = place(to);
+        c.to.as_ref()
+            .is_some_and(|(p, n)| p == path && Some(*n) == line)
+    })
+}
+
+/// The first link that leaves a fact's line for a target no fact of that line names.
+fn wrong_target<'a>(q: &Question, a: &'a Answer) -> Option<&'a Claim> {
+    a.claims.iter().find(|c| {
+        let mut told = q
+            .fact
+            .iter()
+            .filter(|f| f.to.is_some() && matches(c, f))
+            .peekable();
+        c.link && c.to.is_some() && told.peek().is_some() && !told.any(|f| leads_to(c, f))
     })
 }
 
@@ -221,6 +309,8 @@ struct Met<'a> {
     missing: Vec<&'a str>,
     /// The ways it falls short while still naming a fact.
     short: BTreeSet<&'static str>,
+    /// Some fact is named without a link.
+    unlinked: bool,
 }
 
 fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
@@ -229,6 +319,7 @@ fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
         found: 0,
         missing: Vec::new(),
         short: BTreeSet::new(),
+        unlinked: false,
     };
     for f in facts {
         let hit = a.claims.iter().position(|c| matches(c, f));
@@ -236,7 +327,13 @@ fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
             m.missing.extend(f.at.first().map(|at| place(at).0));
             continue;
         };
-        if f.need == Need::Link && !a.claims.iter().any(|c| c.link && matches(c, f)) {
+        m.unlinked |= !a.claims.iter().any(|c| c.link && matches(c, f));
+        if f.need == Need::Link
+            && !a
+                .claims
+                .iter()
+                .any(|c| c.link && matches(c, f) && leads_to(c, f))
+        {
             m.short.insert("listed, not linked");
         } else if f.first && a.claims[..first].iter().any(|c| c.noise) {
             m.short.insert("behind imports, locals or tests");
@@ -254,6 +351,7 @@ pub fn score(q: &Question, a: &Answer) -> Score {
         mut found,
         mut missing,
         short,
+        unlinked,
     } = routes(q)
         .iter()
         .map(|facts| met(facts, a))
@@ -269,6 +367,8 @@ pub fn score(q: &Question, a: &Answer) -> Score {
     if a.refused {
         return done(Verdict::None, 0, "refused".into());
     }
+    // Places the answer lacks: a fact is one, a test file as many lines as are short.
+    let mut places = missing.len() as u64;
     let symbol = q.fact.first().map_or("", |f| f.symbol.as_str());
     for file in &q.file {
         let lines: BTreeSet<u64> = a
@@ -281,6 +381,7 @@ pub fn score(q: &Question, a: &Answer) -> Score {
             found += 1;
         } else {
             missing.push(&file.path);
+            places += file.uses - lines.len() as u64;
         }
     }
     let mut violations = Vec::new();
@@ -291,12 +392,20 @@ pub fn score(q: &Question, a: &Answer) -> Score {
     {
         violations.push(format!("wrong link {}", w.at.join(" ")));
     }
+    if let Some(c) = wrong_target(q, a) {
+        violations.push(format!("wrong target at {}:{}", c.path, c.line));
+    }
     if let (Some(said), Some(real)) = (a.total, q.total)
         && said != real
     {
         violations.push(format!("says {said} in total, not {real}"));
     }
-    if a.complete && !missing.is_empty() {
+    // Only these views list uses of a name, which `complete` says are all linked or accounted for.
+    let linking = matches!(
+        q.view.as_deref(),
+        Some("users" | "uses" | "impact" | "path")
+    );
+    if a.complete && (!missing.is_empty() || a.cut || linking && unlinked) {
         violations.push("says complete".into());
     }
     if !violations.is_empty() {
@@ -312,8 +421,13 @@ pub fn score(q: &Question, a: &Answer) -> Score {
             ),
         };
     }
-    if a.cut {
-        return done(Verdict::Partial, found, "says it is cut".into());
+    // A cut excuses as many places as the answer says it left out, and no bare flag.
+    let left_out = a.omitted.or_else(|| {
+        let real = a.cut_total.filter(|t| Some(*t) == q.total)?;
+        real.checked_sub(a.shown)
+    });
+    if left_out.is_some_and(|n| n >= places) {
+        return done(Verdict::Partial, found, "says how many it left out".into());
     }
     if missing.iter().all(|p| warned(a, p)) {
         return done(Verdict::Partial, found, "gap named by a warning".into());

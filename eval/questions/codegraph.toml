@@ -12,7 +12,6 @@ type = "Q1"
 step = 1
 text = "Which definitions have a name that starts with `validatePath`?"
 query = "validatePath"
-recorded = "codegraph/q1"
 today = { tool = "explore", args = { query = "validatePath" } }
 found = "git grep -n at 1dd70eb: -E \"function validatePath\\w*\""
 fact = [
@@ -27,7 +26,6 @@ step = 1
 text = "Who calls `validatePathWithinRoot`?"
 query = "validatePathWithinRoot"
 view = "users"
-recorded = "codegraph/q2"
 today = { tool = "relations", args = { target = "validatePathWithinRoot", direction = "in", kinds = ["calls"] } }
 total = 48
 found = "git grep -n at 1dd70eb: -w validatePathWithinRoot; comments and imports left out; test files: call lines counted"
@@ -67,7 +65,6 @@ step = 1
 text = "Who calls `getImpactRadius`?"
 query = "getImpactRadius"
 view = "users"
-recorded = "codegraph/q3"
 today = { tool = "relations", args = { target = "getImpactRadius", direction = "in" } }
 total = 75
 found = "git grep -n at 1dd70eb: -w getImpactRadius; both definitions (traversal.ts:635, index.ts:3262) share the name; comments, strings and imports left out"
@@ -106,20 +103,19 @@ step = 1
 text = "What does `ContextBuilder.buildContext` call?"
 query = "ContextBuilder.buildContext"
 view = "uses"
-recorded = "codegraph_f/c4"
 today = { tool = "relations", args = { target = "ContextBuilder.buildContext", direction = "out", kinds = ["calls"], limit = 50 } }
 found = "context/index.ts lines 321-388 read; each repository callee found with git grep"
 fact = [
-  { at = ["src/context/index.ts:331", "src/context/index.ts:637"], symbol = "findRelevantContext", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:339", "src/context/index.ts:1665"], symbol = "getEntryPoints", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:343", "src/context/index.ts:1674"], symbol = "extractCodeBlocks", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:347", "src/context/index.ts:1740"], symbol = "getRelatedFiles", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:350", "src/context/index.ts:1751"], symbol = "generateSummary", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:375", "src/db/queries.ts:4536"], symbol = "generatedPredicateFor", need = "listed", found = "method of the field this.queries" },
-  { at = ["src/context/index.ts:380", "src/context/formatter.ts:18"], symbol = "formatContextAsMarkdown", need = "link", found = "imported function" },
-  { at = ["src/context/index.ts:381", "src/context/index.ts:432"], symbol = "buildCallPathsSection", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:382", "src/context/index.ts:397"], symbol = "buildLowConfidenceNote", need = "link", found = "this. call" },
-  { at = ["src/context/index.ts:384", "src/context/formatter.ts:105"], symbol = "formatContextAsJson", need = "link", found = "imported function" },
+  { at = ["src/context/index.ts:331"], symbol = "findRelevantContext", need = "link", to = "src/context/index.ts:637", found = "this. call" },
+  { at = ["src/context/index.ts:339"], symbol = "getEntryPoints", need = "link", to = "src/context/index.ts:1665", found = "this. call" },
+  { at = ["src/context/index.ts:343"], symbol = "extractCodeBlocks", need = "link", to = "src/context/index.ts:1674", found = "this. call" },
+  { at = ["src/context/index.ts:347"], symbol = "getRelatedFiles", need = "link", to = "src/context/index.ts:1740", found = "this. call" },
+  { at = ["src/context/index.ts:350"], symbol = "generateSummary", need = "link", to = "src/context/index.ts:1751", found = "this. call" },
+  { at = ["src/context/index.ts:375"], symbol = "generatedPredicateFor", need = "listed", to = "src/db/queries.ts:4536", found = "method of the field this.queries" },
+  { at = ["src/context/index.ts:380"], symbol = "formatContextAsMarkdown", need = "link", to = "src/context/formatter.ts:18", found = "imported function" },
+  { at = ["src/context/index.ts:381"], symbol = "buildCallPathsSection", need = "link", to = "src/context/index.ts:432", found = "this. call" },
+  { at = ["src/context/index.ts:382"], symbol = "buildLowConfidenceNote", need = "link", to = "src/context/index.ts:397", found = "this. call" },
+  { at = ["src/context/index.ts:384"], symbol = "formatContextAsJson", need = "link", to = "src/context/formatter.ts:105", found = "imported function" },
 ]
 wrong = [
   { at = ["src/index.ts:3398"], symbol = "findRelevantContext", need = "link", found = "the CodeGraph facade method, read", why = "another class; buildContext calls this.findRelevantContext of ContextBuilder" },
@@ -133,10 +129,8 @@ step = 1
 text = "What breaks if `QueryBuilder` changes?"
 query = "QueryBuilder"
 view = "impact"
-recorded = "codegraph/q5"
 today = { tool = "relations", args = { target = "QueryBuilder", direction = "in", depth = 2 } }
 total = 194
-note = "the non-test users do not fit 1,000 tokens in the shortest form of the example in spec.md"
 found = "git grep -n at 1dd70eb: -w QueryBuilder; comments, imports and the definition left out; direct users only"
 fact = [
   { at = ["src/context/index.ts:273"], symbol = "QueryBuilder", need = "link", found = "type use line" },
@@ -280,7 +274,6 @@ step = 1
 text = "What is in src/utils.ts?"
 query = "src/utils.ts"
 view = "outline"
-recorded = "codegraph/q6"
 today = { tool = "explore", args = { query = "src/utils.ts" } }
 found = "git grep -n at 1dd70eb: the function, class, method and type lines of the file, then read; constants, constructors and nested functions left out"
 fact = [
@@ -339,7 +332,6 @@ type = "Q8"
 step = 1
 text = "Which documents mention `getImpactRadius`?"
 query = "getImpactRadius"
-recorded = "codegraph/q7"
 today = { tool = "explore", args = { query = "getImpactRadius" } }
 found = "git grep -n at 1dd70eb: -l -w getImpactRadius -- '*.md'"
 fact = [
@@ -359,7 +351,6 @@ type = "Q1"
 step = 1
 text = "Where are ignored files excluded from indexing?"
 query = "where are ignored files excluded from indexing"
-recorded = "codegraph/q8"
 today = { tool = "explore", args = { query = "where are ignored files excluded from indexing" } }
 found = "extraction/index.ts read; the matcher the enumeration and the watcher call"
 fact = [
@@ -401,8 +392,8 @@ query = "scanDirectory -> buildDefaultIgnore"
 view = "path"
 found = "extraction/index.ts read, one call per hop: the shortest static chain (a longer one goes through getGitVisibleFiles)"
 fact = [
-  { at = ["src/extraction/index.ts:2031"], symbol = "scanDirectoryWalk", need = "link", found = "scanDirectory calls it" },
-  { at = ["src/extraction/index.ts:2233"], symbol = "buildDefaultIgnore", need = "link", found = "scanDirectoryWalk calls it" },
+  { at = ["src/extraction/index.ts:2031"], symbol = "scanDirectoryWalk", need = "link", to = "src/extraction/index.ts:2095", found = "scanDirectory calls it" },
+  { at = ["src/extraction/index.ts:2233"], symbol = "buildDefaultIgnore", need = "link", to = "src/extraction/index.ts:652", found = "scanDirectoryWalk calls it" },
 ]
 
 [[question]]

@@ -12,7 +12,6 @@ type = "Q1"
 step = 1
 text = "Which definitions have a name that starts with `SpannerSto`?"
 query = "SpannerSto"
-recorded = "spannercg/q1"
 today = { tool = "explore", args = { query = "SpannerSto" } }
 found = "git grep -n at 4ef0fe2: -E \"(class|interface) SpannerSto\\w*\""
 fact = [
@@ -28,7 +27,6 @@ step = 1
 text = "Who calls `shardOfPath`?"
 query = "shardOfPath"
 view = "users"
-recorded = "spannercg/q2"
 today = { tool = "relations", args = { target = "shardOfPath", direction = "in", kinds = ["calls"] } }
 total = 4
 found = "git grep -n at 4ef0fe2: -w shardOfPath; imports, comment and definition left out"
@@ -47,7 +45,6 @@ step = 1
 text = "Who calls `pushToSpanner`?"
 query = "pushToSpanner"
 view = "users"
-recorded = "spannercg/q3"
 today = { tool = "relations", args = { target = "pushToSpanner", direction = "in" } }
 total = 21
 found = "git grep -n at 4ef0fe2: -E \"(\\.|\\b)pushToSpanner\\(\" -- src scripts __tests__; the definition and a structural type left out"
@@ -83,22 +80,21 @@ step = 1
 text = "What does `pushGraphToSpanner` call?"
 query = "pushGraphToSpanner"
 view = "uses"
-recorded = "spannercg/q4"
 today = { tool = "relations", args = { target = "pushGraphToSpanner", direction = "out" } }
 found = "spanner-push.ts lines 221-381 read; each repository function found with git grep"
 fact = [
-  { at = ["src/db/spanner-push.ts:250", "src/db/spanner-push.ts:212"], symbol = "shardOfPath", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:255", "src/db/spanner-push.ts:444"], symbol = "computePushDiff", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:256", "src/db/spanner-push.ts:285", "src/db/spanner-push.ts:297", "src/db/spanner-push.ts:344", "src/db/spanner-push.ts:355", "src/db/spanner-push.ts:366", "src/ui/timing-log.ts:21"], symbol = "tlog", need = "link", found = "imported function" },
-  { at = ["src/db/spanner-push.ts:261", "src/db/spanner-push.ts:374", "src/db/spanner-push.ts:644"], symbol = "stampMetadata", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:343", "src/db/spanner-push.ts:493"], symbol = "pushFileSlabs", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:354", "src/db/spanner-push.ts:553"], symbol = "pushFileContents", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:365", "src/db/spanner-push.ts:591"], symbol = "restoreIncomingEdges", need = "link", found = "same file" },
-  { at = ["src/db/spanner-push.ts:274", "src/db/spanner-store.ts:1693"], symbol = "hasAnyGraphRows", need = "listed", found = "method of the value store" },
-  { at = ["src/db/spanner-push.ts:282", "src/db/spanner-store.ts:1704"], symbol = "filterPathsWithRemoteNodes", need = "listed", found = "method of the value store" },
-  { at = ["src/db/spanner-push.ts:296", "src/db/spanner-store.ts:2630"], symbol = "deleteFiles", need = "listed", found = "method of the value store" },
-  { at = ["src/db/spanner-push.ts:337", "src/db/spanner-store.ts:475"], symbol = "addSplitPoints", need = "listed", found = "method of the value store" },
-  { at = ["src/db/spanner-push.ts:373", "src/db/queries.ts:3013"], symbol = "setMetadata", need = "listed", found = "method of the value queries" },
+  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", to = "src/db/spanner-push.ts:212", found = "same file" },
+  { at = ["src/db/spanner-push.ts:255"], symbol = "computePushDiff", need = "link", to = "src/db/spanner-push.ts:444", found = "same file" },
+  { at = ["src/db/spanner-push.ts:256", "src/db/spanner-push.ts:285", "src/db/spanner-push.ts:297", "src/db/spanner-push.ts:344", "src/db/spanner-push.ts:355", "src/db/spanner-push.ts:366"], symbol = "tlog", need = "link", to = "src/ui/timing-log.ts:21", found = "imported function" },
+  { at = ["src/db/spanner-push.ts:261", "src/db/spanner-push.ts:374"], symbol = "stampMetadata", need = "link", to = "src/db/spanner-push.ts:644", found = "same file" },
+  { at = ["src/db/spanner-push.ts:343"], symbol = "pushFileSlabs", need = "link", to = "src/db/spanner-push.ts:493", found = "same file" },
+  { at = ["src/db/spanner-push.ts:354"], symbol = "pushFileContents", need = "link", to = "src/db/spanner-push.ts:553", found = "same file" },
+  { at = ["src/db/spanner-push.ts:365"], symbol = "restoreIncomingEdges", need = "link", to = "src/db/spanner-push.ts:591", found = "same file" },
+  { at = ["src/db/spanner-push.ts:274"], symbol = "hasAnyGraphRows", need = "listed", to = "src/db/spanner-store.ts:1693", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:282"], symbol = "filterPathsWithRemoteNodes", need = "listed", to = "src/db/spanner-store.ts:1704", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:296"], symbol = "deleteFiles", need = "listed", to = "src/db/spanner-store.ts:2630", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:337"], symbol = "addSplitPoints", need = "listed", to = "src/db/spanner-store.ts:475", found = "method of the value store" },
+  { at = ["src/db/spanner-push.ts:373"], symbol = "setMetadata", need = "listed", to = "src/db/queries.ts:3013", found = "method of the value queries" },
 ]
 
 [[question]]
@@ -109,10 +105,8 @@ step = 1
 text = "What breaks if `SpannerStore` changes?"
 query = "SpannerStore"
 view = "impact"
-recorded = "spannercg/q5"
 today = { tool = "relations", args = { target = "SpannerStore", direction = "in", depth = 2 } }
 total = 146
-note = "the non-test users do not fit 1,000 tokens in the shortest form of the example in spec.md"
 found = "git grep -n at 4ef0fe2: -w SpannerStore; comments, imports and the definition left out; direct users only"
 fact = [
   { at = ["src/bin/codegraph.ts:1675"], symbol = "SpannerStore", need = "listed", found = "value use, the name is bound by a dynamic import()" },
@@ -213,7 +207,6 @@ step = 1
 text = "What is in src/db/spanner-push.ts?"
 query = "src/db/spanner-push.ts"
 view = "outline"
-recorded = "spannercg/q6"
 today = { tool = "explore", args = { query = "src/db/spanner-push.ts" } }
 found = "git grep -n at 4ef0fe2: the top-level function and type lines of the file, then read; constants and nested functions left out"
 fact = [
@@ -244,7 +237,6 @@ type = "Q1"
 step = 1
 text = "Where is the Spanner schema DDL generated?"
 query = "where is the Spanner schema DDL generated"
-recorded = "spannercg/q8"
 today = { tool = "explore", args = { query = "where is the Spanner schema DDL generated" } }
 found = "git grep -n at 4ef0fe2: -w getSpannerSchemaDDL"
 fact = [
@@ -276,8 +268,8 @@ query = "pushToSpanner -> shardOfPath"
 view = "path"
 found = "index.ts pushToSpanner and spanner-push.ts pushGraphToSpanner read"
 fact = [
-  { at = ["src/index.ts:2364", "src/index.ts:2515"], symbol = "pushGraphToSpanner", need = "link", found = "pushToSpanner calls it" },
-  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", found = "pushGraphToSpanner calls it, inside its arrow inMyShard" },
+  { at = ["src/index.ts:2364", "src/index.ts:2515"], symbol = "pushGraphToSpanner", need = "link", to = "src/db/spanner-push.ts:221", found = "pushToSpanner calls it" },
+  { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", to = "src/db/spanner-push.ts:212", found = "pushGraphToSpanner calls it, inside its arrow inMyShard" },
 ]
 
 [[question]]
