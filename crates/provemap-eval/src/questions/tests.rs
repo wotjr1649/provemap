@@ -532,6 +532,157 @@ fn a_use_written_twice_is_refused() {
     assert_eq!(accepted, Vec::<&str>::new());
 }
 
+/// Where `total` is given it counts lines: a fact is one line, and a line stands once (fix9).
+#[test]
+fn with_a_total_every_place_is_a_line_that_stands_once() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, name: &str, more: &str| {
+        format!("{{ at = [{at}], symbol = \"{name}\"{more} }}, ")
+    };
+    let wrong = |at: &str, name: &str| {
+        format!("{{ at = [{at}], symbol = \"{name}\", need = \"link\", why = \"w\" }}, ")
+    };
+    let asked = |total: Option<usize>, facts: &[String], wrongs: &[String]| {
+        let total = total.map_or(String::new(), |n| format!("total = {n}\n"));
+        let (facts, wrongs) = (facts.concat(), wrongs.concat());
+        parse(&format!(
+            "{base}{total}fact = [ {facts} ]\nwrong = [ {wrongs} ]\n"
+        ))
+        .is_ok()
+    };
+    let one = fact("\"a.rs:1\"", "f", "");
+    let via = |route: &str| fact("\"a.rs:1\"", "f", &format!(", route = \"{route}\""));
+    let to = |target: &str| fact("\"a.rs:1\"", "f", &format!(", to = \"{target}\""));
+
+    // Two facts of different routes may share a line, and a wrong entry may name several.
+    assert!(asked(
+        Some(1),
+        &[via("a"), via("b")],
+        &[wrong("\"a.rs:8\", \"a.rs:9\"", "f")]
+    ));
+    let forms = [
+        ("a bare fact", vec![fact("\"a.rs\"", "f", "")], vec![]),
+        (
+            "a bare wrong place",
+            vec![one.clone()],
+            vec![wrong("\"b.rs\"", "f")],
+        ),
+        (
+            "a fact with two places",
+            vec![fact("\"a.rs:1\", \"a.rs:2\"", "f", "")],
+            vec![],
+        ),
+        (
+            "two names on a line",
+            vec![one.clone(), fact("\"a.rs:1\"", "g", "")],
+            vec![],
+        ),
+        (
+            "two targets from a line",
+            vec![to("b.rs:1"), to("c.rs:1")],
+            vec![],
+        ),
+        (
+            "a fact and another name wrong",
+            vec![one.clone()],
+            vec![wrong("\"a.rs:1\"", "g")],
+        ),
+        (
+            "two names wrong on a line",
+            vec![one],
+            vec![wrong("\"a.rs:9\"", "f"), wrong("\"a.rs:9\"", "g")],
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (what, facts, wrongs) in &forms {
+        // Without a total each of them stays a question.
+        assert!(asked(None, facts, wrongs), "{what}");
+        if asked(Some(facts.len()), facts, wrongs) {
+            accepted.push(*what);
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+/// Where `total` is given it is the number of the question's lines, none of them in a document (fix9, the addition).
+#[test]
+fn a_total_is_the_number_of_lines_outside_documents() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, more: &str| format!("{{ at = [\"{at}\"], symbol = \"f\"{more} }}, ");
+    let wrong =
+        |at: &str| format!("{{ at = [\"{at}\"], symbol = \"f\", need = \"link\", why = \"w\" }}, ");
+    let asked = |total: &str, facts: &[String], wrongs: &[String], files: &str| {
+        let (facts, wrongs) = (facts.concat(), wrongs.concat());
+        parse(&format!(
+            "{base}{total}fact = [ {facts} ]\nwrong = [ {wrongs} ]\nfile = [ {files} ]\n"
+        ))
+        .is_ok()
+    };
+    let (one, two) = (fact("a.rs:1", ""), fact("a.rs:2", ""));
+    let routes = [
+        fact("z.rs:1", ""),
+        fact("x.rs:1", ", route = \"a\""),
+        fact("y.rs:1", ", route = \"b\""),
+    ];
+    let counted = "{ path = \"t.rs\", uses = 2 }";
+
+    // Facts, those of one route only, and the uses of the counted files.
+    assert!(asked(
+        "total = 3\n",
+        std::slice::from_ref(&one),
+        &[],
+        counted
+    ));
+    assert!(asked("total = 2\n", &routes, &[], ""));
+    let forms = [
+        (
+            "a fact in a document",
+            "total = 1\n",
+            vec![fact("docs/a.md:3", "")],
+            vec![],
+        ),
+        (
+            "a wrong place in a document",
+            "total = 1\n",
+            vec![one.clone()],
+            vec![wrong("A.MD:3")],
+        ),
+        (
+            "a total above the lines",
+            "total = 2\n",
+            vec![one.clone()],
+            vec![],
+        ),
+        (
+            "a total below the lines",
+            "total = 1\n",
+            vec![one, two],
+            vec![],
+        ),
+        (
+            "a total of both routes",
+            "total = 3\n",
+            routes.to_vec(),
+            vec![],
+        ),
+    ];
+    let mut accepted = Vec::new();
+    for (what, total, facts, wrongs) in &forms {
+        // Without a total each of them stays a question.
+        assert!(asked("", facts, wrongs, ""), "{what}");
+        if asked(total, facts, wrongs, "") {
+            accepted.push(*what);
+        }
+    }
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
 #[test]
 fn a_question_file_that_hides_a_question_is_refused() {
     let base = "tree = \"t\"\nrepository = \"r\"\ncommit = \"0000000000000000000000000000000000000000\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]\n";
@@ -1041,7 +1192,7 @@ fn a_true_total_of_fewer_links_than_provable_is_not_wrong() {
 #[test]
 fn a_true_total_of_one_route_is_not_wrong() {
     let text = format!(
-        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 3\nfact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X5\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 2\nfact = [\n  {{ at = [\"z.rs:1\"], symbol = \"f\", need = \"link\" }},\n  {{ at = [\"x.rs:1\"], symbol = \"f\", need = \"link\", route = \"a\" }},\n  {{ at = [\"y.rs:1\"], symbol = \"f\", need = \"link\", route = \"b\" }},\n]\n",
         "0".repeat(40)
     );
     let q = parse(&text).unwrap().question.remove(0);

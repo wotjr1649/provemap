@@ -70,14 +70,15 @@ step = 1                    # the step whose rules must answer it
 text = "Who calls `parse`?"
 query = "parse"             # the names in the question, or its words
 view = "users"              # users, uses, impact, path, outline or drift; left out when there is none
-total = 1                   # every use of the name; needed for Q2 and Q4
+total = 2                   # the lines that use the name; needed for Q2 and Q4
 fact = [
   { at = ["src/a.rs:12"], symbol = "parse", need = "link" },   # the name on that line
-  { at = ["docs/a.md"], symbol = "parse" },                    # a row of that file that shows the name
+  { at = ["src/b.rs:7"], symbol = "parse" },                   # listed: no rule can prove it
 ]
 ```
 
-- `at` lists `path:line` places of which any one will do; `symbol` is the name written there.
+- `at` lists `path:line` places of which any one will do; `symbol` is the name written there. A bare path instead, such
+  as `docs/a.md`, is met by a row of that file that shows the name.
 - `need`: `link` only where a rule of the question's step can prove it; `listed` (default) otherwise.
 - `to = "path:line"`: the definition a link from `at` must reach; needed for the links of a Q3 question and of each hop of a path.
 - `first = true`: a named definition that stands before imports, locals and tests.
@@ -85,13 +86,17 @@ fact = [
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
   as many facts each.
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
-- `total` (every use of the name) is needed for a Q2 or Q4 question; without it a stated `omitted` cannot be checked.
+- `total` (the lines that use the name; a line with two uses is one) is needed for a Q2 or Q4 question; without it a
+  stated `omitted` cannot be checked.
 - `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. A question with
-  `total` lists under `wrong` every line that uses another item of the same name.
+  `total` lists under `wrong` every line that uses another item of the same name and not the one asked about. `today`
+  names the call today's tools get; without it the view decides.
 - A use is written once: no fact or `wrong` place lies in a `file` path, no path stands twice under `file`, and no two
   facts or `wrong` places give one name on one line (a bare path is every line of its file), except facts of two routes
   or with two `to` targets.
-  `today` names the call today's tools get; without it the view decides.
+- With `total`, every fact and `wrong` place is a `path:line` outside documents (`.md`), a fact has one place in `at`,
+  and no line stands twice among them, whatever the names and the `to`; facts of two routes may share a line. `total`
+  is the number of those lines: the facts (those without a route plus those of one route) and the `uses` under `file`.
 
 ## Unseen questions
 

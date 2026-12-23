@@ -47,7 +47,7 @@ pub struct Question {
     pub query: String,
     pub view: Option<String>,
     pub today: Option<Call>,
-    /// The number of uses, where the question asks for all of them.
+    /// The number of lines that use the name, where the question asks for all of them; a line with two uses is one.
     pub total: Option<u64>,
     pub note: Option<String>,
     #[allow(dead_code, reason = "recorded for reviewers")]
@@ -222,7 +222,8 @@ fn check(q: &Question) -> Result<()> {
 }
 
 /// Refuses a use written twice, or both among the facts or `wrong` places and under `file`: the scorer would count its
-/// line twice. Places are compared as the scorer compares them.
+/// line twice. Places are compared as the scorer compares them. Where `total` is given it is the number of the question's
+/// lines: a fact is one line of code, and no line stands twice, whatever the names and the targets.
 fn check_written_once(q: &Question) -> Result<()> {
     let id = &q.id;
     let mut files = HashSet::new();
@@ -238,8 +239,22 @@ fn check_written_once(q: &Question) -> Result<()> {
         .iter()
         .flat_map(|w| w.at.iter().map(|at| (at.as_str(), w.symbol.as_str())))
         .collect();
+    let lines = q.total.is_some();
+    ensure!(
+        !lines || q.fact.iter().all(|f| f.at.len() == 1),
+        "{id}: with total, a fact has one place"
+    );
     let facts = q.fact.iter().flat_map(|f| &f.at).map(String::as_str);
     for at in facts.chain(wrong.iter().map(|w| w.0)) {
+        ensure!(
+            !lines || place(at).1.is_some(),
+            "{id}: with total, {at} needs a line"
+        );
+        // A shown document line would count against a true `omitted`, which leaves such lines out.
+        ensure!(
+            !lines || !place(at).0.to_ascii_lowercase().ends_with(".md"),
+            "{id}: with total, {at} is in a document"
+        );
         ensure!(
             !files.contains(place(at).0),
             "{id}: {at} lies in a path that `file` counts"
@@ -251,11 +266,12 @@ fn check_written_once(q: &Question) -> Result<()> {
         path == other && (line == at || line.is_none() || at.is_none())
     };
     for (i, f) in q.fact.iter().enumerate() {
-        let is_met = |name: &str, at: &str| name == f.symbol && f.at.iter().any(|a| meet(a, at));
-        // Two routes are two answers, and two targets from one line are two uses.
+        let is_met =
+            |name: &str, at: &str| (lines || name == f.symbol) && f.at.iter().any(|a| meet(a, at));
+        // Two routes are two answers, and without a total two targets from one line are two uses.
         let twice = q.fact[i + 1..].iter().any(|g| {
             (f.route.is_none() || g.route.is_none() || f.route == g.route)
-                && f.to == g.to
+                && (lines || f.to == g.to)
                 && g.at.iter().any(|at| is_met(&g.symbol, at))
         });
         ensure!(!twice, "{id}: a fact of {} stands twice", f.symbol);
@@ -269,8 +285,18 @@ fn check_written_once(q: &Question) -> Result<()> {
         ensure!(
             !wrong[i + 1..]
                 .iter()
-                .any(|(other, its)| its == name && meet(at, other)),
+                .any(|(other, its)| (lines || its == name) && meet(at, other)),
             "{id}: {at} stands twice under `wrong`"
+        );
+    }
+    if let Some(total) = q.total {
+        // `check` has seen to it that there is no route or there are two of one size.
+        let routed = q.fact.iter().filter(|f| f.route.is_some()).count();
+        let of_files: u64 = q.file.iter().map(|f| f.uses).sum();
+        let written = (q.fact.len() - routed / 2) as u64 + of_files;
+        ensure!(
+            total == written,
+            "{id}: total is {total}, but the question has {written} lines"
         );
     }
     Ok(())

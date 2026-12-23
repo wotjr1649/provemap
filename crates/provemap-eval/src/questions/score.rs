@@ -421,7 +421,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         violations.push(format!("wrong target at {}:{}", c.path, c.line));
     }
     // A stated total is no less than the places of the question the answer itself shows as links, and no more than the
-    // question's total, which counts every use.
+    // question's total, which counts the lines that use the name.
     let of_fact = |c: &Claim| q.fact.iter().any(|f| matches(c, f));
     let linked = shown_places(a, |c| c.link && of_fact(c)) + test_links;
     if let (Some(said), Some(uses)) = (a.total, q.total)
