@@ -124,7 +124,7 @@ One Windows test job, one accuracy and equality job, one lint and licence job. N
 | `possible` lists are long and hide the answer | They are counted and cut before links; G1 scores inside the budget |
 | Narrower invalidation or not storing locals changes TypeScript and Rust results | Each is its own change, after a profile, with A1 and equality compared before and after |
 | A deletion removes a needed guard | Deletion-only pull requests; goldens and equality must not move; the archive tag keeps the code |
-| The question suite is tuned to four trees | The unseen questions of G1 |
+| The question suite is tuned to four trees | The unseen questions of G1 limit tuning to the known questions; for other trees, the held-out run of G3 and the owner's daily work |
 | G2 costs tokens | The owner approves each run's size first |
 | Language front ends grow like the reference tools' | The 400-line limit is a decision point |
 
