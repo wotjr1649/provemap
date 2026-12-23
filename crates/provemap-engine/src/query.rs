@@ -460,7 +460,17 @@ fn explore(
         hits.push(sym(1, cond));
     }
     // an import alias stands for its definition
-    let aliases = alias_definitions(c, "name = ?1", &[called.to_owned()])?;
+    let aliased: bool = c
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM symbols AS s WHERE s.name = ?1 AND {})",
+            may_alias_sql("s")
+        ))?
+        .query_row([called], |r| r.get(0))?;
+    let aliases = if aliased {
+        alias_definitions(c, "name = ?1", &[called.to_owned()])?
+    } else {
+        HashMap::new()
+    };
     let definitions: BTreeSet<&Key> = aliases.values().collect();
     if !definitions.is_empty() {
         // one arm for all of them: a compound SELECT holds at most 500
@@ -1035,19 +1045,28 @@ fn file_sql(column: &str, folded: &str) -> String {
     )
 }
 
-/// The definitions and bindings (never locals) that meet `cond`, and whether [`alias_definitions`] can find anything for one
-/// of them: a `use` or an export may have its reference elsewhere in the statement, another binding only at its own name.
-/// Asked here because most names bound in a thousand files are a package's, which lead nowhere.
+/// Whether [`alias_definitions`] can find anything for the symbol: a `use` or an export may have its reference elsewhere in
+/// the statement, another binding only at its own name. Asked first, as the statement is costly and most names bound in a
+/// thousand files are a package's, which lead nowhere.
+fn may_alias_sql(symbol: &str) -> String {
+    format!(
+        "{} AND ({symbol}.kind IN ('{}', '{}') OR EXISTS (SELECT 1 FROM edge_targets t WHERE t.site_path = {symbol}.path
+             AND t.site_start = {symbol}.name_start AND t.site_end = {symbol}.name_end))",
+        binding_sql(&format!("{symbol}.kind")),
+        crate::rust::kind::USE,
+        crate::typescript::kind::EXPORT,
+    )
+}
+
+/// The definitions and bindings (never locals) that meet `cond`, and whether one of them [may
+/// stand](may_alias_sql) for a definition.
 fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bool)> {
     let sql = format!(
-        "SELECT path, kind, qualified_name, ordinal, {} AND (s.kind IN ('{}', '{}') OR EXISTS (SELECT 1
-             FROM edge_targets t WHERE t.site_path = s.path AND t.site_start = s.name_start AND t.site_end = s.name_end))
+        "SELECT path, kind, qualified_name, ordinal, {}
          FROM symbols AS s WHERE ({cond}) AND NOT {}
          -- `+path`: ordered by the key itself, SQLite reads the whole table rather than the index of the name
          ORDER BY +path, name_start, kind, ordinal",
-        binding_sql("s.kind"),
-        crate::rust::kind::USE,
-        crate::typescript::kind::EXPORT,
+        may_alias_sql("s"),
         local_sql("s")
     );
     let mut aliased = false;
