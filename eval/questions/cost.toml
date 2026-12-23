@@ -6,7 +6,8 @@
 # included): provemap answered at 23-28% busy and was built at 38-85%, codegraph at 72-85% and 58-77%. The answer times
 # of the two trees are therefore not comparable, and neither is a quiet-machine figure. Answer times cycle through the
 # recorded calls, refused ones included.
-# Measured before the command recorded eval_commit and provemap_blake3: the cost tool was not committed then.
+# Measured before the command recorded eval_commit and provemap_blake3: the cost tool was not committed then. The binary
+# file measured was written before both runs and not after; its BLAKE3 is the provemap_blake3 of baseline.toml.
 # source_bytes (tracked .rs, .ts, .tsx, .mts, .cts and .md files outside the ignored directories) was added later from
 # the blob sizes of the pinned commits.
 status = "REFERENCE (not a pass)"

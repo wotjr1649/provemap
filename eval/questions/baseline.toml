@@ -1,8 +1,12 @@
 # What today's answers score (change 0003, step 1a). Written by `provemap-eval questions --baseline`.
+# Each question is asked once and an `ambiguous` answer is not followed up, so today's tools may be understated.
 status = "BASELINE (not a pass)"
-product_commit = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
+product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
+eval_commit = "52fcfaf65f99978acb50989e788b11fc53b99607"
+eval_sources_changed = false
 provemap = "provemap 0.1.0"
+provemap_blake3 = "531f572a1aa687315f150efe096f9c0cc20311ab50ee2939433cdb707ae14c81"
 rustc = "rustc 1.100.1 (20ddd0171 2026-11-25)"
 git = "git version 2.55.0.windows.3"
 platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
@@ -11,25 +15,25 @@ platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
 name = "codegraph"
 repository = "https://github.com/colbymchenry/codegraph"
 commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
-questions_blake3 = "450bb05953029b6e22830bec2e14c17d4d308a69aa479905495d34615626a2b3"
+questions_blake3 = "55ac434a35cd3da368fd8410a0e9eea63d773876cdd4655a310ebffc75c82c63"
 
 [[tree]]
 name = "graphify"
 repository = "https://github.com/Graphify-Labs/graphify"
 commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
-questions_blake3 = "39551779e2027b48d4110e3110b57b4bc77e75af41b507f5a76a89c3241777c6"
+questions_blake3 = "2a070ee31c01a4b979d3f4cf942cabd8d2378552473e24e6852fec2c3021a888"
 
 [[tree]]
 name = "provemap"
 repository = "https://github.com/wotjr1649/provemap"
 commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
-questions_blake3 = "9cc4210eeec011c3675e11bde051505a2f0ba9f75d428c202a877f0d5d87087b"
+questions_blake3 = "e211ab523b2a42d385ac36a6bdd8486796306133302a47e84dc21c25b57396e6"
 
 [[tree]]
 name = "spannercg"
 repository = "https://github.com/cloudspannerecosystem/spannercg"
 commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
-questions_blake3 = "a170a7c270200c8fb0bdcbeb45575e26577b4a764f3dd19027d94cc278eb24bc"
+questions_blake3 = "3462dc3221fe89eb42cd0367d491358ebaff5a3ae21316d12ae11ec09d8259b7"
 
 [[result]]
 id = "C1"
@@ -143,10 +147,10 @@ note = ""
 id = "G2"
 group = "recorded"
 step = 2
-verdict = "partial"
+verdict = "wrong"
 found = 0
 wanted = 30
-note = "says it is cut"
+note = "silent miss"
 
 [[result]]
 id = "G3"
