@@ -215,16 +215,24 @@ fn local_sql(t: &str) -> String {
 
 /// The condition on the symbol kind `column` that it only binds a name to something declared elsewhere.
 fn binding_sql(column: &str) -> String {
+    format!("{column} IN ('{}')", bindings().join("', '"))
+}
+
+fn is_binding(kind: &str) -> bool {
+    bindings().contains(&kind)
+}
+
+/// The symbol kinds that only bind a name: an import, a use or an export of something.
+fn bindings() -> [&'static str; 6] {
     use crate::{rust::kind as rust, typescript::kind as ts};
-    format!(
-        "{column} IN ('{}', '{}', '{}', '{}', '{}', '{}')",
+    [
         rust::USE,
         rust::USE_GLOB,
         ts::IMPORT,
         ts::IMPORT_ALIAS,
         ts::EXPORT,
-        ts::EXPORT_STAR
-    )
+        ts::EXPORT_STAR,
+    ]
 }
 
 fn is_local(c: &Connection, key: &Key) -> Result<bool> {
@@ -371,7 +379,7 @@ fn duplicate_anchor(
 /// test range of its file (`files.test_spans`) is a test.
 const ROLE_ORDER: &str = "max(CASE f.role WHEN 'code' THEN 0 WHEN 'document' THEN 1 WHEN 'test' THEN 2
          WHEN 'fixture' THEN 3 WHEN 'generated' THEN 3 ELSE 4 END,
-     CASE WHEN hit.t = 's' AND EXISTS (SELECT 1 FROM json_each(f.test_spans) AS m
+     CASE WHEN hit.t = 's' AND f.test_spans <> '[]' AND EXISTS (SELECT 1 FROM json_each(f.test_spans) AS m
          WHERE hit.start >= json_extract(m.value, '$[0]') AND hit.start < json_extract(m.value, '$[1]')) THEN 2 ELSE 0 END)";
 
 /// The FTS5 trigram query of `text`: its words of at least three characters, each quoted, all required. `None` when no word
@@ -1044,11 +1052,6 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<Vec<Key>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-fn is_binding(c: &Connection, kind: &str) -> Result<bool> {
-    Ok(c.prepare_cached(&format!("SELECT {}", binding_sql("?1")))?
-        .query_row([kind], |r| r.get(0))?)
-}
-
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
 /// site, or for `export default` of a declaration the declared item. A binding whose own site is not proven has no entry.
 /// One statement, as a name can be bound in a thousand files.
@@ -1167,27 +1170,32 @@ fn order_definitions(c: &Connection, name: &str, keys: &mut Vec<Key>) -> Result<
 fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
     let text = text.strip_suffix("()").unwrap_or(text);
     let bare = !text.contains(['.', ':']);
-    let mut how = "qualified_name";
+    let declared = |keys: &[Key]| {
+        keys.iter()
+            .any(|k| k.qualified_name == text && !is_binding(&k.kind))
+    };
     let mut cond = "qualified_name = ?1".to_owned();
     let mut p = vec![text.to_owned()];
-    let mut keys = symbol_keys(c, &cond, &p)?;
-    let mut declares = false;
-    for key in &keys {
-        declares |= !is_binding(c, &key.kind)?;
-    }
+    let mut keys = if bare {
+        vec![]
+    } else {
+        symbol_keys(c, &cond, &p)?
+    };
+    let mut declares = declared(&keys);
     if bare || !declares {
-        if keys.is_empty() {
-            how = "name";
-        }
         let (name, dotted) = spoken(text);
-        keys.extend(symbol_keys(
-            c,
-            &spoken_sql("?1", "?2"),
-            &[name.clone(), dotted.clone()],
-        )?);
         cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
         p.extend([name, dotted]);
+        keys = symbol_keys(c, &cond, &p)?;
+        // exact qualified names first
+        keys.sort_by_key(|k| k.qualified_name != text);
+        declares = declared(&keys);
     }
+    let mut how = if keys.iter().any(|k| k.qualified_name == text) {
+        "qualified_name"
+    } else {
+        "name"
+    };
     if keys.is_empty()
         && let Some((file, rest)) = file_form(text)
     {
@@ -1197,12 +1205,18 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
         p = vec![name, dotted, fold_case(&file.replace('\\', "/"))];
         keys = symbol_keys(c, &cond, &p)?;
     }
-    let aliases = alias_definitions(c, &cond, &p)?;
+    // a binding that repeats a declared qualified name stays a match of its own
+    let listed = |k: &Key| declares && k.qualified_name == text;
+    let aliases = if keys.iter().any(|k| is_binding(&k.kind) && !listed(k)) {
+        alias_definitions(c, &cond, &p)?
+    } else {
+        HashMap::new()
+    };
     let (mut definitions, mut bindings) = (vec![], vec![]);
     let mut seen = HashSet::new();
     for mut key in keys {
-        let mut bound = is_binding(c, &key.kind)?;
-        if bound && !(declares && key.qualified_name == text) {
+        let mut bound = is_binding(&key.kind);
+        if bound && !listed(&key) {
             match aliases.get(&key) {
                 Some(definition) => (key, bound) = (definition.clone(), false),
                 // found by its name only, beside a declared one: it defines nothing of that name
