@@ -31,9 +31,10 @@ unless every `recorded` question of steps 1 to N is correct, no answer is wrong,
 
 Only what ends inside the answer budget counts, rows and statements alike: 4,000 characters with a view, 12,000 without.
 
-A **use** is a line of code that uses the name: not an import, definition, comment, string, document or `data` line, and
-a line with two uses is one. `total`, the `lines` under `file`, a stated total, `omitted` and a count per file all count
-uses.
+A **use** is a line of code that uses the name, through an import alias too (the alias stands for its definition): not
+an import, definition, comment, string, document or `data` line, and a line with two uses is one. A line that takes
+the value is a use; a use of a variable or parameter that holds it is not. `total`, the `lines` under `file`, a stated
+total, `omitted` and a count per file all count uses.
 
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
@@ -92,8 +93,8 @@ fact = [
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
 - `total` (the number of uses) is needed for a Q2 or Q4 question; without it a stated `omitted` cannot be checked.
 - `file = [{ path, lines = [12, 30] }]` (test files of a question with more than 30 uses) lists the lines of a file
-  that are uses, and only a row at a listed line counts for the file. A use there under another name, such as an import
-  alias, is written as a fact.
+  that are uses, and only a row at a listed line counts for the file. A use there through an import alias is written as
+  a fact.
 - `file` and `wrong` are optional. A question with `total` lists under `wrong` every line that uses another item of the
   same name and not the one asked about. `today` names the call today's tools get; without it the view decides.
 - A use is written once: no path stands twice under `file` and no line twice in `lines`, no fact or `wrong` place is a

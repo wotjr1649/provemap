@@ -703,6 +703,11 @@ fn a_total_is_the_number_of_lines_outside_documents() {
     }
     for (what, total, files) in [
         (
+            "a file that lists no line",
+            "",
+            "{ path = \"t.rs\", lines = [] }",
+        ),
+        (
             "a line listed twice",
             "total = 3\n",
             "{ path = \"t.rs\", lines = [1, 1] }",

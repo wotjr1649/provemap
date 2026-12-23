@@ -234,6 +234,11 @@ fn check_written_once(q: &Question) -> Result<()> {
             "{id}: file {} stands twice",
             file.path
         );
+        ensure!(
+            !file.lines.is_empty(),
+            "{id}: file {} lists no line",
+            file.path
+        );
         let mut listed = HashSet::new();
         ensure!(
             file.lines.iter().all(|line| listed.insert(line)),
