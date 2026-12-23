@@ -1276,10 +1276,17 @@ fn check_graph_wide(data: &Path) -> Result<(), String> {
             }
         }
     }
-    // a qualified name shared by several definitions is ambiguous, lists them, and has no edges
+    // a qualified name shared by several definitions is ambiguous, lists them, and has no edges; an import, use or export
+    // binding is no definition, as it stands for the one it proves
     let shared: Option<String> = read(data, |c| {
         c.query_row(
-            "SELECT qualified_name FROM symbols GROUP BY qualified_name HAVING count(*) > 1 ORDER BY qualified_name LIMIT 1",
+            "SELECT qualified_name FROM symbols
+             WHERE kind NOT IN ('use', 'use_glob', 'import', 'import_alias', 'export', 'export_star', 'local', 'generic',
+                 'type_parameter') AND NOT (kind = 'parameter' AND attributes NOT LIKE '%\"property\"%'
+                 OR kind = 'variable' AND attributes LIKE '%\"local\"%')
+                 -- a path is matched before a name
+                 AND qualified_name NOT IN (SELECT path FROM files)
+             GROUP BY qualified_name HAVING count(*) > 1 ORDER BY qualified_name LIMIT 1",
             [],
             |r| r.get(0),
         )

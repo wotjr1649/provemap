@@ -2224,9 +2224,9 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         ("Circle.area", "src/shape.rs shape::Circle::area"),
         ("shape.rs:area", "src/shape.rs shape::Circle::area"),
         ("area()", "src/shape.rs shape::Circle::area"),
-        // an import alias stands for the definition; an import of the same name is listed after it
+        // an import alias stands for the definition, and so does an import of the same name
         ("fetchAll", "web/a.ts load"),
-        ("load", "web/a.ts load, web/b.ts load"),
+        ("load", "web/a.ts load"),
         ("Round", "src/shape.rs shape::Circle"),
         // several are listed, never one chosen
         ("keep", "web/a.ts Store.keep, web/c.ts Other.keep"),
@@ -2353,6 +2353,45 @@ fn a_bare_name_lists_every_definition_of_it() {
     ] {
         assert_eq!(found(&data, target), expected, "{target}");
     }
+}
+
+#[test]
+fn an_import_that_repeats_a_declared_name_stands_for_its_definition() {
+    let data = graph(
+        "repeated_name",
+        &[
+            (
+                "lib.ts",
+                "export function thing() {}\nexport function helper() {}\nexport function other() {}\nexport function both() {}\n",
+            ),
+            ("a.ts", "import { thing } from './lib';\nthing();\n"),
+            (
+                "b.ts",
+                "import { thing } from './lib';\nimport { other as helper } from './lib';\nthing();\nhelper();\n",
+            ),
+            ("c.ts", "import { both } from './lib';\n"),
+            ("d.ts", "import { both } from 'elsewhere';\n"),
+            ("Cargo.toml", "[package]\nname = \"app\"\n"),
+            ("src/lib.rs", "pub fn run() {}\n"),
+            ("src/main.rs", "use app::run;\nfn main() {\n    run();\n}\n"),
+        ],
+    );
+    for (target, expected) in [
+        ("thing", "lib.ts thing"),
+        // the import of `other` under this name is a definition of the name too
+        ("helper", "lib.ts helper, lib.ts other"),
+        // only the import without a proven definition is listed as itself
+        ("both", "lib.ts both, d.ts both"),
+        ("run", "src/lib.rs run"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+    let answer = ask(
+        &data,
+        "relations",
+        json!({"target": "thing", "direction": "in", "kinds": ["calls"]}),
+    );
+    assert_eq!(answer["edges"].as_array().unwrap().len(), 2, "{answer}");
 }
 
 #[test]

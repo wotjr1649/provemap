@@ -1203,8 +1203,9 @@ fn order_definitions(c: &Connection, name: &str, keys: &mut Vec<Key>) -> Result<
 
 /// What a name names. A bare name is every definition of that name; a longer one is its exact qualified name, and with
 /// none that declares something also a `Type::method` / `Type.method` ending; with none of those, `file:name`. An import,
-/// use or export binding stands for its definition, except one that repeats a declared qualified name, which stays a match
-/// of its own. Definitions come before bindings, and nothing is chosen among several.
+/// use or export binding with a proven definition stands for it, whatever its qualified name; one without stays a match
+/// of its own, unless a declared name beside it leaves it found by its name only. Definitions come before bindings, and
+/// nothing is chosen among several.
 fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
     let text = text.strip_suffix("()").unwrap_or(text);
     let bare = !text.contains(['.', ':']);
@@ -1248,9 +1249,7 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
         p = vec![name, dotted, fold_case(&file.replace('\\', "/"))];
         (keys, aliased) = symbol_keys(c, &cond, &p)?;
     }
-    // a binding that repeats a declared qualified name stays a match of its own
-    let listed = |k: &Key| declares && k.qualified_name == text;
-    let aliases = if aliased && keys.iter().any(|k| is_binding(&k.kind) && !listed(k)) {
+    let aliases = if aliased {
         alias_definitions(c, &cond, &p)?
     } else {
         HashMap::new()
@@ -1259,11 +1258,11 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
     let mut seen = HashSet::new();
     for mut key in keys {
         let mut bound = is_binding(&key.kind);
-        if bound && !listed(&key) {
+        if bound {
             match aliases.get(&key) {
                 Some(definition) => (key, bound) = (definition.clone(), false),
                 // found by its name only, beside a declared one: it defines nothing of that name
-                None if declares => continue,
+                None if declares && key.qualified_name != text => continue,
                 None => {}
             }
         }
