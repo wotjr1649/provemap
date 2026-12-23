@@ -112,7 +112,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    No other name is skipped inside a git work tree, so `src/bin` is indexed. A root is inside a work tree when it holds
    `.git` itself (a directory, or the file of a linked worktree or submodule, whose `info/exclude` is not read); a
    root below a work tree's top counts as outside. Outside a work tree a build directory is also skipped, on evidence
-   only: `target` beside a `Cargo.toml`, `obj` and `bin` beside a `.csproj`, `.fsproj` or `.vbproj`. The walk and the
+   only: `target` beside a `Cargo.toml`, `obj` and `bin` beside a `.csproj`, `.fsproj` or `.vbproj` (files: a directory
+   of such a name is no evidence). The walk and the
    check of a single path apply the same rule, and the evidence is an input: a file that is evidence appearing, going
    or being renamed triggers a full sweep. `.provemap` is the in-repository data directory (spec B10): it and every
    spelling Windows resolves to it (an alternate data stream such as `.provemap:x`, trailing dots and spaces, any ASCII case,
@@ -280,7 +281,8 @@ test fails, the rule is widened, never the test.
   data directory `.provemap` (any spelling, any depth, §3) is dropped first, so the engine's own writes into it never start
   an update (the recursive watch still receives them; dropping them is the whole cost), and events for
   ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
-  `.cache`; `.pnpm` counts) and for an ignored TypeScript file or an ignored directory created, deleted or renamed:
+  `.cache`; `.pnpm` counts), for a name that is build evidence outside a work tree (§3: an update then sweeps), and for
+  an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
 - On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher schedules
@@ -859,10 +861,15 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - Server instructions stay under 4,096 characters and state facts only.
 
 **Target forms.** A key, `path#anchor`, `path:line` and a path are matched first. A name is then matched against
-qualified names; when none of the matches declares something (there is none, or only import, use and export
-bindings), also against the names and their `Type::method` / `Type.method` endings, and each binding whose definition
-is proven stands for it; when still nothing matches, as `file:name`, where `file` is a path or its last parts.
-Several matches are listed as candidates, definitions first, and none is chosen.
+qualified names. A bare name (no `.`, `::` or `:`) is every definition of that name, exact qualified names first, then
+by role. A longer name is also matched as a `Type::method` / `Type.method` ending when nothing declares it as a
+qualified name. When nothing matches, it is read as `file:name`, where `file` is a path or its last parts. Several
+matches are listed as candidates, definitions first, and none is chosen.
+
+An import, use or export binding stands for its definition: the proven target of the reference at the binding's own
+name (for `use a::b as c` the path's last segment, for `export default x` the one reference of the statement), and for
+`export default` of a declaration the declared item. Never another reference inside the statement. A binding without
+such a target stays a binding (`use a::{self as b}` among them), as does one that repeats a declared qualified name.
 
 **Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
 and variables declared in a function or block are stored for the resolvers and answered by position only: they are no

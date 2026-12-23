@@ -2254,6 +2254,130 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
 }
 
 #[test]
+fn an_alias_stands_for_the_target_of_its_own_site() {
+    let data = graph(
+        "alias_own_site",
+        &[
+            (
+                "m.ts",
+                "function impl() {}\nexport { impl as a };\nexport default function main() {}\n",
+            ),
+            ("app.ts", "import a, { a as x } from './m';\na();\nx();\n"),
+            (
+                "ns.ts",
+                "import dflt, * as space from './m';\nimport { a as beside } from './m';\n",
+            ),
+            ("eq.ts", "function eqfn() {}\nexport = eqfn;\n"),
+            (
+                "req.ts",
+                "import req = require('./eq');\nimport { a as other } from './m';\n",
+            ),
+            (
+                "cfg.ts",
+                "export default class Config {\n    static default = new Config();\n    get() {\n        return Config.default;\n    }\n}\n",
+            ),
+            (
+                "anon.ts",
+                "import Config from './cfg';\nexport default class {\n    get() {\n        return Config.default;\n    }\n}\n",
+            ),
+            (
+                "asdef.ts",
+                "function chosen() {}\nexport { chosen as default };\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod m;\nuse m::{one, two as second};\nuse m::deep::{self};\nuse m::deep::deep as inner;\nuse m::deep::{self as module};\n",
+            ),
+            (
+                "src/m.rs",
+                "pub mod deep {\n    pub fn deep() {}\n}\npub fn one() {}\npub fn two() {}\n",
+            ),
+        ],
+    );
+    for (target, expected) in [
+        ("app.ts:a", "m.ts main"),
+        ("app.ts:x", "m.ts impl"),
+        ("a", "m.ts impl, m.ts main"),
+        ("x", "m.ts impl"),
+        ("ns.ts:dflt", "m.ts main"),
+        ("ns.ts:space", "m.ts m.ts"),
+        ("space", "m.ts m.ts"),
+        ("ns.ts:beside", "m.ts impl"),
+        ("req.ts:req", "eq.ts eqfn"),
+        ("req", "eq.ts eqfn"),
+        ("req.ts:other", "m.ts impl"),
+        // the declared item itself, not a name its body mentions
+        ("m.ts:default", "m.ts main"),
+        ("cfg.ts:default", "cfg.ts Config, cfg.ts Config.default"),
+        // an anonymous default declares nothing to stand for
+        ("anon.ts:default", "anon.ts default"),
+        ("asdef.ts:default", "asdef.ts chosen"),
+        (
+            "default",
+            "asdef.ts chosen, cfg.ts Config, cfg.ts Config.default, m.ts main, anon.ts default",
+        ),
+        ("lib.rs:one", "src/m.rs m::one"),
+        ("lib.rs:second", "src/m.rs m::two"),
+        ("lib.rs:deep", "src/m.rs m::deep"),
+        ("lib.rs:inner", "src/m.rs m::deep::deep"),
+        ("inner", "src/m.rs m::deep::deep"),
+        // `{self as name}` has no reference of its own, so it stays a binding
+        ("lib.rs:module", "src/lib.rs module"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+}
+
+#[test]
+fn a_bare_name_lists_every_definition_of_it() {
+    let data = graph(
+        "bare_name",
+        &[
+            ("n.ts", "export function core() {}\n"),
+            ("svc.ts", "export class Svc {\n    core() {}\n}\n"),
+            ("tests/t.ts", "export function core() {}\n"),
+            (
+                "use.ts",
+                "import { core as kernel } from './n';\nexport function solo() {\n    kernel();\n}\n",
+            ),
+        ],
+    );
+    // the exact qualified names first, then by role
+    let all = "n.ts core, tests/t.ts core, svc.ts Svc.core";
+    for (target, expected) in [
+        ("core", all),
+        ("core()", all),
+        ("Svc.core", "svc.ts Svc.core"),
+        ("solo", "use.ts solo"),
+        ("kernel", "n.ts core"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+}
+
+#[test]
+fn a_name_that_stands_for_hundreds_of_definitions_is_still_explored() {
+    let modules: Vec<_> = (0..520)
+        .flat_map(|i| {
+            [
+                (
+                    format!("m{i}.ts"),
+                    format!("export default function f{i}() {{}}\n"),
+                ),
+                (format!("u{i}.ts"), format!("import thing from './m{i}';\n")),
+            ]
+        })
+        .collect();
+    let files: Vec<_> = modules
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let data = graph("many_aliases", &files);
+    let answer = ask(&data, "explore", json!({"query": "thing"}));
+    assert_eq!(answer["items"][0]["name"], "f0", "{answer}");
+}
+
+#[test]
 fn locals_and_parameters_are_answered_only_by_position() {
     let data = graph(
         "locals",
