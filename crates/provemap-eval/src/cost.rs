@@ -407,8 +407,8 @@ mod tests {
     #[test]
     fn an_edit_goes_only_to_an_indexed_file() {
         assert!(super::indexed("src/db/binary.ts"));
-        assert!(!super::indexed("src/bin/codegraph.ts"));
-        assert!(!super::indexed("src/Build/a.ts"));
+        assert!(super::indexed("src/bin/codegraph.ts"));
+        assert!(!super::indexed("src/Node_Modules/a.ts"));
     }
 
     #[test]
@@ -419,16 +419,16 @@ mod tests {
             ("a.rs", "12345"),
             ("b.json", "{}"),
             ("c.md", "123"),
-            ("target/d.rs", "1"),
+            ("node_modules/d.rs", "1"),
             ("e.ts", "1"),
         ];
-        std::fs::create_dir(root.join("target")).unwrap();
+        std::fs::create_dir(root.join("node_modules")).unwrap();
         for (path, text) in files {
             std::fs::write(root.join(path), text).unwrap();
         }
         for args in [
             &["init", "-q"][..],
-            &["add", "-f", "a.rs", "b.json", "c.md", "target"],
+            &["add", "-f", "a.rs", "b.json", "c.md", "node_modules"],
         ] {
             let git = std::process::Command::new("git")
                 .arg("-C")

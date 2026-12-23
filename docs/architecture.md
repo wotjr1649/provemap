@@ -108,8 +108,13 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 ## 3. Pipeline
 
 1. **Discover:** walk the root honouring the root's `.gitignore` files and `.git/info/exclude` (crate `ignore` with
-   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `.provemap`, `target`,
-   `node_modules`, `bin`, `obj`, `dist`, `build`). `.provemap` is the in-repository data directory (spec B10): it and every
+   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `.provemap`, `node_modules`).
+   No other name is skipped inside a git work tree, so `src/bin` is indexed. A root is inside a work tree when it holds
+   `.git` itself (a directory, or the file of a linked worktree or submodule, whose `info/exclude` is not read); a
+   root below a work tree's top counts as outside. Outside a work tree a build directory is also skipped, on evidence
+   only: `target` beside a `Cargo.toml`, `obj` and `bin` beside a `.csproj`, `.fsproj` or `.vbproj`. The walk and the
+   check of a single path apply the same rule, and the evidence is an input: a file that is evidence appearing, going
+   or being renamed triggers a full sweep. `.provemap` is the in-repository data directory (spec B10): it and every
    spelling Windows resolves to it (an alternate data stream such as `.provemap:x`, trailing dots and spaces, any ASCII case,
    the 8.3 alias `PROVEM~<digits>`) are skipped silently at every depth, before any link or placeholder rule, and are
    never scanned for ambient modules, so nothing inside it is indexed or read, whatever it holds. Skip nested git repositories and worktrees inside the root, files above the size

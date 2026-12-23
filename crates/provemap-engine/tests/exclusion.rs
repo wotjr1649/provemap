@@ -371,3 +371,97 @@ fn b9_a_writer_inside_the_data_directory_does_not_feed_itself() {
     let d = dump(&data);
     assert!(!d.contains("note.toy") && !d.contains("graph.db"), "{d}");
 }
+
+/// A build directory is skipped for what git says, or, outside a work tree, only beside the file that makes it one.
+#[test]
+fn build_directories_are_skipped_by_git_rules_or_by_evidence() {
+    let files = [
+        "src/bin/tool.toy",
+        "build/b.toy",
+        "dist/d.toy",
+        "plain/target/p.toy",
+        "crate/target/t.toy",
+        "app/bin/a.toy",
+        "app/obj/o.toy",
+        "node_modules/m.toy",
+    ];
+    for (name, git, expected) in [
+        (
+            "excl_git",
+            true,
+            vec![
+                "app/bin/a.toy",
+                "app/obj/o.toy",
+                "build/b.toy",
+                "crate/target/t.toy",
+                "plain/target/p.toy",
+                "src/bin/tool.toy",
+            ],
+        ),
+        (
+            "excl_evidence",
+            false,
+            vec!["build/b.toy", "plain/target/p.toy", "src/bin/tool.toy"],
+        ),
+    ] {
+        let root = tmp(name).join("root");
+        for f in files {
+            put(&root, f, "def a\n");
+        }
+        put(&root, "crate/Cargo.toml", "");
+        put(&root, "app/App.CSPROJ", "");
+        put(&root, ".gitignore", "dist/\n");
+        if git {
+            put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+        }
+        let r = Root::new(&root).unwrap();
+        let walked: Vec<_> = discover(&r)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|e| e.rel)
+            .filter(|p| p.ends_with(".toy"))
+            .collect();
+        assert_eq!(walked, expected, "{name}");
+        // the check of a single path agrees with the walk
+        let mut rules = Rules::new(&r);
+        for f in files {
+            assert_eq!(
+                rules.admit(f) == Admission::Admitted,
+                expected.contains(&f),
+                "{name}: {f}"
+            );
+        }
+    }
+}
+
+#[test]
+fn evidence_that_appears_goes_or_is_renamed_updates_like_a_full_build() {
+    let base = tmp("excl_evidence_update");
+    let root = base.join("root");
+    put(&root, "target/t.toy", "def t\n");
+    put(&root, "bin/b.toy", "def b\n");
+    put(&root, "a.toy", "use t\nuse b\n");
+    let mut ix = indexer(&root, &base.join("data"));
+    ix.sweep().unwrap();
+    let steps: [(&[&str], &dyn Fn()); 4] = [
+        (&["Cargo.toml"], &|| put(&root, "Cargo.toml", "")),
+        (&["Cargo.toml", "Cargo.old"], &|| {
+            std::fs::rename(root.join("Cargo.toml"), root.join("Cargo.old")).unwrap()
+        }),
+        (&["x.csproj"], &|| put(&root, "x.csproj", "")),
+        (&["x.csproj"], &|| {
+            std::fs::remove_file(root.join("x.csproj")).unwrap()
+        }),
+    ];
+    for (i, (paths, change)) in steps.into_iter().enumerate() {
+        change();
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        ix.update(&paths).unwrap();
+        assert_eq!(
+            dump(&base.join("data")),
+            common::full_dump(&root, &base.join(format!("full{i}"))),
+            "step {i}"
+        );
+    }
+}

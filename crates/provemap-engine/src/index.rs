@@ -2,7 +2,9 @@
 //! re-resolve the invalidated sites and commit one version.
 
 use crate::confine::{FileRead, ReadError, Refusal, Root, check_rel, fold_case};
-use crate::discover::{Admission, Hidden, Rules, ambient_source, discover_with_rules, maybe_dir};
+use crate::discover::{
+    Admission, Hidden, Rules, ambient_source, build_evidence, discover_with_rules, maybe_dir,
+};
 use crate::model::{
     Anchor, Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol,
     SymbolKey,
@@ -1522,6 +1524,8 @@ impl<E: Extractor> Indexer<E> {
             packages |= pkg_path || unread || skipped_ambient || link || path.contains('~');
             let below = format!("{}/", path_identity(path));
             sweep |= is_dir
+                // outside a work tree these decide which directories beside them are indexed
+                || !admit.work_tree() && build_evidence(path.rsplit(['/', '\\']).next().unwrap_or(path))
                 || folded.split('/').any(|p| p == ".GIT")
                 || folded.rsplit('/').next() == Some(".GITIGNORE")
                 || keys

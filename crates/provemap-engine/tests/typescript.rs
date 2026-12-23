@@ -3034,10 +3034,12 @@ export const r = f(), q = g();
             ),
             (
                 "r30b/tsconfig.json",
-                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "references": [{"path": "./build"}]}"#,
+                r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}, "references": [{"path": "./target"}]}"#,
             ),
+            // the evidence that makes target/ a directory the walk skips
+            ("r30b/Cargo.toml", ""),
             (
-                "r30b/build/tsconfig.json",
+                "r30b/target/tsconfig.json",
                 r#"{"compilerOptions": {"composite": true, "paths": {"x": ["../b.ts"]}}, "include": ["../src"]}"#,
             ),
             (
@@ -3664,9 +3666,11 @@ fn modules_the_walk_hides_may_be_the_answer() {
         &[
             (
                 "tsconfig.json",
-                r#"{"compilerOptions": {"paths": {"x": ["./build/x.ts", "./src/x.ts"]}}}"#,
+                r#"{"compilerOptions": {"paths": {"x": ["./target/x.ts", "./src/x.ts"]}}}"#,
             ),
-            ("build/x.ts", ONE),
+            // the evidence that makes target/ a directory the walk skips
+            ("Cargo.toml", ""),
+            ("target/x.ts", ONE),
             ("src/x.ts", TWO),
             ("main.ts", MAIN_X),
         ],

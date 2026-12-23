@@ -14,16 +14,16 @@ pub(crate) const EXCLUDE_TEXT_BYTES: u64 = 64 << 10;
 /// Directory and file names never indexed, compared case-insensitively. `.provemap` is the in-repository data
 /// directory; its other spellings (an alternate data stream, trailing dots and spaces, the 8.3 alias) are matched by
 /// [`is_data_name`] wherever this list is used.
-pub const BUILT_IN: &[&str] = &[
-    ".git",
-    ".provemap",
-    "target",
-    "node_modules",
-    "bin",
-    "obj",
-    "dist",
-    "build",
-];
+pub const BUILT_IN: &[&str] = &[".git", ".provemap", "node_modules"];
+
+/// Extensions of the .NET project files that make the `bin` and `obj` beside them build output.
+const DOTNET_PROJECTS: [&str; 3] = [".csproj", ".fsproj", ".vbproj"];
+
+/// Whether a file of this name can make a directory beside it a build directory (see [Rules::build_output]).
+pub(crate) fn build_evidence(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "cargo.toml" || DOTNET_PROJECTS.iter().any(|e| name.ends_with(e))
+}
 
 /// A file the walk found, with the size and modification time from its directory entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub struct Rules<'a> {
     exclude: Option<Gitignore>,
     exclude_text: Option<Option<String>>,
     exclude_unavailable: bool,
+    work_tree: bool,
 }
 
 fn built_in(name: &str) -> bool {
@@ -64,6 +65,12 @@ fn parent(rel: &str) -> &str {
 
 impl<'a> Rules<'a> {
     pub fn new(root: &'a Root) -> Rules<'a> {
+        // inside a work tree git's own rules say what is build output; only the root is looked at, never above it
+        let (work_tree, git_unavailable) = match root.exists(".git") {
+            Ok(found) => (found, false),
+            Err(ReadError::Io(_)) => (false, true),
+            Err(ReadError::Refused(_)) => (true, false),
+        };
         // .git/info/exclude applies only when .git is a directory; a worktree's exclude file lies outside the root
         let (exclude, exclude_text, exclude_unavailable) = match root.exists(".git/info") {
             Ok(true) => match root.read(".git/info/exclude") {
@@ -90,7 +97,44 @@ impl<'a> Rules<'a> {
             ignores: HashMap::new(),
             exclude,
             exclude_text,
-            exclude_unavailable,
+            exclude_unavailable: exclude_unavailable || git_unavailable,
+            work_tree,
+        }
+    }
+
+    pub(crate) fn work_tree(&self) -> bool {
+        self.work_tree
+    }
+
+    /// Whether a directory is build output by evidence, asked only outside a work tree: `target` beside
+    /// `Cargo.toml`, `bin` and `obj` beside a .NET project file. Read from disk each time: a watcher keeps [Rules].
+    fn build_output(&self, rel: &str, name: &str) -> Result<bool, ()> {
+        let dir = parent(rel);
+        match fold_case(name) {
+            n if n == fold_case("target") => {
+                let manifest = if dir.is_empty() {
+                    "Cargo.toml".to_string()
+                } else {
+                    format!("{dir}/Cargo.toml")
+                };
+                match self.root.exists(&manifest) {
+                    Ok(found) => Ok(found),
+                    Err(ReadError::Refused(_)) => Ok(false),
+                    Err(ReadError::Io(_)) => Err(()),
+                }
+            }
+            n if n == fold_case("bin") || n == fold_case("obj") => {
+                // `dir` is admitted, so it is no link
+                for entry in std::fs::read_dir(self.root.path().join(dir)).map_err(drop)? {
+                    let file = entry.map_err(drop)?.file_name();
+                    let file = file.to_string_lossy().to_ascii_lowercase();
+                    if DOTNET_PROJECTS.iter().any(|e| file.ends_with(e)) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
         }
     }
 
@@ -189,6 +233,13 @@ impl<'a> Rules<'a> {
                     );
                 }
                 _ => {}
+            }
+            if !self.work_tree {
+                match self.build_output(rel, name) {
+                    Ok(true) => return (Admission::Ignored, false),
+                    Ok(false) => {}
+                    Err(()) => return (Admission::Unavailable, false),
+                }
             }
         }
         (
