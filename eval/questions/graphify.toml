@@ -109,7 +109,7 @@ query = "build_from_json"
 view = "uses"
 recorded = "graphify/q4"
 today = { tool = "relations", args = { target = "build_from_json", direction = "out" } }
-found = "build.py lines 1810-2670 read; each repository function found with git grep \"def <name>\"; nested functions _resolve_endpoint and _sf_ext left out"
+found = "build.py lines 1810-2670 read; each repository function found with git grep \"def <name>\"; nested functions _resolve_endpoint and _sf_ext and their calls left out"
 fact = [
   { at = ["graphify/build.py:1840", "graphify/build.py:855"], symbol = "_coerce_non_string_ids", need = "link", found = "call line in build_from_json and definition" },
   { at = ["graphify/build.py:1864", "graphify/build.py:729"], symbol = "_fold_node_aliases", need = "link", found = "call line in build_from_json and definition" },
@@ -129,7 +129,7 @@ fact = [
   { at = ["graphify/build.py:2153", "graphify/build.py:1053"], symbol = "_file_node_label_index", need = "link", found = "call line in build_from_json and definition" },
   { at = ["graphify/build.py:2189", "graphify/build.py:378"], symbol = "_is_external_stub", need = "link", found = "call line in build_from_json and definition" },
   { at = ["graphify/build.py:2238", "graphify/build.py:1427"], symbol = "_alias_index", need = "link", found = "call line in build_from_json and definition" },
-  { at = ["graphify/build.py:2250", "graphify/build.py:1553"], symbol = "_alias_lang_compatible", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2190", "graphify/build.py:2192", "graphify/build.py:2197", "graphify/build.py:2632"], symbol = "_normalize_id", need = "link", found = "normalize_id imported as _normalize_id" },
   { at = ["graphify/build.py:2313", "graphify/build.py:1535"], symbol = "_is_std_angle_include", need = "link", found = "call line in build_from_json and definition" },
   { at = ["graphify/build.py:2330", "graphify/build.py:356"], symbol = "_mint_external_stub", need = "link", found = "call line in build_from_json and definition" },
   { at = ["graphify/build.py:2364", "graphify/build.py:2380", "graphify/build.py:2549", "graphify/build.py:2562", "graphify/build.py:2566", "graphify/build.py:2576", "graphify/build.py:2578", "graphify/build.py:322"], symbol = "_fold_also_seen", need = "link", found = "call line in build_from_json and definition" },
@@ -151,7 +151,7 @@ view = "impact"
 recorded = "graphify/q5"
 today = { tool = "relations", args = { target = "build_from_json", direction = "in", depth = 2 } }
 total = 301
-found = "git grep -n at 2229fd5: -E \"build_from_json\\(\" -- *.py; comments, docstrings, strings and imports left out; direct users only"
+found = "git grep -n at 2229fd5: -E \"build_from_json\\(\" -- *.py; comments, docstrings, strings and imports left out; direct users only; and the value use at tests/test_build_scalar_fields.py:9"
 fact = [
   { at = ["graphify/build.py:2742"], symbol = "build_from_json", need = "link", found = "call in build" },
   { at = ["graphify/cli.py:3513"], symbol = "build_from_json", need = "link", found = "call line" },
@@ -375,11 +375,10 @@ text = "How are duplicate nodes merged?"
 query = "how are duplicate nodes merged"
 recorded = "graphify/q8"
 today = { tool = "explore", args = { query = "how are duplicate nodes merged" } }
-found = "build.py and dedup.py read: the three functions that merge duplicate nodes"
+found = "build.py and dedup.py read: the two functions that merge duplicate nodes (deduplicate_by_label is dormant)"
 fact = [
   { at = ["graphify/dedup.py:1134"], symbol = "deduplicate_entities", need = "listed", found = "definition read in source" },
   { at = ["graphify/build.py:1349"], symbol = "dedupe_nodes", need = "listed", found = "definition read in source" },
-  { at = ["graphify/build.py:2791"], symbol = "deduplicate_by_label", need = "listed", found = "definition read in source" },
 ]
 
 [[question]]

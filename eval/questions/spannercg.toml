@@ -35,8 +35,8 @@ found = "git grep -n at 4ef0fe2: -w shardOfPath; imports, comment and definition
 fact = [
   { at = ["src/db/spanner-push-auto.ts:266"], symbol = "shardOfPath", need = "link", found = "call of the imported function" },
   { at = ["src/db/spanner-push.ts:250"], symbol = "shardOfPath", need = "link", found = "call in the same file" },
-  { at = ["__tests__/spanner-shard-omni.test.ts:68"], symbol = "shardOfPath", need = "listed", found = "test call line" },
-  { at = ["__tests__/spanner-shard-omni.test.ts:112"], symbol = "shardOfPath", need = "listed", found = "test call line" },
+  { at = ["__tests__/spanner-shard-omni.test.ts:68"], symbol = "shardOfPath", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/spanner-shard-omni.test.ts:112"], symbol = "shardOfPath", need = "link", found = "call line in a test, imported by an import statement" },
 ]
 
 [[question]]
@@ -115,9 +115,9 @@ total = 146
 note = "the non-test users do not fit 1,000 tokens in the shortest form of the example in spec.md"
 found = "git grep -n at 4ef0fe2: -w SpannerStore; comments, imports and the definition left out; direct users only"
 fact = [
-  { at = ["src/bin/codegraph.ts:1675"], symbol = "SpannerStore", need = "link", found = "type use line" },
-  { at = ["src/bin/codegraph.ts:1826"], symbol = "SpannerStore", need = "link", found = "type use line" },
-  { at = ["src/bin/codegraph.ts:1831"], symbol = "SpannerStore", need = "link", found = "type use line" },
+  { at = ["src/bin/codegraph.ts:1675"], symbol = "SpannerStore", need = "listed", found = "value use, the name is bound by a dynamic import()" },
+  { at = ["src/bin/codegraph.ts:1826"], symbol = "SpannerStore", need = "listed", found = "type use, the name is bound by a dynamic import()" },
+  { at = ["src/bin/codegraph.ts:1831"], symbol = "SpannerStore", need = "listed", found = "value use, the name is bound by a dynamic import()" },
   { at = ["src/context/index.ts:471"], symbol = "SpannerStore", need = "link", found = "type use line" },
   { at = ["src/db/memory-mirror.ts:81"], symbol = "SpannerStore", need = "link", found = "type use line" },
   { at = ["src/db/memory-mirror.ts:87"], symbol = "SpannerStore", need = "link", found = "type use line" },
@@ -263,7 +263,7 @@ total = 2
 found = "git grep -n at 4ef0fe2: -w getSpannerSchemaDDL; direct users only"
 fact = [
   { at = ["src/db/spanner-store.ts:445"], symbol = "getSpannerSchemaDDL", need = "link", found = "call in the same file" },
-  { at = ["__tests__/delete-files-concurrent.test.ts:189"], symbol = "getSpannerSchemaDDL", need = "listed", found = "test call line" },
+  { at = ["__tests__/delete-files-concurrent.test.ts:189"], symbol = "getSpannerSchemaDDL", need = "link", found = "call line in a test, imported by an import statement" },
 ]
 
 [[question]]

@@ -30,7 +30,7 @@ query = "fold_case"
 view = "users"
 recorded = "provemap/q2"
 today = { tool = "relations", args = { target = "fold_case", direction = "in", kinds = ["calls"] } }
-total = 38
+total = 39
 found = "git grep -n at 0c13d84: -w fold_case -- crates; imports, the definition and the value pass at watch.rs:120 left out; each line read"
 fact = [
   { at = ["crates/provemap-engine/src/confine.rs:208"], symbol = "fold_case", need = "link", found = "call line" },
@@ -65,6 +65,7 @@ fact = [
   { at = ["crates/provemap-engine/src/store.rs:1408"], symbol = "fold_case", need = "listed", found = "inside params!" },
   { at = ["crates/provemap-engine/src/typescript/modules.rs:36"], symbol = "fold_case", need = "link", found = "call line" },
   { at = ["crates/provemap-engine/src/watch.rs:475"], symbol = "fold_case", need = "listed", found = "inside matches!" },
+  { at = ["crates/provemap-engine/src/watch.rs:120"], symbol = "fold_case", need = "link", found = "passed as a value to map, imported name" },
   { at = ["crates/provemap-eval/src/fetch.rs:211"], symbol = "fold_case", need = "link", found = "call line" },
   { at = ["crates/provemap-eval/src/history.rs:133"], symbol = "fold_case", need = "link", found = "call line" },
   { at = ["crates/provemap-eval/src/history.rs:254"], symbol = "fold_case", need = "link", found = "call line" },
@@ -116,6 +117,7 @@ fact = [
   { at = ["crates/provemap/src/answer.rs:186", "crates/provemap-engine/src/store.rs:406"], symbol = "add_coordinates", need = "link", found = "call line in answer.rs and definition" },
   { at = ["crates/provemap/src/answer.rs:260", "crates/provemap/src/answer.rs:261", "crates/provemap/src/answer.rs:262", "crates/provemap/src/answer.rs:76"], symbol = "count", need = "link", found = "call line in answer.rs and definition" },
   { at = ["crates/provemap/src/answer.rs:221", "crates/provemap-engine/src/confine.rs:478"], symbol = "read_up_to", need = "listed", found = "method call on a value; call line and definition" },
+  { at = ["crates/provemap/src/answer.rs:136", "crates/provemap-engine/src/confine.rs:254"], symbol = "path", need = "listed", found = "method call inside json!, and definition" },
   { at = ["crates/provemap/src/answer.rs:223", "crates/provemap-engine/src/index.rs:591"], symbol = "decode", need = "link", found = "call line in answer.rs and definition" },
   { at = ["crates/provemap/src/answer.rs:245", "crates/provemap/src/answer.rs:55"], symbol = "snippets", need = "link", found = "call line in answer.rs and definition" },
   { at = ["crates/provemap/src/answer.rs:252", "crates/provemap-engine/src/store.rs:135"], symbol = "index_state", need = "listed", found = "method call on a value; call line and definition" },
@@ -262,10 +264,12 @@ step = 1
 text = "How does `user_file` reach `local_components`?"
 query = "user_file -> local_components"
 view = "path"
-found = "confine.rs user_file and data_dir.rs overlaps read"
+found = "confine.rs user_file and local_path and data_dir.rs overlaps read: two shortest chains"
 fact = [
-  { at = ["crates/provemap-engine/src/confine.rs:216"], symbol = "overlaps", need = "link", found = "user_file calls overlaps" },
-  { at = ["crates/provemap-engine/src/data_dir.rs:445"], symbol = "local_components", need = "link", found = "overlaps calls local_components" },
+  { at = ["crates/provemap-engine/src/confine.rs:195"], symbol = "local_path", need = "link", route = "a", found = "user_file calls local_path" },
+  { at = ["crates/provemap-engine/src/confine.rs:178"], symbol = "local_components", need = "link", route = "a", found = "local_path calls local_components" },
+  { at = ["crates/provemap-engine/src/confine.rs:216"], symbol = "overlaps", need = "link", route = "b", found = "user_file calls overlaps" },
+  { at = ["crates/provemap-engine/src/data_dir.rs:445"], symbol = "local_components", need = "link", route = "b", found = "overlaps calls local_components" },
 ]
 
 [[question]]

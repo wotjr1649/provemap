@@ -90,7 +90,7 @@ fn not_asked(q: &Question, why: &str) -> Score {
     Score {
         verdict: Verdict::None,
         found: 0,
-        wanted: q.fact.len() + q.file.len(),
+        wanted: score::wanted(q),
         note: why.to_owned(),
     }
 }

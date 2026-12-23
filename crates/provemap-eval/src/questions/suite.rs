@@ -90,6 +90,8 @@ pub struct Fact {
     /// A named definition: it stands before imports, locals and tests.
     #[serde(default)]
     pub first: bool,
+    /// One of several right answers, such as one of two shortest paths: every fact of one route is enough.
+    pub route: Option<String>,
     #[allow(dead_code, reason = "recorded for reviewers")]
     #[serde(default)]
     pub found: String,
@@ -125,6 +127,7 @@ impl Wrong {
             symbol: self.symbol.clone(),
             need: Need::Link,
             first: false,
+            route: None,
             found: String::new(),
         }
     }

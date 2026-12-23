@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::score::{Answer, VIEW_CHARS, Verdict, read, score};
-use super::suite::{Question, parse};
+use super::suite::{Fact, Need, Question, parse};
 use super::{Row, unmet};
 
 fn question() -> Question {
@@ -135,6 +135,42 @@ fn a_refusal_is_none() {
         score(&q, &read("relations", "no", true, VIEW_CHARS)).verdict,
         Verdict::None
     );
+}
+
+#[test]
+fn every_fact_of_one_route_is_enough_and_halves_of_two_are_not() {
+    let mut q = question();
+    q.wrong.clear();
+    q.total = None;
+    let fact = |at: &str, route: &str| Fact {
+        at: vec![at.into()],
+        symbol: "f".into(),
+        need: Need::Listed,
+        first: false,
+        route: Some(route.into()),
+        found: String::new(),
+    };
+    q.fact = vec![
+        fact("a.rs:1", "a"),
+        fact("a.rs:2", "a"),
+        fact("b.rs:1", "b"),
+        fact("b.rs:2", "b"),
+    ];
+    let linked = |places: &[(&str, u64)]| {
+        let edges = places
+            .iter()
+            .map(|(p, n)| edge(p, *n, "resolved"))
+            .collect();
+        score(&q, &answer(edges, json!({})))
+    };
+    let whole = linked(&[("b.rs", 1), ("b.rs", 2)]);
+    assert_eq!(
+        (whole.verdict, whole.found, whole.wanted),
+        (Verdict::Correct, 2, 2),
+        "{}",
+        whole.note
+    );
+    assert_eq!(linked(&[("a.rs", 1), ("b.rs", 2)]).verdict, Verdict::Wrong);
 }
 
 #[test]

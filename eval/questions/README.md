@@ -53,6 +53,7 @@ fact = [
 - `at` lists `path:line` places of which any one will do; `symbol` is the name written there.
 - `need`: `link` only where a rule of the question's step can prove it; `listed` (default) otherwise.
 - `first = true`: a named definition that stands before imports, locals and tests.
+- `route = "a"`: one of several right answers, such as two shortest paths; every fact without a route and every fact of one route is enough.
 - `step` (1 or 2), `total`, `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are
   optional. `today` names the call today's tools get; without it the view decides.
 - A plain-text question (question, tree, where the answer is) is turned into this form by someone other than the

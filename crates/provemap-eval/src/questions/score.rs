@@ -1,5 +1,6 @@
 //! Scoring of one answer (change 0003, spec G1). The rules are in eval/questions/README.md.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -191,8 +192,74 @@ fn warned(a: &Answer, path: &str) -> bool {
     })
 }
 
+/// The fact sets any one of which answers the question: the facts without a route, joined with one route each.
+fn routes(q: &Question) -> Vec<Vec<&Fact>> {
+    let names: BTreeSet<&str> = q.fact.iter().filter_map(|f| f.route.as_deref()).collect();
+    let set = |name: Option<&str>| {
+        q.fact
+            .iter()
+            .filter(|f| f.route.is_none() || f.route.as_deref() == name)
+            .collect()
+    };
+    if names.is_empty() {
+        vec![set(None)]
+    } else {
+        names.into_iter().map(|n| set(Some(n))).collect()
+    }
+}
+
+/// How many facts and test files a complete answer has.
+pub fn wanted(q: &Question) -> usize {
+    routes(q)[0].len() + q.file.len()
+}
+
+/// What an answer has of one fact set.
+struct Met<'a> {
+    wanted: usize,
+    found: usize,
+    /// Paths of the facts the answer lacks.
+    missing: Vec<&'a str>,
+    /// The ways it falls short while still naming a fact.
+    short: BTreeSet<&'static str>,
+}
+
+fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
+    let mut m = Met {
+        wanted: facts.len(),
+        found: 0,
+        missing: Vec::new(),
+        short: BTreeSet::new(),
+    };
+    for f in facts {
+        let hit = a.claims.iter().position(|c| matches(c, f));
+        let Some(first) = hit else {
+            m.missing.extend(f.at.first().map(|at| place(at).0));
+            continue;
+        };
+        if f.need == Need::Link && !a.claims.iter().any(|c| c.link && matches(c, f)) {
+            m.short.insert("listed, not linked");
+        } else if f.first && a.claims[..first].iter().any(|c| c.noise) {
+            m.short.insert("behind imports, locals or tests");
+        } else {
+            m.found += 1;
+        }
+    }
+    m
+}
+
 pub fn score(q: &Question, a: &Answer) -> Score {
-    let wanted = q.fact.len() + q.file.len();
+    // The route with the most facts met, then the fewest missing, then the first by name.
+    let Met {
+        wanted: facts,
+        mut found,
+        mut missing,
+        short,
+    } = routes(q)
+        .iter()
+        .map(|facts| met(facts, a))
+        .min_by_key(|m| (Reverse(m.found), m.missing.len()))
+        .expect("routes is never empty");
+    let wanted = facts + q.file.len();
     let done = |verdict, found, note: String| Score {
         verdict,
         found,
@@ -201,24 +268,6 @@ pub fn score(q: &Question, a: &Answer) -> Score {
     };
     if a.refused {
         return done(Verdict::None, 0, "refused".into());
-    }
-    let mut found = 0;
-    // Paths of the facts the answer lacks, and the ways it falls short while still naming them.
-    let mut missing: Vec<&str> = Vec::new();
-    let mut short: BTreeSet<&str> = BTreeSet::new();
-    for f in &q.fact {
-        let hit = a.claims.iter().position(|c| matches(c, f));
-        let Some(first) = hit else {
-            missing.extend(f.at.first().map(|at| place(at).0));
-            continue;
-        };
-        if f.need == Need::Link && !a.claims.iter().any(|c| c.link && matches(c, f)) {
-            short.insert("listed, not linked");
-        } else if f.first && a.claims[..first].iter().any(|c| c.noise) {
-            short.insert("behind imports, locals or tests");
-        } else {
-            found += 1;
-        }
     }
     let symbol = q.fact.first().map_or("", |f| f.symbol.as_str());
     for file in &q.file {

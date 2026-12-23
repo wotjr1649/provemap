@@ -29,9 +29,10 @@ query = "validatePathWithinRoot"
 view = "users"
 recorded = "codegraph/q2"
 today = { tool = "relations", args = { target = "validatePathWithinRoot", direction = "in", kinds = ["calls"] } }
-total = 47
+total = 48
 found = "git grep -n at 1dd70eb: -w validatePathWithinRoot; comments and imports left out; test files: call lines counted"
 fact = [
+  { at = ["src/context/index.ts:1641"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
   { at = ["src/extraction/index.ts:2442"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
   { at = ["src/extraction/index.ts:3038"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
   { at = ["src/extraction/index.ts:3221"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
@@ -281,7 +282,7 @@ query = "src/utils.ts"
 view = "outline"
 recorded = "codegraph/q6"
 today = { tool = "explore", args = { query = "src/utils.ts" } }
-found = "git grep -n at 1dd70eb: the function, class, method and type lines of the file, then read; constants and nested functions left out"
+found = "git grep -n at 1dd70eb: the function, class, method and type lines of the file, then read; constants, constructors and nested functions left out"
 fact = [
   { at = ["src/utils.ts:83"], symbol = "isConfigLeafNode", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:94"], symbol = "isSameOrUnder", need = "listed", found = "definition line read" },
@@ -312,10 +313,13 @@ fact = [
   { at = ["src/utils.ts:569"], symbol = "create", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:591"], symbol = "readHolder", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:618"], symbol = "release", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:635"], symbol = "withLock", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:647"], symbol = "withLockAsync", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:659"], symbol = "isProcessAlive", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:679"], symbol = "processInBatches", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:710"], symbol = "Mutex", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:719"], symbol = "acquire", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:740"], symbol = "withLock", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:752"], symbol = "isLocked", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:762"], symbol = "readFileInChunks", need = "listed", found = "definition line read" },
   { at = ["src/utils.ts:788"], symbol = "debounce", need = "listed", found = "definition line read" },
@@ -360,7 +364,6 @@ today = { tool = "explore", args = { query = "where are ignored files excluded f
 found = "extraction/index.ts read; the matcher the enumeration and the watcher call"
 fact = [
   { at = ["src/extraction/index.ts:652"], symbol = "buildDefaultIgnore", need = "listed", found = "definition read in source" },
-  { at = ["src/extraction/index.ts:1127"], symbol = "ScopeIgnore", need = "listed", found = "definition read in source" },
   { at = ["src/extraction/index.ts:1243"], symbol = "buildScopeIgnore", need = "listed", found = "definition read in source" },
 ]
 
@@ -379,13 +382,13 @@ fact = [
   { at = ["src/graph/file-drift.ts:45"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
   { at = ["src/resolution/index.ts:1197"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
   { at = ["src/utils.ts:197"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
-  { at = ["__tests__/security.test.ts:208"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:209"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:214"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:215"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:216"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:218"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
-  { at = ["__tests__/security.test.ts:219"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:208"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:209"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:214"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:215"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:216"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:218"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
+  { at = ["__tests__/security.test.ts:219"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line in a test, imported by an import statement" },
 ]
 
 [[question]]
@@ -396,11 +399,10 @@ step = 1
 text = "How does `scanDirectory` reach `buildDefaultIgnore`?"
 query = "scanDirectory -> buildDefaultIgnore"
 view = "path"
-found = "extraction/index.ts read, one call per hop (other routes exist)"
+found = "extraction/index.ts read, one call per hop: the shortest static chain (a longer one goes through getGitVisibleFiles)"
 fact = [
-  { at = ["src/extraction/index.ts:2016"], symbol = "getGitVisibleFiles", need = "link", found = "scanDirectory calls it" },
-  { at = ["src/extraction/index.ts:1702"], symbol = "buildScopeIgnore", need = "link", found = "getGitVisibleFiles calls it" },
-  { at = ["src/extraction/index.ts:1251"], symbol = "buildDefaultIgnore", need = "link", found = "buildScopeIgnore calls it" },
+  { at = ["src/extraction/index.ts:2031"], symbol = "scanDirectoryWalk", need = "link", found = "scanDirectory calls it" },
+  { at = ["src/extraction/index.ts:2233"], symbol = "buildDefaultIgnore", need = "link", found = "scanDirectoryWalk calls it" },
 ]
 
 [[question]]
