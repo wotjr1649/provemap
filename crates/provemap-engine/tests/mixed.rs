@@ -2132,7 +2132,10 @@ fn full_name_matches_are_one_rank_ordered_by_role() {
     let data = graph(
         "full_name_order",
         &[
-            ("src/z.rs", "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n"),
+            (
+                "src/z.rs",
+                "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n",
+            ),
             ("src/top.ts", top),
             ("src/render.ts", "export function render() {}\n"),
             ("src/use.ts", "import { parse } from \"./top\";\n"),
