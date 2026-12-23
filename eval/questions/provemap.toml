@@ -167,6 +167,8 @@ wrong = [
   { at = ["crates/provemap/src/main.rs:345"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
   { at = ["crates/provemap-engine/tests/data_location.rs:89"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
   { at = ["crates/provemap-engine/tests/detect.rs:3828"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/in_repository.rs:90"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
+  { at = ["crates/provemap-engine/tests/store_support/mod.rs:135"], symbol = "Placement", need = "link", found = "StoreError::Placement, another item", why = "StoreError::Placement is a different item" },
 ]
 
 [[question]]

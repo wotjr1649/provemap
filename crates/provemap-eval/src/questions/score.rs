@@ -42,9 +42,8 @@ pub struct Claim {
     pub noise: bool,
     /// Where a link leads.
     pub to: Option<(String, u64)>,
-    /// 1 for a direct use or a name found, more for an indirect user; 0 for the target or candidate of a row, which is
-    /// no use site.
-    pub depth: u64,
+    /// A use or a name found, which an answer shows at its line; not the target or a candidate of a row.
+    pub site: bool,
     /// What the row shows besides its path.
     pub text: String,
 }
@@ -56,12 +55,8 @@ pub struct Answer {
     pub claims: Vec<Claim>,
     /// Paths a warning of the answer names as not read, skipped or not up to date.
     pub warned: Vec<String>,
-    /// Rows that end within the budget.
-    pub shown: u64,
     /// The number of places the answer says, within the budget, that it left out.
     pub omitted: Option<u64>,
-    /// The total the answer states where it says, both within the budget, that its list is cut.
-    pub cut_total: Option<u64>,
     /// The answer says anywhere that something was cut.
     pub cut: bool,
     pub complete: bool,
@@ -111,7 +106,7 @@ fn claim(v: &Value, link: bool) -> Option<Claim> {
         link,
         noise: false,
         to: None,
-        depth: 0,
+        site: false,
         text,
     })
 }
@@ -122,7 +117,7 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
             let link = row["status"] == "resolved";
             let out_going = row["direction"] == "out";
             if let Some(mut c) = claim(&row["from"], link) {
-                c.depth = row["depth"].as_u64().unwrap_or(1);
+                c.site = true;
                 let to = &row["to"];
                 if out_going && link {
                     c.to = to["path"]
@@ -142,7 +137,7 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
         _ => {
             if let Some(mut c) = claim(row, false) {
                 c.noise = noisy(row["kind"].as_str().unwrap_or_default(), &c.path);
-                c.depth = 1;
+                c.site = true;
                 out.push(c);
             }
         }
@@ -203,7 +198,6 @@ pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
         .nth(budget)
         .map_or(text.len(), |(i, _)| i);
     for row in within(text, &format!("\"{rows}\":"), "[", limit) {
-        a.shown += 1;
         claims_of(tool, &row, &mut a.claims);
     }
     let lists = [
@@ -222,12 +216,9 @@ pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
         }
     }
     a.omitted = stated(text, "omitted", limit).and_then(|v| v.as_u64());
-    if stated(text, "truncated", limit) == Some(Value::Bool(true)) {
-        a.cut_total = stated(text, "total", limit).and_then(|v| v.as_u64());
-    }
     a.cut = body["truncated"] == true || body["omitted"].as_u64().is_some_and(|n| n > 0);
     a.complete = body["complete"] == true;
-    a.total = body["total"].as_u64();
+    a.total = stated(text, "total", limit).and_then(|v| v.as_u64());
     a
 }
 
@@ -385,6 +376,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     }
     // Places the answer lacks: a fact is one, a test file as many lines as are short.
     let mut places = missing.len() as u64;
+    let mut test_lines = 0;
     let symbol = q.fact.first().map_or("", |f| f.symbol.as_str());
     for file in &q.file {
         let lines: BTreeSet<u64> = a
@@ -393,6 +385,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
             .filter(|c| c.path == file.path && c.name == symbol)
             .map(|c| c.line)
             .collect();
+        test_lines += file.uses.min(lines.len() as u64);
         if lines.len() as u64 >= file.uses {
             found += 1;
         } else {
@@ -411,10 +404,12 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     if let Some(c) = wrong_target(q, a) {
         violations.push(format!("wrong target at {}:{}", c.path, c.line));
     }
-    if let (Some(said), Some(real)) = (a.total, q.total)
-        && said != real
+    // By the spec an answer's total counts links only and a question's every use, so the stated one lies between.
+    let links = q.fact.iter().filter(|f| f.need == Need::Link).count() as u64;
+    if let (Some(said), Some(uses)) = (a.total, q.total)
+        && !(links..=uses).contains(&said)
     {
-        violations.push(format!("says {said} in total, not {real}"));
+        violations.push(format!("says {said} in total, not {links} to {uses}"));
     }
     // Only these views list uses of a name, which `complete` says are all linked or accounted for.
     let linking = matches!(
@@ -422,7 +417,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         Some("users" | "uses" | "impact" | "path")
     );
     let listed_only = short.contains("listed, not linked");
-    let unlined = a.claims.iter().any(|c| c.depth > 0 && c.line == 0);
+    let unlined = a.claims.iter().any(|c| c.site && c.line == 0);
     if a.complete && (!missing.is_empty() || a.cut || unlined || listed_only || linking && unlinked)
     {
         violations.push("says complete".into());
@@ -440,27 +435,24 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
             ),
         };
     }
-    // A cut excuses as many places as the answer says it left out, and no bare flag. A count that cannot be true, with
-    // the lines of direct uses it shows, names no gap.
+    // Only a stated count excuses a cut, and only one that can be true: with the places of the question the answer
+    // shows, in any status and at any depth, it does not exceed the question's total and the same-name lines under
+    // `wrong`, which that total leaves out.
     let shown: BTreeSet<(&str, u64)> = a
         .claims
         .iter()
-        .filter(|c| c.depth == 1)
+        .filter(|c| q.fact.iter().any(|f| matches(c, f)))
         .map(|c| (c.path.as_str(), c.line))
         .collect();
+    let shown = shown.len() as u64 + test_lines;
+    let traps: usize = q.wrong.iter().map(|w| w.at.len()).sum();
     let can_be_true = |n: u64| {
-        (shown.len() as u64)
-            .checked_add(n)
-            .is_some_and(|sum| q.total.is_none_or(|t| sum <= t) && a.total.is_none_or(|t| sum == t))
+        q.total.is_none_or(|uses| {
+            n.checked_add(shown)
+                .is_some_and(|sum| sum <= uses + traps as u64)
+        })
     };
-    let left_out = match a.omitted {
-        Some(n) => can_be_true(n).then_some(n),
-        None => a
-            .cut_total
-            .filter(|t| Some(*t) == q.total)
-            .and_then(|real| real.checked_sub(a.shown)),
-    };
-    if left_out.is_some_and(|n| n >= places) {
+    if a.omitted.is_some_and(|n| n >= places && can_be_true(n)) {
         return done(Verdict::Partial, found, "says how many it left out".into());
     }
     if missing.iter().all(|p| warned(a, p)) {

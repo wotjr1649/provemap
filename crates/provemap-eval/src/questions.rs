@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Args;
 use serde_json::Value;
 
@@ -41,6 +41,9 @@ pub struct Options {
     /// Write the verdicts, with what they are bound to, to this file: the baseline, or the record of a step.
     #[arg(long)]
     record: Option<PathBuf>,
+    /// Write ids, verdicts and notes of the unseen questions to this file, for the one who drew them.
+    #[arg(long, requires = "questions")]
+    detail: Option<PathBuf>,
 }
 
 pub fn repositories(given: &[String]) -> Result<HashMap<String, PathBuf>> {
@@ -98,7 +101,27 @@ fn not_asked(q: &Question, why: &str) -> Score {
     }
 }
 
-fn ask<'a>(suite: &'a Suite, repo: &Path, bin: &Path) -> Result<Vec<Row<'a>>> {
+/// The group whose questions the implementer does not see (spec.md): of its answers only numbers are told.
+const UNSEEN: &str = "unseen";
+
+fn unseen(suite: &Suite) -> bool {
+    suite.question.iter().any(|q| q.group == UNSEEN)
+}
+
+/// An error that can quote an unseen question: it goes to the file of the one who drew them, and nowhere else.
+fn hidden(detail: Option<&Path>, what: &str, error: &anyhow::Error) -> anyhow::Error {
+    match detail.map(|path| std::fs::write(path, format!("{error:#}\n"))) {
+        Some(Ok(())) => anyhow!("{what}; the --detail file says why"),
+        _ => anyhow!("{what}; --detail <file> says why"),
+    }
+}
+
+fn ask<'a>(
+    suite: &'a Suite,
+    repo: &Path,
+    bin: &Path,
+    detail: Option<&Path>,
+) -> Result<Vec<Row<'a>>> {
     let scratch = Scratch::new(&format!("questions-{}", suite.tree))?;
     let root = scratch.0.join("tree");
     checkout(repo, &suite.commit, &root)?;
@@ -108,7 +131,13 @@ fn ask<'a>(suite: &'a Suite, repo: &Path, bin: &Path) -> Result<Vec<Row<'a>>> {
     for q in &suite.question {
         let score = match q.call() {
             Some(c) => {
-                let (text, is_error) = session.call(&c.tool, &c.args)?;
+                let (text, is_error) = match session.call(&c.tool, &c.args) {
+                    Ok(answer) => answer,
+                    Err(e) if q.group == UNSEEN => {
+                        return Err(hidden(detail, "an unseen question could not be asked", &e));
+                    }
+                    Err(e) => return Err(e),
+                };
                 judge(q, &c.tool, &text, is_error)
             }
             None => not_asked(q, "today has no such view"),
@@ -122,10 +151,25 @@ fn ask<'a>(suite: &'a Suite, repo: &Path, bin: &Path) -> Result<Vec<Row<'a>>> {
     Ok(rows)
 }
 
-fn table(rows: &[Row]) -> String {
+/// How many of a group's answers are correct, partial, wrong and none.
+fn counts(rows: &[Row], group: &str) -> [usize; 4] {
+    [
+        Verdict::Correct,
+        Verdict::Partial,
+        Verdict::Wrong,
+        Verdict::None,
+    ]
+    .map(|v| {
+        rows.iter()
+            .filter(|r| r.q.group == group && r.score.verdict == v)
+            .count()
+    })
+}
+
+fn table(rows: &[Row], suites: &[Suite]) -> String {
     let mut out =
         String::from("id    tree       group     step  view     verdict  facts    note\n");
-    for r in rows {
+    for r in rows.iter().filter(|r| r.q.group != UNSEEN) {
         let _ = writeln!(
             out,
             "{:<5} {:<10} {:<9} {:<5} {:<8} {:<8} {:<8} {}",
@@ -139,22 +183,17 @@ fn table(rows: &[Row]) -> String {
             r.score.note
         );
     }
-    for group in ["recorded", "added", "unseen"] {
-        let of = |v: Verdict| {
-            rows.iter()
-                .filter(|r| r.q.group == group && r.score.verdict == v)
-                .count()
-        };
+    for group in ["recorded", "added", UNSEEN] {
         if rows.iter().any(|r| r.q.group == group) {
+            let [correct, partial, wrong, none] = counts(rows, group);
             let _ = writeln!(
                 out,
-                "{group}: {} correct, {} partial, {} wrong, {} none",
-                of(Verdict::Correct),
-                of(Verdict::Partial),
-                of(Verdict::Wrong),
-                of(Verdict::None)
+                "{group}: {correct} correct, {partial} partial, {wrong} wrong, {none} none"
             );
         }
+    }
+    for s in suites.iter().filter(|s| unseen(s)) {
+        let _ = writeln!(out, "unseen questions_blake3 = {}", s.digest);
     }
     out
 }
@@ -166,9 +205,13 @@ fn unmet(rows: &[Row], step: u8) -> Vec<String> {
         let due = r.q.group == "recorded" && (1..=step).contains(&r.q.step.unwrap_or(0));
         if due && r.score.verdict != Verdict::Correct {
             why.push(format!("{} is {}", r.q.id, r.score.verdict.name()));
-        } else if r.score.verdict == Verdict::Wrong {
+        } else if r.score.verdict == Verdict::Wrong && r.q.group != UNSEEN {
             why.push(format!("{} is wrong", r.q.id));
         }
+    }
+    let [_, _, wrong, _] = counts(rows, UNSEEN);
+    if wrong > 0 {
+        why.push(format!("{UNSEEN}: {wrong} wrong"));
     }
     let share = if step == 1 { 60 } else { 85 };
     for group in ["added", "unseen"] {
@@ -283,8 +326,33 @@ pub fn provenance(bin: &Path) -> Result<String> {
     ))
 }
 
+fn tree_entry(s: &Suite) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    format!(
+        "\n[[tree]]\nname = {}\nrepository = {}\ncommit = {}\nquestions_blake3 = {}\n",
+        q(&s.tree),
+        q(&s.repository),
+        q(&s.commit),
+        q(&s.digest)
+    )
+}
+
+fn result_entry(r: &Row) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    format!(
+        "\n[[result]]\nid = {}\ngroup = {}\nstep = {}\nverdict = {}\nfound = {}\nwanted = {}\nnote = {}\n",
+        q(&r.q.id),
+        q(&r.q.group),
+        r.q.step.unwrap_or(0),
+        q(r.score.verdict.name()),
+        r.score.found,
+        r.score.wanted,
+        q(&r.score.note)
+    )
+}
+
 /// What a record opens with: the verdict, what it is bound to and the question files. `step` is the step judged and
-/// whether it is met.
+/// whether it is met. Of an unseen file only the digest is told.
 fn head(suites: &[Suite], provenance: &str, step: Option<(u8, bool)>) -> String {
     let q = |s: &str| Value::from(s).to_string();
     let (what, status) = match step {
@@ -302,40 +370,53 @@ fn head(suites: &[Suite], provenance: &str, step: Option<(u8, bool)>) -> String 
         q(&status)
     );
     for s in suites {
-        let _ = write!(
-            out,
-            "\n[[tree]]\nname = {}\nrepository = {}\ncommit = {}\nquestions_blake3 = {}\n",
-            q(&s.tree),
-            q(&s.repository),
-            q(&s.commit),
-            q(&s.digest)
-        );
+        if unseen(s) {
+            let _ = write!(out, "\n[[unseen]]\nquestions_blake3 = {}\n", q(&s.digest));
+        } else {
+            out += &tree_entry(s);
+        }
     }
     out
 }
 
 fn results(rows: &[Row]) -> String {
-    let q = |s: &str| Value::from(s).to_string();
-    let mut out = String::new();
-    for r in rows {
+    let mut out: String = rows
+        .iter()
+        .filter(|r| r.q.group != UNSEEN)
+        .map(result_entry)
+        .collect();
+    if rows.iter().any(|r| r.q.group == UNSEEN) {
+        let [correct, partial, wrong, none] = counts(rows, UNSEEN);
         let _ = write!(
             out,
-            "\n[[result]]\nid = {}\ngroup = {}\nstep = {}\nverdict = {}\nfound = {}\nwanted = {}\nnote = {}\n",
-            q(&r.q.id),
-            q(&r.q.group),
-            r.q.step.unwrap_or(0),
-            q(r.score.verdict.name()),
-            r.score.found,
-            r.score.wanted,
-            q(&r.score.note)
+            "\n[unseen_answers]\ncorrect = {correct}\npartial = {partial}\nwrong = {wrong}\nnone = {none}\n"
         );
+    }
+    out
+}
+
+/// What the one who drew the unseen questions gets: their trees, ids, verdicts and notes.
+fn detail(suites: &[Suite], rows: &[Row]) -> String {
+    let mut out = String::from(
+        "# The unseen questions of this run, for the one who drew them. The implementer does not read this.\n",
+    );
+    for s in suites.iter().filter(|s| unseen(s)) {
+        out += &tree_entry(s);
+    }
+    for r in rows.iter().filter(|r| r.q.group == UNSEEN) {
+        out += &result_entry(r);
     }
     out
 }
 
 /// Runs the suite. An error when the threshold asked for is not met, or the suite cannot be judged.
 pub fn run(o: &Options) -> Result<()> {
-    let suites = suite::load(&o.suite, &o.questions)?;
+    // The files of the suite first: an error of theirs may be shown, one of a file given besides may not.
+    suite::load(&o.suite, &[])?;
+    let suites = suite::load(&o.suite, &o.questions).map_err(|e| {
+        let what = "a file given with --questions does not load";
+        hidden(o.detail.as_deref(), what, &e)
+    })?;
     refuse_held_out(&suites, &corpora::load(&o.corpora)?)?;
     let repos = repositories(&o.repos)?;
     if let Some(step) = o.step {
@@ -352,10 +433,17 @@ pub fn run(o: &Options) -> Result<()> {
         let repo = repos
             .get(&suite.tree)
             .with_context(|| format!("--repo {}=<path> is needed", suite.tree))?;
-        eprintln!("asking {} at {}", suite.tree, suite.commit);
-        rows.extend(ask(suite, repo, &bin)?);
+        if unseen(suite) {
+            eprintln!("asking the unseen questions");
+        } else {
+            eprintln!("asking {} at {}", suite.tree, suite.commit);
+        }
+        rows.extend(ask(suite, repo, &bin, o.detail.as_deref())?);
     }
-    print!("{}", table(&rows));
+    print!("{}", table(&rows, &suites));
+    if let Some(path) = &o.detail {
+        std::fs::write(path, detail(&suites, &rows))?;
+    }
     let judged = o.step.map(|step| (step, unmet(&rows, step)));
     if judged.is_some() || o.record.is_some() {
         let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));

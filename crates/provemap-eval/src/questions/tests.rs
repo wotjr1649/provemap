@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 
 use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
-use super::{Options, Row, budget, head, incomplete, refuse_held_out, unmet};
+use super::{
+    Options, Row, budget, detail, head, incomplete, refuse_held_out, results, run, table, unmet,
+};
 
 fn question() -> Question {
     let text = r#"
@@ -75,34 +77,17 @@ fn a_cut_excuses_only_a_stated_number_of_places_inside_the_budget() {
     let shown = || vec![edge("a.rs", 3, "resolved")];
     let verdict = |edges, more| score(&q, &answer(edges, more)).verdict;
     assert_eq!(verdict(shown(), json!({"truncated":true})), Verdict::Wrong);
+    // A right total beside the flag says how many links there are, not how many places are missing.
     let counted = json!({"total":2,"truncated":true});
-    assert_eq!(verdict(shown(), counted.clone()), Verdict::Partial);
+    assert_eq!(verdict(shown(), counted), Verdict::Wrong);
     assert_eq!(verdict(shown(), json!({"omitted":1})), Verdict::Partial);
     // Two facts missing, one place said to be left out.
     let elsewhere = vec![edge("c.rs", 1, "resolved")];
     assert_eq!(verdict(elsewhere, json!({"omitted":1})), Verdict::Wrong);
-    // The statement ends beyond the budget.
-    let mut long = shown();
-    long.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
-    assert_eq!(verdict(long, counted), Verdict::Wrong);
-    let beyond = || {
-        let mut rows = shown();
-        rows.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
-        rows
-    };
-    assert_eq!(verdict(beyond(), json!({"omitted":1})), Verdict::Wrong);
-    // The total stands before the rows and inside the budget, the flag behind them.
-    let body = format!(
-        r#"{{"total":2,"edges":{},"truncated":true}}"#,
-        json!(beyond())
-    );
-    let a = read("relations", &body, false, VIEW_CHARS);
-    assert_eq!(score(&q, &a).verdict, Verdict::Wrong);
-    // A question that states no total cannot check the one the answer states.
-    let mut open = question();
-    open.total = None;
-    let a = answer(shown(), json!({"total":2,"truncated":true}));
-    assert_eq!(score(&open, &a).verdict, Verdict::Wrong);
+    // The count ends beyond the budget.
+    let mut beyond = shown();
+    beyond.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
+    assert_eq!(verdict(beyond, json!({"omitted":1})), Verdict::Wrong);
 }
 
 #[test]
@@ -631,13 +616,80 @@ fn an_omitted_count_that_cannot_be_true_excuses_nothing() {
                      "from":{"path":"z.rs","span":{"start_line":9},"name":"g"}}));
     assert_eq!(verdict(&four, deep, json!({"omitted":2})), Verdict::Partial);
 
-    // Without a total in the question, the answer's own must add up.
-    let mut open = question();
-    open.total = None;
-    let row = || vec![edge("a.rs", 3, "resolved")];
-    let more = |total: u64| json!({"omitted":1,"total":total});
-    assert_eq!(verdict(&open, row(), more(2)), Verdict::Partial);
-    assert_eq!(verdict(&open, row(), more(5)), Verdict::Wrong);
+    // A listed `possible` or unlinked line of another definition is no place of the question (T1, T3).
+    for more in [json!({"omitted":1}), json!({"omitted":1,"total":2})] {
+        let listed = vec![edge("a.rs", 3, "resolved"), edge("c.rs", 9, "candidate")];
+        assert_eq!(verdict(&two, listed, more), Verdict::Partial);
+    }
+    let listed = vec![edge("a.rs", 3, "resolved"), edge("x.js", 5, "unresolved")];
+    assert_eq!(
+        verdict(&two, listed, json!({"omitted":1})),
+        Verdict::Partial
+    );
+}
+
+/// A left-out `possible` line of a same-name definition is among the question's `wrong` places (T6).
+#[test]
+fn a_left_out_same_name_line_fits_within_the_traps() {
+    let mut trapped = four_places();
+    trapped.wrong = question().wrong;
+    trapped.wrong[0].at = vec!["e.rs:9".into()];
+    let listed: Vec<Value> = (1..=3).map(|n| edge("a.rs", n, "resolved")).collect();
+    let a = answer(listed, json!({"omitted":2}));
+    assert_eq!(score(&trapped, &a).verdict, Verdict::Partial);
+}
+
+/// Rows marked indirect still show their places (T5).
+#[test]
+fn a_depth_does_not_hide_a_shown_place_from_the_count() {
+    let verdict = |q: &Question, edges, more| score(q, &answer(edges, more)).verdict;
+    let four = four_places();
+    let rows = || vec![edge("a.rs", 1, "resolved"), edge("a.rs", 2, "resolved")];
+    let deep = || {
+        let mut rows = rows();
+        rows.iter_mut().for_each(|r| r["depth"] = json!(2));
+        rows
+    };
+    for more in [json!({"omitted":3}), json!({"omitted":4,"total":4})] {
+        assert_eq!(verdict(&four, deep(), more), Verdict::Wrong);
+    }
+}
+
+/// C5's figures: 93 direct users, 56 of them links, and 101 lines of one test file; 194 uses.
+#[test]
+fn test_lines_only_counted_are_part_of_omitted() {
+    let facts: Vec<String> = (1..=93)
+        .map(|n| {
+            let need = if n <= 56 { "link" } else { "listed" };
+            format!("{{ at = [\"a.rs:{n}\"], symbol = \"f\", need = \"{need}\" }}")
+        })
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X4\"\ntype = \"Q4\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"impact\"\ntotal = 194\nfact = [ {} ]\nfile = [ {{ path = \"t.rs\", uses = 101 }} ]\n",
+        "0".repeat(40),
+        facts.join(", ")
+    );
+    let q = parse(&text).unwrap().question.remove(0);
+    let verdict = |tests: u64, more: Value| {
+        let mut edges: Vec<Value> = (1..=80).map(|n| edge("a.rs", n, "resolved")).collect();
+        edges.extend((1..=tests).map(|n| edge("t.rs", n, "resolved")));
+        let mut body = json!({"target_resolution":{"status":"resolved"},"edges":edges});
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let a = read("relations", &body.to_string(), false, usize::MAX);
+        score(&q, &a).verdict
+    };
+    // 13 direct users left out and 101 test lines given as a count; the answer's total counts links.
+    assert_eq!(
+        verdict(0, json!({"omitted":114,"total":150})),
+        Verdict::Partial
+    );
+    assert_eq!(verdict(0, json!({"omitted":115})), Verdict::Wrong);
+    assert_eq!(verdict(101, json!({"omitted":13})), Verdict::Partial);
+    assert_eq!(verdict(101, json!({"omitted":14})), Verdict::Wrong);
+    // Lines of a test file beyond its uses are no places of the question.
+    assert_eq!(verdict(105, json!({"omitted":13})), Verdict::Partial);
 }
 
 #[test]
@@ -684,4 +736,105 @@ fn a_step_run_can_write_its_record() {
         "r.toml",
     ];
     assert!(command.try_get_matches_from(args).is_ok());
+}
+
+#[test]
+fn a_stated_total_lies_between_the_links_and_every_use() {
+    // Two uses, one of which a rule can link (T7).
+    let verdict = |total: u64| {
+        let rows = vec![edge("a.rs", 3, "resolved"), edge("b.rs", 7, "candidate")];
+        score(&question(), &answer(rows, json!({"total":total}))).verdict
+    };
+    assert_eq!(
+        [verdict(0), verdict(1), verdict(2), verdict(3)],
+        [
+            Verdict::Wrong,
+            Verdict::Correct,
+            Verdict::Correct,
+            Verdict::Wrong
+        ]
+    );
+}
+
+#[test]
+fn a_total_beyond_the_budget_is_not_read() {
+    let rows = json!([
+        edge("a.rs", 3, "resolved"),
+        edge(&"z".repeat(VIEW_CHARS), 1, "resolved")
+    ]);
+    let body = format!(r#"{{"omitted":1,"edges":{rows},"total":99}}"#);
+    let a = read("relations", &body, false, VIEW_CHARS);
+    assert_eq!(score(&question(), &a).verdict, Verdict::Partial);
+}
+
+#[test]
+fn a_run_tells_only_the_numbers_of_the_unseen_questions() {
+    let mut suite = suite_of("unseen", 700, 2, 1);
+    suite.digest = "d1ge5t".into();
+    let rows: Vec<Row> = suite
+        .question
+        .iter()
+        .map(|q| Row {
+            tree: "t",
+            q,
+            score: score(
+                q,
+                &answer(vec![edge("secret.rs", 3, "resolved")], json!({})),
+            ),
+        })
+        .collect();
+    let suites = std::slice::from_ref(&suite);
+    let told = [
+        table(&rows, suites),
+        head(suites, "", Some((1, false))) + &results(&rows),
+        unmet(&rows, 1).join(", "),
+    ];
+    for out in &told {
+        assert!(!out.contains("N70") && !out.contains("a.rs"), "{out}");
+    }
+    assert!(told[0].contains("unseen: 0 correct, 0 partial, 2 wrong, 0 none"));
+    assert!(told[0].contains("d1ge5t") && told[1].contains("d1ge5t"));
+    assert!(told[1].contains("[unseen_answers]") && told[1].contains("wrong = 2"));
+    // Of the file itself, only the digest.
+    assert!(
+        told[1].contains("[[unseen]]") && !told[1].contains("commit ="),
+        "{}",
+        told[1]
+    );
+    assert!(told[2].contains("unseen: 2 wrong"), "{}", told[2]);
+    // The one who drew them gets the rest.
+    let drawer = detail(suites, &rows);
+    assert!(
+        drawer.contains("N700") && drawer.contains("silent miss"),
+        "{drawer}"
+    );
+}
+
+#[test]
+fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir =
+        std::env::temp_dir().join(format!("provemap-eval-test-hidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("unseen.toml");
+    std::fs::write(&file, "text = \"Who calls s3cret\n").unwrap();
+    let options = |detail| Options {
+        suite: root.join("eval/questions"),
+        questions: vec![file.clone()],
+        repos: Vec::new(),
+        bin: "provemap".into(),
+        corpora: root.join("eval/corpora.toml"),
+        step: None,
+        record: None,
+        detail,
+    };
+    let why = dir.join("why.txt");
+    let shown = run(&options(None)).unwrap_err();
+    let kept = run(&options(Some(why.clone()))).unwrap_err();
+    let written = std::fs::read_to_string(&why);
+    std::fs::remove_dir_all(&dir).unwrap();
+    for e in [shown, kept] {
+        assert!(!format!("{e:#}").contains("s3cret"), "{e:#}");
+    }
+    assert!(written.unwrap().contains("s3cret"));
 }

@@ -33,17 +33,21 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
 
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
-  warning names the missing file, or it says how many places it left out, at least as many as are missing (`omitted`, or
-  a right `total` beside `truncated`). A bare `truncated` excuses nothing.
-  `omitted` is how many places that use the name the answer says it left out, as one number: lines that only mention the
-  name in a comment, string or document are not in it. It counts only when it can be true: with the lines of direct uses
-  the answer shows, it does not exceed the question's `total`, and it adds up to the answer's `total` where one is stated.
+  warning names the missing file, or it says in `omitted` how many places it left out, at least as many as are missing.
+  A bare `truncated` excuses nothing, with or without a `total`.
+  `omitted` is one number: the places that use the name and were left out or only counted, `possible` ones and test
+  lines given as a count per file included; no comment, string or document lines and no indirect users. It counts only
+  when it can be true: the places of the question that the answer shows (in any status, at any depth) plus `omitted` do
+  not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
-  link from a fact's line leads to another target, the total is wrong, or the answer says `complete` although a fact is
+  link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a fact is
   missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its line, or
   (views users, uses, impact, path) any fact is named without a link. `complete` means what spec.md says: every place is
   shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
+
+By the spec an answer's total counts links only and a question's `total` every use, so a stated total is wrong when it is
+above the question's `total` or below the number of its `link` facts.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
 is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
@@ -79,11 +83,16 @@ fact = [
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
   as many facts each.
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
-- `total`, `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. `today`
-  names the call today's tools get; without it the view decides.
+- `total` (every use of the name), `file = [{ path, uses }]` (test files of a question with more than 30 uses) and
+  `wrong` are optional. A question with `total` lists under `wrong` every line that uses another item of the same name.
+  `today` names the call today's tools get; without it the view decides.
 
 ## Unseen questions
 
 They are drawn from what agents really searched for and read (spec.md, "The unseen questions"). The file is written by
-someone other than the implementer, stays outside the repository, holds no text of a session and is passed with
-`--questions`; the implementer does not see it before the step is judged. The owner may add questions of their own.
+someone other than the implementer, stays outside the repository with its drawer, holds no text of a session and is
+passed with `--questions`; the implementer does not see it. The owner may add questions of their own.
+
+A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
+`--detail <file>` writes ids, verdicts and notes for the one who drew them, and says why a file does not load or a
+question could not be asked.
