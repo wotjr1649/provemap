@@ -1035,15 +1035,25 @@ fn file_sql(column: &str, folded: &str) -> String {
     )
 }
 
-/// The definitions and bindings (never locals) that meet `cond`.
-fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<Vec<Key>> {
+/// The definitions and bindings (never locals) that meet `cond`, and whether [`alias_definitions`] can find anything for one
+/// of them: a `use` or an export may have its reference elsewhere in the statement, another binding only at its own name.
+/// Asked here because most names bound in a thousand files are a package's, which lead nowhere.
+fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bool)> {
     let sql = format!(
-        "SELECT path, kind, qualified_name, ordinal FROM symbols AS s WHERE ({cond}) AND NOT {}
+        "SELECT path, kind, qualified_name, ordinal, {} AND (s.kind IN ('{}', '{}') OR EXISTS (SELECT 1
+             FROM edge_targets t WHERE t.site_path = s.path AND t.site_start = s.name_start AND t.site_end = s.name_end))
+         FROM symbols AS s WHERE ({cond}) AND NOT {}
          ORDER BY path, name_start, kind, ordinal",
+        binding_sql("s.kind"),
+        crate::rust::kind::USE,
+        crate::typescript::kind::EXPORT,
         local_sql("s")
     );
-    Ok(c.prepare_cached(&sql)?
+    let mut aliased = false;
+    let keys = c
+        .prepare_cached(&sql)?
         .query_map(params_from_iter(p), |r| {
+            aliased |= r.get::<_, bool>(4)?;
             Ok(Key {
                 path: r.get(0)?,
                 kind: r.get(1)?,
@@ -1051,7 +1061,8 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<Vec<Key>> {
                 ordinal: r.get(3)?,
             })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((keys, aliased))
 }
 
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
@@ -1183,8 +1194,8 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
     };
     let mut cond = "qualified_name = ?1".to_owned();
     let mut p = vec![text.to_owned()];
-    let mut keys = if bare {
-        vec![]
+    let (mut keys, mut aliased) = if bare {
+        (vec![], false)
     } else {
         symbol_keys(c, &cond, &p)?
     };
@@ -1198,7 +1209,7 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
             cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
             p.extend([name, dotted]);
         }
-        keys = symbol_keys(c, &cond, &p)?;
+        (keys, aliased) = symbol_keys(c, &cond, &p)?;
         // exact qualified names first
         keys.sort_by_key(|k| k.qualified_name != text);
         declares = declared(&keys);
@@ -1215,11 +1226,11 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
         let (name, dotted) = spoken(rest);
         cond = format!("{} AND {}", spoken_sql("?1", "?2"), file_sql("path", "?3"));
         p = vec![name, dotted, fold_case(&file.replace('\\', "/"))];
-        keys = symbol_keys(c, &cond, &p)?;
+        (keys, aliased) = symbol_keys(c, &cond, &p)?;
     }
     // a binding that repeats a declared qualified name stays a match of its own
     let listed = |k: &Key| declares && k.qualified_name == text;
-    let aliases = if keys.iter().any(|k| is_binding(&k.kind) && !listed(k)) {
+    let aliases = if aliased && keys.iter().any(|k| is_binding(&k.kind) && !listed(k)) {
         alias_definitions(c, &cond, &p)?
     } else {
         HashMap::new()
