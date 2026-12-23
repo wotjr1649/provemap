@@ -3,7 +3,7 @@
 status = "BASELINE (not a pass)"
 product_last_change = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
 product_sources_changed = false
-eval_commit = "d73bb1fdfb0457c1767189b93444cc292e1a27c2"
+eval_commit = "0a6d56975ed6e7703a941780bff07e1fe54d18cd"
 eval_sources_changed = false
 provemap = "provemap 0.1.0"
 provemap_blake3 = "531f572a1aa687315f150efe096f9c0cc20311ab50ee2939433cdb707ae14c81"
