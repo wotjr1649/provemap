@@ -7,6 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::score::place;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Suite {
@@ -215,6 +217,61 @@ fn check(q: &Question) -> Result<()> {
                 "{id}: to = {to} is not path:line"
             );
         }
+    }
+    check_written_once(q)
+}
+
+/// Refuses a use written twice, or both among the facts or `wrong` places and under `file`: the scorer would count its
+/// line twice. Places are compared as the scorer compares them.
+fn check_written_once(q: &Question) -> Result<()> {
+    let id = &q.id;
+    let mut files = HashSet::new();
+    for file in &q.file {
+        ensure!(
+            files.insert(file.path.as_str()),
+            "{id}: file {} stands twice",
+            file.path
+        );
+    }
+    let wrong: Vec<(&str, &str)> = q
+        .wrong
+        .iter()
+        .flat_map(|w| w.at.iter().map(|at| (at.as_str(), w.symbol.as_str())))
+        .collect();
+    let facts = q.fact.iter().flat_map(|f| &f.at).map(String::as_str);
+    for at in facts.chain(wrong.iter().map(|w| w.0)) {
+        ensure!(
+            !files.contains(place(at).0),
+            "{id}: {at} lies in a path that `file` counts"
+        );
+    }
+    // Two places can be one line: a bare path stands for every line of its file.
+    let meet = |a: &str, b: &str| {
+        let ((path, line), (other, at)) = (place(a), place(b));
+        path == other && (line == at || line.is_none() || at.is_none())
+    };
+    for (i, f) in q.fact.iter().enumerate() {
+        let is_met = |name: &str, at: &str| name == f.symbol && f.at.iter().any(|a| meet(a, at));
+        // Two routes are two answers, and two targets from one line are two uses.
+        let twice = q.fact[i + 1..].iter().any(|g| {
+            (f.route.is_none() || g.route.is_none() || f.route == g.route)
+                && f.to == g.to
+                && g.at.iter().any(|at| is_met(&g.symbol, at))
+        });
+        ensure!(!twice, "{id}: a fact of {} stands twice", f.symbol);
+        ensure!(
+            !wrong.iter().any(|(at, name)| is_met(name, at)),
+            "{id}: a place of {} is both a fact and under `wrong`",
+            f.symbol
+        );
+    }
+    for (i, (at, name)) in wrong.iter().enumerate() {
+        ensure!(
+            !wrong[i + 1..]
+                .iter()
+                .any(|(other, its)| its == name && meet(at, other)),
+            "{id}: {at} stands twice under `wrong`"
+        );
     }
     Ok(())
 }

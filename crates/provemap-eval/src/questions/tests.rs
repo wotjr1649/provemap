@@ -445,6 +445,93 @@ fn a_question_that_counts_uses_needs_a_total() {
     }
 }
 
+/// The scorer would count such a line twice (review 21, R21-1).
+#[test]
+fn a_use_written_twice_is_refused() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\n",
+        "0".repeat(40)
+    );
+    let fact = |at: &str, more: &str| format!("{{ at = [\"{at}\"], symbol = \"f\"{more} }}, ");
+    let wrong =
+        |at: &str| format!("{{ at = [\"{at}\"], symbol = \"f\", need = \"link\", why = \"w\" }}, ");
+    let asked = |facts: &[String], wrongs: &[String], files: &[&str]| {
+        let files: String = files
+            .iter()
+            .map(|path| format!("{{ path = \"{path}\", uses = 1 }}, "))
+            .collect();
+        parse(&format!(
+            "{base}fact = [ {} ]\nwrong = [ {} ]\nfile = [ {files}]\n",
+            facts.concat(),
+            wrongs.concat()
+        ))
+        .is_ok()
+    };
+    let (one, two) = (fact("a.rs:1", ""), fact("a.rs:2", ""));
+    let other = fact("a.rs:1", "").replace("\"f\"", "\"g\"");
+
+    assert!(asked(
+        &[one.clone(), two],
+        &[wrong("a.rs:9")],
+        &["t.rs", "u.rs"]
+    ));
+    // Two names on a line, two targets, two routes through one line.
+    assert!(asked(&[one.clone(), other.clone()], &[], &[]));
+    let to = |target: &str| fact("a.rs:1", &format!(", to = \"{target}\""));
+    assert!(asked(&[to("b.rs:1"), to("c.rs:1")], &[], &[]));
+    let via = |route: &str| fact("a.rs:1", &format!(", route = \"{route}\""));
+    assert!(asked(&[via("a"), via("b")], &[], &[]));
+    assert!(asked(&[other], &[wrong("a.rs:1")], &[]));
+
+    let accepted: Vec<&str> = [
+        (
+            "a fact in a counted file",
+            asked(&[fact("t.rs:1", "")], &[], &["t.rs"]),
+        ),
+        (
+            "a bare fact in a counted file",
+            asked(&[fact("t.rs", "")], &[], &["t.rs"]),
+        ),
+        (
+            "a wrong place in a counted file",
+            asked(std::slice::from_ref(&one), &[wrong("t.rs:9")], &["t.rs"]),
+        ),
+        (
+            "a file counted twice",
+            asked(std::slice::from_ref(&one), &[], &["t.rs", "t.rs"]),
+        ),
+        ("a fact twice", asked(&[one.clone(), one.clone()], &[], &[])),
+        (
+            "a fact twice in one route",
+            asked(
+                &[one.clone(), via("a"), fact("a.rs:5", ", route = \"b\"")],
+                &[],
+                &[],
+            ),
+        ),
+        (
+            "a fact and its file",
+            asked(&[one.clone(), fact("a.rs", "")], &[], &[]),
+        ),
+        (
+            "a fact under wrong",
+            asked(std::slice::from_ref(&one), &[wrong("a.rs:1")], &[]),
+        ),
+        (
+            "a fact in a wrong file",
+            asked(std::slice::from_ref(&one), &[wrong("a.rs")], &[]),
+        ),
+        (
+            "a wrong place twice",
+            asked(&[one], &[wrong("a.rs:9"), wrong("a.rs:9")], &[]),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(what, ok)| ok.then_some(what))
+    .collect();
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
 #[test]
 fn a_question_file_that_hides_a_question_is_refused() {
     let base = "tree = \"t\"\nrepository = \"r\"\ncommit = \"0000000000000000000000000000000000000000\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]\n";
@@ -733,6 +820,10 @@ fn test_lines_only_counted_are_part_of_omitted() {
     assert_eq!(verdict(101, json!({"omitted":14})), Verdict::Wrong);
     // Lines of a test file beyond its uses are no places of the question.
     assert_eq!(verdict(105, json!({"omitted":13})), Verdict::Partial);
+    // A test line shown as a candidate and then as a link is a link (review 21, note 1).
+    let twice = vec![edge("t.rs", 1, "candidate"), edge("t.rs", 1, "resolved")];
+    let a = answer(twice, json!({"omitted":193,"total":0}));
+    assert_eq!(score(&q, &a).verdict, Verdict::Wrong);
 }
 
 #[test]

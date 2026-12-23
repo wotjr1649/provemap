@@ -223,7 +223,7 @@ pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
 }
 
 /// `path:line`, or a bare path for a file.
-fn place(at: &str) -> (&str, Option<u64>) {
+pub(super) fn place(at: &str) -> (&str, Option<u64>) {
     match at.rsplit_once(':') {
         Some((p, n)) => match n.parse() {
             Ok(n) => (p, Some(n)),

@@ -88,6 +88,9 @@ fact = [
 - `total` (every use of the name) is needed for a Q2 or Q4 question; without it a stated `omitted` cannot be checked.
 - `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. A question with
   `total` lists under `wrong` every line that uses another item of the same name.
+- A use is written once: no fact or `wrong` place lies in a `file` path, no path stands twice under `file`, and no two
+  facts or `wrong` places give one name on one line (a bare path is every line of its file), except facts of two routes
+  or with two `to` targets.
   `today` names the call today's tools get; without it the view decides.
 
 ## Unseen questions
