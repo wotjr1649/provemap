@@ -291,6 +291,28 @@ fn only_code_and_documents_are_quoted() {
 }
 
 #[test]
+fn source_text_keeps_its_lines_and_tabs() {
+    let f = Fixture::new();
+    f.put(
+        "main.rs",
+        "pub fn hello() {\r\n\tlet _ = \"\u{202e}\";\r}\r\n",
+    );
+    let mut s = Server::launch(&f, false);
+    s.ready();
+    let a = s.call("explore", json!({"query": "hello"}));
+    let item = a["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"] == "main.rs")
+        .unwrap();
+    assert_eq!(
+        item["snippet"], "pub fn hello() {\n\tlet _ = \"\\u{202E}\";\n}",
+        "{a}"
+    );
+}
+
+#[test]
 fn writer_handover() {
     let f = Fixture::new();
     let mut w = Server::launch(&f, false);

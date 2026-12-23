@@ -5,7 +5,7 @@ use provemap_engine::{
     display_text,
     fresh::read_fresh,
     index::{Decoded, Extractor, decode, hash},
-    markdown, query, settings,
+    markdown, query, settings, source_text,
     store::{self, MinVersion},
 };
 use serde_json::{Value, json};
@@ -28,7 +28,12 @@ fn escape(v: &mut Value) {
                     }
                 }
             }
-            m.values_mut().for_each(escape);
+            for (field, value) in m.iter_mut() {
+                match value {
+                    Value::String(s) if field == "snippet" => *s = source_text(s),
+                    _ => escape(value),
+                }
+            }
         }
         _ => (),
     }

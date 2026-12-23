@@ -844,6 +844,11 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   `resolved` rests on (§7).
 - Server instructions stay under 4,096 characters and state facts only.
 
+**Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
+list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source
+text cannot pass for a field of the answer. A plain-text answer must keep that property: mark each quoted line as
+quoted (for example by its line number) and keep names and paths escaped.
+
 The key object contains path, kind, qualified_name and ordinal. Explore includes incoming counts in
 `in_counts` alongside outgoing counts. Relations traverse breadth first and deduplicate sites. A line target uses the indexed line table for outgoing spans.
 Drift returns `items`. Internal page hashes and sizes stay inside the process. Cursors carry an offset and a
@@ -882,7 +887,8 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   source code and is quoted.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
-  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
+  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`; only the line breaks and tabs of a
+  snippet stay (§8). Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
