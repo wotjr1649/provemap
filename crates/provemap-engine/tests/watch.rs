@@ -52,6 +52,26 @@ fn debounce_waits_for_quiet_and_caps_the_delay() {
 }
 
 #[test]
+fn outside_a_work_tree_an_ignored_evidence_file_still_arms_the_timer() {
+    let root = tmp("watch_evidence").join("root");
+    put(&root, ".gitignore", "Cargo.toml\n*.csproj\n");
+    put(&root, "Cargo.toml", "");
+    put(&root, "app.csproj", "");
+    let r = Root::new(&root).unwrap();
+    for (git, expected) in [(false, true), (true, false)] {
+        if git {
+            put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+        }
+        let mut rules = Rules::new(&r);
+        for name in ["Cargo.toml", "app.csproj"] {
+            let signal = classify(&r, &mut rules, &r.path().join(name), false);
+            let path = expected.then(|| Signal::Path(name.to_string()));
+            assert_eq!(signal, path, "{name}, work tree {git}");
+        }
+    }
+}
+
+#[test]
 fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
     let base = tmp("watch_classify");
     let root = base.join("root");

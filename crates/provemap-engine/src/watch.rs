@@ -132,10 +132,13 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             _ => Some(Signal::Packages),
         };
     }
-    // an 8.3 alias may name anything; the update resolves it
+    // an 8.3 alias may name anything; the update resolves it. Outside a work tree a manifest or project file decides which
+    // directories are build output, whatever the ignore rules say of the file itself
     if rel.contains('~')
         || parts.iter().any(|p| p == ".GIT")
         || parts.last().is_some_and(|p| p == ".GITIGNORE")
+        || !rules.work_tree()
+            && crate::discover::build_evidence(rel.rsplit('/').next().unwrap_or(&rel))
     {
         return Some(Signal::Path(rel));
     }
