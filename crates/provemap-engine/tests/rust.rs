@@ -2241,6 +2241,576 @@ fn a_cut_cfg_predicate_does_not_link_to_a_disabled_item() {
     );
 }
 
+/// A root `f`, and per attribute a module that glob-imports it beside an `f` under that attribute. Gives the status of
+/// each module's call, keeping those that differ from `resolved` to the module's own `f` when `present`, and from
+/// `candidate` / `cfg_unknown` when not: rustc may then reach the root `f`, so the local one is not proven.
+fn misread_items(name: &str, attributes: &[&str], present: bool) -> Vec<String> {
+    let mut lib = "pub fn f() {}\n".to_string();
+    for (n, a) in attributes.iter().enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use super::*;\n    {a}\n    pub fn f() {{}}\n    pub fn h() {{ f /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(name, &[("Cargo.toml", manifest), ("src/lib.rs", &lib)]);
+    let want = if present {
+        ("resolved", None)
+    } else {
+        ("candidate", Some("cfg_unknown"))
+    };
+    attributes
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("^f /*{n}*/"));
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, a)| a.chars().take(100).collect())
+        .collect()
+}
+
+/// A `cfg` behind `cfg_attr` is a `cfg` of the item when the condition holds, nothing when it does not, and leaves the
+/// item unknown when the condition is unknown and the `cfg` not known to hold.
+#[test]
+fn a_cfg_behind_cfg_attr_is_read() {
+    let out = [
+        "#[cfg_attr(test, cfg(not(test)))]",
+        "#[cfg_attr(all(), cfg(not(test)))]",
+        "#[cfg_attr(test, inline, cfg(not(test)))]",
+        "#[cfg_attr(test, cfg(test), cfg(not(test)),)]",
+        "#[cfg_attr(test, cfg_attr(debug_assertions, cfg(not(test))))]",
+        r#"#[cfg_attr(feature = "x", cfg(not(test)))]"#,
+        r#"#[cfg_attr(feature = "x", cfg_attr(test, cfg(windows)))]"#,
+        r#"#[cfg_attr(version("1,)"), cfg(not(test)))]"#,
+        r#"#[cfg_attr(test, doc = "a, (b", cfg(not(test)))]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_attr_out", &out, false),
+        Vec::<String>::new()
+    );
+    let present = [
+        "#[cfg_attr(not(test), cfg(not(test)))]",
+        "#[cfg_attr(test, cfg(test))]",
+        r#"#[cfg_attr(feature = "x", cfg(test))]"#,
+        "#[cfg_attr(test, inline, must_use, unsafe(no_mangle))]",
+        "#[cfg_attr(not(test), cfg_attr(test, cfg(not(test))))]",
+        // nothing listed
+        "#[cfg_attr]",
+        "#[cfg_attr(test)]",
+        r#"#[cfg_attr = "x"]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_attr_present", &present, true),
+        Vec::<String>::new()
+    );
+}
+
+/// A predicate the evaluator does not know is consumed whole, its parentheses, strings and comments included: it
+/// stays unknown and its neighbours are read as usual.
+#[test]
+fn an_unknown_cfg_predicate_is_consumed_whole() {
+    let out = [
+        r#"#[cfg(any(all(version("9999"), test), feature = "x"))]"#,
+        r#"#[cfg(any(foo(",)", test), windows))]"#,
+        r#"#[cfg(any(feature = "a\", test, \"b", windows))]"#,
+        r##"#[cfg(any(feature = r#"a", test, "b"#, windows))]"##,
+        r#"#[cfg(any(feature = "x\", test, \""))]"#,
+        r##"#[cfg(any(feature = r"a, test", windows))]"##,
+        r##"#[cfg(any(feature = br#"a", test, "b"#, windows))]"##,
+        r##"#[cfg(any(feature = cr#"a", test, "b"#, windows))]"##,
+        r#"#[cfg(any(feature = b"a\", test, \"", windows))]"#,
+        r#"#[cfg(any(feature = c"a\", test, \"", windows))]"#,
+        "#[cfg(any(windows, /* test, */ unix))]",
+        "#[cfg(any(windows, // ), test\n    unix))]",
+        "#[cfg(not(test /* ) */))]",
+        "#[cfg(any(test(unix), windows))]",
+        r#"#[cfg(not(any(version("9999"), test)))]"#,
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_unread_out", &out, false),
+        Vec::<String>::new()
+    );
+    let present = [
+        r#"#[cfg(any(version("9999"), test))]"#,
+        r#"#[cfg(any(foo(")"), test))]"#,
+        r#"#[cfg(all(any(version("9999"), test), debug_assertions))]"#,
+        "#[cfg(all(test, /* not(test), */ debug_assertions))]",
+        "#[cfg(all(test, // )\n    debug_assertions))]",
+        "#[cfg(any(windows, /* , */ test))]",
+    ];
+    assert_eq!(
+        misread_items("rs_cfg_unread_present", &present, true),
+        Vec::<String>::new()
+    );
+}
+
+/// A predicate that does not parse, as with a string that never ends, is unknown and never true.
+#[test]
+fn an_unterminated_string_in_a_cfg_is_unknown() {
+    let out = [
+        r#"#[cfg(any(feature = "x, test))]"#,
+        r#"#[cfg(any(feature = "x\", test))]"#,
+        r##"#[cfg(any(feature = r#"x, test))]"##,
+        r#"#[cfg(test, ")]"#,
+        r#"#[cfg(any(test, "x))]"#,
+        r#"#[cfg_attr(test, doc = "x, cfg(not(test)))]"#,
+        r#"#[cfg_attr(not(test), doc = "x)]"#,
+    ];
+    // one file each: the quote of one would end the string of another
+    let wrong: Vec<String> = out
+        .iter()
+        .enumerate()
+        .flat_map(|(n, a)| misread_items(&format!("rs_cfg_unterminated_{n}"), &[*a], false))
+        .collect();
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Inner attributes are the item's own: of a function body, an inline module, an impl and an extern block, as the outer
+/// ones are.
+#[test]
+fn an_inner_cfg_is_the_items_own() {
+    // each defines `f` beside a glob import of the root `f`, or names an item of its own
+    let out = [
+        "use super::*; pub fn f() { #![cfg(not(test))] } pub fn h() { ^f(); }",
+        "use super::*; pub fn f() { #![cfg_attr(test, cfg(not(test)))] } pub fn h() { ^f(); }",
+        r#"use super::*; pub fn f() { #![cfg(feature = "x")] } pub fn h() { ^f(); }"#,
+        "use super::*; unsafe extern \"C\" { #![cfg(not(test))] pub fn f(); } pub fn h() { unsafe { ^f(); } }",
+        "pub mod n { #![cfg(not(test))] pub fn f() {} } pub fn h() { n::^f(); }",
+        "pub mod n { #![cfg_attr(test, cfg(not(test)))] pub fn f() {} } use n::^f;",
+        "pub mod n { #![cfg(not(test))] } use self::^n as k;",
+        "pub struct S; impl S { #![cfg(not(test))] pub fn f() {} } pub fn h() { S::^f(); }",
+        "pub fn h() { mod n { #![cfg(not(test))] pub fn f() {} } n::^f(); }",
+    ];
+    let present = [
+        "use super::*; pub fn f() { #![cfg(test)] } pub fn h() { ^f(); }",
+        "use super::*; pub fn f() { #![allow(unused)] } pub fn h() { ^f(); }",
+        "pub mod n { #![cfg_attr(not(test), cfg(not(test)))] pub fn f() {} } pub fn h() { n::^f(); }",
+    ];
+    let mut lib = "pub fn f() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        let body = body.replace('^', &format!("/*{n}*/"));
+        lib += &format!("pub mod m{n} {{ {body} }}\n");
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_inner_cfg",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("/*{n}*/^"));
+            let want = if *n < out.len() {
+                ("candidate", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// An inner `cfg` of a statement's block, a `match` body's too, removes the whole statement, its scrutinee included.
+#[test]
+fn an_inner_cfg_removes_its_statement() {
+    let out = [
+        // the outer attribute, for comparison
+        "#[cfg(not(test))] { ^g(); }",
+        "{ #![cfg(not(test))] ^g(); }",
+        "unsafe { #![cfg(not(test))] ^g(); }",
+        "'a: { #![cfg(not(test))] ^g(); }",
+        "loop { #![cfg(not(test))] ^g(); }",
+        "for _ in 0..1 { #![cfg(not(test))] ^g(); }",
+        "while true { #![cfg(not(test))] ^g(); }",
+        "while let Some(_) = Some(1) { #![cfg(not(test))] ^g(); }",
+        "const { #![cfg(not(test))] ^g() }",
+        "async { #![cfg(not(test))] ^g(); };",
+        "match 0 { #![cfg(not(test))] _ => ^g() }",
+        "match 0 { #![cfg(not(test))] _ => ^g() };",
+        "match 0 { #![cfg_attr(test, cfg(not(test)))] _ => ^g() } let _a = 1;",
+        "match ^g() { #![cfg(not(test))] _ => {} }",
+        "match ^g() { #![cfg(not(test))] }",
+        "match 0 { /* c */ #![allow(unused)] #![cfg(not(test))] 0 => {} _ => ^g() }",
+    ];
+    let present = [
+        "match 0 { #![cfg(test)] _ => ^g() }",
+        "match 0 { #![allow(unused)] _ => ^g() }",
+        "match 0 { #![cfg(not(test))] _ => {} } ^g();",
+    ];
+    let mut lib = "pub fn g() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        let body = body.replace('^', &format!("/*{n}*/"));
+        lib += &format!("pub fn h{n}() {{ {body} }}\n");
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_inner_statement",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("/*{n}*/^"));
+            let want = if *n < out.len() {
+                ("unresolved", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// A raw identifier is the name without `r#` in an attribute: `r#cfg`, `r#cfg_attr`, `r#path`, a predicate's name
+/// and the name a `use` binds.
+#[test]
+fn a_raw_name_in_an_attribute_is_the_name() {
+    let out = [
+        "#[r#cfg(not(test))] pub fn f() {}",
+        "#[cfg_attr(test, r#cfg(not(test)))] pub fn f() {}",
+        "#[r#cfg_attr(test, cfg(not(test)))] pub fn f() {}",
+        "#[cfg(r#not(test))] pub fn f() {}",
+        "pub fn f() { #![r#cfg(not(test))] }",
+    ];
+    let present = [
+        "#[cfg(r#test)] pub fn f() {}",
+        "#[cfg(r#all(r#test))] pub fn f() {}",
+        "#[r#cfg_attr(r#test, r#allow(unused))] pub fn f() {}",
+    ];
+    // under the root's `f`, which the glob brings in, the item's own `f` is the one unless a `cfg` removes it
+    let mut lib = "pub fn f() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        lib += &format!("pub mod m{n} {{ use super::*; {body} pub fn h() {{ f /*{n}*/(); }} }}\n");
+    }
+    // the file of a module, and a prelude macro's name taken over
+    lib += "#[r#path = \"mock.rs\"]\npub mod net;\npub fn n() { net::connect(); }\n";
+    lib += "pub mod p { use ext::r#test; pub mod other { pub fn helper() {} } use other::*;\n\
+        #[test]\npub fn base() {} pub fn u() { helper(); } }\n";
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let connect = "pub fn connect() {}\n";
+    let g = Graph::new(
+        "rs_raw_attr",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", &lib),
+            ("src/net.rs", connect),
+            ("src/mock.rs", connect),
+        ],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("^f /*{n}*/"));
+            let want = if *n < out.len() {
+                ("candidate", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+    g.resolves(
+        ("src/lib.rs", "^connect();"),
+        ("src/mock.rs", "fn ^connect"),
+    );
+    assert_eq!(g.edge("src/lib.rs", "^helper();").0, "candidate");
+}
+
+/// `#![cfg]` at the top of a file disables the module its `mod` declaration names, in another file, items or not, and a
+/// crate root's disables the crate.
+#[test]
+fn an_inner_cfg_of_a_file_disables_its_module() {
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let lib = "mod gone;\nmod void;\n#[path = \"moved/renamed.rs\"]\nmod renamed;\nmod kept;\n\
+        pub fn h() { gone::g(); }\nuse crate::void as b;\nuse crate::renamed as c;\nuse crate::kept as d;\n";
+    let g = Graph::new(
+        "rs_inner_file",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", lib),
+            ("src/gone.rs", "#![cfg(not(test))]\npub fn g() {}\n"),
+            ("src/void.rs", "#![cfg(not(test))]\n"),
+            (
+                "src/moved/renamed.rs",
+                "#![cfg_attr(test, cfg(not(test)))]\n",
+            ),
+            ("src/kept.rs", "#![cfg(test)]\n"),
+        ],
+    );
+    for (site, decl) in [
+        ("^gone::g", "mod ^gone;"),
+        ("crate::^void as", "mod ^void;"),
+        ("crate::^renamed as", "mod ^renamed;"),
+    ] {
+        g.is(
+            ("src/lib.rs", site),
+            "candidate",
+            Some("cfg_unknown"),
+            &[("src/lib.rs", decl)],
+        );
+    }
+    g.resolves(
+        ("src/lib.rs", "crate::^kept as"),
+        ("src/lib.rs", "mod ^kept;"),
+    );
+    let g = Graph::new(
+        "rs_inner_root",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", "#![cfg(not(test))]\n"),
+            ("tests/it.rs", "use p as q;\n"),
+        ],
+    );
+    let (status, reason, ..) = g.edge("tests/it.rs", "use ^p");
+    assert_eq!(
+        (status.as_str(), reason.as_deref()),
+        ("candidate", Some("cfg_unknown"))
+    );
+}
+
+/// An edit of a file's inner `cfg` reaches the sites of other files that name its module, and equals a full build.
+#[test]
+fn an_inner_cfg_edit_reaches_the_sites_of_its_module() {
+    let base = tmp("rs_inner_edit");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nedition = \"2021\"\n",
+    );
+    put(
+        &root,
+        "src/lib.rs",
+        "pub mod void;\n#[path = \"moved/renamed.rs\"]\npub mod renamed;\npub mod user;\n",
+    );
+    put(&root, "src/void.rs", "");
+    put(&root, "src/moved/renamed.rs", "");
+    let user = "use crate::void as a;\nuse crate::renamed as b;\n";
+    put(&root, "src/user.rs", user);
+    let outside = "use p as q;\n";
+    put(&root, "tests/it.rs", outside);
+    let sites = [
+        ("src/user.rs", user.find("void").unwrap()),
+        ("src/user.rs", user.find("renamed").unwrap()),
+        ("tests/it.rs", outside.find('p').unwrap()),
+    ];
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let lib = "pub mod void;\n#[path = \"moved/renamed.rs\"]\npub mod renamed;\npub mod user;\n";
+    let gated = format!("#![cfg(not(test))]\n{lib}");
+    // the file edited, its text, and the sites then unproven
+    let steps = [
+        ("src/void.rs", "#![cfg(not(test))]\n", [true, false, false]),
+        ("src/void.rs", "#![cfg(windows)]\n", [true, false, false]),
+        ("src/void.rs", "", [false, false, false]),
+        (
+            "src/moved/renamed.rs",
+            "#![cfg(not(test))]\n",
+            [false, true, false],
+        ),
+        ("src/moved/renamed.rs", "", [false, false, false]),
+        ("src/lib.rs", gated.as_str(), [false, false, true]),
+        ("src/lib.rs", lib, [false, false, false]),
+    ];
+    for (i, (path, text, unproven)) in steps.iter().enumerate() {
+        put(&root, path, text);
+        ix.update(&[path.to_string()]).unwrap();
+        for ((file, at), unproven) in sites.iter().zip(unproven) {
+            let status: Vec<String> = edges_at(&data, file, *at)
+                .into_iter()
+                .map(|e| e.0)
+                .collect();
+            // a site of the crate's own file is also under the root's condition
+            if *file == "src/user.rs" && text.starts_with("#![cfg") && *path == "src/lib.rs" {
+                continue;
+            }
+            let want = if *unproven { "candidate" } else { "resolved" };
+            assert_eq!(status, [want], "step {i}: {file} {at}");
+        }
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{i}"))),
+            "step {i}"
+        );
+    }
+}
+
+/// A crate root with no `mod` declaration to carry the change: its own inner `cfg` still reaches the other crates.
+#[test]
+fn an_inner_cfg_edit_of_a_crate_root_reaches_the_other_crates() {
+    let base = tmp("rs_inner_root_edit");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nedition = \"2021\"\n",
+    );
+    put(&root, "src/lib.rs", "");
+    let outside = "use p as q;\n";
+    put(&root, "tests/it.rs", outside);
+    let at = outside.find('p').unwrap();
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    for (i, (text, want)) in [
+        ("#![cfg(not(test))]\n", "candidate"),
+        ("", "resolved"),
+        ("#![cfg(not(test))]\npub fn f() {}\n", "candidate"),
+        ("pub fn f() {}\n", "resolved"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        put(&root, "src/lib.rs", text);
+        ix.update(&["src/lib.rs".to_string()]).unwrap();
+        let status: Vec<String> = edges_at(&data, "tests/it.rs", at)
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(status, [want], "step {i}");
+        assert_eq!(
+            dump(&data),
+            rust_full_dump(&root, &base.join(format!("full{i}"))),
+            "step {i}"
+        );
+    }
+}
+
+/// An inner `cfg_attr` disables the file it is in.
+#[test]
+fn an_inner_cfg_attr_is_read() {
+    let g = Graph::new(
+        "rs_cfg_attr_inner",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "mod gone;\npub fn h() { gone::g /*1*/(); }\n"),
+            (
+                "src/gone.rs",
+                "#![cfg_attr(test, cfg(not(test)))]\npub fn g() {}\n",
+            ),
+        ],
+    );
+    g.is(
+        ("src/lib.rs", "^g /*1*/"),
+        "candidate",
+        Some("cfg_unknown"),
+        &[("src/gone.rs", "pub fn ^g")],
+    );
+}
+
+/// `path` behind `cfg_attr` names the module's file when the condition holds; under an unknown one the file is not
+/// proven.
+#[test]
+fn a_path_behind_cfg_attr_is_read() {
+    let lib = "#[cfg_attr(test, path = \"mock.rs\")]\nmod net;\n\
+        #[cfg_attr(not(test), path = \"mock.rs\")]\nmod db;\n\
+        #[cfg_attr(feature = \"x\", path = \"mock.rs\")]\nmod io;\n\
+        #[cfg_attr(test, path = \"one.rs\", path = \"two.rs\")]\nmod num;\n\
+        pub fn h() { net::f /*1*/(); db::g /*2*/(); io::i /*3*/(); num::n /*4*/(); }\n";
+    let g = Graph::new(
+        "rs_cfg_attr_path",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"p\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/net.rs", "pub fn f() {}\n"),
+            ("src/mock.rs", "pub fn f() {}\n"),
+            ("src/db.rs", "pub fn g() {}\n"),
+            ("src/io.rs", "pub fn i() {}\n"),
+            ("src/num.rs", "pub fn n() {}\n"),
+            ("src/one.rs", "pub fn n() {}\n"),
+            ("src/two.rs", "pub fn n() {}\n"),
+        ],
+    );
+    g.resolves(("src/lib.rs", "^f /*1*/"), ("src/mock.rs", "pub fn ^f"));
+    g.resolves(("src/lib.rs", "^g /*2*/"), ("src/db.rs", "pub fn ^g"));
+    g.is(
+        ("src/lib.rs", "^i /*3*/"),
+        "candidate",
+        Some("cfg_unknown"),
+        &[("src/io.rs", "pub fn ^i")],
+    );
+    g.resolves(("src/lib.rs", "^n /*4*/"), ("src/one.rs", "pub fn ^n"));
+}
+
+/// Sibling of `attribute_macros_may_define_module_items`: an attribute macro behind `cfg_attr` may expand to items
+/// unless its condition is known not to hold.
+#[test]
+fn an_attribute_macro_behind_cfg_attr_may_define_items() {
+    let attributes = [
+        "#[cfg_attr(test, gen::items)]",
+        "#[cfg_attr(test, items)]",
+        r#"#[cfg_attr(feature = "x", inline, ::gen::items(a, b))]"#,
+        "#[cfg_attr(not(test), gen::items)]",
+        "#[cfg_attr(test, rustfmt::skip, derive(Clone))]",
+        "#[unsafe(no_mangle)]",
+    ];
+    let mut lib = "mod other { pub fn helper() {} }\n".to_string();
+    for (n, a) in attributes.iter().enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use crate::other::*;\n    {a}\n    pub fn base() {{}}\n    pub fn u() {{ helper /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_cfg_attr_macro",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let status: Vec<String> = (0..attributes.len())
+        .map(|n| g.edge("src/lib.rs", &format!("^helper /*{n}*/")).0)
+        .collect();
+    assert_eq!(
+        status,
+        [
+            "candidate",
+            "candidate",
+            "candidate",
+            "resolved",
+            "resolved",
+            "resolved"
+        ]
+    );
+}
+
+/// Architecture §7: `cfg_attr` levels count toward the 128, and one past it is not read, however deep it goes.
+#[test]
+fn cfg_attr_is_read_down_to_128_levels() {
+    let nest = |n: usize, inner: &str| {
+        format!("#[{}{inner}{}]", "cfg_attr(test, ".repeat(n), ")".repeat(n))
+    };
+    let present = [nest(128, "cfg(test)")];
+    assert_eq!(
+        misread_items("rs_cfg_attr_128", &[&present[0]], true),
+        Vec::<String>::new()
+    );
+    let out = [
+        nest(128, "cfg(not(test))"),
+        nest(129, "cfg(test)"),
+        nest(10_000, "cfg(not(test))"),
+    ];
+    let out: Vec<&str> = out.iter().map(String::as_str).collect();
+    assert_eq!(
+        misread_items("rs_cfg_attr_129", &out, false),
+        Vec::<String>::new()
+    );
+}
+
 /// The bound of architecture §7: a predicate nested 128 levels is evaluated, one nested 129 is unknown.
 #[test]
 fn cfg_predicates_are_evaluated_down_to_128_levels() {
@@ -2328,4 +2898,88 @@ fn a_cut_cfg_predicate_leaves_its_neighbours() {
         wrong.is_empty(),
         "resolved only with the deep part cut: {wrong:#?}"
     );
+}
+
+/// A built-in attribute of the compiler, a gated or internal one too, is not a proc-macro attribute: a macro that takes
+/// its name is an ambiguity error, and no macro path may start with `rustc`. Alone and behind `cfg_attr`.
+#[test]
+fn a_built_in_attribute_is_not_a_proc_macro() {
+    let inert = [
+        "#[coverage(off)]",
+        r#"#[cfg_attr(feature = "x", coverage(off))]"#,
+        r#"#[cfg_attr(feature = "x", rustc_const_stable_indirect)]"#,
+        "#[thread_local]",
+        "#[cfg_attr(test, no_core, optimize(none))]",
+        r#"#[unstable(feature = "x", issue = "none")]"#,
+        "#[rustc_a_name_no_macro_can_take]",
+    ];
+    // unknown to the compiler, and a macro of the prelude that is not in the list
+    let other = [
+        "#[not_a_built_in]",
+        r#"#[cfg_attr(feature = "x", derive_const(Clone))]"#,
+        "#[test_case]",
+    ];
+    let mut lib = "mod other { pub fn helper() {} }\n".to_string();
+    for (n, a) in inert.iter().chain(&other).enumerate() {
+        lib += &format!(
+            "pub mod m{n} {{\n    use crate::other::*;\n    {a}\n    pub fn base() {{}}\n    pub fn u() {{ helper /*{n}*/(); }}\n}}\n"
+        );
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_builtin_attr",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&&str> = inert
+        .iter()
+        .chain(&other)
+        .enumerate()
+        .filter(|(n, _)| {
+            let want = if *n < inert.len() {
+                "resolved"
+            } else {
+                "candidate"
+            };
+            g.edge("src/lib.rs", &format!("^helper /*{n}*/")).0 != want
+        })
+        .map(|(_, a)| a)
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `test`, `bench`, `derive` and `global_allocator` are macros of the standard prelude, not built-in attributes: an
+/// import takes the name, and the macro may expand to anything.
+#[test]
+fn an_imported_macro_takes_the_name_of_a_prelude_macro() {
+    let cases = [
+        ("", "#[test]", "resolved"),
+        ("use ext::test;", "#[test]", "candidate"),
+        ("use ext::{a, bench};", "#[bench]", "candidate"),
+        ("use ext::wrapper as test;", "#[test]", "candidate"),
+        (
+            "mod n { use ext::derive; }",
+            "#[derive(Clone)]",
+            "candidate",
+        ),
+        ("use ext::test as other;", "#[test]", "resolved"),
+        ("use ext::test::inner;", "#[test]", "resolved"),
+        ("use ext::test;", "#[inline]", "resolved"),
+    ];
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let wrong: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(n, (import, a, want))| {
+            let lib = format!(
+                "{import}\nmod other {{ pub fn helper() {{}} }}\nuse other::*;\n{a}\npub fn base() {{}}\npub fn u() {{ helper(); }}\n"
+            );
+            let g = Graph::new(
+                &format!("rs_prelude_macro_{n}"),
+                &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+            );
+            let got = g.edge("src/lib.rs", "^helper();").0;
+            (got != *want).then(|| format!("{import} {a}: {got}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -16,7 +16,7 @@ use crate::store;
 use rusqlite::Connection;
 
 /// Bump whenever the facts the Rust extractor stores for the same bytes change (architecture §2, engine identity).
-pub const EXTRACTOR_VERSION: u32 = 2;
+pub const EXTRACTOR_VERSION: u32 = 3;
 /// Bump whenever the edge the Rust binder gives the same graph changes.
 pub const RESOLVER_VERSION: u32 = 1;
 
@@ -97,6 +97,8 @@ pub(crate) mod kind {
     pub const USE_GLOB: &str = "use_glob";
     /// An item-level macro invocation, which may define items no rule can see.
     pub const MACRO_ITEMS: &str = "macro_items";
+    /// The `#![cfg]` of a module file, in its attributes; a crate root's are on its `crate` symbol.
+    pub const INNER_CFG: &str = "inner_cfg";
     /// From `Cargo.toml`: the library crate name, and each dependency name.
     pub const PACKAGE: &str = "package";
     pub const DEPENDENCY: &str = "dependency";

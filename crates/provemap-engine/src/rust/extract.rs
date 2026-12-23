@@ -142,8 +142,10 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
         prebind: false,
         deep: HashSet::new(),
         file_mods: vec![],
+        taken: HashSet::new(),
     };
     let root = tree.root_node();
+    ex.taken = ex.taken_names(root);
     if is_crate_root(path) {
         ex.symbols.push(Symbol {
             kind: kind::CRATE.into(),
@@ -169,6 +171,16 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
     }
     ex.cfg = a.cfg;
     ex.mac = a.proc_macro;
+    if !ex.cfg.is_empty() {
+        // the module itself is under the condition, which a `mod` declaration, in another file, does not carry
+        match ex.symbols.first_mut() {
+            Some(krate) => krate.attributes = ex.cfg.clone(),
+            None => {
+                let none = Span { start: 0, end: 0 };
+                ex.add_symbol(kind::INNER_CFG, "#![cfg]", none, root, None, None);
+            }
+        }
+    }
     ex.children(root);
     Ok((ex.symbols, ex.sites))
 }
@@ -217,70 +229,119 @@ struct Attrs<'t> {
     /// cfg conditions that are not known to hold.
     cfg: Vec<String>,
     proc_macro: bool,
-    /// The first proc-macro attribute's path: it may expand to any items.
-    proc_attr: Option<Node<'t>>,
+    /// The first and last node of the first proc-macro attribute's path: it may expand to any items.
+    proc_attr: Option<(Node<'t>, Node<'t>)>,
     path: Option<String>,
 }
 
-/// Built-in and tool attributes; any other attribute is a proc-macro attribute.
+/// Attributes that are no proc macros; any other attribute may be one. The names of the compiler's table (rust-lang/rust
+/// 1.100.1, `compiler/rustc_feature/src/builtin_attrs.rs`), which no macro can take (the use is ambiguous), but for
+/// those starting with `rustc`, which no attribute macro's path may; and [PRELUDE_MACROS], unless imported over.
 const BUILTIN_ATTRS: &[&str] = &[
     "allow",
+    "allow_internal_unsafe",
+    "allow_internal_unstable",
     "automatically_derived",
     "bench",
     "cfg",
     "cfg_attr",
+    "cfi_encoding",
     "cold",
     "collapse_debuginfo",
+    "compiler_builtins",
+    "const_continue",
+    "coroutine",
+    "coverage",
     "crate_name",
     "crate_type",
+    "custom_mir",
     "debugger_visualizer",
+    "default_lib_allocator",
     "deny",
     "deprecated",
     "derive",
     "doc",
     "expect",
     "export_name",
+    "export_stable",
     "feature",
+    "ffi_const",
+    "ffi_pure",
     "forbid",
+    "force_target_feature",
+    "fundamental",
     "global_allocator",
     "ignore",
     "inline",
     "instruction_set",
+    "instrument_fn",
+    "lang",
     "link",
     "link_name",
     "link_ordinal",
     "link_section",
+    "linkage",
+    "loop_match",
+    "macro_escape",
     "macro_export",
     "macro_use",
+    "marker",
+    "may_dangle",
+    "move_size_limit",
+    "must_not_suspend",
     "must_use",
     "naked",
+    "needs_allocator",
+    "needs_panic_runtime",
     "no_builtins",
+    "no_core",
     "no_implicit_prelude",
+    "no_link",
     "no_main",
     "no_mangle",
     "no_std",
     "non_exhaustive",
+    "optimize",
     "panic_handler",
+    "panic_runtime",
+    "patchable_function_entry",
     "path",
+    "pattern_complexity_limit",
+    "pin_v2",
+    "prelude_import",
     "proc_macro",
     "proc_macro_attribute",
     "proc_macro_derive",
+    "profiler_runtime",
     "recursion_limit",
+    "reexport_test_harness_main",
+    "register_attribute_tool",
+    "register_lint_tool",
+    "register_tool",
     "repr",
+    "sanitize",
     "should_panic",
+    "stable",
     "target_feature",
     "test",
+    "test_runner",
+    "thread_local",
     "track_caller",
     "type_length_limit",
     "unsafe",
+    "unstable",
+    "unstable_feature_bound",
+    "unstable_removed",
     "used",
     "warn",
     "windows_subsystem",
 ];
+/// Macros of the standard prelude, which an import of the same name shadows.
+const PRELUDE_MACROS: &[&str] = &["bench", "derive", "global_allocator", "test"];
 const TOOL_ATTRS: &[&str] = &["rustfmt", "clippy", "diagnostic", "rustdoc"];
 
 /// Evaluates a cfg predicate: `test` and `debug_assertions` hold (provemap indexes the test configuration, as
-/// rust-analyzer does); anything else is unknown.
+/// rust-analyzer does); anything else is unknown, and is consumed whole.
 fn eval_cfg(tokens: &[&str], depth: u32) -> (Option<bool>, usize) {
     // unknown past the walk's depth bound; only this predicate is consumed, so its neighbours are still read
     if depth > crate::settings::get().graph.rust.extract_depth {
@@ -317,46 +378,53 @@ fn eval_cfg(tokens: &[&str], depth: u32) -> (Option<bool>, usize) {
             };
             (v, used + 1)
         }
-        _ if tokens.get(1) == Some(&"=") => (None, 3),
-        "test" | "debug_assertions" => (Some(true), 1),
-        _ => (None, 1),
+        "test" | "debug_assertions" if matches!(tokens.get(1), None | Some(&(")" | ","))) => {
+            (Some(true), 1)
+        }
+        // `name = value`, `name(...)`, or a name alone
+        _ => (None, predicate_len(tokens)),
     }
 }
 
-/// The number of tokens of the first predicate: up to the `,` or `)` that ends it, or all of them when the delimiters
-/// do not balance. A loop, as it reads what is too deep to walk.
+/// The number of tokens of the first predicate or listed attribute: up to the `,` or `)` that ends it, or all of them
+/// when the delimiters do not balance. A loop, as it reads what is too deep to walk.
 fn predicate_len(tokens: &[&str]) -> usize {
     let mut open = 0usize;
     for (i, &t) in tokens.iter().enumerate() {
         match t {
-            "(" => open += 1,
+            "(" | "[" | "{" => open += 1,
             ")" | "," if open == 0 => return i,
-            ")" => open -= 1,
+            ")" | "]" | "}" => open = open.saturating_sub(1),
             _ => {}
         }
     }
     tokens.len()
 }
 
-fn cfg_tokens(text: &str) -> Vec<&str> {
+/// The tokens of a node, as the leaves of its tree: comments left out, a string or character literal as one. A loop,
+/// as token trees nest without bound.
+fn leaves(n: Node) -> Vec<Node> {
     let mut out = vec![];
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let len = if c == '"' {
-            rest[1..].find('"').map_or(rest.len(), |e| e + 2)
-        } else if c.is_alphanumeric() || c == '_' {
-            rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len())
-        } else {
-            c.len_utf8()
-        };
-        let tok = &rest[..len];
-        if !tok.trim().is_empty() {
-            out.push(tok);
+    let mut c = n.walk();
+    loop {
+        let at = c.node();
+        let comment = matches!(at.kind(), "line_comment" | "block_comment");
+        let literal = matches!(
+            at.kind(),
+            "string_literal" | "raw_string_literal" | "char_literal"
+        );
+        if !comment && !literal && c.goto_first_child() {
+            continue;
         }
-        rest = &rest[len..];
+        if !comment && !at.byte_range().is_empty() {
+            out.push(at);
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                return out;
+            }
+        }
     }
-    out
 }
 
 /// Standard types that dereference to their one type argument and add no fields (and few methods) of their own.
@@ -424,6 +492,7 @@ struct Ex<'a> {
     deep: HashSet<String>,
     /// Qualified names of the `mod x;` declarations walked so far.
     file_mods: Vec<String>,
+    taken: HashSet<&'static str>,
 }
 
 impl<'a> Ex<'a> {
@@ -432,8 +501,15 @@ impl<'a> Ex<'a> {
     }
 
     fn ident(&self, n: Node) -> String {
+        self.word(n).to_string()
+    }
+
+    /// The text of a token, a raw identifier without its `r#`; a raw string keeps its own.
+    fn word(&self, n: Node) -> &'a str {
         let t = self.text(n);
-        t.strip_prefix("r#").unwrap_or(t).to_string()
+        t.strip_prefix("r#")
+            .filter(|s| !s.starts_with(['"', '#']))
+            .unwrap_or(t)
     }
 
     fn add_symbol(
@@ -666,9 +742,29 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// The outer attributes written before `kids[i]` (items, statements, variants, fields: siblings of the node).
-    fn outer_attrs<'t>(&self, kids: &[Node<'t>], i: usize) -> Attrs<'t> {
+    /// The attributes of `kids[i]`: the outer ones written before it (items, statements, variants, fields: siblings of
+    /// the node) and the inner ones of its body.
+    fn item_attrs<'t>(&self, kids: &[Node<'t>], i: usize) -> Attrs<'t> {
         let mut a = Attrs::default();
+        // inner ones first, each list last first: the first `path` written wins
+        let n = kids[i];
+        let body = match n.kind() {
+            "block" => Some(n),
+            _ => n.child_by_field_name("body"),
+        };
+        // those of a `match` body are parsed into its first arm, or an error node when it has none
+        let arm = body.filter(|b| b.kind() == "match_block").and_then(|b| {
+            named(b)
+                .into_iter()
+                .find(|c| c.is_error() || c.kind() == "match_arm")
+        });
+        for c in [body, arm].into_iter().flatten().flat_map(named).rev() {
+            if c.kind() == "inner_attribute_item"
+                && let Some(at) = c.named_child(0)
+            {
+                self.attribute(at, &mut a);
+            }
+        }
         for p in kids[..i].iter().rev() {
             match p.kind() {
                 "attribute_item" => {
@@ -693,7 +789,7 @@ impl<'a> Ex<'a> {
         {
             return;
         }
-        let a = self.outer_attrs(kids, i);
+        let a = self.item_attrs(kids, i);
         // `m!(...);` at item level is an expression statement around the call
         let item_macro = match n.kind() {
             "macro_invocation" if top => Some(n),
@@ -708,9 +804,14 @@ impl<'a> Ex<'a> {
         if ITEM_KINDS.contains(&n.kind()) || item_macro.is_some() {
             self.item(item_macro.unwrap_or(n), a.path);
             // a proc-macro attribute may expand to any items of the module
-            if let Some(p) = a.proc_attr {
-                let name = self.text(p).rsplit("::").next().unwrap_or("").to_string();
-                self.add_symbol(kind::MACRO_ITEMS, &name, span(p), p, None, None);
+            if let Some((first, last)) = a.proc_attr {
+                let name = self.text(last).to_string();
+                let path = Span {
+                    start: span(first).start,
+                    end: span(last).end,
+                };
+                let i = self.add_symbol(kind::MACRO_ITEMS, &name, path, first, None, None);
+                self.symbols[i].item_span = path;
             }
         } else {
             self.dispatch(n);
@@ -808,37 +909,111 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// The prelude macros of [BUILTIN_ATTRS] that a `use` of the file brings in, so another macro may have the name.
+    // shortcut: for the whole file; a `#[macro_use] extern crate` that brings one in is not seen (a glob that does is an
+    // ambiguity error)
+    fn taken_names(&self, root: Node) -> HashSet<&'static str> {
+        let mut taken = HashSet::new();
+        let mut todo = vec![root];
+        while let Some(n) = todo.pop() {
+            if n.kind() != "use_declaration" {
+                todo.extend(named(n));
+                continue;
+            }
+            let tokens: Vec<&str> = leaves(n).into_iter().map(|l| self.word(l)).collect();
+            // the name a `use` binds ends its path or follows `as`
+            for w in tokens
+                .windows(2)
+                .filter(|w| matches!(w[1], "," | "}" | ";"))
+            {
+                taken.extend(PRELUDE_MACROS.iter().find(|m| **m == w[0]));
+            }
+        }
+        taken
+    }
+
     fn attribute<'t>(&self, at: Node<'t>, a: &mut Attrs<'t>) {
-        let Some(path) = at.named_child(0) else {
+        let nodes = leaves(at);
+        let tokens: Vec<&str> = nodes.iter().map(|&n| self.word(n)).collect();
+        // a condition that does not parse, as with a string that never ends, is unknown: never true
+        if at.has_error() && matches!(tokens.first(), Some(&("cfg" | "cfg_attr"))) {
+            a.cfg.push(tokens.concat());
+            return;
+        }
+        self.read_attribute(&nodes, &tokens, 0, false, a);
+    }
+
+    /// One attribute (`path`, `path = value` or `path(...)`), written alone or listed in `depth` levels of `cfg_attr`;
+    /// `unknown` when one of their conditions is not known to hold.
+    fn read_attribute<'t>(
+        &self,
+        nodes: &[Node<'t>],
+        tokens: &[&str],
+        depth: u32,
+        unknown: bool,
+        a: &mut Attrs<'t>,
+    ) {
+        // the index of the path's last segment
+        let mut last = usize::from(tokens.first() == Some(&"::"));
+        while tokens.get(last + 1) == Some(&"::") {
+            last += 2;
+        }
+        let Some(path) = tokens.get(..=last) else {
             return;
         };
-        let name = self.text(path);
-        let args = at.child_by_field_name("arguments");
-        match name {
-            "cfg" => {
-                let text = args.map_or("", |t| self.text(t));
-                let tokens = cfg_tokens(text);
-                // the arguments are a parenthesized predicate
-                let inner = tokens.get(1..tokens.len().saturating_sub(1)).unwrap_or(&[]);
-                if eval_cfg(inner, 0).0 != Some(true) {
-                    a.cfg.push(format!("cfg{}", tokens.concat()));
+        let rest = &tokens[last + 1..];
+        // what a parenthesized argument holds
+        let inner = rest.get(1..rest.len().saturating_sub(1)).unwrap_or(&[]);
+        match path {
+            ["cfg"] => {
+                if eval_cfg(inner, depth).0 != Some(true) {
+                    a.cfg.push(format!("cfg{}", rest.concat()));
                 }
             }
-            "path" => {
-                a.path = at
-                    .child_by_field_name("value")
-                    .map(|v| self.text(v).trim_matches('"').to_string());
+            ["cfg_attr"] => {
+                let (holds, mut i) = eval_cfg(inner, depth);
+                if holds == Some(false) {
+                    return;
+                }
+                if depth >= crate::settings::get().graph.rust.extract_depth {
+                    // unread: it may disable the item, or expand to anything
+                    a.cfg.push(format!("cfg_attr{}", rest.concat()));
+                    a.proc_macro = true;
+                    a.proc_attr = a.proc_attr.or(Some((nodes[0], nodes[last])));
+                    return;
+                }
+                let mut listed = vec![];
+                while i < inner.len() {
+                    if inner[i] == "," {
+                        i += 1;
+                        continue;
+                    }
+                    let len = predicate_len(&inner[i..]).max(1);
+                    listed.push(i..i + len);
+                    i += len;
+                }
+                // `inner` starts after the path and `(`; last first, as `outer_attrs` reads, so the first `path` wins
+                let nodes = nodes.get(last + 2..).unwrap_or(&[]);
+                for r in listed.into_iter().rev() {
+                    let unknown = unknown || holds.is_none();
+                    self.read_attribute(&nodes[r.clone()], &inner[r], depth + 1, unknown, a);
+                }
             }
+            // which file the module is in is not known
+            ["path"] if unknown => a.cfg.push(format!("cfg_attr(path{})", rest.concat())),
+            ["path"] => a.path = rest.get(1).map(|v| v.trim_matches('"').to_string()),
             _ => {
-                let first = name.split("::").next().unwrap_or(name);
-                let builtin = if name.contains("::") {
-                    TOOL_ATTRS.contains(&first)
-                } else {
-                    BUILTIN_ATTRS.contains(&name)
+                let builtin = match path {
+                    [name] => {
+                        (BUILTIN_ATTRS.contains(name) && !self.taken.contains(name))
+                            || name.starts_with("rustc")
+                    }
+                    [tool, ..] => TOOL_ATTRS.contains(tool),
+                    [] => false,
                 };
                 a.proc_macro |= !builtin;
                 if !builtin {
-                    a.proc_attr = a.proc_attr.or(Some(path));
+                    a.proc_attr = a.proc_attr.or(Some((nodes[0], nodes[last])));
                 }
             }
         }
@@ -1368,7 +1543,7 @@ impl<'a> Ex<'a> {
             if k.kind() == "use_declaration" || !ITEM_KINDS.contains(&k.kind()) {
                 continue;
             }
-            let cfg = !self.outer_attrs(&kids, i).cfg.is_empty();
+            let cfg = !self.item_attrs(&kids, i).cfg.is_empty();
             let Some(name) = k.child_by_field_name("name") else {
                 continue;
             };
@@ -1392,7 +1567,7 @@ impl<'a> Ex<'a> {
                 continue;
             }
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&kids, i);
+            let a = self.item_attrs(&kids, i);
             self.cfg.extend(a.cfg);
             if let Some(arg) = k.child_by_field_name("argument") {
                 self.use_tree(arg, &[], &None);
@@ -1928,7 +2103,7 @@ impl<'a> Ex<'a> {
         let kids = named(body);
         for (i, &c) in kids.iter().enumerate() {
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&kids, i);
+            let a = self.item_attrs(&kids, i);
             self.cfg.extend(a.cfg);
             match c.kind() {
                 "field_declaration" => {
@@ -1991,7 +2166,7 @@ impl<'a> Ex<'a> {
                 continue;
             };
             let cfg_len = self.cfg.len();
-            let a = self.outer_attrs(&variants, i);
+            let a = self.item_attrs(&variants, i);
             self.cfg.extend(a.cfg);
             let vid = self.ident(vn);
             // the signature is its form: a struct-like (`named`) variant is a type only
@@ -2525,8 +2700,13 @@ fn flatten<'t>(n: Node<'t>, out: &mut Vec<Node<'t>>) {
 mod tests {
     use super::*;
 
+    /// For predicates of names, parentheses and commas only.
     fn eval(text: &str) -> Option<bool> {
-        eval_cfg(&cfg_tokens(text), 0).0
+        let spaced = text
+            .replace('(', " ( ")
+            .replace(')', " ) ")
+            .replace(',', " , ");
+        eval_cfg(&spaced.split_whitespace().collect::<Vec<_>>(), 0).0
     }
 
     /// Cut, truncated and unbalanced predicates end, and many cut operands side by side are read once each.

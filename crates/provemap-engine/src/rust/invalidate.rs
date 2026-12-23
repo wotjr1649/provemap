@@ -41,14 +41,16 @@ pub(super) fn importers(conn: &Connection, changed: &[SymbolChange]) -> store::R
     Ok(reach)
 }
 
-/// Rule 5: a Rust file added or removed (a rename, case-only too, is both) or a changed `mod` declaration re-resolves
-/// every site.
+/// Rule 5: a Rust file added or removed (a rename, case-only too, is both), or a changed `mod` declaration or module
+/// file `#![cfg]`, re-resolves every site.
 // shortcut: every site, not only those that look the module up; the precise reach shared rule 3's holes (module
 // aliases, package-name roots), narrow it only with a proof.
 pub(super) fn path_dependents(changed: &[SymbolChange], files: &[String]) -> Reach {
     Reach {
         every: files.iter().any(|f| f.ends_with(".rs"))
-            || changed.iter().any(|c| c.key.kind == kind::MOD),
+            || changed
+                .iter()
+                .any(|c| matches!(c.key.kind.as_str(), kind::MOD | kind::INNER_CFG)),
         ..Reach::default()
     }
 }

@@ -496,7 +496,15 @@ impl R<'_> {
         for d in &res.defs {
             let target = match d {
                 Def::Sym(s) => Some(s.clone()),
-                Def::Module(m) => self.module_key(m)?,
+                Def::Module(m) => {
+                    // a file's own `#![cfg]`, which the declaration that names its module does not carry
+                    cfg |= m.chain.is_empty()
+                        && self.exists(
+                            "SELECT 1 FROM symbols WHERE language = 'rust' AND path = ?1 AND kind = 'inner_cfg'",
+                            [&m.file],
+                        )?;
+                    self.module_key(m)?
+                }
                 Def::External => {
                     external = true;
                     None
