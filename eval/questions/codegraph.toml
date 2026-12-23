@@ -1,0 +1,417 @@
+# Question suite (change 0003, G1). Every fact was read from the source at the pinned commit, never from a provemap answer.
+# Format: eval/questions/README.md. The tree is read as text; it is never built or run and no file of it is copied here.
+tree = "codegraph"
+repository = "https://github.com/colbymchenry/codegraph"
+commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
+licence = "MIT"
+
+[[question]]
+id = "C1"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Which definitions have a name that starts with `validatePath`?"
+query = "validatePath"
+recorded = "codegraph/q1"
+today = { tool = "explore", args = { query = "validatePath" } }
+found = "git grep -n at 1dd70eb: -E \"function validatePath\\w*\""
+fact = [
+  { at = ["src/utils.ts:190"], symbol = "validatePathWithinRoot", need = "listed", found = "definition read in source", first = true },
+]
+
+[[question]]
+id = "C2"
+group = "recorded"
+type = "Q2"
+step = 1
+text = "Who calls `validatePathWithinRoot`?"
+query = "validatePathWithinRoot"
+view = "users"
+recorded = "codegraph/q2"
+today = { tool = "relations", args = { target = "validatePathWithinRoot", direction = "in", kinds = ["calls"] } }
+total = 47
+found = "git grep -n at 1dd70eb: -w validatePathWithinRoot; comments and imports left out; test files: call lines counted"
+fact = [
+  { at = ["src/extraction/index.ts:2442"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/extraction/index.ts:3038"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/extraction/index.ts:3221"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/extraction/index.ts:3276"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/extraction/index.ts:3396"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/extraction/index.ts:3454"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/graph/dynamic-boundary-report.ts:157"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/graph/file-drift.ts:50"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/graph/go-package.ts:49"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/graph/owning-package.ts:53"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/graph/test-code.ts:50"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/answer-freshness.ts:38"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:237"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:3847"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:6316"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:8465"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:8830"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/mcp/tools.ts:8943"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/ui-server/security.ts:230"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+  { at = ["src/ui-server/security.ts:312"], symbol = "validatePathWithinRoot", need = "link", found = "call line of the imported function" },
+]
+file = [
+  { path = "__tests__/security.test.ts", uses = 19 },
+  { path = "__tests__/sparse-checkout.test.ts", uses = 8 },
+]
+
+[[question]]
+id = "C3"
+group = "recorded"
+type = "Q2"
+step = 1
+text = "Who calls `getImpactRadius`?"
+query = "getImpactRadius"
+view = "users"
+recorded = "codegraph/q3"
+today = { tool = "relations", args = { target = "getImpactRadius", direction = "in" } }
+total = 75
+found = "git grep -n at 1dd70eb: -w getImpactRadius; both definitions (traversal.ts:635, index.ts:3262) share the name; comments, strings and imports left out"
+fact = [
+  { at = ["src/bin/codegraph.ts:2832"], symbol = "getImpactRadius", need = "listed", found = "method call on a value" },
+  { at = ["src/index.ts:3263"], symbol = "getImpactRadius", need = "listed", found = "method call on a value" },
+  { at = ["src/mcp/tools.ts:3785"], symbol = "getImpactRadius", need = "listed", found = "method call on a value" },
+  { at = ["src/ui-server/api/node.ts:469"], symbol = "getImpactRadius", need = "listed", found = "method call on a value" },
+  { at = ["src/ui-server/api/stats.ts:71"], symbol = "getImpactRadius", need = "listed", found = "method call on a value" },
+]
+file = [
+  { path = "__tests__/c-cpp-member-type-refs.test.ts", uses = 1 },
+  { path = "__tests__/cli-definition-grouping.test.ts", uses = 1 },
+  { path = "__tests__/cpp-macro-and-constructor-calls.test.ts", uses = 2 },
+  { path = "__tests__/extraction.test.ts", uses = 42 },
+  { path = "__tests__/function-ref.test.ts", uses = 1 },
+  { path = "__tests__/go-defined-type-refs.test.ts", uses = 1 },
+  { path = "__tests__/go-embedding-no-override.test.ts", uses = 1 },
+  { path = "__tests__/go-interface-method-types.test.ts", uses = 1 },
+  { path = "__tests__/go-struct-field-refs.test.ts", uses = 1 },
+  { path = "__tests__/graph.test.ts", uses = 10 },
+  { path = "__tests__/nextjs-proxy.test.ts", uses = 2 },
+  { path = "__tests__/php-import-alias-static-resolution.test.ts", uses = 2 },
+  { path = "__tests__/php-nested-include.test.ts", uses = 1 },
+  { path = "__tests__/resolution.test.ts", uses = 1 },
+  { path = "__tests__/swift-type-visibility.test.ts", uses = 1 },
+  { path = "__tests__/ts-interface-extends.test.ts", uses = 1 },
+  { path = "__tests__/value-reference-edges.test.ts", uses = 1 },
+]
+
+[[question]]
+id = "C4"
+group = "recorded"
+type = "Q3"
+step = 1
+text = "What does `ContextBuilder.buildContext` call?"
+query = "ContextBuilder.buildContext"
+view = "uses"
+recorded = "codegraph_f/c4"
+today = { tool = "relations", args = { target = "ContextBuilder.buildContext", direction = "out", kinds = ["calls"], limit = 50 } }
+found = "context/index.ts lines 321-388 read; each repository callee found with git grep"
+fact = [
+  { at = ["src/context/index.ts:331", "src/context/index.ts:637"], symbol = "findRelevantContext", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:339", "src/context/index.ts:1665"], symbol = "getEntryPoints", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:343", "src/context/index.ts:1674"], symbol = "extractCodeBlocks", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:347", "src/context/index.ts:1740"], symbol = "getRelatedFiles", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:350", "src/context/index.ts:1751"], symbol = "generateSummary", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:375", "src/db/queries.ts:4536"], symbol = "generatedPredicateFor", need = "listed", found = "method of the field this.queries" },
+  { at = ["src/context/index.ts:380", "src/context/formatter.ts:18"], symbol = "formatContextAsMarkdown", need = "link", found = "imported function" },
+  { at = ["src/context/index.ts:381", "src/context/index.ts:432"], symbol = "buildCallPathsSection", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:382", "src/context/index.ts:397"], symbol = "buildLowConfidenceNote", need = "link", found = "this. call" },
+  { at = ["src/context/index.ts:384", "src/context/formatter.ts:105"], symbol = "formatContextAsJson", need = "link", found = "imported function" },
+]
+wrong = [
+  { at = ["src/index.ts:3398"], symbol = "findRelevantContext", need = "link", found = "the CodeGraph facade method, read", why = "another class; buildContext calls this.findRelevantContext of ContextBuilder" },
+]
+
+[[question]]
+id = "C5"
+group = "recorded"
+type = "Q4"
+step = 1
+text = "What breaks if `QueryBuilder` changes?"
+query = "QueryBuilder"
+view = "impact"
+recorded = "codegraph/q5"
+today = { tool = "relations", args = { target = "QueryBuilder", direction = "in", depth = 2 } }
+total = 194
+note = "the non-test users do not fit 1,000 tokens in the shortest form of the example in spec.md"
+found = "git grep -n at 1dd70eb: -w QueryBuilder; comments, imports and the definition left out; direct users only"
+fact = [
+  { at = ["src/context/index.ts:273"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/context/index.ts:279"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/context/index.ts:538"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/context/index.ts:586"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/context/index.ts:1834"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/parameter-flow-queries.ts:104"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:609"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:842"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:943"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:1006"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:2648"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:2685"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/queries.ts:2764"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/synthesis-stage.ts:11"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/db/synthesis-stage.ts:45"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/extraction/index.ts:2327"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/extraction/index.ts:2375"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/extraction/store-worker.ts:41"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/extraction/store-worker.ts:94"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/graph/queries.ts:16"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/graph/queries.ts:19"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/graph/traversal.ts:69"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/graph/traversal.ts:71"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:195"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:223"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:396"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:435"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:464"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:504"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:575"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:609"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:2675"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:2949"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/index.ts:2966"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/c-fnptr-synthesizer.ts:435"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:195"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:201"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:281"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:368"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:424"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:486"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:736"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1072"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1446"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1525"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1586"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1680"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:1888"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3247"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3296"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3432"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3555"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3723"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:3988"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:4877"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:4992"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:5301"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/callback-synthesizer.ts:5479"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/const-alias-synthesizer.ts:249"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/const-alias-synthesizer.ts:257"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/cpp-template-instantiations.ts:410"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/cpp-template-instantiations.ts:1148"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/event-emitter-synthesizer.ts:109"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/event-emitter-synthesizer.ts:124"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/go-func-field-synthesizer.ts:271"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/index.ts:456"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/index.ts:588"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/index.ts:5311"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:154"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:184"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:213"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:267"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:304"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:369"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:437"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:488"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:556"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:601"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:607"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:608"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:609"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:658"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:679"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:794"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:885"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/module-importers.ts:909"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/parameter-flow.ts:507"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/parameter-flow.ts:720"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/project-scans.ts:42"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/resolver-worker.ts:36"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/resolver-worker.ts:60"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/tauri-synthesizer.ts:1196"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+  { at = ["src/resolution/tauri-synthesizer.ts:1201"], symbol = "QueryBuilder", need = "link", found = "type use line" },
+]
+file = [
+  { path = "__tests__/absent-member-calls.test.ts", uses = 1 },
+  { path = "__tests__/batched-ref-cleanup.test.ts", uses = 2 },
+  { path = "__tests__/cli-sync.test.ts", uses = 1 },
+  { path = "__tests__/db-perf.test.ts", uses = 14 },
+  { path = "__tests__/dominant-file-cache.test.ts", uses = 3 },
+  { path = "__tests__/explore-long-query.test.ts", uses = 2 },
+  { path = "__tests__/frameworks-integration.test.ts", uses = 1 },
+  { path = "__tests__/fts5-fallback.test.ts", uses = 8 },
+  { path = "__tests__/generated-flag-index.test.ts", uses = 1 },
+  { path = "__tests__/graph.test.ts", uses = 1 },
+  { path = "__tests__/large-corpus-regressions.test.ts", uses = 1 },
+  { path = "__tests__/migrations-synthesis-json.test.ts", uses = 3 },
+  { path = "__tests__/name-lookup-index.test.ts", uses = 6 },
+  { path = "__tests__/node-rows.test.ts", uses = 2 },
+  { path = "__tests__/parameter-flow.test.ts", uses = 7 },
+  { path = "__tests__/pr19-improvements.test.ts", uses = 3 },
+  { path = "__tests__/read-commands-during-rebuild.test.ts", uses = 2 },
+  { path = "__tests__/resolution-fileexists-containment.test.ts", uses = 1 },
+  { path = "__tests__/resolver-pool-pipeline.test.ts", uses = 2 },
+  { path = "__tests__/security.test.ts", uses = 3 },
+  { path = "__tests__/status-during-rebuild.test.ts", uses = 2 },
+  { path = "__tests__/sync-default-export-change.test.ts", uses = 1 },
+  { path = "__tests__/sync-import-binding-retry.test.ts", uses = 3 },
+  { path = "__tests__/sync-import-member-retry.test.ts", uses = 3 },
+  { path = "__tests__/sync-import-retry.test.ts", uses = 4 },
+  { path = "__tests__/sync-name-matched-imports.test.ts", uses = 1 },
+  { path = "__tests__/sync-navigation-retry.test.ts", uses = 4 },
+  { path = "__tests__/sync-object-members.test.ts", uses = 2 },
+  { path = "__tests__/sync-path-reference-retry.test.ts", uses = 3 },
+  { path = "__tests__/sync-python-import-binding-retry.test.ts", uses = 2 },
+  { path = "__tests__/sync-rebuild-convergence.test.ts", uses = 1 },
+  { path = "__tests__/sync-route-module-retry.test.ts", uses = 3 },
+  { path = "__tests__/sync-synthesis-inputs.test.ts", uses = 2 },
+  { path = "__tests__/sync.test.ts", uses = 2 },
+  { path = "__tests__/synthesis-tail-scaling.test.ts", uses = 2 },
+  { path = "__tests__/unresolved-supertype-query.test.ts", uses = 2 },
+]
+
+[[question]]
+id = "C6"
+group = "recorded"
+type = "Q6"
+step = 1
+text = "What is in src/utils.ts?"
+query = "src/utils.ts"
+view = "outline"
+recorded = "codegraph/q6"
+today = { tool = "explore", args = { query = "src/utils.ts" } }
+found = "git grep -n at 1dd70eb: the function, class, method and type lines of the file, then read; constants and nested functions left out"
+fact = [
+  { at = ["src/utils.ts:83"], symbol = "isConfigLeafNode", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:94"], symbol = "isSameOrUnder", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:104"], symbol = "isWithinDir", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:124"], symbol = "lexicalPathWithinRoot", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:137"], symbol = "escapesRoot", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:146"], symbol = "isMissingPathError", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:190"], symbol = "validatePathWithinRoot", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:253"], symbol = "foldPathCase", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:264"], symbol = "stripWin32NamespacePrefix", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:278"], symbol = "nativeRealPath", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:291"], symbol = "sensitiveSystemPaths", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:311"], symbol = "sensitiveHomeTrees", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:346"], symbol = "validateProjectPath", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:370"], symbol = "sensitiveDirectoryRefusal", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:407"], symbol = "safeJsonParse", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:425"], symbol = "pushAll", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:430"], symbol = "maxOf", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:437"], symbol = "minOf", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:443"], symbol = "clamp", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:451"], symbol = "normalizePath", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:464"], symbol = "escapeRegExp", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:484"], symbol = "LockHolder", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:495"], symbol = "FileLock", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:513"], symbol = "acquire", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:525"], symbol = "tryAcquire", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:557"], symbol = "taken", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:569"], symbol = "create", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:591"], symbol = "readHolder", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:618"], symbol = "release", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:659"], symbol = "isProcessAlive", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:679"], symbol = "processInBatches", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:710"], symbol = "Mutex", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:719"], symbol = "acquire", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:752"], symbol = "isLocked", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:762"], symbol = "readFileInChunks", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:788"], symbol = "debounce", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:812"], symbol = "throttle", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:846"], symbol = "estimateSize", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:886"], symbol = "MemoryMonitor", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:903"], symbol = "start", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:921"], symbol = "stop", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:931"], symbol = "getPeakUsage", need = "listed", found = "definition line read" },
+  { at = ["src/utils.ts:938"], symbol = "getCurrentUsage", need = "listed", found = "definition line read" },
+]
+
+[[question]]
+id = "C7"
+group = "recorded"
+type = "Q8"
+step = 1
+text = "Which documents mention `getImpactRadius`?"
+query = "getImpactRadius"
+recorded = "codegraph/q7"
+today = { tool = "explore", args = { query = "getImpactRadius" } }
+found = "git grep -n at 1dd70eb: -l -w getImpactRadius -- '*.md'"
+fact = [
+  { at = ["AGENTS.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["README.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/SEARCH_QUALITY_LOOP.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/design/function-ref-capture.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/design/value-reference-edges-playbook.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/design/value-reference-edges.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+  { at = ["site/src/content/docs/reference/api.md"], symbol = "getImpactRadius", need = "listed", found = "grep hit in the file" },
+]
+
+[[question]]
+id = "C8"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Where are ignored files excluded from indexing?"
+query = "where are ignored files excluded from indexing"
+recorded = "codegraph/q8"
+today = { tool = "explore", args = { query = "where are ignored files excluded from indexing" } }
+found = "extraction/index.ts read; the matcher the enumeration and the watcher call"
+fact = [
+  { at = ["src/extraction/index.ts:652"], symbol = "buildDefaultIgnore", need = "listed", found = "definition read in source" },
+  { at = ["src/extraction/index.ts:1127"], symbol = "ScopeIgnore", need = "listed", found = "definition read in source" },
+  { at = ["src/extraction/index.ts:1243"], symbol = "buildScopeIgnore", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "C9"
+group = "added"
+type = "Q4"
+step = 1
+text = "What breaks if `lexicalPathWithinRoot` changes, and which tests cover it?"
+query = "lexicalPathWithinRoot"
+view = "impact"
+total = 11
+found = "git grep -n at 1dd70eb: -w lexicalPathWithinRoot -- src __tests__; direct users only"
+fact = [
+  { at = ["src/graph/dead-code.ts:718"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
+  { at = ["src/graph/file-drift.ts:45"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
+  { at = ["src/resolution/index.ts:1197"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
+  { at = ["src/utils.ts:197"], symbol = "lexicalPathWithinRoot", need = "link", found = "call line" },
+  { at = ["__tests__/security.test.ts:208"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:209"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:214"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:215"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:216"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:218"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+  { at = ["__tests__/security.test.ts:219"], symbol = "lexicalPathWithinRoot", need = "listed", found = "test call line" },
+]
+
+[[question]]
+id = "C10"
+group = "added"
+type = "Q5"
+step = 1
+text = "How does `scanDirectory` reach `buildDefaultIgnore`?"
+query = "scanDirectory -> buildDefaultIgnore"
+view = "path"
+found = "extraction/index.ts read, one call per hop (other routes exist)"
+fact = [
+  { at = ["src/extraction/index.ts:2016"], symbol = "getGitVisibleFiles", need = "link", found = "scanDirectory calls it" },
+  { at = ["src/extraction/index.ts:1702"], symbol = "buildScopeIgnore", need = "link", found = "getGitVisibleFiles calls it" },
+  { at = ["src/extraction/index.ts:1251"], symbol = "buildDefaultIgnore", need = "link", found = "buildScopeIgnore calls it" },
+]
+
+[[question]]
+id = "C11"
+group = "added"
+type = "Q8"
+step = 1
+text = "Which references in docs/benchmarks/residual-context-occupancy.md are broken?"
+query = "docs/benchmarks/residual-context-occupancy.md"
+view = "drift"
+found = "every relative Markdown link of the four trees checked against git ls-tree; line 409 read"
+fact = [
+  { at = ["docs/benchmarks/residual-context-occupancy.md:409"], symbol = "docs/benchmarks/residual-context-occupancy.md", need = "listed", found = "the link resolves to docs/benchmarks/docs/benchmarks/, which does not exist" },
+]

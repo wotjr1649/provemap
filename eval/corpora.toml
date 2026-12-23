@@ -1247,3 +1247,48 @@ executes = ["build_scripts", "proc_macros", "install_scripts", "triggers"]
 stripped = [".cargo/config.toml", "AGENTS.md", "CLAUDE.md", "rust-toolchain.toml"]
 reviewer = "Codex, independent static review 251"
 reviewed = 2026-12-13
+
+# The three trees of the question suite (change 0003, G1; eval/questions/): each is read as text, indexed and asked, never
+# built or run. They have no goldens and are not in the A1 lists. Licences: the root LICENSE of each tree at the commit.
+# executes is a static warning inventory and never permission to run anything.
+[[corpus]]
+id = "codegraph"
+language = "typescript"
+repository = "https://github.com/colbymchenry/codegraph"
+commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
+tree_digest = "0fa18bde8ae05b86bd33757d13a2251d039e94e60c08cb57f7cee39c6216d907"
+licence = "MIT"
+held_out = false
+batch = 2
+executes = ["build_scripts", "proc_macros", "install_scripts", "triggers"]
+stripped = [".claude/skills/add-lang/SKILL.md", ".claude/skills/agent-eval/SKILL.md", ".claude/skills/agent-eval/corpus.json", "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md"]
+reviewer = "implementer agent, static read of the tree"
+reviewed = 2026-12-23
+
+[[corpus]]
+id = "graphify"
+language = "python"
+repository = "https://github.com/Graphify-Labs/graphify"
+commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
+tree_digest = "f2979843f3c4e1227ebc226ec8b267bb0662a5a55209b95f1a028c819ec28196"
+licence = "Apache-2.0"
+held_out = false
+batch = 2
+executes = ["build_scripts", "install_scripts"]
+stripped = ["AGENTS.md"]
+reviewer = "implementer agent, static read of the tree"
+reviewed = 2026-12-23
+
+[[corpus]]
+id = "spannercg"
+language = "typescript"
+repository = "https://github.com/cloudspannerecosystem/spannercg"
+commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
+tree_digest = "1ebaa7d7fa1066d94ef2cfaf1afad0c54ade7094ccdf9b0c72e755d7d3398546"
+licence = "MIT"
+held_out = false
+batch = 2
+executes = ["build_scripts", "proc_macros", "triggers"]
+stripped = ["plugin/.codex-plugin/.mcp.json", "plugin/rules/AGENTS.md"]
+reviewer = "implementer agent, static read of the tree"
+reviewed = 2026-12-23

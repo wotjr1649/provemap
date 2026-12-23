@@ -1,0 +1,434 @@
+# Question suite (change 0003, G1). Every fact was read from the source at the pinned commit, never from a provemap answer.
+# Format: eval/questions/README.md. The tree is read as text; it is never built or run and no file of it is copied here.
+tree = "graphify"
+repository = "https://github.com/Graphify-Labs/graphify"
+commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
+licence = "Apache-2.0"
+
+[[question]]
+id = "G1"
+group = "recorded"
+type = "Q1"
+step = 1
+text = "Which definitions have a name that starts with `build_from`?"
+query = "build_from"
+recorded = "graphify/q1"
+today = { tool = "explore", args = { query = "build_from" } }
+found = "git grep -n at 2229fd5: -E \"def build_from\\w*\""
+fact = [
+  { at = ["graphify/build.py:1810"], symbol = "build_from_json", need = "listed", found = "definition read in source", first = true },
+  { at = ["worked/mixed-corpus/raw/build.py:8"], symbol = "build_from_json", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "G2"
+group = "recorded"
+type = "Q2"
+step = 2
+text = "Who calls `make_id`?"
+query = "make_id"
+view = "users"
+recorded = "graphify/q2"
+today = { tool = "relations", args = { target = "make_id", direction = "in", kinds = ["calls"] } }
+total = 39
+found = "git grep -n at 2229fd5: -E \"(make_id|_shared_make_id)\\(\" -- *.py; comments, docstrings and strings left out; base._make_id is another function"
+fact = [
+  { at = ["graphify/build.py:1420"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1421"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1487"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1493"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1521"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1608"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1636"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1648"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:1752"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:2095"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/build.py:2130"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/extractors/base.py:144"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/extractors/resolution.py:5487"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/ids.py:193"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/ids.py:197"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/manifest_ingest.py:77"], symbol = "make_id", need = "link", found = "call line" },
+  { at = ["graphify/watch.py:293"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/watch.py:303"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/watch.py:390"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/watch.py:561"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/watch.py:582"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/watch.py:725"], symbol = "make_id", need = "link", found = "imported inside the function" },
+  { at = ["graphify/mcp_ingest.py:381"], symbol = "_shared_make_id", need = "link", found = "make_id imported as _shared_make_id" },
+  { at = ["graphify/symbol_resolution.py:545"], symbol = "_shared_make_id", need = "link", found = "make_id imported as _shared_make_id" },
+]
+file = [
+  { path = "tests/test_build.py", uses = 2 },
+  { path = "tests/test_extract.py", uses = 1 },
+  { path = "tests/test_id_normalization_contract.py", uses = 6 },
+  { path = "tests/test_incremental_type_stub_ids.py", uses = 2 },
+  { path = "tests/test_multilang.py", uses = 1 },
+  { path = "tests/test_prompt_id_rule_matches_ids.py", uses = 3 },
+]
+wrong = [
+  { at = ["graphify/extract.py:291"], symbol = "_make_id", need = "link", found = "calls base._make_id, a wrapper", why = "a call to the wrapper _make_id is not a call to make_id" },
+]
+
+[[question]]
+id = "G3"
+group = "recorded"
+type = "Q2"
+step = 2
+text = "Who calls `_StageTimer.mark`?"
+query = "_StageTimer.mark"
+view = "users"
+recorded = "graphify/q3"
+today = { tool = "relations", args = { target = "_StageTimer.mark", direction = "in" } }
+found = "git grep -n at 2229fd5: -E \"\\.mark\\(\" -- graphify/cli.py; `stages = _StageTimer(...)` read"
+fact = [
+  { at = ["graphify/cli.py:3515"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3531"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3535"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3712"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3768"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3806"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:3842"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:5262"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:5681"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:5926"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:6289"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:6387"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:6404"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:6416"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+  { at = ["graphify/cli.py:6502"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },
+]
+
+[[question]]
+id = "G4"
+group = "recorded"
+type = "Q3"
+step = 2
+text = "What does `build_from_json` call?"
+query = "build_from_json"
+view = "uses"
+recorded = "graphify/q4"
+today = { tool = "relations", args = { target = "build_from_json", direction = "out" } }
+found = "build.py lines 1810-2670 read; each repository function found with git grep \"def <name>\"; nested functions _resolve_endpoint and _sf_ext left out"
+fact = [
+  { at = ["graphify/build.py:1840", "graphify/build.py:855"], symbol = "_coerce_non_string_ids", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1864", "graphify/build.py:729"], symbol = "_fold_node_aliases", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1887", "graphify/build.py:697"], symbol = "_normalize_hyperedge_members", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1888", "graphify/build.py:758"], symbol = "_fold_confidence", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1896", "graphify/build.py:820"], symbol = "_fold_edge_aliases", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1898", "graphify/build.py:904"], symbol = "_repair_extraction_field_types", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1899", "graphify/validate.py:10"], symbol = "validate_extraction", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1928", "graphify/build.py:1574"], symbol = "_semantic_id_remap", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1946", "graphify/build.py:1985", "graphify/build.py:845"], symbol = "_hashable", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:1952", "graphify/build.py:1768"], symbol = "_doc_twin_remap", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2008", "graphify/build.py:2015", "graphify/build.py:2375", "graphify/build.py:2379", "graphify/build.py:2391", "graphify/build.py:2614", "graphify/build.py:954"], symbol = "_norm_source_file", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2086", "graphify/build.py:2167", "graphify/build.py:1039"], symbol = "_is_file_node_label", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2093", "graphify/extractors/csharp.py:279"], symbol = "bare_csharp_method_label", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2095", "graphify/build.py:2130", "graphify/ids.py:221"], symbol = "make_id", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2122", "graphify/build.py:2166", "graphify/build.py:1065"], symbol = "_has_independent_semantic_evidence", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2153", "graphify/build.py:1053"], symbol = "_file_node_label_index", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2189", "graphify/build.py:378"], symbol = "_is_external_stub", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2238", "graphify/build.py:1427"], symbol = "_alias_index", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2250", "graphify/build.py:1553"], symbol = "_alias_lang_compatible", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2313", "graphify/build.py:1535"], symbol = "_is_std_angle_include", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2330", "graphify/build.py:356"], symbol = "_mint_external_stub", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2364", "graphify/build.py:2380", "graphify/build.py:2549", "graphify/build.py:2562", "graphify/build.py:2566", "graphify/build.py:2576", "graphify/build.py:2578", "graphify/build.py:322"], symbol = "_fold_also_seen", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2377", "graphify/build.py:303"], symbol = "edge_evidence", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2457", "graphify/build.py:1368"], symbol = "_execution_wins", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2466", "graphify/build.py:2535", "graphify/build.py:1307"], symbol = "edge_data", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2665", "graphify/build.py:1144"], symbol = "_disambiguate_file_node_labels", need = "link", found = "call line in build_from_json and definition" },
+  { at = ["graphify/build.py:2668", "graphify/build.py:1165"], symbol = "_qualify_csharp_method_labels", need = "link", found = "call line in build_from_json and definition" },
+]
+
+[[question]]
+id = "G5"
+group = "recorded"
+type = "Q4"
+step = 2
+text = "What breaks if `build_from_json` changes?"
+query = "build_from_json"
+view = "impact"
+recorded = "graphify/q5"
+today = { tool = "relations", args = { target = "build_from_json", direction = "in", depth = 2 } }
+total = 301
+found = "git grep -n at 2229fd5: -E \"build_from_json\\(\" -- *.py; comments, docstrings, strings and imports left out; direct users only"
+fact = [
+  { at = ["graphify/build.py:2742"], symbol = "build_from_json", need = "link", found = "call in build" },
+  { at = ["graphify/cli.py:3513"], symbol = "build_from_json", need = "link", found = "call line" },
+  { at = ["graphify/diagnostics.py:255"], symbol = "build_from_json", need = "link", found = "call line" },
+  { at = ["graphify/watch.py:4407"], symbol = "build_from_json", need = "link", found = "call line" },
+]
+file = [
+  { path = "tests/test_4874_jvm_resolution.py", uses = 1 },
+  { path = "tests/test_affected_cli.py", uses = 1 },
+  { path = "tests/test_alias_folding.py", uses = 3 },
+  { path = "tests/test_analyze.py", uses = 1 },
+  { path = "tests/test_build.py", uses = 56 },
+  { path = "tests/test_build_edge_ext_cache.py", uses = 1 },
+  { path = "tests/test_build_located_semantic_identity.py", uses = 3 },
+  { path = "tests/test_build_scalar_fields.py", uses = 1 },
+  { path = "tests/test_carried_hyperedge_remap.py", uses = 2 },
+  { path = "tests/test_cli_export.py", uses = 4 },
+  { path = "tests/test_cluster.py", uses = 1 },
+  { path = "tests/test_confidence.py", uses = 7 },
+  { path = "tests/test_confidence_score_output.py", uses = 1 },
+  { path = "tests/test_cpp_forward_declarations.py", uses = 3 },
+  { path = "tests/test_cpp_member_declaration_identity.py", uses = 1 },
+  { path = "tests/test_cpp_objc_cross_file_calls.py", uses = 2 },
+  { path = "tests/test_csharp_method_owner_labels.py", uses = 5 },
+  { path = "tests/test_csharp_object_creation.py", uses = 2 },
+  { path = "tests/test_css_extractor.py", uses = 1 },
+  { path = "tests/test_definition_file_portability.py", uses = 3 },
+  { path = "tests/test_doc_twin_structure.py", uses = 3 },
+  { path = "tests/test_dts_extensionless_import.py", uses = 1 },
+  { path = "tests/test_edge_also_seen.py", uses = 13 },
+  { path = "tests/test_edge_tier_tie_break.py", uses = 4 },
+  { path = "tests/test_export.py", uses = 10 },
+  { path = "tests/test_export_control_characters.py", uses = 3 },
+  { path = "tests/test_external_stub_endpoints.py", uses = 4 },
+  { path = "tests/test_extract.py", uses = 3 },
+  { path = "tests/test_falkordb_integration.py", uses = 2 },
+  { path = "tests/test_file_label_disambiguation.py", uses = 1 },
+  { path = "tests/test_file_mention_index.py", uses = 1 },
+  { path = "tests/test_go_method_value_indirect_calls.py", uses = 1 },
+  { path = "tests/test_go_qualified_resolution.py", uses = 1 },
+  { path = "tests/test_hyperedge_member_shapes.py", uses = 5 },
+  { path = "tests/test_hyperedge_roundtrip.py", uses = 5 },
+  { path = "tests/test_hypergraph.py", uses = 17 },
+  { path = "tests/test_import_self_loops.py", uses = 2 },
+  { path = "tests/test_incremental_stub_yields_to_added_file.py", uses = 2 },
+  { path = "tests/test_java_type_resolution.py", uses = 2 },
+  { path = "tests/test_js_import_resolution.py", uses = 1 },
+  { path = "tests/test_languages.py", uses = 1 },
+  { path = "tests/test_liquid_extractor.py", uses = 4 },
+  { path = "tests/test_loose_sibling_import_resolution.py", uses = 7 },
+  { path = "tests/test_lost_saved_semantic_nodes.py", uses = 13 },
+  { path = "tests/test_lua_import.py", uses = 1 },
+  { path = "tests/test_manifest_ingest.py", uses = 4 },
+  { path = "tests/test_merge_sweeps_reextract_orphans.py", uses = 1 },
+  { path = "tests/test_non_string_node_ids.py", uses = 2 },
+  { path = "tests/test_obsidian_vault_migration.py", uses = 1 },
+  { path = "tests/test_path_confidence.py", uses = 5 },
+  { path = "tests/test_phantom_external_import.py", uses = 3 },
+  { path = "tests/test_php_member_call_gaps.py", uses = 1 },
+  { path = "tests/test_pipeline.py", uses = 1 },
+  { path = "tests/test_plain_import_member_calls.py", uses = 1 },
+  { path = "tests/test_prune_sweeps_orphans.py", uses = 5 },
+  { path = "tests/test_python_import_resolution.py", uses = 2 },
+  { path = "tests/test_python_reexport_type_binding.py", uses = 2 },
+  { path = "tests/test_qualified_annotation_stub_bind.py", uses = 2 },
+  { path = "tests/test_query_names_its_graph.py", uses = 1 },
+  { path = "tests/test_rationale.py", uses = 2 },
+  { path = "tests/test_reflect.py", uses = 1 },
+  { path = "tests/test_relation_collapse_precedence.py", uses = 20 },
+  { path = "tests/test_report.py", uses = 2 },
+  { path = "tests/test_rust_anonymous_const.py", uses = 1 },
+  { path = "tests/test_rust_type_parameter_references.py", uses = 1 },
+  { path = "tests/test_scip_ingest.py", uses = 1 },
+  { path = "tests/test_semantic_id_remap_root.py", uses = 1 },
+  { path = "tests/test_semantic_origin_stamp.py", uses = 1 },
+  { path = "tests/test_semantic_similarity.py", uses = 1 },
+  { path = "tests/test_shopify_theme_json_extractor.py", uses = 1 },
+  { path = "tests/test_src_layout_import_resolution.py", uses = 4 },
+  { path = "tests/test_swift_cross_file_calls.py", uses = 1 },
+  { path = "tests/test_swift_import_resolution.py", uses = 1 },
+  { path = "tests/test_symlinked_root_source_file.py", uses = 1 },
+  { path = "tests/test_terraform.py", uses = 4 },
+  { path = "tests/test_terraform_modules.py", uses = 1 },
+  { path = "tests/test_terse_commands.py", uses = 1 },
+  { path = "tests/test_tsconfig_declaration_targets.py", uses = 1 },
+  { path = "tests/test_type_only_import_cycles.py", uses = 2 },
+  { path = "tests/test_undirected_mutual_call.py", uses = 3 },
+  { path = "tests/test_undirected_two_file_import_cycle.py", uses = 4 },
+  { path = "tests/test_validate.py", uses = 3 },
+  { path = "tests/test_vbnet_extractor.py", uses = 1 },
+  { path = "tests/test_yaml_extraction.py", uses = 1 },
+]
+wrong = [
+  { at = ["worked/mixed-corpus/raw/build.py:39"], symbol = "build_from_json", need = "link", found = "calls the local function of line 8", why = "another function of the same name" },
+]
+
+[[question]]
+id = "G6"
+group = "recorded"
+type = "Q6"
+step = 1
+text = "What is in graphify/affected.py?"
+query = "graphify/affected.py"
+view = "outline"
+recorded = "graphify/q6"
+today = { tool = "explore", args = { query = "graphify/affected.py" } }
+found = "git grep -n at 2229fd5: -E \"^\\s*(def|class) \" -- graphify/affected.py; constants left out"
+fact = [
+  { at = ["graphify/affected.py:51"], symbol = "AffectedHit", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:64"], symbol = "_node_label", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:69"], symbol = "_format_location", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:77"], symbol = "_bare_name", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:83"], symbol = "_normalize_label", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:87"], symbol = "_as_repo_relative", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:120"], symbol = "_prefer_file_node", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:178"], symbol = "resolve_reference_forms", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:208"], symbol = "resolve_seed", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:265"], symbol = "_supertypes", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:286"], symbol = "_overridden_members", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:322"], symbol = "_java_params", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:330"], symbol = "_may_be_same_param", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:346"], symbol = "_overload_compatible", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:383"], symbol = "affected_nodes", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:484"], symbol = "resolve_seed_outcome", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:505"], symbol = "format_affected", need = "listed", found = "definition line read" },
+  { at = ["graphify/affected.py:545"], symbol = "load_graph", need = "listed", found = "definition line read" },
+]
+
+[[question]]
+id = "G7"
+group = "recorded"
+type = "Q8"
+step = 1
+text = "Which documents mention `build_from_json`?"
+query = "build_from_json"
+recorded = "graphify/q7"
+today = { tool = "explore", args = { query = "build_from_json" } }
+found = "git grep -n at 2229fd5: -l -w build_from_json -- '*.md'"
+fact = [
+  { at = ["ARCHITECTURE.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["CHANGELOG.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/superpowers/plans/2026-05-04-incremental-updates-dedup.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/superpowers/specs/2026-05-04-incremental-updates-dedup-design.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-agents.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-aider.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-amp.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-claw.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-codex.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-copilot.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-devin.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-droid.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-kilo.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-kiro.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-opencode.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-pi.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-trae.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-vscode.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill-windows.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skill.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/agents/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/amp/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/claude/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/claw/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/codex/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/copilot/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/droid/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/kilo/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/kiro/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/opencode/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/pi/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/trae/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/vscode/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["graphify/skills/windows/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["skills/graphify/SKILL.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["skills/graphify/references/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-agents.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-aider.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-amp.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-claw.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-codex.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-copilot.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-devin.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-droid.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-kilo.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-kiro.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-opencode.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-pi.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-trae.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-vscode.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill-windows.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skill.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__agents__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__amp__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__claude__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__claw__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__codex__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__copilot__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__droid__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__kilo__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__kiro__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__opencode__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__pi__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__trae__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__vscode__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/expected/graphify__skills__windows__references__update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/fragments/core/aider.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/fragments/core/core.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/fragments/core/devin.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["tools/skillgen/fragments/references/shared/update.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["worked/mixed-corpus/GRAPH_REPORT.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["worked/mixed-corpus/README.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+  { at = ["worked/mixed-corpus/review.md"], symbol = "build_from_json", need = "listed", found = "grep hit in the file" },
+]
+
+[[question]]
+id = "G8"
+group = "recorded"
+type = "Q1"
+step = 0
+text = "How are duplicate nodes merged?"
+query = "how are duplicate nodes merged"
+recorded = "graphify/q8"
+today = { tool = "explore", args = { query = "how are duplicate nodes merged" } }
+found = "build.py and dedup.py read: the three functions that merge duplicate nodes"
+fact = [
+  { at = ["graphify/dedup.py:1134"], symbol = "deduplicate_entities", need = "listed", found = "definition read in source" },
+  { at = ["graphify/build.py:1349"], symbol = "dedupe_nodes", need = "listed", found = "definition read in source" },
+  { at = ["graphify/build.py:2791"], symbol = "deduplicate_by_label", need = "listed", found = "definition read in source" },
+]
+
+[[question]]
+id = "G9"
+group = "added"
+type = "Q4"
+step = 2
+text = "What breaks if `dedupe_edges` changes, and which tests cover it?"
+query = "dedupe_edges"
+view = "impact"
+total = 10
+found = "git grep -n at 2229fd5: -E \"dedupe_edges\\b\" -- *.py; direct users only"
+fact = [
+  { at = ["graphify/cli.py:6218"], symbol = "_dedupe_edges", need = "link", found = "call of dedupe_edges imported as _dedupe_edges" },
+  { at = ["graphify/watch.py:4286"], symbol = "_dedupe_edges", need = "link", found = "call of dedupe_edges imported as _dedupe_edges" },
+  { at = ["tests/test_build.py:19"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_build.py:31"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_build.py:32"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_build.py:45"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_build.py:52"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_terse_commands.py:240"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_terse_commands.py:248"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+  { at = ["tests/test_type_only_import_cycles.py:111"], symbol = "dedupe_edges", need = "link", found = "test call line" },
+]
+
+[[question]]
+id = "G10"
+group = "added"
+type = "Q5"
+step = 2
+text = "How does `build` in graphify/build.py reach `make_id`?"
+query = "graphify/build.py:build -> make_id"
+view = "path"
+found = "build.py read, one call per hop (other routes exist)"
+fact = [
+  { at = ["graphify/build.py:2742"], symbol = "build_from_json", need = "link", found = "build calls it" },
+  { at = ["graphify/build.py:2095", "graphify/build.py:2130"], symbol = "make_id", need = "link", found = "build_from_json calls it" },
+]
+
+[[question]]
+id = "G11"
+group = "added"
+type = "Q8"
+step = 1
+text = "Which documents mention `deduplicate_by_label`?"
+query = "deduplicate_by_label"
+found = "git grep -n at 2229fd5: -l -w deduplicate_by_label -- '*.md'"
+fact = [
+  { at = ["CHANGELOG.md"], symbol = "deduplicate_by_label", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/superpowers/plans/2026-05-04-incremental-updates-dedup.md"], symbol = "deduplicate_by_label", need = "listed", found = "grep hit in the file" },
+  { at = ["docs/superpowers/specs/2026-05-04-incremental-updates-dedup-design.md"], symbol = "deduplicate_by_label", need = "listed", found = "grep hit in the file" },
+]

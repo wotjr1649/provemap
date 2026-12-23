@@ -18,6 +18,14 @@ pwsh -NoProfile -File scripts/check-git-revs.ps1
 pwsh -NoProfile -File scripts/check-test-tiers.ps1
 ```
 
+The question suite of change 0003 (`eval/questions/README.md`) and the cost figures are not CI gates yet. They need
+local clones of the three other trees and a release build of `provemap`:
+
+```sh
+cargo run -p provemap-eval --locked -- questions --bin target/release/provemap.exe --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> --repo spannercg=<clone>
+cargo run -p provemap-eval --locked -- cost --bin target/release/provemap.exe --repo provemap=. --repo codegraph=<clone>
+```
+
 The `cargo deny ... bans` command applies the network-crate bans to the product crates only. `cargo test --workspace --locked` is
 kept to about 2 minutes on the development machine (the time-budget rule in "Test tiers"). Pushes are checked against the whole
 pull-request tier; what runs where is in "Test tiers" and "CI".
@@ -218,8 +226,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   decision of 2026-12-23 rule 2 must fail, and the comparison with every rule on runs 100 seeds, so that every seed rule 2
   ran as a redundant rule is still checked for equality;
   `a1-rust` and `a1-typescript` fetch the development corpora of their language (every non-held-out corpus of
-  `eval/corpora.toml` for it; the lists are in `ci.yml` and a pull request that lists a new development corpus adds it
-  there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
+  `eval/corpora.toml` for it except the trees of the question suite, which have no goldens; the lists are in `ci.yml`
+  and a pull request that lists a new development corpus adds it there) and run spec A1 on them against the committed goldens; the command exits non-zero when a gate fails.
 - **Time budget (spec B11).** A `ci` run's whole required workload, setup included, has a budget of 600 s. By the
   owner's decision of 2026-12-22, which replaces the time limit of 0002 B11, the time is reported and going over it
   fails nothing. The clock runs from the earliest `started_at` of the run's required jobs (every job except `linux` and

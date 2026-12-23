@@ -189,7 +189,7 @@ fn check(corpora: &[Corpus]) -> Result<()> {
         if !ids.insert(id.as_str()) {
             bail!("{id} is listed twice");
         }
-        if !["rust", "typescript", "tsql", "markdown"].contains(&c.language.as_str()) {
+        if !["rust", "typescript", "tsql", "python", "markdown"].contains(&c.language.as_str()) {
             bail!("{id}: unknown language {}", c.language);
         }
         crate::fetch::owner_repo(&c.repository)?;

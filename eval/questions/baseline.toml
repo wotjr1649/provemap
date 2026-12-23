@@ -1,0 +1,419 @@
+# What today's answers score (change 0003, step 1a). Written by `provemap-eval questions --baseline`.
+status = "BASELINE (not a pass)"
+product_commit = "ed5b8535616bf713baeece8ddd6bf060f32aadab"
+product_sources_changed = false
+provemap = "provemap 0.1.0"
+rustc = "rustc 1.100.1 (20ddd0171 2026-11-25)"
+git = "git version 2.55.0.windows.3"
+platform = "x86_64 Microsoft Windows [Version 10.0.26300.10251]"
+
+[[tree]]
+name = "codegraph"
+repository = "https://github.com/colbymchenry/codegraph"
+commit = "1dd70eb2f9987e2110f8962557f467f6107a94ae"
+questions_blake3 = "b7eca060948f87b8c8fcc30f46dbda7ece721a4f0ebaf1575bf81cfc8b76542d"
+
+[[tree]]
+name = "graphify"
+repository = "https://github.com/Graphify-Labs/graphify"
+commit = "2229fd5871a460d383406b889fe3ba1f7108a418"
+questions_blake3 = "563196874a8410169ff4324d4e811506b5870772ad80af2e5585be5954c7c170"
+
+[[tree]]
+name = "provemap"
+repository = "https://github.com/wotjr1649/provemap"
+commit = "0c13d84fc20044f5a891a4ed97a84563cb954af1"
+questions_blake3 = "9f90f7099dbe9f3c728a47fdec76b64315f7bbfcc217a1ed4f4b7d42748f9fae"
+
+[[tree]]
+name = "spannercg"
+repository = "https://github.com/cloudspannerecosystem/spannercg"
+commit = "4ef0fe2ce5f82e446c68fdbe5bcaafcbae975abe"
+questions_blake3 = "ceab90425bd02c676e4bade3bc3cba87ce208df150426232459dfc1ea92e421b"
+
+[[result]]
+id = "C1"
+group = "recorded"
+step = 1
+verdict = "partial"
+found = 0
+wanted = 1
+note = "behind imports, locals or tests"
+
+[[result]]
+id = "C2"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 22
+note = "refused"
+
+[[result]]
+id = "C3"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 22
+note = "refused"
+
+[[result]]
+id = "C4"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 4
+wanted = 10
+note = "silent miss"
+
+[[result]]
+id = "C5"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 129
+note = "refused"
+
+[[result]]
+id = "C6"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 43
+note = "silent miss"
+
+[[result]]
+id = "C7"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 7
+note = "silent miss"
+
+[[result]]
+id = "C8"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 3
+note = "empty"
+
+[[result]]
+id = "C9"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 11
+note = "refused"
+
+[[result]]
+id = "C10"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 3
+note = "today has no such view"
+
+[[result]]
+id = "C11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 1
+wanted = 1
+note = ""
+
+[[result]]
+id = "G1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "G2"
+group = "recorded"
+step = 2
+verdict = "partial"
+found = 0
+wanted = 30
+note = "says it is cut"
+
+[[result]]
+id = "G3"
+group = "recorded"
+step = 2
+verdict = "wrong"
+found = 0
+wanted = 15
+note = "silent miss"
+
+[[result]]
+id = "G4"
+group = "recorded"
+step = 2
+verdict = "none"
+found = 0
+wanted = 27
+note = "refused"
+
+[[result]]
+id = "G5"
+group = "recorded"
+step = 2
+verdict = "none"
+found = 0
+wanted = 88
+note = "refused"
+
+[[result]]
+id = "G6"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 18
+note = "silent miss"
+
+[[result]]
+id = "G7"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 73
+note = "silent miss"
+
+[[result]]
+id = "G8"
+group = "recorded"
+step = 0
+verdict = "wrong"
+found = 0
+wanted = 3
+note = "empty"
+
+[[result]]
+id = "G9"
+group = "added"
+step = 2
+verdict = "wrong"
+found = 0
+wanted = 10
+note = "silent miss"
+
+[[result]]
+id = "G10"
+group = "added"
+step = 2
+verdict = "none"
+found = 0
+wanted = 2
+note = "today has no such view"
+
+[[result]]
+id = "G11"
+group = "added"
+step = 1
+verdict = "wrong"
+found = 1
+wanted = 3
+note = "silent miss"
+
+[[result]]
+id = "P1"
+group = "recorded"
+step = 1
+verdict = "correct"
+found = 2
+wanted = 2
+note = ""
+
+[[result]]
+id = "P2"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 38
+note = "empty"
+
+[[result]]
+id = "P3"
+group = "recorded"
+step = 2
+verdict = "none"
+found = 0
+wanted = 2
+note = "refused"
+
+[[result]]
+id = "P4"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 19
+note = "refused"
+
+[[result]]
+id = "P5"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 29
+note = "refused"
+
+[[result]]
+id = "P6"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 14
+note = "silent miss"
+
+[[result]]
+id = "P7"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 4
+note = "empty"
+
+[[result]]
+id = "P8"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 2
+note = "empty"
+
+[[result]]
+id = "P9"
+group = "added"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 9
+note = "empty"
+
+[[result]]
+id = "P10"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 2
+note = "today has no such view"
+
+[[result]]
+id = "P11"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 2
+note = "refused"
+
+[[result]]
+id = "S1"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 2
+note = "silent miss"
+
+[[result]]
+id = "S2"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 4
+note = "refused"
+
+[[result]]
+id = "S3"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 21
+note = "refused"
+
+[[result]]
+id = "S4"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 12
+note = "refused"
+
+[[result]]
+id = "S5"
+group = "recorded"
+step = 1
+verdict = "none"
+found = 0
+wanted = 86
+note = "refused"
+
+[[result]]
+id = "S6"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 18
+note = "silent miss"
+
+[[result]]
+id = "S8"
+group = "recorded"
+step = 1
+verdict = "wrong"
+found = 0
+wanted = 1
+note = "empty"
+
+[[result]]
+id = "S9"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 2
+note = "refused"
+
+[[result]]
+id = "S10"
+group = "added"
+step = 1
+verdict = "none"
+found = 0
+wanted = 2
+note = "today has no such view"
+
+[[result]]
+id = "S11"
+group = "added"
+step = 1
+verdict = "correct"
+found = 4
+wanted = 4
+note = ""
