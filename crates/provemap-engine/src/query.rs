@@ -521,12 +521,14 @@ fn explore(
         bind(&mut p, Sql::Integer(limit as i64 + 1)),
         bind(&mut p, Sql::Integer(offset as i64)),
     );
+    // a hit is found by several arms: they are grouped first, so the file is read and the order computed once for each
     let sql = format!(
-        "WITH hit(t, path, kind, qn, ord, start, rank) AS ({})
-         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r, {ROLE_ORDER} AS o
-         FROM hit JOIN files f ON f.path = hit.path{lang}
-         GROUP BY hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start
-         ORDER BY max(r, 1), {}, o, r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
+        "WITH hit(t, path, kind, qn, ord, start, rank) AS ({}),
+         one AS MATERIALIZED (SELECT t, path, kind, qn, ord, start, min(rank) AS r FROM hit
+             GROUP BY t, path, kind, qn, ord, start)
+         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, {ROLE_ORDER} AS o
+         FROM one AS hit JOIN files f ON f.path = hit.path{lang}
+         ORDER BY max(hit.r, 1), {}, o, hit.r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
         hits.join(" UNION ALL "),
         // Ranks 0 (an exact qualified name or path) and 1 (every other match of the full name) are one rank: within it the
         // definitions come before the bindings, then the role orders, and only then the exact one goes first.
