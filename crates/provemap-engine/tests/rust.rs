@@ -2414,6 +2414,120 @@ fn an_inner_cfg_is_the_items_own() {
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
+/// An inner `cfg` of a statement's block, a `match` body's too, removes the whole statement, its scrutinee included.
+#[test]
+fn an_inner_cfg_removes_its_statement() {
+    let out = [
+        // the outer attribute, for comparison
+        "#[cfg(not(test))] { ^g(); }",
+        "{ #![cfg(not(test))] ^g(); }",
+        "unsafe { #![cfg(not(test))] ^g(); }",
+        "'a: { #![cfg(not(test))] ^g(); }",
+        "loop { #![cfg(not(test))] ^g(); }",
+        "for _ in 0..1 { #![cfg(not(test))] ^g(); }",
+        "while true { #![cfg(not(test))] ^g(); }",
+        "while let Some(_) = Some(1) { #![cfg(not(test))] ^g(); }",
+        "const { #![cfg(not(test))] ^g() }",
+        "async { #![cfg(not(test))] ^g(); };",
+        "match 0 { #![cfg(not(test))] _ => ^g() }",
+        "match 0 { #![cfg(not(test))] _ => ^g() };",
+        "match 0 { #![cfg_attr(test, cfg(not(test)))] _ => ^g() } let _a = 1;",
+        "match ^g() { #![cfg(not(test))] _ => {} }",
+        "match ^g() { #![cfg(not(test))] }",
+        "match 0 { /* c */ #![allow(unused)] #![cfg(not(test))] 0 => {} _ => ^g() }",
+    ];
+    let present = [
+        "match 0 { #![cfg(test)] _ => ^g() }",
+        "match 0 { #![allow(unused)] _ => ^g() }",
+        "match 0 { #![cfg(not(test))] _ => {} } ^g();",
+    ];
+    let mut lib = "pub fn g() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        let body = body.replace('^', &format!("/*{n}*/"));
+        lib += &format!("pub fn h{n}() {{ {body} }}\n");
+    }
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let g = Graph::new(
+        "rs_inner_statement",
+        &[("Cargo.toml", manifest), ("src/lib.rs", &lib)],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("/*{n}*/^"));
+            let want = if *n < out.len() {
+                ("unresolved", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// A raw identifier is the name without `r#` in an attribute: `r#cfg`, `r#cfg_attr`, `r#path`, a predicate's name
+/// and the name a `use` binds.
+#[test]
+fn a_raw_name_in_an_attribute_is_the_name() {
+    let out = [
+        "#[r#cfg(not(test))] pub fn f() {}",
+        "#[cfg_attr(test, r#cfg(not(test)))] pub fn f() {}",
+        "#[r#cfg_attr(test, cfg(not(test)))] pub fn f() {}",
+        "#[cfg(r#not(test))] pub fn f() {}",
+        "pub fn f() { #![r#cfg(not(test))] }",
+    ];
+    let present = [
+        "#[cfg(r#test)] pub fn f() {}",
+        "#[cfg(r#all(r#test))] pub fn f() {}",
+        "#[r#cfg_attr(r#test, r#allow(unused))] pub fn f() {}",
+    ];
+    // under the root's `f`, which the glob brings in, the item's own `f` is the one unless a `cfg` removes it
+    let mut lib = "pub fn f() {}\n".to_string();
+    let bodies: Vec<&str> = out.iter().chain(&present).copied().collect();
+    for (n, body) in bodies.iter().enumerate() {
+        lib += &format!("pub mod m{n} {{ use super::*; {body} pub fn h() {{ f /*{n}*/(); }} }}\n");
+    }
+    // the file of a module, and a prelude macro's name taken over
+    lib += "#[r#path = \"mock.rs\"]\npub mod net;\npub fn n() { net::connect(); }\n";
+    lib += "pub mod p { use ext::r#test; pub mod other { pub fn helper() {} } use other::*;\n\
+        #[test]\npub fn base() {} pub fn u() { helper(); } }\n";
+    let manifest = "[package]\nname = \"p\"\nedition = \"2021\"\n";
+    let connect = "pub fn connect() {}\n";
+    let g = Graph::new(
+        "rs_raw_attr",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", &lib),
+            ("src/net.rs", connect),
+            ("src/mock.rs", connect),
+        ],
+    );
+    let wrong: Vec<&str> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| {
+            let (status, reason, ..) = g.edge("src/lib.rs", &format!("^f /*{n}*/"));
+            let want = if *n < out.len() {
+                ("candidate", Some("cfg_unknown"))
+            } else {
+                ("resolved", None)
+            };
+            (status.as_str(), reason.as_deref()) != want
+        })
+        .map(|(_, body)| *body)
+        .collect();
+    assert_eq!(wrong, Vec::<&str>::new());
+    g.resolves(
+        ("src/lib.rs", "^connect();"),
+        ("src/mock.rs", "fn ^connect"),
+    );
+    assert_eq!(g.edge("src/lib.rs", "^helper();").0, "candidate");
+}
+
 /// `#![cfg]` at the top of a file disables the module its `mod` declaration names, in another file, items or not, and a
 /// crate root's disables the crate.
 #[test]

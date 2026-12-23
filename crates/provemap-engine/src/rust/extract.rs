@@ -501,8 +501,15 @@ impl<'a> Ex<'a> {
     }
 
     fn ident(&self, n: Node) -> String {
+        self.word(n).to_string()
+    }
+
+    /// The text of a token, a raw identifier without its `r#`; a raw string keeps its own.
+    fn word(&self, n: Node) -> &'a str {
         let t = self.text(n);
-        t.strip_prefix("r#").unwrap_or(t).to_string()
+        t.strip_prefix("r#")
+            .filter(|s| !s.starts_with(['"', '#']))
+            .unwrap_or(t)
     }
 
     fn add_symbol(
@@ -745,7 +752,13 @@ impl<'a> Ex<'a> {
             "block" => Some(n),
             _ => n.child_by_field_name("body"),
         };
-        for c in body.into_iter().flat_map(named).rev() {
+        // those of a `match` body are parsed into its first arm, or an error node when it has none
+        let arm = body.filter(|b| b.kind() == "match_block").and_then(|b| {
+            named(b)
+                .into_iter()
+                .find(|c| c.is_error() || c.kind() == "match_arm")
+        });
+        for c in [body, arm].into_iter().flatten().flat_map(named).rev() {
             if c.kind() == "inner_attribute_item"
                 && let Some(at) = c.named_child(0)
             {
@@ -897,7 +910,8 @@ impl<'a> Ex<'a> {
     }
 
     /// The prelude macros of [BUILTIN_ATTRS] that a `use` of the file brings in, so another macro may have the name.
-    // shortcut: for the whole file, and a glob import or `#[macro_use]` that brings one in is not seen
+    // shortcut: for the whole file; a `#[macro_use] extern crate` that brings one in is not seen (a glob that does is an
+    // ambiguity error)
     fn taken_names(&self, root: Node) -> HashSet<&'static str> {
         let mut taken = HashSet::new();
         let mut todo = vec![root];
@@ -906,7 +920,7 @@ impl<'a> Ex<'a> {
                 todo.extend(named(n));
                 continue;
             }
-            let tokens: Vec<&str> = leaves(n).into_iter().map(|l| self.text(l)).collect();
+            let tokens: Vec<&str> = leaves(n).into_iter().map(|l| self.word(l)).collect();
             // the name a `use` binds ends its path or follows `as`
             for w in tokens
                 .windows(2)
@@ -920,7 +934,7 @@ impl<'a> Ex<'a> {
 
     fn attribute<'t>(&self, at: Node<'t>, a: &mut Attrs<'t>) {
         let nodes = leaves(at);
-        let tokens: Vec<&str> = nodes.iter().map(|&n| self.text(n)).collect();
+        let tokens: Vec<&str> = nodes.iter().map(|&n| self.word(n)).collect();
         // a condition that does not parse, as with a string that never ends, is unknown: never true
         if at.has_error() && matches!(tokens.first(), Some(&("cfg" | "cfg_attr"))) {
             a.cfg.push(tokens.concat());
