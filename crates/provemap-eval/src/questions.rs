@@ -23,7 +23,7 @@ pub struct Options {
     /// The question files.
     #[arg(long, default_value = "eval/questions")]
     suite: PathBuf,
-    /// Further question files, such as the owner's, kept outside the repository.
+    /// Further question files, such as the unseen ones, kept outside the repository.
     #[arg(long)]
     questions: Vec<PathBuf>,
     /// A local git repository that holds a tree's pinned commit, as `<tree>=<path>`.
@@ -38,9 +38,9 @@ pub struct Options {
     /// Exit with a failure unless the threshold of this step is met. Without it the run is a baseline.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     step: Option<u8>,
-    /// Write the baseline record here.
-    #[arg(long, conflicts_with = "step")]
-    baseline: Option<PathBuf>,
+    /// Write the verdicts, with what they are bound to, to this file: the baseline, or the record of a step.
+    #[arg(long)]
+    record: Option<PathBuf>,
 }
 
 pub fn repositories(given: &[String]) -> Result<HashMap<String, PathBuf>> {
@@ -139,7 +139,7 @@ fn table(rows: &[Row]) -> String {
             r.score.note
         );
     }
-    for group in ["recorded", "added", "owner"] {
+    for group in ["recorded", "added", "unseen"] {
         let of = |v: Verdict| {
             rows.iter()
                 .filter(|r| r.q.group == group && r.score.verdict == v)
@@ -171,7 +171,7 @@ fn unmet(rows: &[Row], step: u8) -> Vec<String> {
         }
     }
     let share = if step == 1 { 60 } else { 85 };
-    for group in ["added", "owner"] {
+    for group in ["added", "unseen"] {
         let of: Vec<_> = rows.iter().filter(|r| r.q.group == group).collect();
         let correct = of
             .iter()
@@ -203,7 +203,7 @@ fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> V
     if due != wanted {
         lacks.push(format!("due at step {step}: {due} of {wanted}"));
     }
-    for (group, least) in [("added", 12), ("owner", 10)] {
+    for (group, least) in [("added", 12), ("unseen", 10)] {
         if of(group) < least {
             lacks.push(format!("{group}: {} of at least {least}", of(group)));
         }
@@ -283,12 +283,24 @@ pub fn provenance(bin: &Path) -> Result<String> {
     ))
 }
 
-fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
+/// What a record opens with: the verdict, what it is bound to and the question files. `step` is the step judged and
+/// whether it is met.
+fn head(suites: &[Suite], provenance: &str, step: Option<(u8, bool)>) -> String {
     let q = |s: &str| Value::from(s).to_string();
-    let mut out = String::from(
-        "# What today's answers score (change 0003, step 1a). Written by `provemap-eval questions --baseline`.\n# Each question is asked once and an `ambiguous` answer is not followed up, so today's tools may be understated.\nstatus = \"BASELINE (not a pass)\"\n",
+    let (what, status) = match step {
+        None => (
+            "What today's answers score (change 0003, step 1a)".to_owned(),
+            "BASELINE (not a pass)".to_owned(),
+        ),
+        Some((n, met)) => (
+            format!("The answers judged for step {n} (change 0003)"),
+            format!("step {n} {}", if met { "met" } else { "not met" }),
+        ),
+    };
+    let mut out = format!(
+        "# {what}. Written by `provemap-eval questions --record`.\n# Each question is asked once and an `ambiguous` answer is not followed up, so the answers may be understated.\nstatus = {}\n{provenance}",
+        q(&status)
     );
-    out += &provenance(bin)?;
     for s in suites {
         let _ = write!(
             out,
@@ -299,6 +311,12 @@ fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
             q(&s.digest)
         );
     }
+    out
+}
+
+fn results(rows: &[Row]) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    let mut out = String::new();
     for r in rows {
         let _ = write!(
             out,
@@ -312,7 +330,7 @@ fn baseline(rows: &[Row], suites: &[Suite], bin: &Path) -> Result<String> {
             q(&r.score.note)
         );
     }
-    Ok(out)
+    out
 }
 
 /// Runs the suite. An error when the threshold asked for is not met, or the suite cannot be judged.
@@ -338,14 +356,22 @@ pub fn run(o: &Options) -> Result<()> {
         rows.extend(ask(suite, repo, &bin)?);
     }
     print!("{}", table(&rows));
-    if let Some(path) = &o.baseline {
-        std::fs::write(path, baseline(&rows, &suites, &bin)?)?;
+    let judged = o.step.map(|step| (step, unmet(&rows, step)));
+    if judged.is_some() || o.record.is_some() {
+        let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));
+        let head = head(&suites, &provenance(&bin)?, verdict);
+        // A verdict on a step is printed with what it is bound to.
+        if verdict.is_some() {
+            print!("{head}");
+        }
+        if let Some(path) = &o.record {
+            std::fs::write(path, head + &results(&rows))?;
+        }
     }
-    let Some(step) = o.step else {
+    let Some((step, why)) = judged else {
         println!("BASELINE (not a pass)");
         return Ok(());
     };
-    let why = unmet(&rows, step);
     ensure!(why.is_empty(), "step {step} is not met: {}", why.join(", "));
     println!("step {step} is met");
     Ok(())

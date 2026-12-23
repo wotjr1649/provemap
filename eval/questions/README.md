@@ -7,17 +7,19 @@ the source at the pinned commit, never taken from a provemap answer; a second pe
 
 ```text
 provemap-eval questions --bin <provemap> --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> \
-    --repo spannercg=<clone> [--step 1|2] [--baseline eval/questions/baseline.toml] [--questions <file>]
+    --repo spannercg=<clone> [--step 1|2] [--record <file>] [--questions <file>]
 ```
 
 Each `--repo` is a local git repository that holds the pinned commit. The tree is cloned into a temporary directory,
 indexed and asked; nothing of it is built or run, and a tree that `eval/corpora.toml` holds out is refused. Without
-`--step` the run prints a table and `BASELINE (not a pass)`.
+`--step` the run prints a table and `BASELINE (not a pass)`. `--record <file>` writes the verdicts with the commits, the
+binary's hash, the tool versions and the digest of each question file.
 
 With `--step N` it judges only the whole suite (31 recorded questions of which 25 are due at step 1 and 30 at step 2, at
-least 12 added, at least 10 of the owner's, a `--repo` for every tree) and otherwise fails, naming what is absent. It then
-fails unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of
-the `added` and of the `owner` questions are correct. Each question is asked once; an `ambiguous` answer is not followed up.
+least 12 added, at least 10 unseen, a `--repo` for every tree) and otherwise fails, naming what is absent. It then fails
+unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of the
+`added` and of the `unseen` questions are correct. The run prints the provenance and the question digests with
+`step N met` or `step N not met`. Each question is asked once; an `ambiguous` answer is not followed up.
 
 ## Cost figures
 
@@ -33,6 +35,9 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
   warning names the missing file, or it says how many places it left out, at least as many as are missing (`omitted`, or
   a right `total` beside `truncated`). A bare `truncated` excuses nothing.
+  `omitted` is how many places that use the name the answer says it left out, as one number: lines that only mention the
+  name in a comment, string or document are not in it. It counts only when it can be true: with the lines of direct uses
+  the answer shows, it does not exceed the question's `total`, and it adds up to the answer's `total` where one is stated.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the total is wrong, or the answer says `complete` although a fact is
   missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its line, or
@@ -51,10 +56,10 @@ tree = "example"            # the --repo name
 repository = "https://github.com/owner/name"
 commit = "0000000000000000000000000000000000000000"
 licence = "MIT"
-group = "owner"             # recorded (default), added or owner; --questions takes owner files only
+group = "unseen"            # recorded (default), added or unseen; --questions takes unseen files only
 
 [[question]]
-id = "O1"                   # unique across all files
+id = "U1"                   # unique across all files
 type = "Q2"                 # Q1 to Q8 of the spec
 step = 1                    # the step whose rules must answer it
 text = "Who calls `parse`?"
@@ -71,9 +76,14 @@ fact = [
 - `to = "path:line"`: the definition a link from `at` must reach; needed for the links of a Q3 question and of each hop of a path.
 - `first = true`: a named definition that stands before imports, locals and tests.
 - `route = "a"`: one of several right answers, such as two shortest paths; every fact without a route and every fact of
-  one route is enough. Each route is judged by itself and the best verdict counts. A question names two routes or none.
+  one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
+  as many facts each.
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
 - `total`, `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. `today`
   names the call today's tools get; without it the view decides.
-- A plain-text question (question, tree, where the answer is) is turned into this form by someone other than the
-  implementer, kept outside the repository and passed with `--questions`.
+
+## Unseen questions
+
+They are drawn from what agents really searched for and read (spec.md, "The unseen questions"). The file is written by
+someone other than the implementer, stays outside the repository, holds no text of a session and is passed with
+`--questions`; the implementer does not see it before the step is judged. The owner may add questions of their own.

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
-use super::{Row, budget, incomplete, refuse_held_out, unmet};
+use super::{Options, Row, budget, head, incomplete, refuse_held_out, unmet};
 
 fn question() -> Question {
     let text = r#"
@@ -85,6 +85,24 @@ fn a_cut_excuses_only_a_stated_number_of_places_inside_the_budget() {
     let mut long = shown();
     long.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
     assert_eq!(verdict(long, counted), Verdict::Wrong);
+    let beyond = || {
+        let mut rows = shown();
+        rows.push(edge(&"z".repeat(VIEW_CHARS), 1, "resolved"));
+        rows
+    };
+    assert_eq!(verdict(beyond(), json!({"omitted":1})), Verdict::Wrong);
+    // The total stands before the rows and inside the budget, the flag behind them.
+    let body = format!(
+        r#"{{"total":2,"edges":{},"truncated":true}}"#,
+        json!(beyond())
+    );
+    let a = read("relations", &body, false, VIEW_CHARS);
+    assert_eq!(score(&q, &a).verdict, Verdict::Wrong);
+    // A question that states no total cannot check the one the answer states.
+    let mut open = question();
+    open.total = None;
+    let a = answer(shown(), json!({"total":2,"truncated":true}));
+    assert_eq!(score(&open, &a).verdict, Verdict::Wrong);
 }
 
 #[test]
@@ -399,13 +417,13 @@ fn suite_of(group: &str, from: usize, n: usize, step: u8) -> Suite {
 
 #[test]
 fn a_step_is_judged_only_on_the_whole_suite() {
-    let whole = |recorded_step_1, owner| {
+    let whole = |recorded_step_1, unseen| {
         vec![
             suite_of("recorded", 0, recorded_step_1, 1),
             suite_of("recorded", 100, 5, 2),
             suite_of("recorded", 200, 1, 0),
             suite_of("added", 300, 12, 1),
-            suite_of("owner", 400, owner, 1),
+            suite_of("unseen", 400, unseen, 1),
         ]
     };
     let repos = HashMap::from([("t".to_owned(), PathBuf::from("."))]);
@@ -415,8 +433,8 @@ fn a_step_is_judged_only_on_the_whole_suite() {
             "{step}"
         );
     }
-    let no_owner = incomplete(&whole(25, 9), &repos, 1);
-    assert_eq!(no_owner, ["owner: 9 of at least 10"]);
+    let no_unseen = incomplete(&whole(25, 9), &repos, 1);
+    assert_eq!(no_unseen, ["unseen: 9 of at least 10"]);
     let short = incomplete(&whole(24, 10), &repos, 1);
     assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 24 of 25"]);
     let no_tree = incomplete(&whole(25, 10), &HashMap::new(), 1);
@@ -442,14 +460,41 @@ fn a_question_file_that_hides_a_question_is_refused() {
     let one = base.replace("symbol = \"f\" }", "symbol = \"f\", route = \"a\" }");
     assert!(parse(&format!("{one}type = \"Q1\"\nstep = 1\n")).is_err());
 
-    // A file given besides the suite is the owner's, and says so.
+    // No route or two, with as many facts each.
+    let routed = |names: &[&str]| {
+        let facts: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("{{ at = [\"a.rs:{i}\"], symbol = \"f\", route = \"{n}\" }}"))
+            .collect();
+        let facts = format!("fact = [ {} ]", facts.join(", "));
+        let text = base.replace("fact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]", &facts);
+        parse(&format!("{text}type = \"Q1\"\nstep = 1\n")).is_ok()
+    };
+    assert!(routed(&["a", "b"]) && routed(&["a", "a", "b", "b"]));
+    for names in [
+        &["a", "a", "b", "B"][..],
+        &["a", "A", "b", "b"],
+        &["a", "a", "b"],
+    ] {
+        assert!(!routed(names), "{names:?}");
+    }
+    // A link of a Q3 question says where it must lead.
+    let call = |to: &str| {
+        let fact = format!("symbol = \"f\", need = \"link\"{to} }}");
+        let text = base.replace("symbol = \"f\" }", &fact);
+        parse(&format!("{text}type = \"Q3\"\nstep = 1\nview = \"uses\"\n")).is_ok()
+    };
+    assert!(call(", to = \"b.rs:1\"") && !call(""));
+
+    // A file given besides the suite holds the unseen questions, and says so.
     let dir = std::env::temp_dir().join(format!("provemap-eval-test-load-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("suite")).unwrap();
-    let file = dir.join("owner.toml");
+    let file = dir.join("unseen.toml");
     std::fs::write(&file, format!("{base}type = \"Q1\"\nstep = 1\n")).unwrap();
     let out = load(&dir.join("suite"), std::slice::from_ref(&file));
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(out.is_err_and(|e| format!("{e:#}").contains("group = \"owner\"")));
+    assert!(out.is_err_and(|e| format!("{e:#}").contains("group = \"unseen\"")));
 }
 
 #[test]
@@ -457,7 +502,7 @@ fn a_held_out_tree_is_refused() {
     let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpora.toml");
     let corpora = crate::corpora::load(&list).unwrap();
     let held = corpora.iter().find(|c| c.held_out).unwrap();
-    let mut suite = suite_of("owner", 0, 1, 1);
+    let mut suite = suite_of("unseen", 0, 1, 1);
     assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_ok());
     suite.repository = format!("{}.git", held.repository.to_uppercase());
     assert!(refuse_held_out(std::slice::from_ref(&suite), &corpora).is_err());
@@ -481,8 +526,8 @@ fn a_due_recorded_question_must_be_correct() {
 }
 
 #[test]
-fn added_and_owner_questions_need_their_share() {
-    for group in ["added", "owner"] {
+fn added_and_unseen_questions_need_their_share() {
+    for group in ["added", "unseen"] {
         let mut q = question();
         q.group = group.into();
         let unmet_with = |correct: usize, step| {
@@ -550,4 +595,93 @@ fn a_row_of_a_test_file_stands_behind_a_named_definition() {
     let body = json!({"items":items,"truncated":false}).to_string();
     let a = read("explore", &body, false, VIEW_CHARS);
     assert_eq!(score(&q, &a).verdict, Verdict::Partial);
+}
+
+/// Who uses `f`? Four lines of a.rs, which is all there is.
+fn four_places() -> Question {
+    let facts: Vec<String> = (1..=4)
+        .map(|n| format!("{{ at = [\"a.rs:{n}\"], symbol = \"f\" }}"))
+        .collect();
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X3\"\ntype = \"Q2\"\nstep = 1\ntext = \"t\"\nquery = \"f\"\nview = \"users\"\ntotal = 4\nfact = [ {} ]\n",
+        "0".repeat(40),
+        facts.join(", ")
+    );
+    parse(&text).unwrap().question.remove(0)
+}
+
+#[test]
+fn an_omitted_count_that_cannot_be_true_excuses_nothing() {
+    let verdict = |q: &Question, edges, more| score(q, &answer(edges, more)).verdict;
+    let two = question();
+    let other = vec![edge("c.rs", 1, "resolved")];
+    assert_eq!(verdict(&two, other, json!({"omitted":5})), Verdict::Wrong);
+
+    let four = four_places();
+    let rows = || vec![edge("a.rs", 1, "resolved"), edge("a.rs", 2, "resolved")];
+    for more in [json!({"omitted":2}), json!({"omitted":2,"total":4})] {
+        assert_eq!(verdict(&four, rows(), more), Verdict::Partial);
+    }
+    for more in [json!({"omitted":3}), json!({"omitted":3,"total":4})] {
+        assert_eq!(verdict(&four, rows(), more), Verdict::Wrong);
+    }
+    // An indirect user is no place the total counts.
+    let mut deep = rows();
+    deep.push(json!({"direction":"in","depth":2,"status":"resolved",
+                     "from":{"path":"z.rs","span":{"start_line":9},"name":"g"}}));
+    assert_eq!(verdict(&four, deep, json!({"omitted":2})), Verdict::Partial);
+
+    // Without a total in the question, the answer's own must add up.
+    let mut open = question();
+    open.total = None;
+    let row = || vec![edge("a.rs", 3, "resolved")];
+    let more = |total: u64| json!({"omitted":1,"total":total});
+    assert_eq!(verdict(&open, row(), more(2)), Verdict::Partial);
+    assert_eq!(verdict(&open, row(), more(5)), Verdict::Wrong);
+}
+
+#[test]
+fn complete_is_judged_on_use_sites_only() {
+    let q = uses_question();
+    for status in ["resolved", "candidate"] {
+        // The target of another line is a module, which has no line.
+        let module = json!({"direction":"out","status":status,
+                            "from":{"path":"a.rs","span":{"start_line":6},"name":"m"},
+                            "to":{"path":"d.rs","name":"d"}});
+        let rows = vec![call_to("b.rs", 1, "resolved"), module];
+        let a = answer(rows, json!({"complete":true}));
+        assert_eq!(score(&q, &a).verdict, Verdict::Correct, "{status}");
+    }
+}
+
+#[test]
+fn a_record_of_a_step_says_met_or_not_met_and_names_its_inputs() {
+    let mut suite = suite_of("recorded", 0, 1, 1);
+    suite.digest = "abc".into();
+    let record = |step| head(std::slice::from_ref(&suite), "eval_commit = \"c\"\n", step);
+    for (step, status) in [
+        (Some((1, true)), "step 1 met"),
+        (Some((2, false)), "step 2 not met"),
+    ] {
+        let out = record(step);
+        assert!(out.contains(&format!("status = \"{status}\"")), "{out}");
+        assert!(out.contains("eval_commit") && out.contains("questions_blake3 = \"abc\""));
+        assert!(!out.contains("BASELINE"), "{out}");
+    }
+    assert!(record(None).contains("status = \"BASELINE (not a pass)\""));
+}
+
+#[test]
+fn a_step_run_can_write_its_record() {
+    let command = <Options as clap::Args>::augment_args(clap::Command::new("questions"));
+    let args = [
+        "questions",
+        "--bin",
+        "p",
+        "--step",
+        "1",
+        "--record",
+        "r.toml",
+    ];
+    assert!(command.try_get_matches_from(args).is_ok());
 }

@@ -42,6 +42,9 @@ pub struct Claim {
     pub noise: bool,
     /// Where a link leads.
     pub to: Option<(String, u64)>,
+    /// 1 for a direct use or a name found, more for an indirect user; 0 for the target or candidate of a row, which is
+    /// no use site.
+    pub depth: u64,
     /// What the row shows besides its path.
     pub text: String,
 }
@@ -108,6 +111,7 @@ fn claim(v: &Value, link: bool) -> Option<Claim> {
         link,
         noise: false,
         to: None,
+        depth: 0,
         text,
     })
 }
@@ -118,6 +122,7 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
             let link = row["status"] == "resolved";
             let out_going = row["direction"] == "out";
             if let Some(mut c) = claim(&row["from"], link) {
+                c.depth = row["depth"].as_u64().unwrap_or(1);
                 let to = &row["to"];
                 if out_going && link {
                     c.to = to["path"]
@@ -137,6 +142,7 @@ fn claims_of(tool: &str, row: &Value, out: &mut Vec<Claim>) {
         _ => {
             if let Some(mut c) = claim(row, false) {
                 c.noise = noisy(row["kind"].as_str().unwrap_or_default(), &c.path);
+                c.depth = 1;
                 out.push(c);
             }
         }
@@ -416,7 +422,7 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         Some("users" | "uses" | "impact" | "path")
     );
     let listed_only = short.contains("listed, not linked");
-    let unlined = a.claims.iter().any(|c| c.line == 0);
+    let unlined = a.claims.iter().any(|c| c.depth > 0 && c.line == 0);
     if a.complete && (!missing.is_empty() || a.cut || unlined || listed_only || linking && unlinked)
     {
         violations.push("says complete".into());
@@ -434,11 +440,26 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
             ),
         };
     }
-    // A cut excuses as many places as the answer says it left out, and no bare flag.
-    let left_out = a.omitted.or_else(|| {
-        let real = a.cut_total.filter(|t| Some(*t) == q.total)?;
-        real.checked_sub(a.shown)
-    });
+    // A cut excuses as many places as the answer says it left out, and no bare flag. A count that cannot be true, with
+    // the lines of direct uses it shows, names no gap.
+    let shown: BTreeSet<(&str, u64)> = a
+        .claims
+        .iter()
+        .filter(|c| c.depth == 1)
+        .map(|c| (c.path.as_str(), c.line))
+        .collect();
+    let can_be_true = |n: u64| {
+        (shown.len() as u64)
+            .checked_add(n)
+            .is_some_and(|sum| q.total.is_none_or(|t| sum <= t) && a.total.is_none_or(|t| sum == t))
+    };
+    let left_out = match a.omitted {
+        Some(n) => can_be_true(n).then_some(n),
+        None => a
+            .cut_total
+            .filter(|t| Some(*t) == q.total)
+            .and_then(|real| real.checked_sub(a.shown)),
+    };
     if left_out.is_some_and(|n| n >= places) {
         return done(Verdict::Partial, found, "says how many it left out".into());
     }

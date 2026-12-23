@@ -1,6 +1,6 @@
 //! The question files, eval/questions/<tree>.toml (format: eval/questions/README.md).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -31,7 +31,7 @@ pub struct Suite {
 #[serde(deny_unknown_fields)]
 pub struct Question {
     pub id: String,
-    /// `recorded` (of the 2026-12-22 evaluation), `added` or `owner`.
+    /// `recorded` (of the 2026-12-22 evaluation), `added` or `unseen`.
     #[serde(default)]
     pub group: String,
     /// Q1 to Q8 of spec.md.
@@ -169,7 +169,7 @@ impl Question {
 fn check(q: &Question) -> Result<()> {
     let id = &q.id;
     ensure!(
-        ["recorded", "added", "owner"].contains(&q.group.as_str()),
+        ["recorded", "added", "unseen"].contains(&q.group.as_str()),
         "{id}: unknown group {}",
         q.group
     );
@@ -186,10 +186,14 @@ fn check(q: &Question) -> Result<()> {
         q.step != Some(0) || q.note.is_some(),
         "{id}: step = 0 needs a note that says why"
     );
-    let routes: HashSet<&str> = q.fact.iter().filter_map(|f| f.route.as_deref()).collect();
+    let mut routes: HashMap<&str, usize> = HashMap::new();
+    for route in q.fact.iter().filter_map(|f| f.route.as_deref()) {
+        *routes.entry(route).or_default() += 1;
+    }
+    // A misspelt name would make a route of its own.
     ensure!(
-        routes.len() != 1,
-        "{id}: one route alone is no choice between routes"
+        routes.is_empty() || routes.len() == 2 && routes.values().min() == routes.values().max(),
+        "{id}: name no route or two, with as many facts each"
     );
     for f in &q.fact {
         let hop = q.view.as_deref() == Some("path");
@@ -252,9 +256,9 @@ pub fn load(dir: &Path, more: &[std::path::PathBuf]) -> Result<Vec<Suite>> {
         let mut suite = parse(&text).with_context(|| p.display().to_string())?;
         ensure!(
             i < own
-                || suite.group.as_deref() == Some("owner")
-                    && suite.question.iter().all(|q| q.group == "owner"),
-            "{}: a file given with --questions needs group = \"owner\", for every question",
+                || suite.group.as_deref() == Some("unseen")
+                    && suite.question.iter().all(|q| q.group == "unseen"),
+            "{}: a file given with --questions needs group = \"unseen\", for every question",
             p.display()
         );
         suite.digest = blake3::hash(text.as_bytes()).to_hex().to_string();
