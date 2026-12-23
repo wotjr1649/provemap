@@ -16,6 +16,7 @@ use provemap_engine::store::{self, Reader, Writer};
 use provemap_engine::toy::Toy;
 use provemap_engine::typescript::TypeScript;
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -2051,5 +2052,76 @@ fn dropping_a_dispatch_frees_its_members_after_a_typescript_site_resolved() {
         count.load(Ordering::SeqCst),
         1,
         "the TypeScript member outlived its indexer"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// what answers stand on (change 0003, step 1b): file roles, target forms, locals
+
+fn graph(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let base = tmp(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (path, text) in files {
+        put(&root, path, text);
+    }
+    common::indexer_with(&root, &data, provemap_engine::markdown::mixed())
+        .sweep()
+        .unwrap();
+    data
+}
+
+fn ask(data: &Path, tool: &str, args: Value) -> Value {
+    let page = Reader::open(data)
+        .unwrap()
+        .read(|c| provemap_engine::query::page(c, tool, &args, 0, 50))
+        .unwrap();
+    page.value
+}
+
+fn paths(answer: &Value) -> Vec<&str> {
+    let items = answer["items"].as_array().unwrap();
+    items.iter().map(|i| i["path"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn explore_orders_by_role_and_status_counts_roles() {
+    // every definition is a method, so all match by name alike and only the role orders them
+    let method = "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n";
+    let checks = "mod z;\n#[cfg(all(test, windows))]\nmod checks {\n    pub struct S;\n    impl S {\n        pub fn parse(&self) {}\n    }\n}\n";
+    let data = graph(
+        "roles_order",
+        &[
+            ("src/z.rs", method),
+            ("src/lib.rs", checks),
+            ("tests/a.rs", method),
+            ("tests/fixtures/f.rs", method),
+            (
+                "a.ts",
+                "// @generated\nexport class S {\n    parse() {}\n}\n",
+            ),
+            ("docs.md", "# Guide\n\n## parse\n"),
+            ("notes.json", "{}\n"),
+        ],
+    );
+    let answer = ask(&data, "explore", json!({"query": "parse"}));
+    assert_eq!(
+        paths(&answer),
+        [
+            "src/z.rs",
+            "docs.md",
+            "src/lib.rs",
+            "tests/a.rs",
+            "a.ts",
+            "tests/fixtures/f.rs",
+        ]
+    );
+    let status = ask(&data, "status", json!({}));
+    assert_eq!(
+        status["roles"],
+        json!({
+            "markdown": {"document": 1},
+            "rust": {"code": 2, "fixture": 1, "test": 1},
+            "typescript": {"data": 1, "generated": 1},
+        })
     );
 }

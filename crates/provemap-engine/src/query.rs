@@ -312,6 +312,13 @@ fn duplicate_anchor(
 // ---------------------------------------------------------------------------------------------------------------------
 // explore
 
+/// Where a hit's role puts it: code, documents, tests, then fixtures and generated files, then data. A definition in a
+/// test range of its file (`files.test_spans`) is a test.
+const ROLE_ORDER: &str = "max(CASE f.role WHEN 'code' THEN 0 WHEN 'document' THEN 1 WHEN 'test' THEN 2
+         WHEN 'fixture' THEN 3 WHEN 'generated' THEN 3 ELSE 4 END,
+     CASE WHEN hit.t = 's' AND EXISTS (SELECT 1 FROM json_each(f.test_spans) AS m
+         WHERE hit.start >= json_extract(m.value, '$[0]') AND hit.start < json_extract(m.value, '$[1]')) THEN 2 ELSE 0 END)";
+
 /// The FTS5 trigram query of `text`: its words of at least three characters, each quoted, all required. `None` when no word
 /// is long enough (trigram search needs 3; shorter names match by exact and prefix lookups only).
 fn fts_query(text: &str) -> Option<String> {
@@ -409,10 +416,10 @@ fn explore(
     );
     let sql = format!(
         "WITH hit(t, path, kind, qn, ord, start, rank) AS ({})
-         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r
+         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r, {ROLE_ORDER} AS o
          FROM hit JOIN files f ON f.path = hit.path{lang}
          GROUP BY hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start
-         ORDER BY r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
+         ORDER BY r, o, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
         hits.join(" UNION ALL ")
     );
     let rows = c
@@ -1252,6 +1259,17 @@ fn status(c: &Connection) -> Result<Map<String, Value>> {
         ),
     );
     body.insert("files".into(), json!(files));
+    let mut roles = BTreeMap::<String, BTreeMap<String, i64>>::new();
+    let mut stmt =
+        c.prepare_cached("SELECT language, role, count(*) FROM files GROUP BY language, role")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        roles
+            .entry(r.get(0)?)
+            .or_default()
+            .insert(r.get(1)?, r.get(2)?);
+    }
+    body.insert("roles".into(), json!(roles));
     body.insert(
         "edge_counts".into(),
         counts_json(counts[0], counts[1], Some(counts[2])),

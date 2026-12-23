@@ -140,6 +140,14 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      replaces the facts in one transaction. Other files are indexed as paths with the detector label.
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
+   - Roles: every file has one of `code`, `document`, `test`, `fixture`, `generated` or `data`, from one table
+     (`src/role.rs`). A file no extractor reads as code or a document (configuration, a key, an unread language) is
+     `data` wherever it is. For the others, in this order: a fixture directory, then a generated directory, file-name
+     pattern or header in the leading comments, then `document`, then a test directory or file-name pattern, else
+     `code`. The spans of Rust `#[cfg(test)]` items (a module, or a whole file by inner attribute) are stored with the
+     file, and a definition inside one has the role `test`; an out-of-line `#[cfg(test)] mod x;` marks only the
+     declaration. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
+     nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
@@ -304,13 +312,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 |---|---|
 | `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends |
+| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends, role, `cfg(test)` spans |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
 | `sites` | reference sites with looked-up name, qualifier, site kind, language and conditional silence flag |
 | `edges` | site → symbol or document key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
 
+- **Schema 8:** `files` holds `role` and `test_spans` (§3).
 - **Schema 6:** CRLF, LF and lone CR each end one physical line. A trailing ending adds no extra line.
   Empty text has zero lines. Failed and undecodable inputs cannot prove a line or anchor. A suppressed
   Markdown code site is marked silent and has no edge or targets. A later eligible resolution clears that flag.
@@ -829,7 +838,8 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
   heading text and paths only — not file bodies. Ranking, then `(path, start byte)`: exact qualified name, exact name,
-  prefix, trigram. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
+  prefix, trigram; within one rank by role (code, documents,
+  tests, then fixtures and generated files, then data), then `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
   start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
   from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
   Only code and documents are quoted (§10, "Not quoted").
@@ -840,8 +850,8 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
 - **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
-  skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
-  `resolved` rests on (§7).
+  skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
+  `resolved` rests on (§7), and `roles`: file counts by language and role.
 - Server instructions stay under 4,096 characters and state facts only.
 
 **Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
@@ -881,7 +891,8 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   downloaded as `placeholder`. Cloud-synced folders are not supported (owner decision, 2026-12-06, same record): a
   repository inside one, such as a Desktop or Documents folder that OneDrive backs up, yields an almost empty graph,
   its entries listed as skipped with those reasons.
-- **Not quoted:** an answer quotes a file only when an extractor reads it as code or a document. Any other file (data,
+- **Not quoted:** an answer quotes a file only when an extractor reads it as code or a document (the role table of
+  §3: every other file is `data`). Any other file (data,
   configuration, `.env`, a key) may hold credentials and is answered by name and path only: a client's own read rules do
   not bind an MCP server. A `config` symbol's stored data is never answered. A credential written in source code is
   source code and is quoted.

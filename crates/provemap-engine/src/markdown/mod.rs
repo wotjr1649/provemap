@@ -49,7 +49,7 @@ impl Extractor for Markdown {
         Ok(Extracted {
             sites,
             anchors,
-            symbols: vec![],
+            ..Extracted::default()
         })
     }
     fn resolve(&self, c: &Connection, s: &SiteRow) -> store::Result<Edge> {

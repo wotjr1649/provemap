@@ -14,6 +14,7 @@ pub mod model;
 mod pin;
 mod placement;
 pub mod query;
+pub mod role;
 pub mod rust;
 pub mod settings;
 pub mod store;
