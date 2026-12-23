@@ -1066,9 +1066,11 @@ fn alias_definitions(c: &Connection, cond: &str, p: &[String]) -> Result<HashMap
          -- the forms whose reference may be elsewhere in the statement; an import's is always at its name
          b AS MATERIALIZED (SELECT * FROM every WHERE kind IN ('{use_}', '{export}')),
          own(path, kind, qn, ord, site_path, site_start, site_end, site_kind) AS (
-             -- an import, an export specifier and a `use` without `as` have the reference at their own name
-             SELECT b.path, b.kind, b.qualified_name, b.ordinal, x.path, x.start, x.end, x.kind
-             FROM every AS b JOIN sites x ON {NAMED}
+             -- an import, an export specifier and a `use` without `as` have the reference at their own name; a name
+             -- that leads nowhere, as of a package, has no row in edge_targets, which is asked first
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, t.site_path, t.site_start, t.site_end, t.site_kind
+             FROM every AS b CROSS JOIN edge_targets t
+                 ON t.site_path = b.path AND t.site_start = b.name_start AND t.site_end = b.name_end
              UNION ALL
              -- `use a::b as c`: the last segment of the path, the one of that name closest before `as`
              SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind
@@ -1187,8 +1189,8 @@ fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)>
     let mut declares = declared(&keys);
     if bare || !declares {
         if bare {
-            // every symbol of the name, whatever its qualified name
-            cond = "qualified_name = ?1 OR name = ?1".to_owned();
+            // every symbol of the name; an exact qualified name without a separator has that name
+            cond = "name = ?1".to_owned();
         } else {
             let (name, dotted) = spoken(text);
             cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
