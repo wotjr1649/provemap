@@ -77,6 +77,7 @@ text = "Who calls `_StageTimer.mark`?"
 query = "_StageTimer.mark"
 view = "users"
 today = { tool = "relations", args = { target = "_StageTimer.mark", direction = "in" } }
+total = 15
 found = "git grep -n at 2229fd5: -E \"\\.mark\\(\" -- graphify/cli.py; `stages = _StageTimer(...)` read"
 fact = [
   { at = ["graphify/cli.py:3515"], symbol = "mark", need = "link", found = "method call on a constructed _StageTimer" },

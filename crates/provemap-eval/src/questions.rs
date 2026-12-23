@@ -116,6 +116,25 @@ fn hidden(detail: Option<&Path>, what: &str, error: &anyhow::Error) -> anyhow::E
     }
 }
 
+/// The score of what `call` answers for `q`. An error of an unseen question is not shown: it can quote the question.
+fn scored(
+    q: &Question,
+    detail: Option<&Path>,
+    call: impl FnOnce(&Call) -> Result<(String, bool)>,
+) -> Result<Score> {
+    let Some(c) = q.call() else {
+        return Ok(not_asked(q, "today has no such view"));
+    };
+    match call(&c) {
+        Ok((text, is_error)) => Ok(judge(q, &c.tool, &text, is_error)),
+        Err(e) if q.group == UNSEEN => {
+            let what = "an unseen question could not be asked";
+            Err(hidden(detail, what, &e))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn ask<'a>(
     suite: &'a Suite,
     repo: &Path,
@@ -129,19 +148,7 @@ fn ask<'a>(
     session.ready()?;
     let mut rows = Vec::new();
     for q in &suite.question {
-        let score = match q.call() {
-            Some(c) => {
-                let (text, is_error) = match session.call(&c.tool, &c.args) {
-                    Ok(answer) => answer,
-                    Err(e) if q.group == UNSEEN => {
-                        return Err(hidden(detail, "an unseen question could not be asked", &e));
-                    }
-                    Err(e) => return Err(e),
-                };
-                judge(q, &c.tool, &text, is_error)
-            }
-            None => not_asked(q, "today has no such view"),
-        };
+        let score = scored(q, detail, |c| session.call(&c.tool, &c.args))?;
         rows.push(Row {
             tree: &suite.tree,
             q,

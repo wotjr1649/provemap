@@ -40,14 +40,14 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
   when it can be true: the places of the question that the answer shows (in any status, at any depth) plus `omitted` do
   not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
-  link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a fact is
-  missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its line, or
-  (views users, uses, impact, path) any fact is named without a link. `complete` means what spec.md says: every place is
-  shown with its line.
+  link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a
+  fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
+  line, or (views users, uses, impact, path) any fact is named without a link. `complete` means what spec.md says: every
+  place is shown with its line.
 - **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
 
-By the spec an answer's total counts links only and a question's `total` every use, so a stated total is wrong when it is
-above the question's `total` or below the number of its `link` facts.
+By the spec an answer's total counts links only and a question's `total` every use, so a stated total is wrong when it
+is above the question's `total` or below the number of its `link` facts.
 
 The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
 is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
@@ -69,6 +69,7 @@ step = 1                    # the step whose rules must answer it
 text = "Who calls `parse`?"
 query = "parse"             # the names in the question, or its words
 view = "users"              # users, uses, impact, path, outline or drift; left out when there is none
+total = 1                   # every use of the name; needed for Q2 and Q4
 fact = [
   { at = ["src/a.rs:12"], symbol = "parse", need = "link" },   # the name on that line
   { at = ["docs/a.md"], symbol = "parse" },                    # a row of that file that shows the name
@@ -83,8 +84,9 @@ fact = [
   one route is enough. Each route is judged by itself and the best verdict counts. A question names no route or two, with
   as many facts each.
 - `step` is needed for a `recorded` question; `step = 0` (no step answers it) needs a `note` that says why.
-- `total` (every use of the name), `file = [{ path, uses }]` (test files of a question with more than 30 uses) and
-  `wrong` are optional. A question with `total` lists under `wrong` every line that uses another item of the same name.
+- `total` (every use of the name) is needed for a Q2 or Q4 question; without it a stated `omitted` cannot be checked.
+- `file = [{ path, uses }]` (test files of a question with more than 30 uses) and `wrong` are optional. A question with
+  `total` lists under `wrong` every line that uses another item of the same name.
   `today` names the call today's tools get; without it the view decides.
 
 ## Unseen questions

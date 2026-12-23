@@ -81,6 +81,7 @@ text = "Who calls `begin_startup`?"
 query = "begin_startup"
 view = "users"
 today = { tool = "relations", args = { target = "begin_startup", direction = "in" } }
+total = 2
 found = "git grep -n at 0c13d84: -w begin_startup; receiver `w` comes from Writer::open_placed (main.rs, read)"
 fact = [
   { at = ["crates/provemap/src/main.rs:198"], symbol = "begin_startup", need = "link", found = "method call line" },

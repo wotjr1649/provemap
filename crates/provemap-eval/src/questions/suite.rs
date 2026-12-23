@@ -182,6 +182,12 @@ fn check(q: &Question) -> Result<()> {
         q.group != "recorded" || q.step.is_some(),
         "{id}: a recorded question needs step"
     );
+    // These types ask for uses: without the number of them a stated `omitted` cannot be checked.
+    ensure!(
+        !matches!(q.kind.as_str(), "Q2" | "Q4") || q.total.is_some(),
+        "{id}: a {} question needs total",
+        q.kind
+    );
     ensure!(
         q.step != Some(0) || q.note.is_some(),
         "{id}: step = 0 needs a note that says why"

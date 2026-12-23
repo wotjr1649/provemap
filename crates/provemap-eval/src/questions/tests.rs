@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
+use super::suite::Call;
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
 use super::{
-    Options, Row, budget, detail, head, incomplete, refuse_held_out, results, run, table, unmet,
+    Options, Row, budget, detail, head, incomplete, refuse_held_out, results, run, scored, table,
+    unmet,
 };
 
 fn question() -> Question {
@@ -427,6 +429,23 @@ fn a_step_is_judged_only_on_the_whole_suite() {
 }
 
 #[test]
+fn a_question_that_counts_uses_needs_a_total() {
+    let base = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\nstep = 1\n",
+        "0".repeat(40)
+    );
+    for group in ["recorded", "added", "unseen"] {
+        let parsed = |more: &str| parse(&format!("{base}group = \"{group}\"\n{more}"));
+        for kind in ["Q2", "Q4"] {
+            let question = format!("type = \"{kind}\"\n");
+            assert!(parsed(&question).is_err(), "{kind} {group}");
+            assert!(parsed(&format!("{question}total = 1\n")).is_ok());
+        }
+        assert!(parsed("type = \"Q1\"\n").is_ok());
+    }
+}
+
+#[test]
 fn a_question_file_that_hides_a_question_is_refused() {
     let base = "tree = \"t\"\nrepository = \"r\"\ncommit = \"0000000000000000000000000000000000000000\"\nlicence = \"MIT\"\n[[question]]\nid = \"X\"\ntext = \"t\"\nquery = \"q\"\nfact = [ { at = [\"a.rs:1\"], symbol = \"f\" } ]\n";
     let with = |more: &str| parse(&format!("{base}{more}"));
@@ -837,4 +856,24 @@ fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
         assert!(!format!("{e:#}").contains("s3cret"), "{e:#}");
     }
     assert!(written.unwrap().contains("s3cret"));
+}
+
+#[test]
+fn a_call_that_fails_on_an_unseen_question_says_nothing_of_it() {
+    let mut q = question();
+    q.group = "unseen".into();
+    let why = std::env::temp_dir().join(format!(
+        "provemap-eval-test-call-{}.txt",
+        std::process::id()
+    ));
+    let failing = |_: &Call| -> anyhow::Result<(String, bool)> { anyhow::bail!("error: s3cret") };
+    let unseen = scored(&q, Some(&why), failing).err().unwrap();
+    let written = std::fs::read_to_string(&why);
+    std::fs::remove_file(&why).unwrap();
+    assert!(!format!("{unseen:#}").contains("s3cret"), "{unseen:#}");
+    assert!(written.unwrap().contains("s3cret"));
+    // Any other question keeps its error.
+    q.group = "added".into();
+    let shown = scored(&q, None, failing).err().unwrap();
+    assert!(shown.to_string().contains("s3cret"));
 }
