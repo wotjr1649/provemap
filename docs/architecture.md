@@ -840,7 +840,8 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
   heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
-  do for `relations`, and an import alias matches its definition. Locals and parameters are not results. Ranking: every
+  do for `relations`, and an import alias matches its definition by each of these forms (by `file:name` only an alias
+  bound in that file). Locals and parameters are not results. Ranking: every
   match of the full name is one rank (exact qualified name or path, exact name, `Type::method` / `Type.method` ending,
   `file:name`, an alias's definition), then prefix, then trigram. Within a rank: definitions before bindings (import,
   use, export), then by role (code, documents, tests, then fixtures and generated files, then data), then, among the

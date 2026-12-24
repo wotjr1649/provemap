@@ -2165,7 +2165,7 @@ fn full_name_matches_are_one_rank_ordered_by_role() {
     );
 }
 
-const FORMS: [(&str, &str); 5] = [
+const FORMS: [(&str, &str); 6] = [
     (
         "src/lib.rs",
         "mod shape;\nuse shape::Circle as Round;\npub fn run() -> u32 {\n    Round::new().area()\n}\n",
@@ -2183,6 +2183,11 @@ const FORMS: [(&str, &str); 5] = [
         "import { load as fetchAll } from \"./a\";\nimport { load } from \"./a\";\nexport function go() {\n    fetchAll();\n    load();\n}\n",
     ),
     ("web/c.ts", "export class Other {\n    keep() {}\n}\n"),
+    // a binding whose qualified name is dotted
+    (
+        "web/d.ts",
+        "import * as a from \"./a\";\nexport namespace Wrap {\n    export import again = a.load;\n}\n",
+    ),
 ];
 
 fn found(data: &Path, target: &str) -> String {
@@ -2213,7 +2218,7 @@ fn found(data: &Path, target: &str) -> String {
 #[test]
 fn any_reasonable_form_of_a_target_reaches_the_definition() {
     let data = graph("target_forms", &FORMS);
-    for (target, expected) in [
+    let forms = [
         ("save", "web/a.ts Store.save"),
         ("save()", "web/a.ts Store.save"),
         ("Store.save", "web/a.ts Store.save"),
@@ -2228,11 +2233,49 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         ("fetchAll", "web/a.ts load"),
         ("load", "web/a.ts load"),
         ("Round", "src/shape.rs shape::Circle"),
+        // the alias in every other form a target takes
+        ("web/b.ts:fetchAll", "web/a.ts load"),
+        ("web/b.ts:fetchAll()", "web/a.ts load"),
+        ("b.ts:fetchAll", "web/a.ts load"),
+        ("web\\b.ts:fetchAll", "web/a.ts load"),
+        ("WEB/B.TS:fetchAll", "web/a.ts load"),
+        ("Wrap.again", "web/a.ts load"),
+        ("Wrap::again", "web/a.ts load"),
+        ("Wrap.again()", "web/a.ts load"),
+        ("d.ts:again", "web/a.ts load"),
+        ("d.ts:Wrap.again", "web/a.ts load"),
+        // and only inside the file it names
+        ("c.ts:fetchAll", "not_found"),
         // several are listed, never one chosen
         ("keep", "web/a.ts Store.keep, web/c.ts Other.keep"),
         ("nothing::here", "not_found"),
-    ] {
+    ];
+    for (target, expected) in forms {
         assert_eq!(found(&data, target), expected, "{target}");
+        // `explore` of the same text lists every definition `relations` reaches by it
+        let answer = ask(&data, "explore", json!({"query": target}));
+        let listed: Vec<_> = answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                format!(
+                    "{} {}",
+                    i["path"].as_str().unwrap(),
+                    i["qualified_name"].as_str().unwrap()
+                )
+            })
+            .collect();
+        if expected == "not_found" {
+            assert!(
+                !listed.contains(&"web/a.ts load".into()),
+                "{target}: {answer}"
+            );
+        } else {
+            for definition in expected.split(", ") {
+                assert!(listed.contains(&definition.into()), "{target}: {answer}");
+            }
+        }
     }
     for (query, path, name) in [
         ("Circle::area", "src/shape.rs", "area"),
@@ -2242,6 +2285,8 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         ("fetchAll", "web/a.ts", "load"),
         ("Round", "src/shape.rs", "Circle"),
         ("load", "web/a.ts", "load"),
+        ("web/b.ts:fetchAll", "web/a.ts", "load"),
+        ("Wrap.again", "web/a.ts", "load"),
     ] {
         let answer = ask(&data, "explore", json!({"query": query}));
         let first = &answer["items"][0];
