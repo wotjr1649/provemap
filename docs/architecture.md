@@ -1251,6 +1251,11 @@ SEP      = two or more spaces
   not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
   `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
   links and the text say with `not proven`, and the alias note names it when such a file's lines are listed.
+- **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
+  that other: a `resolved` link, or a candidate set of Rust, which follows its syntax and paths. A set gathered by the
+  name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what
+  it does not hold, so the line is open. A name a file takes apart of something (`const { a } = ...`) is a member of
+  it, at module level too.
 - **Views of one thing:** `uses` lists the sites inside the definition, those of the functions written inside it
   included, one row for each name and target: proven links, then `possible` ones, then unlinked names, external ones
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,

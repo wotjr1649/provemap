@@ -1576,3 +1576,77 @@ fn explore_names_the_references_that_no_longer_hold() {
     let (_, sound) = f.explore("target.md", "drift");
     assert!(sound.contains("\nno drift in target.md\n"), "{sound}");
 }
+
+/// A candidate set gathered by name says nothing about what it does not hold, and a name taken apart at module level
+/// is a member of what it was taken from: neither line is accounted for.
+#[test]
+fn explore_leaves_a_line_open_that_only_a_name_search_gave_to_another() {
+    let f = Fixture::new();
+    f.files(&[
+        ("package.json", "{\"name\": \"pe\", \"version\": \"1.0.0\"}\n"),
+        ("src/m.ts", "export function parse(s: string): number {\n  return s.length;\n}\n"),
+        ("src/p.ts", "export class P {\n  parse(s: string) { return s; }\n}\n"),
+        (
+            "src/use.ts",
+            "export async function d() {\n  const m = await import(\"./m\");\n  return m.parse(\"z\");\n}\n",
+        ),
+        (
+            "src/taken.ts",
+            "export async function e() {\n  const { parse: q } = await import(\"./m\");\n  return q(\"z\");\n}\n",
+        ),
+        (
+            "src/top.ts",
+            "const { parse } = await import(\"./m\");\nexport const n = parse(\"top\");\n",
+        ),
+        ("lib/req.js", "const { parse } = require(\"../src/m\");\nexports.n = parse(\"js\");\n"),
+        ("lib/own.js", "function parse(s) { return s; }\nmodule.exports = parse;\n"),
+        ("lib/a.js", "export const wrapped = make();\nexport class W {\n  wrapped() {}\n}\n"),
+        ("lib/b.js", "export function h() {\n  return wrapped();\n}\n"),
+        ("py/a.py", "factory = make()\n\nclass C:\n    def factory(self):\n        pass\n"),
+        ("py/b.py", "def run():\n    return factory()\n"),
+    ]);
+    f.run("index");
+    let parse = f.explore("src/m.ts:parse", "users").1;
+    for line in [
+        "src/use.ts:3  return m.parse(\"z\");",
+        "q is an alias of parse (src/taken.ts:2)",
+        "src/taken.ts:3  return q(\"z\");",
+        "src/top.ts:1  const { parse } = await import(\"./m\");",
+        "src/top.ts:2  export const n = parse(\"top\");",
+        "lib/req.js:2  exports.n = parse(\"js\");",
+    ] {
+        assert!(parse.contains(line), "{line}: {parse}");
+    }
+    assert!(
+        !parse.contains("no users") && !parse.contains("complete by name"),
+        "{parse}"
+    );
+    let wrapped = f.explore("lib/a.js:wrapped", "users").1;
+    assert!(
+        wrapped.contains("lib/b.js:2  return wrapped();"),
+        "{wrapped}"
+    );
+    let factory = f.explore("py/a.py:factory", "users").1;
+    assert!(factory.contains("py/b.py:2  return factory()"), "{factory}");
+}
+
+/// Rust's own syntax is a rule: `x.name()` never calls a free function.
+#[test]
+fn explore_takes_rust_method_syntax_as_another_item() {
+    let f = Fixture::new();
+    f.files(&[
+        ("Cargo.toml", "[package]\nname = \"m\"\nedition = \"2024\"\n"),
+        (
+            "src/lib.rs",
+            "pub mod other;\npub fn parse() {}\npub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n\
+             pub fn on_a_value<T>(x: T) {\n    x.parse();\n}\n",
+        ),
+        ("src/other.rs", "pub fn parse() {}\n"),
+    ]);
+    f.run("index");
+    let answer = f.explore("src/lib.rs:parse", "users").1;
+    assert!(
+        !answer.contains("x.parse();") && answer.contains("no users"),
+        "{answer}"
+    );
+}

@@ -230,7 +230,7 @@ struct Judge<'a> {
 }
 
 impl Judge<'_> {
-    fn target(&self, name: &Name, key: &Key) -> Verdict {
+    fn target(&self, name: &Name, key: &Key, path: &str) -> Verdict {
         if self.known.contains(key) {
             Verdict::Listed
         } else if is_binding(&key.kind) {
@@ -247,13 +247,15 @@ impl Judge<'_> {
             }
         } else {
             match self.targets.get(key) {
-                Some(t) if t.local => Verdict::Local(t.at),
+                // a name of the file taken apart of something is a member of it, at module level too
+                Some(t) if t.local || key.path == path => Verdict::Local(t.at),
                 _ => Verdict::Explained,
             }
         }
     }
 
-    fn judge(&self, name: &Name, path: &str, at: usize) -> Verdict {
+    fn judge(&self, name: &Name, doc: &Doc, at: usize) -> Verdict {
+        let path = doc.path.as_str();
         let place = (path.to_owned(), at);
         if let Some(site) = name.sites.get(&place) {
             let targets = &site.targets;
@@ -261,7 +263,7 @@ impl Judge<'_> {
             return match site.status.as_str() {
                 "resolved" => targets
                     .first()
-                    .map_or(Verdict::Explained, |t| self.target(name, t)),
+                    .map_or(Verdict::Explained, |t| self.target(name, t, path)),
                 "candidate" if known => Verdict::Listed,
                 // A list cut at its limit may have left out what is asked about.
                 "candidate" if targets.len() >= self.candidates => {
@@ -269,6 +271,9 @@ impl Judge<'_> {
                 }
                 "candidate" if targets.iter().any(|t| is_binding(&t.kind)) => {
                     Verdict::Open("text", "import not proven")
+                }
+                "candidate" if by_name_alone(&doc.info.language, site.reason.as_deref()) => {
+                    Verdict::Open("text", why(site.reason.as_deref()))
                 }
                 "candidate" => Verdict::Explained,
                 _ if site.import => Verdict::Open("import", "not proven"),
@@ -278,9 +283,19 @@ impl Judge<'_> {
         match name.defs.get(&place) {
             Some(key) if self.known.contains(key) => Verdict::Listed,
             Some(key) if is_binding(&key.kind) => Verdict::Open("import", "not proven"),
-            Some(key) => self.target(name, key),
+            Some(key) => self.target(name, key, path),
             None => Verdict::Unknown,
         }
+    }
+}
+
+/// Whether a candidate set was gathered by the name alone, so that what it does not hold is not ruled out: every set
+/// of a tier-1 adapter, and a member of an unknown receiver in TypeScript. Rust's sets follow its syntax and paths.
+fn by_name_alone(language: &str, reason: Option<&str>) -> bool {
+    match language {
+        "go" | "java" | "javascript" | "python" => true,
+        "typescript" | "tsx" => reason == Some("receiver_unknown"),
+        _ => false,
     }
 }
 
@@ -436,7 +451,7 @@ fn alias_uses(
         let verdict = if doc.changed {
             Verdict::Unknown
         } else {
-            judge.judge(&facts, &doc.path, at)
+            judge.judge(&facts, doc, at)
         };
         let level = match verdict {
             Verdict::Listed | Verdict::Explained => continue,
@@ -560,7 +575,7 @@ pub(super) fn search(
             let verdict = if doc.changed {
                 Verdict::Open("text", "changed since indexed")
             } else {
-                judge.judge(&by_name[name], path, at)
+                judge.judge(&by_name[name], doc, at)
             };
             let open = match verdict {
                 Verdict::Listed | Verdict::Explained => continue,
