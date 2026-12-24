@@ -165,10 +165,12 @@ pub(super) fn rows(
     for edge in edges {
         let targets = edge_targets(c, &edge)?;
         for target in &targets {
-            // a link to a file holds whatever the file says; one to something in it may not once the file changed
+            // a link to a file holds while the file is there, whatever it says; one to something in it only while the file
+            // can be read as it was indexed
+            let whole = *target == Key::file(&target.path);
             let held = match files.load(&target.path)? {
-                Ok(doc) => *target == Key::file(&target.path) || !doc.changed,
-                Err(why) => why != "missing",
+                Ok(doc) => whole || !doc.changed,
+                Err(why) => whole && why != "missing",
             };
             if !held {
                 files.check(&target.path, warnings)?;

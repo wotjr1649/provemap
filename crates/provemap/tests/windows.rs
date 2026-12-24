@@ -2513,6 +2513,21 @@ fn explore_names_what_it_could_not_read_where_it_says_nothing() {
     assert!(!drift.contains("no drift"), "{drift}");
     assert!(drift.contains("not read ("), "{drift}");
     drop(locked);
+    // a link into a file that cannot be read is not known to hold
+    f.files(&[
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("docs/into.md", "`src/a.ts#alpha`\n"),
+    ]);
+    f.run("index");
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("한글/src/a.ts"))
+        .unwrap();
+    let (_, drift) = f.explore("docs/into.md", "drift");
+    assert!(!drift.contains("no drift"), "{drift}");
+    assert!(drift.contains("not answered for docs/into.md\n"), "{drift}");
+    drop(locked);
 }
 
 #[test]
