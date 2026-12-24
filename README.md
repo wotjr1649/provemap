@@ -1,11 +1,12 @@
 # provemap
 
-Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
-relations are resolved, candidate or unresolved, never guessed.
+Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read and says
+how each place is known: `exact`, `scoped` and `import` are proven links, everything else is marked as `possible` or
+as text.
 
 > **Windows development build** — a CLI and an MCP server with one read-only tool, not released. Host acceptance is
-> still open ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) is approved and
-> not yet built.
+> still open ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) is being built:
+> the plain-text answers of step 1 are in, the later steps are not.
 
 ## Try it on Windows
 

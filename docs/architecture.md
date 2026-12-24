@@ -1199,8 +1199,7 @@ warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path}
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"
-another  = "another item: " N " lines of " name                        (name is module.member; one line each)
-another  = "another item: " N " lines of " name                         (module.member, one line per module)
+another  = "another item: " N " lines of " name                        (name is module.member; one line per module)
 block    = 4SP N SEP source                                         (the body of the definition above it)
            ["the rest of " name ": " path ":" N "-" N]
 shell    = "exact text" [" in Bash" | " in PowerShell"] ": rg -n -F -- " quoted
@@ -1294,8 +1293,8 @@ SEP      = two or more spaces
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
-- **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
-  (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
+- **What a cut says:** a place left out or only counted forbids `complete`: test lines counted instead of listed,
+  other lines left out (`omitted` counts both), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
   number. The other stages are `line numbers` and `further rows` (in `uses` and `outline`, whose rows are counted
   by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
