@@ -59,6 +59,8 @@ pub(super) struct Places {
     pub open_ends: BTreeSet<String>,
     /// Matches in data files, which are counted and never quoted: lines and files.
     pub data: (usize, usize),
+    /// The imports that bind a definition asked about and are not proven: the path and line of each.
+    pub bound: Vec<(String, usize)>,
     pub warnings: Warnings,
     /// The answer cannot know that nothing is left out.
     pub unsure: bool,

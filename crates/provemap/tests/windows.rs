@@ -1155,7 +1155,7 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
     }
     let by_c = users("by_c");
     assert!(
-        open(&by_c) && by_c.contains("\nnot read: tool.c (language not indexed)\n"),
+        open(&by_c) && by_c.contains("\nnot read (language not indexed): tool.c\n"),
         "{by_c}"
     );
     assert!(!by_c.contains("int main"), "{by_c}");
@@ -1221,9 +1221,52 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
     fs::write(f.0.join("한글").join("ts/latin.ts"), b"// caf\xe9\n").unwrap();
     let aliased = users("aliased");
     assert!(
-        open(&aliased) && aliased.contains("\nnot read: ts/latin.ts (unsupported_encoding)\n"),
+        open(&aliased) && aliased.contains("\nnot read (unsupported_encoding): ts/latin.ts\n"),
         "{aliased}"
     );
+}
+
+#[test]
+fn explore_lists_unproven_test_lines_by_number_before_it_counts_them() {
+    let f = Fixture::new();
+    // the import leads nowhere, so it is a binding of the name that is not proven
+    let lazy = "import { many } from \"../gone\";\nexport function late() {\n    many();\n    many();\n}\n";
+    // it binds the name and uses nothing, so only the note names its line once the import lines are left out
+    let idle = "// it uses nothing\nimport { many } from \"../gone\";\n";
+    let mut files: Vec<(String, &str)> = (0..70)
+        .map(|i| (format!("ts/tests/t{i:02}.test.ts"), lazy))
+        .collect();
+    files.push(("ts/tests/idle.test.ts".to_owned(), idle));
+    files.push(("ts/m.ts".to_owned(), "export function many() {}\n"));
+    // ten files in a language the graph does not index: eight are named
+    files.extend((0..10).map(|i| (format!("c{i}.c"), "int x = many();\n")));
+    f.files(
+        &files
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect::<Vec<_>>(),
+    );
+    f.run("index");
+    let answer = f.explore("many", "users").1;
+    assert!(answer.chars().count() <= 4000, "{}", answer.chars().count());
+    for expected in [
+        "\nNOT complete, 211 lines open:\n",
+        "\ntest lines, text:\n  ts/tests/t00.test.ts  3,4\n",
+        "\n  ts/tests/t69.test.ts  3,4\n",
+        "\nalso bound by an import that is not proven: 70 in files listed here\n",
+        "\nalso bound by an import that is not proven: ts/tests/idle.test.ts:2\n",
+        "\nnot read (language not indexed): c0.c, c1.c, c2.c, c3.c, c4.c, c5.c, c6.c, c7.c, 2 more\n",
+        "\nomitted 0 uses, 71 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?} in {answer}");
+    }
+    for gone in [
+        "bound by import()",
+        "import, not proven",
+        "counted per file",
+    ] {
+        assert!(!answer.contains(gone), "{gone:?} in {answer}");
+    }
 }
 
 #[test]

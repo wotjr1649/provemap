@@ -1622,6 +1622,13 @@ fn indirect_users_mentions_counted_names_and_refusals_read() {
     assert_eq!(places(&text(drift)), ["d.md:4 scripts/a.sh"]);
     let found = "explore KEY_1  graph 1, current\nno definition of KEY_1; lines that contain it:\na.rs\n  -  5,9  text\n";
     assert_eq!(places(&text(found)), ["a.rs:5 KEY_1", "a.rs:9 KEY_1"]);
+    // lines listed by number are open places, as their rows would be
+    let numbered = "explore f view=users  graph 1, current\nf  fn  a.rs:1\ntest lines, text:\n  tests/a.rs  31,40\n";
+    assert_eq!(
+        places(&text(numbered)),
+        ["a.rs:1 f", "tests/a.rs:31 f", "tests/a.rs:40 f"]
+    );
+    assert!(text(numbered).open);
     let refused = "explore f view=uses  graph 1, current\nf  fn  a.rs:1\nf  fn  b.rs:1\nseveral definitions; ask with one of them\n";
     assert!(text(refused).refused);
     assert!(text(refused).claims.is_empty());
@@ -1707,6 +1714,98 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
             "a counted line lowers what omitted must cover",
             open(&(count("exact", "1 line") + "omitted 1 use, 0 other lines\n")),
             P,
+        ),
+        // test lines of level `text` listed by number: each a place without a link, as an open row of that level
+        (
+            "as open rows",
+            open("  text, not proven  tests/confine.rs:31,40\n"),
+            C,
+        ),
+        (
+            "as numbers under one head",
+            open("test lines, text:\n  tests/confine.rs  31,40\n"),
+            C,
+        ),
+        (
+            "complete beside them",
+            complete("test lines, text:\n  tests/confine.rs  31,40\n"),
+            W,
+        ),
+        (
+            "there is no line 0",
+            open("test lines, text:\n  tests/confine.rs  0,31,40\n"),
+            W,
+        ),
+        (
+            "nor a number left empty",
+            open("test lines, text:\n  tests/confine.rs  31,,40\n"),
+            W,
+        ),
+        (
+            "nor a list that goes on",
+            open("test lines, text:\n  tests/confine.rs  31,40,\n"),
+            W,
+        ),
+        (
+            "a torn row of numbers",
+            open("test lines, text:\n  tests/confine.rs  31,40"),
+            W,
+        ),
+        (
+            "numbers under the head of another level",
+            open("test lines, exact:\n  tests/confine.rs  31,40\n"),
+            W,
+        ),
+        // files not read, one line for a reason
+        (
+            "one file to a line",
+            open("not read: tests/confine.rs (too large)\n"),
+            P,
+        ),
+        (
+            "several to a line",
+            open("not read (too large): src/big.rs, \"src/a, b.rs\", tests/confine.rs\n"),
+            P,
+        ),
+        (
+            "the files a cut list names stay named",
+            open("not read (too large): tests/confine.rs, 2 more\n"),
+            P,
+        ),
+        (
+            "a file only counted is not named",
+            open("not read (too large): src/big.rs, 2 more\n"),
+            W,
+        ),
+        (
+            "a list without its commas names nothing",
+            open("not read (too large): src/big.rs tests/confine.rs\n"),
+            W,
+        ),
+        (
+            "nor a bare name with a space",
+            open("not read (too large): src/a b.rs, tests/confine.rs\n"),
+            W,
+        ),
+        (
+            "a torn list",
+            open("not read (too large): tests/confine.rs"),
+            W,
+        ),
+        (
+            "complete beside a list of unread files",
+            complete("not read (too large): src/big.rs\n"),
+            W,
+        ),
+        (
+            "complete beside a list it cannot read",
+            complete("not read (too large):\n"),
+            W,
+        ),
+        (
+            "a note about bound imports in listed files is no place",
+            complete("also bound by an import that is not proven: 5 in files listed here\n"),
+            C,
         ),
         // the completeness claim
         (

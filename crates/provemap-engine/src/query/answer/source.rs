@@ -63,6 +63,8 @@ pub(super) type Read = std::result::Result<Arc<Doc>, &'static str>;
 #[derive(Debug, Default)]
 pub(super) struct Warnings {
     pub lines: BTreeSet<String>,
+    /// The files not read, as path tokens, by why.
+    pub unread: BTreeMap<String, BTreeSet<String>>,
     /// A file the answer shows, or would, no longer matches the graph.
     pub stale: bool,
 }
@@ -77,9 +79,15 @@ impl Warnings {
     }
 
     pub fn unread(&mut self, path: &str, why: &str) {
-        self.lines
-            .insert(format!("not read: {} ({why})", render::path_token(path)));
+        self.unread
+            .entry(why.to_owned())
+            .or_default()
+            .insert(render::path_token(path));
         self.stale |= why == "missing";
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.unread.is_empty()
     }
 }
 

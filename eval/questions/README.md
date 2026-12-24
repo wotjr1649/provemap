@@ -74,14 +74,16 @@ JSON. The rules above are the same for both. In the text form:
   `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
   indirect row.
 - A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
-  lines, so it can complete the file's entry. Counts under other levels are no uses. A file has one count for a level; a
+  lines, so it can complete the file's entry. Counts under other levels are no uses. Line numbers in place of the count
+  under `test lines, text:` are listed places without a link. A file has one count for a level; a
   repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
   shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
 - `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
   row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
   A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
   scorer does not know included, does.
-- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or `not read:`.
+- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:`, `not read (why):` with a
+  list of files, or `not read:` with one. A file the list only counts (`N more`) is not named.
 - A last line without its newline is torn and does not count.
 
 ## Writing a question

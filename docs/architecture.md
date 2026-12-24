@@ -1190,6 +1190,7 @@ header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "st
 subject  = name SEP kind SEP path ":" N [SEP level]                 (level only in a list of users without a view)
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
          | "also bound by an import that is not proven: " path ":" N
+         | "also bound by an import that is not proven: " N " in files listed here"
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
 row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
@@ -1200,12 +1201,13 @@ status   = "complete by name" [", direct users"] | "NOT complete, " N " lines op
          | "NOT complete, places left out" | "no users"
 open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
 counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
+listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
 ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
-warning  = "changed since indexed: " path | "not read: " path " (" why ")"
+warning  = "changed since indexed: " path | "not read (" why "): " path {", " path} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"
@@ -1251,9 +1253,14 @@ SEP      = two or more spaces
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
-- **Test lines become counts** one level at a time (`exact`, `scoped`, `possible`, `text`, `text only`), only as many
-  levels as the answer needs, so an unproven line keeps its number while it fits. The unproven import lines of test files
-  are left out with the comment, string, document and import lines.
+- **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
+  counts the rest; the reader also takes `not read: path (why)`, one file to a line. After source lines and definition
+  names, the notes of unproven bindings in files whose lines the answer lists become one number. A line number under
+  `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
+- **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the
+  `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line
+  keeps its number while it fits. The unproven import lines of test files are left out with the comment, string, document
+  and import lines.
 - **What `omitted` counts:** `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are
   or may be uses: the levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment,
   string, document and import lines, and matches the answer shows to be another definition. In a question of the view

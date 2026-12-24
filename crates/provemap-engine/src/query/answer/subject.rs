@@ -41,7 +41,7 @@ pub(super) struct Subject {
 }
 
 /// Definitions listed by `also named` and unproven imports listed by their note before the rest is only counted.
-const NAMED_SHOWN: usize = 5;
+pub(super) const NAMED_SHOWN: usize = 5;
 
 pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
     let (_, keys) = named_targets(c, query)?;
@@ -249,12 +249,6 @@ pub(super) fn notes(
             shown.push(format!("{} more", subject.also.len() - NAMED_SHOWN));
         }
         notes.push(format!("also named {}", shown.join(", ")));
-    }
-    for def in subject.bound.iter().take(NAMED_SHOWN) {
-        notes.push(format!(
-            "also bound by an import that is not proven: {}",
-            place(files, def, warnings)?
-        ));
     }
     Ok(notes)
 }

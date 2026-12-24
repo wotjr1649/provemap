@@ -3,6 +3,7 @@
 
 use super::places::{LineAt, Places};
 use super::source::Doc;
+use super::subject::NAMED_SHOWN;
 use super::*;
 use std::fmt::Write as _;
 
@@ -11,6 +12,8 @@ const SOURCE_CHARS: usize = 200;
 /// Functions with no user that an impact answer names before it counts the rest, and open ends likewise.
 const NO_USER_SHOWN: usize = 8;
 const ENDS_SHOWN: usize = 12;
+/// Files not read that one line names before it counts the rest.
+const UNREAD_SHOWN: usize = 8;
 
 /// A name or a path as one token: bare, or a JSON string.
 fn token(s: &str, quote_colon: bool) -> String {
@@ -72,13 +75,15 @@ struct Cut {
     source: usize,
     /// Uses from the end that lose the name of the definition around them.
     names: usize,
+    /// 1: the notes of unproven bindings in files whose lines are listed become one number.
+    folded: usize,
     /// Indirect users left out, the farthest first.
     indirect: usize,
     /// 1: the functions on the way with no linked user are left out.
     walk: usize,
     /// 1: the lines that only name it, the lines that only import it and the unproven imports of test files are left out.
     mentions: usize,
-    /// How many of `IN_TURN` have their test lines given as a count per file.
+    /// How many of `IN_TURN` have been done to the test lines.
     tests: usize,
     /// `possible` uses left out.
     possible: usize,
@@ -90,9 +95,19 @@ struct Cut {
     direct: usize,
 }
 
-/// The order in which the test lines of a level become counts: a proven line needs no second look, so a count says
-/// enough of it; an unproven one is what the reader has to open, so its number is kept longest.
-const IN_TURN: [&str; 5] = ["exact", "scoped", "possible", "text", "text only"];
+/// Lists the `text` test lines by number, without their reasons and source.
+const BY_NUMBER: &str = "text by number";
+
+/// The order in which the test lines of a level get shorter. A proven line needs no second look, so a count says enough
+/// of it; an unproven one is what the reader has to open, so its number is kept longest.
+const IN_TURN: [&str; 6] = [
+    "exact",
+    "scoped",
+    BY_NUMBER,
+    "possible",
+    "text",
+    "text only",
+];
 
 /// Whether a line of `level` is or may be a use, as every level but `import` is: what `omitted` books under uses.
 fn may_be_use(level: &str) -> bool {
@@ -110,12 +125,16 @@ struct Rendered<'a> {
     /// Whether any test line was given as a count.
     counted_tests: bool,
     others: Counted,
+    /// The `text` test lines listed by number: rank and path, then the lines.
+    by_number: BTreeMap<(u8, &'a str), Vec<usize>>,
+    /// The files with a line number in the answer.
+    listed: BTreeSet<&'a str>,
     /// Uses and other lines that are neither listed nor counted.
     omitted: (usize, usize),
     what: Vec<&'static str>,
 }
 
-impl Rendered<'_> {
+impl<'a> Rendered<'a> {
     fn line(&mut self, line: impl AsRef<str>) {
         self.out.push_str(line.as_ref());
         self.out.push('\n');
@@ -129,7 +148,7 @@ impl Rendered<'_> {
         }
     }
 
-    /// Whether the test lines of `level` are counted instead of listed.
+    /// Whether the test lines of `level` are counted instead of listed; of `BY_NUMBER`, whether it is its turn.
     fn counts(&self, level: &str) -> bool {
         IN_TURN[..self.cut.tests].contains(&level)
     }
@@ -199,6 +218,7 @@ impl Rendered<'_> {
                 }
             }
             if !rows.is_empty() {
+                self.listed.insert(path);
                 self.line(path_token(path));
                 rows.iter().for_each(|row| self.line(row));
             }
@@ -236,7 +256,7 @@ impl Rendered<'_> {
                 "NOT complete, {} open:",
                 plural(found.open.len(), "line")
             ));
-        } else if found.unsure || !found.warnings.lines.is_empty() || left_out {
+        } else if found.unsure || !found.warnings.is_empty() || left_out {
             self.line("NOT complete, places left out");
         } else if found.uses.is_empty() {
             self.line("no users");
@@ -267,6 +287,9 @@ impl Rendered<'_> {
                 self.omitted.1 += 1;
             } else if open.test && self.counts(open.level) {
                 self.count_test(open.level, &at.1);
+            } else if open.test && open.level == "text" && self.counts(BY_NUMBER) {
+                self.listed.insert(&at.1);
+                self.by_number.entry((at.0, &at.1)).or_default().push(at.2);
             } else if dropped {
                 self.omit(open.level, 1);
             } else if !is_possible && seen_unlinked > unlinked - self.cut.unlinked {
@@ -275,6 +298,7 @@ impl Rendered<'_> {
                 let files = self.others.entry(open.level).or_default();
                 *files.entry(directory.to_owned()).or_default() += 1;
             } else {
+                self.listed.insert(&at.1);
                 let level = match open.reason {
                     Some(reason) => format!("{}, {reason}", open.level),
                     None => open.level.to_owned(),
@@ -329,6 +353,12 @@ impl Rendered<'_> {
                     rows.iter().for_each(|row| self.line(row));
                 }
             }
+            if head == "test lines" && !self.by_number.is_empty() {
+                self.line("test lines, text:");
+                for ((_, path), lines) in std::mem::take(&mut self.by_number) {
+                    self.line(format!("  {}  {}", path_token(path), numbers(&lines)));
+                }
+            }
         }
     }
 
@@ -342,6 +372,7 @@ impl Rendered<'_> {
             self.line("indirect users:");
             let mut path = "";
             for user in kept {
+                self.listed.insert(&user.path);
                 if user.path != path {
                     path = &user.path;
                     self.line(path_token(path));
@@ -401,6 +432,7 @@ impl Rendered<'_> {
             self.line("comments, strings and documents:");
             let mut merged: BTreeMap<(u8, &str, &str), Vec<usize>> = BTreeMap::new();
             for (at, kind) in &found.mentions {
+                self.listed.insert(&at.1);
                 merged.entry((at.0, &at.1, kind)).or_default().push(at.2);
             }
             for ((_, path, kind), lines) in merged {
@@ -414,6 +446,18 @@ impl Rendered<'_> {
         for warning in &found.warnings.lines {
             self.line(warning);
         }
+        for (why, paths) in &found.warnings.unread {
+            let shown: Vec<&str> = paths
+                .iter()
+                .take(UNREAD_SHOWN)
+                .map(String::as_str)
+                .collect();
+            let more = match paths.len() - shown.len() {
+                0 => String::new(),
+                n => format!(", {n} more"),
+            };
+            self.line(format!("not read ({why}): {}{more}", shown.join(", ")));
+        }
         let (lines, files) = found.data;
         if lines > 0 {
             self.line(format!(
@@ -422,6 +466,24 @@ impl Rendered<'_> {
                 plural(files, "file")
             ));
         }
+    }
+
+    /// The notes of unproven bindings, which go at `at`, behind the definitions.
+    fn bound_notes(&mut self, at: usize) {
+        let found = self.found;
+        let (folded, apart): (Vec<_>, Vec<_>) = found
+            .bound
+            .iter()
+            .partition(|b| self.cut.folded > 0 && self.listed.contains(b.0.as_str()));
+        let note = "also bound by an import that is not proven:";
+        let mut notes = String::new();
+        for (path, line) in apart.iter().take(NAMED_SHOWN) {
+            let _ = writeln!(notes, "{note} {}:{line}", path_token(path));
+        }
+        if !folded.is_empty() {
+            let _ = writeln!(notes, "{note} {} in files listed here", folded.len());
+        }
+        self.out.insert_str(at, &notes);
     }
 
     fn footer(&mut self) {
@@ -470,6 +532,8 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
         tests: Counted::new(),
         counted_tests: false,
         others: Counted::new(),
+        by_number: BTreeMap::new(),
+        listed: BTreeSet::new(),
         omitted: (0, 0),
         what: vec![],
     };
@@ -479,6 +543,7 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
     r.counted();
     r.indirect();
     r.tail();
+    r.bound_notes(head.len());
     r.footer();
     r.out
 }
@@ -513,9 +578,10 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
     .collect();
     type Step = (fn(&mut Cut) -> &mut usize, usize);
     let walk = usize::from(!found.no_user.is_empty() || !found.open_ends.is_empty());
-    let steps: [Step; 10] = [
+    let steps: [Step; 11] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),
         (|c| &mut c.names, found.uses.len()),
+        (|c| &mut c.folded, usize::from(!found.bound.is_empty())),
         (|c| &mut c.indirect, found.indirect.len()),
         // The lists of the walk go with the indirect users they are about.
         (|c| &mut c.walk, walk),
