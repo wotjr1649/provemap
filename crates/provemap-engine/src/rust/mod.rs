@@ -18,7 +18,7 @@ use crate::store;
 use rusqlite::Connection;
 
 /// Bump whenever the facts the Rust extractor stores for the same bytes change (architecture §2, engine identity).
-pub const EXTRACTOR_VERSION: u32 = 4;
+pub const EXTRACTOR_VERSION: u32 = 5;
 /// Bump whenever the edge the Rust binder gives the same graph changes.
 pub const RESOLVER_VERSION: u32 = 1;
 

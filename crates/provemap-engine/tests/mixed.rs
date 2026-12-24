@@ -2165,6 +2165,93 @@ fn full_name_matches_are_one_rank_ordered_by_role() {
     );
 }
 
+#[test]
+fn only_what_every_build_without_tests_leaves_out_is_a_test_range() {
+    // the file, what it holds and whether that is test code
+    let forms = [
+        ("outer", "#[cfg(test)]\nmod m {}\n", true),
+        ("all", "#[cfg(all(unix, test))]\nmod m {}\n", true),
+        ("inner", "mod m {\n    #![cfg(test)]\n}\n", true),
+        ("file", "#![cfg(test)]\npub fn f() {}\n", true),
+        (
+            "beside",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\n#[cfg(test)]\nmod m {}\n",
+            true,
+        ),
+        (
+            "any",
+            "#[cfg(any(test, feature = \"x\"))]\nmod m {}\n",
+            false,
+        ),
+        ("not", "#[cfg(not(test))]\nmod m {}\n", false),
+        // the module is there without the condition of the `cfg_attr`
+        (
+            "feature",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "when_test",
+            "#[cfg_attr(test, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "debug",
+            "#[cfg_attr(debug_assertions, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested",
+            "#[cfg_attr(feature = \"x\", cfg_attr(test, cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested_in_test",
+            "#[cfg_attr(test, cfg_attr(feature = \"x\", cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "listed",
+            "#[cfg_attr(feature = \"x\", allow(unused), cfg(all(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "inner_cfg_attr",
+            "mod m {\n    #![cfg_attr(feature = \"x\", cfg(test))]\n}\n",
+            false,
+        ),
+        (
+            "file_cfg_attr",
+            "#![cfg_attr(feature = \"x\", cfg(test))]\npub fn f() {}\n",
+            false,
+        ),
+    ];
+    let files: Vec<_> = forms
+        .iter()
+        .map(|(name, text, _)| (format!("src/{name}.rs"), *text))
+        .collect();
+    let files: Vec<_> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let data = graph("test_ranges", &files);
+    let marked: Vec<String> = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let sql = "SELECT path FROM files WHERE test_spans <> '[]' ORDER BY path";
+            let mut st = c.prepare(sql)?;
+            Ok(st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap()
+        .value;
+    let mut expected: Vec<String> = forms
+        .iter()
+        .filter(|form| form.2)
+        .map(|form| format!("src/{}.rs", form.0))
+        .collect();
+    expected.sort();
+    assert_eq!(marked, expected);
+}
+
 const FORMS: [(&str, &str); 6] = [
     (
         "src/lib.rs",

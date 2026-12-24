@@ -147,7 +147,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      pattern or header in the leading comments, then `document`, then a test directory or file-name pattern, else
      `code`. The spans of Rust `#[cfg(test)]` items (a module, or a whole file by inner attribute) are stored with the
      file, and a definition inside one has the role `test`; an out-of-line `#[cfg(test)] mod x;` marks only the
-     declaration. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
+     declaration. A `cfg(test)` listed in a `cfg_attr` marks nothing: the item is there in a build without tests
+     whenever that condition fails. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
      nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
