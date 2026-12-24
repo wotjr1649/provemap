@@ -247,7 +247,7 @@ impl Reader {
     }
 
     fn row(&mut self, row: &str) -> Option<()> {
-        match self.rows {
+        let read = match self.rows {
             Rows::Places | Rows::Indirect => self.place_row(row),
             Rows::Open => self.open_row(row),
             Rows::Mentions => self.mention_row(row),
@@ -266,7 +266,9 @@ impl Reader {
                 self.claim(&path, lines[0], &short(&name), false, false, row);
                 Some(())
             }
-        }
+        };
+        // An open row has its own shape wherever it stands: dropped, it would let `complete` pass beside it.
+        read.or_else(|| self.open_row(row))
     }
 
     /// `name  kind  path:line  [level]`: a definition.

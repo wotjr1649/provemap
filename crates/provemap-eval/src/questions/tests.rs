@@ -1740,6 +1740,11 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
             W,
         ),
         (
+            "complete beside an open row under no head",
+            complete("  text, unknown receiver  src/zzz.rs:7\n"),
+            W,
+        ),
+        (
             "no users beside a warning",
             all("no users\nnot read: src/big.rs (too large)\n"),
             W,
