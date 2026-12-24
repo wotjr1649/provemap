@@ -1766,6 +1766,14 @@ fn status(c: &Connection) -> Result<Map<String, Value>> {
         counts_json(counts[0], counts[1], Some(counts[2])),
     );
     body.insert("parse_status".into(), json!(parse_status));
+    if let Some(why) = store::tracked_unknown(c)? {
+        body.insert(
+            "tracked_files".into(),
+            json!(format!(
+                "tracked files that an ignore rule matches may be missing: {why}"
+            )),
+        );
+    }
     body.insert("head".into(), json!(meta("head")?));
     body.insert("components".into(), json!(meta("components")?));
     Ok(body)

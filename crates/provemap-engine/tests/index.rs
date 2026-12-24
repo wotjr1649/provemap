@@ -1,11 +1,14 @@
 //! Full and incremental indexing with the toy extractor (plan step P2), and `fresh_paths`.
 
 mod common;
+mod git_support;
 
 use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
+use git_support::git;
 use provemap_engine::confine::Root;
 use provemap_engine::fresh::read_fresh;
-use provemap_engine::store::Reader;
+use provemap_engine::store::{self, Reader};
+use std::path::Path;
 use std::time::Duration;
 
 /// Architecture §5: a row's language is its owner partition, not the dialect the extractor parsed it as (`cargo` is a
@@ -678,4 +681,131 @@ fn a_read_record_needs_the_index_hash_it_was_made_against() {
     std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
     ix.sweep().unwrap();
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+/// The indexed paths.
+fn indexed(data: &Path) -> Vec<String> {
+    Reader::open(data)
+        .unwrap()
+        .read(|c| {
+            let mut stmt = c.prepare("SELECT path FROM files ORDER BY path")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .unwrap()
+        .value
+}
+
+/// What the graph says about tracked files it may miss.
+fn tracked_unknown(data: &Path) -> Option<String> {
+    Reader::open(data)
+        .unwrap()
+        .read(store::tracked_unknown)
+        .unwrap()
+        .value
+}
+
+/// Git ignores nothing it tracks, so an ignore rule does not hide a tracked file; only it is walked in an ignored
+/// directory, and `node_modules` stays out. What git tracks changes without any file changing.
+#[test]
+fn a_tracked_file_is_indexed_although_an_ignore_rule_matches_it() {
+    let base = tmp("tracked");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (rel, text) in [
+        (".gitignore", "gen/\n*.log\nnode_modules/\n"),
+        ("main.toy", "use k\n"),
+        ("gen/keep.toy", "def k\n"),
+        ("gen/other.toy", "def k\n"),
+        ("gen/deep/more.toy", "def m\n"),
+        ("gen/deep/rest.toy", "def m\n"),
+        ("a.log", "x\n"),
+        ("b.log", "x\n"),
+        ("node_modules/p/x.toy", "def p\n"),
+    ] {
+        put(&root, rel, text);
+    }
+    git(&root, &["init", "-q"]);
+    put(&root, ".git/info/exclude", "main.toy\n");
+    let forced = ["main.toy", "gen/keep.toy", "a.log", "node_modules/p/x.toy"];
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &[&["add", "-f"], &forced[..]].concat());
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let tracked = [".gitignore", "a.log", "gen/keep.toy", "main.toy"];
+    assert_eq!(indexed(&data), tracked);
+    assert_eq!(tracked_unknown(&data), None);
+
+    // the set changes by the index alone: the periodic sweep sees it, and so does an update that names the path
+    git(&root, &["add", "-f", "gen/deep/more.toy"]);
+    ix.sweep().unwrap();
+    assert!(indexed(&data).contains(&"gen/deep/more.toy".to_string()));
+    assert!(!indexed(&data).contains(&"gen/deep/rest.toy".to_string()));
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+    git(&root, &["rm", "-q", "--cached", "gen/keep.toy"]);
+    ix.update(&["gen/keep.toy".to_string()]).unwrap();
+    assert!(!indexed(&data).contains(&"gen/keep.toy".to_string()));
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+    git(&root, &["add", "-f", "gen/keep.toy"]);
+    ix.update(&["gen/keep.toy".to_string()]).unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full3")));
+}
+
+/// The index of a linked worktree lies in the main repository's git directory, outside the root.
+#[cfg(windows)]
+#[test]
+fn a_linked_worktree_reads_its_own_index() {
+    let base = tmp("tracked_worktree");
+    let (main, root, data) = (base.join("main"), base.join("wt"), base.join("data"));
+    put(&main, ".gitignore", "gen/\n");
+    put(&main, "gen/t.toy", "def t\n");
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", ".gitignore"]);
+    git(&main, &["add", "-f", "gen/t.toy"]);
+    git(&main, &["commit", "-q", "-m", "one"]);
+    git(&main, &["worktree", "add", "-q", root.to_str().unwrap()]);
+    put(&root, "gen/u.toy", "def u\n");
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "gen/t.toy"]);
+    assert_eq!(tracked_unknown(&data), None);
+    git(&root, &["add", "-f", "gen/u.toy"]);
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "gen/t.toy", "gen/u.toy"]);
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+    git(&root, &["rm", "-q", "--cached", "gen/u.toy"]);
+    ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+/// A split index is not read: the rules alone admit, and the graph says so. A missing index tracks nothing.
+#[test]
+fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
+    let base = tmp("tracked_unreadable");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".gitignore", "gen/\n");
+    put(&root, "a.toy", "def a\n");
+    put(&root, "gen/t.toy", "def t\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-f", ".gitignore", "a.toy", "gen/t.toy"]);
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "a.toy", "gen/t.toy"]);
+
+    git(&root, &["update-index", "--split-index"]);
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
+    let why = tracked_unknown(&data).expect("said");
+    assert!(why.contains("git index"), "{why}");
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
+
+    git(&root, &["update-index", "--no-split-index"]);
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "a.toy", "gen/t.toy"]);
+    assert_eq!(tracked_unknown(&data), None);
+
+    std::fs::remove_file(root.join(".git/index")).unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
+    assert_eq!(tracked_unknown(&data), None);
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
 }

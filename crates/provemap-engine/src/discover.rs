@@ -1,11 +1,12 @@
 //! Discovery (docs/architecture.md §3, step 1): which files under the root are indexed. The walk and the check of a
-//! single path apply the same rules, so an update by path agrees with a full walk.
+//! single path apply the same rules, so an update by path agrees with a full walk. An ignore rule hides no file that
+//! git tracks: the index says which, and in a directory a rule ignores only those files are walked.
 
 use crate::confine::{ReadError, Refusal, Root, check_component, check_rel, fold_case, mtime_ns};
 use crate::data_name::is_data_name;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 
 /// The most bytes of `.git/info/exclude` whose text is kept in `walk_inputs` (a larger file is not kept).
@@ -52,6 +53,8 @@ pub struct Rules<'a> {
     exclude_text: Option<Option<String>>,
     exclude_unavailable: bool,
     work_tree: bool,
+    /// The files git tracks, by [index_key], or why its index cannot be read; `None` until a rule ignores something.
+    tracked: Option<Result<BTreeSet<String>, String>>,
 }
 
 fn built_in(name: &str) -> bool {
@@ -61,6 +64,31 @@ fn built_in(name: &str) -> bool {
 
 fn parent(rel: &str) -> &str {
     rel.rfind('/').map_or("", |i| &rel[..i])
+}
+
+/// A path as the index and the walk are compared: Windows names one file in any case.
+fn index_key(rel: &str) -> String {
+    if cfg!(windows) {
+        fold_case(rel)
+    } else {
+        rel.to_string()
+    }
+}
+
+/// The files the index tracks; a missing index tracks none. A name that is not UTF-8 is never walked.
+fn load_tracked(root: &Root) -> Result<BTreeSet<String>, String> {
+    let said = |why: String| format!("the git index cannot be read: {why}");
+    let Some(bytes) =
+        crate::placement::repository_index(root, &crate::data_dir::Hooks::none()).map_err(said)?
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let names = crate::git_index::tracked_files(&bytes).map_err(|e| said(e.to_string()))?;
+    Ok(names
+        .into_iter()
+        .filter_map(|n| String::from_utf8(n).ok())
+        .map(|n| index_key(&n))
+        .collect())
 }
 
 impl<'a> Rules<'a> {
@@ -99,7 +127,34 @@ impl<'a> Rules<'a> {
             exclude_text,
             exclude_unavailable: exclude_unavailable || git_unavailable,
             work_tree,
+            tracked: None,
         }
+    }
+
+    /// Whether git tracks this file, or a file below this directory. The index only ever admits a path the walk or a
+    /// caller already has; no path in it is opened. One that cannot be read tracks nothing here.
+    fn tracks(&mut self, rel: &str, is_dir: bool) -> bool {
+        if !self.work_tree {
+            return false;
+        }
+        let root = self.root;
+        let Ok(files) = self.tracked.get_or_insert_with(|| load_tracked(root)) else {
+            return false;
+        };
+        let key = index_key(rel);
+        if !is_dir {
+            return files.contains(&key);
+        }
+        let below = key + "/";
+        files
+            .range(below.clone()..)
+            .next()
+            .is_some_and(|f| f.starts_with(&below))
+    }
+
+    /// Why tracked files that an ignore rule matches may be missing from what these rules admitted.
+    pub(crate) fn tracked_unknown(&self) -> Option<&str> {
+        self.tracked.as_ref()?.as_ref().err().map(String::as_str)
     }
 
     pub(crate) fn work_tree(&self) -> bool {
@@ -215,18 +270,30 @@ impl<'a> Rules<'a> {
         ))
     }
 
-    /// The rules for one entry whose parent is admitted.
-    fn entry(&mut self, rel: &str, name: &str, is_dir: bool) -> (Admission, bool) {
+    /// The rules for one entry whose parent is admitted: the decision, whether it is a nested repository, and whether
+    /// an ignore rule matches it, so that below it only what git tracks is admitted. `in_ignored`: a rule matches a
+    /// directory above it.
+    fn entry(
+        &mut self,
+        rel: &str,
+        name: &str,
+        is_dir: bool,
+        in_ignored: bool,
+    ) -> (Admission, bool, bool) {
+        // inside an ignored directory nothing but what git tracks is looked at
+        if in_ignored && !self.tracks(rel, is_dir) {
+            return (Admission::Ignored, false, false);
+        }
         if let Err(r) = check_component(name) {
-            return (Admission::Skipped(r), false);
+            return (Admission::Skipped(r), false, false);
         }
         if built_in(name) {
-            return (Admission::Ignored, false);
+            return (Admission::Ignored, false, false);
         }
         if is_dir {
             match self.root.repository_marker(&format!("{rel}/.git")) {
-                Ok(true) => return (Admission::Ignored, true),
-                Err(ReadError::Io(_)) => return (Admission::Unavailable, false),
+                Ok(true) => return (Admission::Ignored, true, false),
+                Err(ReadError::Io(_)) => return (Admission::Unavailable, false, false),
                 Err(ReadError::Refused(Refusal::ReparsePoint | Refusal::Placeholder)) => {
                     return (
                         Admission::Skipped(
@@ -235,26 +302,30 @@ impl<'a> Rules<'a> {
                                 .unwrap_or(Refusal::ReparsePoint),
                         ),
                         false,
+                        false,
                     );
                 }
                 _ => {}
             }
             if !self.work_tree {
                 match self.build_output(rel, name) {
-                    Ok(true) => return (Admission::Ignored, false),
+                    Ok(true) => return (Admission::Ignored, false, false),
                     Ok(false) => {}
-                    Err(()) => return (Admission::Unavailable, false),
+                    Err(()) => return (Admission::Unavailable, false, false),
                 }
             }
         }
-        (
-            match self.ignored(rel, is_dir) {
-                Ok(true) => Admission::Ignored,
-                Ok(false) => Admission::Admitted,
-                Err(()) => Admission::Unavailable,
-            },
-            false,
-        )
+        let ignored = if in_ignored {
+            Ok(true)
+        } else {
+            self.ignored(rel, is_dir)
+        };
+        match ignored {
+            Ok(false) => (Admission::Admitted, false, false),
+            Ok(true) if self.tracks(rel, is_dir) => (Admission::Admitted, false, true),
+            Ok(true) => (Admission::Ignored, false, false),
+            Err(()) => (Admission::Unavailable, false, false),
+        }
     }
 
     /// The decision for a file path: every ancestor directory and the file itself, as the walk decides them.
@@ -272,12 +343,13 @@ impl<'a> Rules<'a> {
             Ok(p) => p,
             Err(r) => return Admission::Skipped(r),
         };
+        let mut in_ignored = false;
         for i in 0..parts.len() {
             let path = parts[..=i].join("/");
             let is_dir = i + 1 < parts.len() || last_is_dir;
-            match self.entry(&path, parts[i], is_dir).0 {
-                Admission::Admitted => {}
-                other => return other,
+            match self.entry(&path, parts[i], is_dir, in_ignored) {
+                (Admission::Admitted, _, ignored) => in_ignored = ignored,
+                (other, ..) => return other,
             }
             // as the walk does: a linked or placeholder directory is not entered
             if is_dir && let Some(r) = self.root.entry_refusal(&path) {
@@ -335,8 +407,9 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
         return Err(unavailable());
     }
     let (mut files, mut skipped, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
-    let mut stack = vec![String::new()];
-    while let Some(dir) = stack.pop() {
+    // with each directory, whether a rule ignores it
+    let mut stack = vec![(String::new(), false)];
+    while let Some((dir, in_ignored)) = stack.pop() {
         let abs = if dir.is_empty() {
             root.path().to_path_buf()
         } else {
@@ -369,7 +442,7 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
                     hidden.push((rel, Hidden::Packages(false)));
                     continue;
                 }
-                let admission = rules.entry(&rel, &name, false).0;
+                let admission = rules.entry(&rel, &name, false, in_ignored).0;
                 if admission == Admission::Unavailable {
                     return Err(unavailable());
                 }
@@ -380,7 +453,7 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
                 continue;
             }
             let is_dir = meta.is_dir();
-            let (admission, repository) = rules.entry(&rel, &name, is_dir);
+            let (admission, repository, ignored) = rules.entry(&rel, &name, is_dir, in_ignored);
             match admission {
                 Admission::Unavailable => return Err(unavailable()),
                 Admission::Ignored if is_dir && packages => {
@@ -401,7 +474,7 @@ pub(crate) fn discover_with_rules(root: &Root, rules: &mut Rules<'_>) -> io::Res
                     }
                     skipped.push((rel, r))
                 }
-                Admission::Admitted if is_dir => stack.push(rel),
+                Admission::Admitted if is_dir => stack.push((rel, ignored)),
                 Admission::Admitted
                     if meta.len() > crate::settings::get().graph.inputs.max_file_bytes =>
                 {

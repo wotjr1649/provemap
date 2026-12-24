@@ -5,7 +5,7 @@ mod git_support;
 
 use git_support::*;
 use provemap_engine::git_index::{
-    MAX_INDEX_BYTES, first_component_is_data, first_component_tracked, header, sha1,
+    MAX_INDEX_BYTES, first_component_is_data, first_component_tracked, header, sha1, tracked_files,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -127,6 +127,31 @@ fn c5_real_v2_v3_and_v4_indexes_are_parsed_and_a_tracked_entry_is_found() {
             );
         }
     }
+}
+
+/// The list discovery asks for is `git ls-files` without submodule entries, and a small version 4 index cannot make it
+/// hold names far past its own size.
+#[test]
+fn tracked_files_are_what_git_lists_and_their_names_are_bounded() {
+    let dir = temp("tracked_files");
+    repo(&dir, &[("a.txt", "a"), ("src/b.txt", "b")]);
+    let cached = "160000,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,sub";
+    git(&dir, &["update-index", "--add", "--cacheinfo", cached]);
+    for version in ["2", "4"] {
+        git(&dir, &["update-index", "--index-version", version]);
+        let bytes = std::fs::read(dir.join(".git/index")).unwrap();
+        assert_eq!(
+            tracked_files(&bytes).unwrap(),
+            [&b"a.txt"[..], b"src/b.txt"],
+            "version {version}"
+        );
+    }
+    let edits: Vec<(usize, Vec<u8>)> = (10..80).map(|i| (2, format!("{i}").into_bytes())).collect();
+    let mut first = vec![b'a'; 1 << 20];
+    first.extend(b"09");
+    let sealed = v4_edits(&first, &edits);
+    assert!(first_component_tracked(&sealed).is_ok());
+    assert!(tracked_files(&sealed).is_err());
 }
 
 // ---- C6: limits ----
