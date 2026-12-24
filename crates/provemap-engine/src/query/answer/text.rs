@@ -389,16 +389,20 @@ fn taken_from_import(text: &str, patterns: &[(usize, usize)], at: usize) -> bool
     })
 }
 
+/// Whether the name at `at` is taken apart of `import()` or `require()`. A text without either is not lexed for it.
+fn taken_at(files: &Files, doc: &Doc, at: usize) -> bool {
+    let text = doc.text();
+    (text.contains("import(") || text.contains("require("))
+        && taken_from_import(text, &files.lex(doc).patterns, at)
+}
+
 /// Whether the definition is a constant taken apart of `import()` or `require()`.
 pub(super) fn taken_apart(files: &mut Files, key: &Key) -> Result<bool> {
     let Some(def) = super::subject::def_of(files.c, key)? else {
         return Ok(false);
     };
     Ok(match files.load(&key.path)? {
-        Ok(doc) if !doc.changed => {
-            let patterns = &files.lex(&doc).patterns;
-            taken_from_import(doc.text(), patterns, offset(def.name_start))
-        }
+        Ok(doc) if !doc.changed => taken_at(files, &doc, offset(def.name_start)),
         _ => false,
     })
 }
@@ -560,7 +564,7 @@ pub(super) fn search(
     let read: HashMap<&str, &Arc<Doc>> = docs.iter().map(|d| (d.path.as_str(), d)).collect();
     for ((path, at), key) in by_name.values().flat_map(|name| &name.defs) {
         if let Some(doc) = read.get(path.as_str()).filter(|d| !d.changed)
-            && taken_from_import(doc.text(), &files.lex(doc).patterns, *at)
+            && taken_at(files, doc, *at)
         {
             judge.taken.insert(key.clone());
         }
