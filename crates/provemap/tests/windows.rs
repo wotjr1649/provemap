@@ -1227,6 +1227,72 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
 }
 
 #[test]
+fn explore_turns_test_lines_into_counts_one_level_at_a_time_and_only_as_far_as_needed() {
+    let f = Fixture::new();
+    let calls = |name: &str| format!("    {name}();\n").repeat(1500);
+    let proven = format!(
+        "import {{ many }} from \"../m\";\nexport function often() {{\n{}}}\n",
+        calls("many")
+    );
+    // line 2 only binds, so it is an import line; line 7 binds and uses, so it is not lost as one
+    let lazy = "export async function late() {\n    const { many } = await import(\"../m\");\n    many();\n    many();\n}\nexport async function inline() {\n    const { many } = await import(\"../m\"); many();\n}\n";
+    let once = "import { rare } from \"../m\";\nexport function once() {\n    rare();\n}\n";
+    let unproven = format!(
+        "export async function wide() {{\n    const {{ rare }} = await import(\"../m\");\n{}}}\n",
+        calls("rare")
+    );
+    f.files(&[
+        (
+            "ts/m.ts",
+            "export function many() {}\nexport function rare() {}\n",
+        ),
+        ("ts/tests/proven.test.ts", &proven),
+        ("ts/tests/lazy.test.ts", lazy),
+        ("ts/tests/once.test.ts", once),
+        ("ts/tests/unproven.test.ts", &unproven),
+    ]);
+    f.run("index");
+
+    // counting the proven lines is enough, so every unproven one keeps its number
+    let many = f.explore("many", "users").1;
+    assert!(many.chars().count() <= 4000, "{}", many.chars().count());
+    assert!(
+        many.contains("\ntest lines, exact:\n  ts/tests/proven.test.ts  1500 lines\n"),
+        "{many}"
+    );
+    assert!(
+        many.contains("\n  text, bound by import()  ts/tests/lazy.test.ts:3,4,7\n"),
+        "{many}"
+    );
+    assert!(!many.contains("test lines, text"), "{many}");
+    // the import lines of test files are one number, not a row per file
+    assert!(!many.contains("import, not proven"), "{many}");
+    assert!(!many.contains("test lines, import"), "{many}");
+    assert!(
+        many.contains("\nomitted 1500 uses, 2 other lines\n"),
+        "{many}"
+    );
+    assert!(!many.contains("complete by name"), "{many}");
+
+    // it is not enough: the unproven lines become a count too, after the proven ones
+    let rare = f.explore("rare", "users").1;
+    assert!(rare.chars().count() <= 4000, "{}", rare.chars().count());
+    assert!(
+        rare.contains("\ntest lines, exact:\n  ts/tests/once.test.ts  1 line\n"),
+        "{rare}"
+    );
+    assert!(
+        rare.contains("\ntest lines, text:\n  ts/tests/unproven.test.ts  1500 lines\n"),
+        "{rare}"
+    );
+    assert!(!rare.contains("test lines, import"), "{rare}");
+    assert!(
+        rare.contains("\nomitted 1 use, 1502 other lines\n"),
+        "{rare}"
+    );
+}
+
+#[test]
 fn explore_with_a_view_answers_the_server_in_text() {
     let f = Fixture::new();
     f.files(&CHAIN);

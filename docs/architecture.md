@@ -1213,6 +1213,9 @@ SEP      = two or more spaces
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
+- **Test lines become counts** one level at a time (`exact`, `scoped`, `possible`, `text`, `text only`), only as many
+  levels as the answer needs, so an unproven line keeps its number while it fits. The unproven import lines of test files
+  are left out with the comment, string, document and import lines.
 - **What `omitted` counts:** every line not listed with its number, counted ones included: uses are those proven
   (`exact`, `scoped`), and everything else is an other line. In a count, only those two levels are uses; a file has one row
   for a level.

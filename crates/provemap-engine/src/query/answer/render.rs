@@ -76,9 +76,9 @@ struct Cut {
     indirect: usize,
     /// 1: the functions on the way with no linked user are left out.
     walk: usize,
-    /// 1: the lines that only name it, and the lines that only import it, are left out.
+    /// 1: the lines that only name it, the lines that only import it and the unproven imports of test files are left out.
     mentions: usize,
-    /// 1: the lines of tests become a count per file and level.
+    /// How many of `IN_TURN` have their test lines given as a count per file.
     tests: usize,
     /// `possible` uses left out.
     possible: usize,
@@ -89,6 +89,10 @@ struct Cut {
     /// Direct uses left out.
     direct: usize,
 }
+
+/// The order in which the test lines of a level become counts: a proven line needs no second look, so a count says
+/// enough of it; an unproven one is what the reader has to open, so its number is kept longest.
+const IN_TURN: [&str; 5] = ["exact", "scoped", "possible", "text", "text only"];
 
 /// The levels of a proven use: the only ones counted and omitted as uses.
 fn is_use(level: &str) -> bool {
@@ -103,6 +107,8 @@ struct Rendered<'a> {
     cut: Cut,
     out: String,
     tests: Counted,
+    /// Whether any test line was given as a count.
+    counted_tests: bool,
     others: Counted,
     /// Uses and other lines that are neither listed nor counted.
     omitted: (usize, usize),
@@ -123,9 +129,15 @@ impl Rendered<'_> {
         }
     }
 
+    /// Whether the test lines of `level` are counted instead of listed.
+    fn counts(&self, level: &str) -> bool {
+        IN_TURN[..self.cut.tests].contains(&level)
+    }
+
     /// A test line given as a count is one not listed with its number, so it is omitted too.
     fn count_test(&mut self, level: &'static str, path: &str) {
         self.omit(level, 1);
+        self.counted_tests = true;
         let files = self.tests.entry(level).or_default();
         *files.entry(path.to_owned()).or_default() += 1;
     }
@@ -151,7 +163,7 @@ impl Rendered<'_> {
                 } else {
                     used.level.to_owned()
                 };
-                if self.cut.tests > 0 && used.test {
+                if used.test && self.counts(used.level) {
                     self.count_test(used.level, path);
                     continue;
                 }
@@ -213,11 +225,12 @@ impl Rendered<'_> {
     fn open(&mut self, view: View) {
         let found = self.found;
         let cut = &self.cut;
-        let test_lines = found.uses.values().any(|u| u.test) || found.open.values().any(|o| o.test);
+        let counted = found.uses.values().any(|u| u.test && self.counts(u.level))
+            || found.open.values().any(|o| o.test && self.counts(o.level));
         let left_out =
             cut.indirect + cut.walk + cut.possible + cut.test_files + cut.unlinked + cut.direct > 0
                 || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
-                || cut.tests > 0 && test_lines;
+                || counted;
         if !found.open.is_empty() {
             self.line(format!(
                 "NOT complete, {} open:",
@@ -249,7 +262,10 @@ impl Rendered<'_> {
                 seen_unlinked += 1;
                 false
             };
-            if self.cut.tests > 0 && open.test {
+            if open.test && open.level == "import" && self.cut.mentions > 0 {
+                // no use either way: it goes with the other lines that import or name it
+                self.omitted.1 += 1;
+            } else if open.test && self.counts(open.level) {
                 self.count_test(open.level, &at.1);
             } else if dropped {
                 self.omit(open.level, 1);
@@ -418,7 +434,10 @@ impl Rendered<'_> {
                 self.cut.mentions,
                 "comment, string, document and import lines",
             ),
-            (self.cut.tests, "test lines (counted per file)"),
+            (
+                usize::from(self.counted_tests),
+                "test lines (counted per file)",
+            ),
             (self.cut.possible, "possible uses"),
             (self.cut.test_files, "test files"),
             (self.cut.unlinked, "unlinked lines (counted per directory)"),
@@ -449,6 +468,7 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
         cut,
         out: head.to_owned(),
         tests: Counted::new(),
+        counted_tests: false,
         others: Counted::new(),
         omitted: (0, 0),
         what: vec![],
@@ -500,7 +520,7 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
         // The lists of the walk go with the indirect users they are about.
         (|c| &mut c.walk, walk),
         (|c| &mut c.mentions, 1),
-        (|c| &mut c.tests, 1),
+        (|c| &mut c.tests, IN_TURN.len()),
         (|c| &mut c.possible, possible),
         (|c| &mut c.test_files, test_files.len()),
         (|c| &mut c.unlinked, found.open.len() - possible),

@@ -398,10 +398,13 @@ pub(super) fn search(
                         continue;
                     }
                     let text = doc.line_text(doc.line(declared));
-                    if text.contains("import(") || text.contains("require(") {
-                        ("text", "bound by import()")
-                    } else {
+                    if !(text.contains("import(") || text.contains("require(")) {
                         ("text", "not proven")
+                    } else if at == declared {
+                        // the binding itself is an import line, not a use
+                        ("import", "not proven")
+                    } else {
+                        ("text", "bound by import()")
                     }
                 }
                 Verdict::Open(level, reason) => (level, reason),
@@ -413,12 +416,16 @@ pub(super) fn search(
                     Err(open) => open,
                 },
             };
-            found.open.entry(place).or_insert_with(|| Open {
+            let entry = found.open.entry(place).or_insert_with(|| Open {
                 level: open.0,
                 reason: Some(open.1),
                 test: doc.in_test(at),
                 source: render::source(doc, line),
             });
+            // what else the line of an import holds is not lost under it
+            if entry.level == "import" && open.0 != "import" {
+                (entry.level, entry.reason) = (open.0, Some(open.1));
+            }
         }
     }
     found.data = data;
