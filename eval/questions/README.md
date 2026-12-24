@@ -62,17 +62,26 @@ An answer whose first line starts with `explore ` is read by the text form of st
 form of an answer"), and only the lines that end inside the budget count. Any other answer is read as today's compact
 JSON. The rules above are the same for both. In the text form:
 
-- A link is a row under a file path whose level is `exact`, `scoped` or `import`. A row of the open list, of the
-  comments, strings and documents, or of a list of definitions is a listed place.
+- A link is a row under a file path whose level is `exact`, `scoped` or `import`, with or without a reason after it;
+  `import, not proven` is none. A row of the open list, of the comments, strings and documents, or of a list of
+  definitions, `also named` among them, is a listed place.
+- In a question of the view `users`, `uses`, `impact` or `path`, a row of the comments, strings and documents meets no
+  fact and no line of a test file: the answer says it is no use.
 - A fact's `symbol` is the name the place uses: the definition asked about or an alias a note names, the name used in a
   `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
   indirect row.
-- A count per test file (`N lines` under `test lines, <level>:`) stands for that many of the file's listed lines, so it
-  can complete the file's entry. It counts only when it can be true: with the lines of the file the answer shows, it is
-  no more than the lines of the file the question knows (listed, facts and `wrong`). An answer that only counts a
-  place cannot say `complete`.
-- `omitted` is the number in `omitted N uses, ...`, the stated total the `M lines` of the summary, and a warning is
-  `changed since indexed:` or `not read:`.
+- A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
+  lines, so it can complete the file's entry. Counts under other levels are no uses. A file has one count for a level; a
+  repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
+  shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
+- `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
+  row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
+  A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
+  scorer does not know included, does.
+- `omitted` is the number in `omitted N uses, M other lines`: `N` for a question with `total`, `N` and `M` together for
+  one without. The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or
+  `not read:`.
+- A last line without its newline is torn and does not count.
 
 ## Writing a question
 
