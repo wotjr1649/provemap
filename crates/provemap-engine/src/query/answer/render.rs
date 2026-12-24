@@ -382,7 +382,7 @@ impl<'a> Rendered<'a> {
             .collect();
         for (head, groups) in [
             ("test lines", &tests),
-            ("other lines", &std::mem::take(&mut self.others)),
+            ("unlinked lines", &std::mem::take(&mut self.others)),
         ] {
             for (level, places) in groups {
                 let mut rows = vec![];
@@ -607,13 +607,17 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
     .collect();
     type Step = (fn(&mut Cut) -> &mut usize, usize);
     let walk = usize::from(!found.no_user.is_empty() || !found.open_ends.is_empty());
+    // what the stage `other lines` has to drop
+    let mentioned = !found.mentions.is_empty()
+        || !found.imports.is_empty()
+        || found.open.values().any(|o| o.test && o.level == "import");
     let steps: [Step; 10] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),
         (|c| &mut c.names, found.uses.len()),
         (|c| &mut c.indirect, found.indirect.len()),
         // The lists of the walk go with the indirect users they are about.
         (|c| &mut c.walk, walk),
-        (|c| &mut c.mentions, 1),
+        (|c| &mut c.mentions, usize::from(mentioned)),
         (|c| &mut c.tests, IN_TURN.len()),
         (|c| &mut c.possible, possible),
         (|c| &mut c.test_files, test_files.len()),

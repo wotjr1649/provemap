@@ -1761,4 +1761,50 @@ fn explore_lists_a_linked_use_beside_many_changed_files() {
         .collect();
     assert_eq!(lines.len(), 1, "{answer}");
     assert!(lines[0].ends_with(" more"), "{answer}");
+    // lines counted per directory are named by their stage: `other lines` are the ones that are no uses
+    assert!(
+        answer.contains("\nunlinked lines, text:\n  src  "),
+        "{answer}"
+    );
+}
+
+/// A stage is named only when it dropped something.
+#[test]
+fn explore_names_no_stage_that_dropped_nothing() {
+    let f = Fixture::new();
+    // eighty definitions of one name, each called in a file of its own, and no line that only mentions it
+    let lib: String = (0..80)
+        .map(|i| format!("pub mod u{i:02};\npub struct S{i:02};\nimpl S{i:02} {{\n    pub fn new() {{}}\n}}\n"))
+        .collect();
+    let callers: Vec<(String, String)> = (0..80)
+        .map(|i| {
+            (
+                format!("src/u{i:02}.rs"),
+                format!("pub fn make() {{\n    crate::S{i:02}::new();\n}}\n"),
+            )
+        })
+        .collect();
+    let mut files = vec![
+        (
+            "Cargo.toml",
+            "[package]\nname = \"m\"\nedition = \"2024\"\n",
+        ),
+        ("src/lib.rs", lib.as_str()),
+    ];
+    files.extend(
+        callers
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    );
+    f.files(&files);
+    f.run("index");
+    let answer = f.explore("new", "users").1;
+    let cut = answer
+        .lines()
+        .find(|l| l.starts_with("cut: "))
+        .unwrap_or_default();
+    assert!(
+        cut.contains("direct uses") && !cut.contains("other lines"),
+        "{answer}"
+    );
 }

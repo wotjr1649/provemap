@@ -394,7 +394,7 @@ impl Reader {
                 _ => Rows::Counted(None),
             };
             self.a.cut = true;
-        } else if line.starts_with("other lines, ") {
+        } else if line.starts_with("unlinked lines, ") {
             self.rows = Rows::Counted(None);
             self.a.cut = true;
         } else if line == "indirect users:" {

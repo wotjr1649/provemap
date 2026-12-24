@@ -1775,7 +1775,7 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
         ("nor of text lines", open(&count("text", "2 lines")), W),
         (
             "nor of other lines",
-            open("other lines, exact:\n  tests/confine.rs  2 lines\n"),
+            open("unlinked lines, exact:\n  tests/confine.rs  2 lines\n"),
             W,
         ),
         (
@@ -1975,7 +1975,7 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
         ),
         (
             "complete with counted other lines",
-            complete("other lines, text:\n  src  1 line\n"),
+            complete("unlinked lines, text:\n  src  1 line\n"),
             W,
         ),
         (

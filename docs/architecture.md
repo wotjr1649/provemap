@@ -1198,7 +1198,7 @@ summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in te
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
          | "NOT complete, places left out" | "no users"
 open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
-counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
+counted  = ("test lines, " | "unlinked lines, ") level ":"  then rows  2SP path SEP N " lines"
 listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
