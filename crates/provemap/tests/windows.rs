@@ -1227,6 +1227,23 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
 }
 
 #[test]
+fn explore_names_the_stages_of_a_cut_shortly() {
+    let f = Fixture::new();
+    // more places than fit by number, so that the later stages are reached
+    let callers: String = (0..1200)
+        .map(|i| format!("pub fn caller_{i:03}() {{\n    target();\n}}\n"))
+        .collect();
+    let code = format!("pub fn target() {{}}\n{callers}");
+    f.files(&[("src/lib.rs", &code)]);
+    f.run("index");
+    let answer = f.explore("target", "impact").1;
+    assert!(
+        answer.contains(", definition names, functions without users, other lines, "),
+        "{answer}"
+    );
+}
+
+#[test]
 fn explore_follows_the_name_an_unproven_import_gives() {
     let f = Fixture::new();
     f.files(&[

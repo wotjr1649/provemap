@@ -506,11 +506,8 @@ impl<'a> Rendered<'a> {
             (self.cut.source, "source lines"),
             (self.cut.names, "definition names"),
             (self.cut.indirect, "indirect users"),
-            (self.cut.walk, "the functions with no linked user"),
-            (
-                self.cut.mentions,
-                "comment, string, document and import lines",
-            ),
+            (self.cut.walk, "functions without users"),
+            (self.cut.mentions, "other lines"),
             (
                 usize::from(self.counted_tests),
                 "test lines (counted per file)",

@@ -1253,8 +1253,8 @@ SEP      = two or more spaces
 - **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
   (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
-  number. The other stages are `indirect users`, `the functions with no linked user`,
-  `comment, string, document and import lines`, `test lines (counted per file)`, `possible uses`, `test files`,
+  number. The other stages are `indirect users`, `functions without users`,
+  `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
@@ -1264,8 +1264,8 @@ SEP      = two or more spaces
   `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
 - **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the
   `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line
-  keeps its number while it fits. The unproven import lines of test files are left out with the comment, string, document
-  and import lines.
+  keeps its number while it fits. The unproven import lines of test files are left out at the stage
+  `other lines`.
 - **A member of a type:** the open rows of the files that name the type come before the others, so they are cut last,
   within the order above. A line where the member follows the name that `import` gives a module from outside the
   repository (`pytest.mark`), in a file that never uses that name bare, is another item: it is not listed and counts
