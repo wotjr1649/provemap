@@ -210,6 +210,56 @@ fn a_name_below_the_root_that_is_refused_sweeps_unless_its_place_is_ignored() {
     }
 }
 
+/// One name below `dir` that holds the separator its system takes for part of a name: `\` on Linux, and on Windows
+/// `/` in a verbatim path.
+fn one_name(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path: std::path::PathBuf = if cfg!(windows) {
+        let dir = dir.display().to_string();
+        let verbatim = if dir.starts_with(r"\\?\") {
+            ""
+        } else {
+            r"\\?\"
+        };
+        format!(r"{verbatim}{dir}\{name}").into()
+    } else {
+        dir.join(name.replace('/', r"\"))
+    };
+    assert_eq!(path.components().count(), dir.components().count() + 1);
+    path
+}
+
+/// The exclusions read either separator, so that a spelling Windows would resolve into an excluded place is excluded
+/// on Linux too, where it is one refused name.
+#[test]
+fn a_separator_inside_a_refused_name_does_not_hide_an_excluded_place() {
+    let root = tmp("watch_classify_separator").join("root");
+    put(&root, ".gitignore", "logs/\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "logs/x.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c =
+        |name: &str, modified| classify(&r, &mut rules, &one_name(r.path(), name), modified);
+    for modified in [false, true] {
+        for name in [
+            "PROVEM~1/x",
+            "src/.PROVEMAP",
+            ".git/aux",
+            "src/.git/x",
+            "node_modules/.cache/x",
+            "logs/aux.txt",
+            "logs/plain.txt",
+        ] {
+            assert_eq!(c(name, modified), None, "{name}, {modified}");
+        }
+        // a full build lists each as skipped, so what no exclusion covers still sweeps
+        for name in ["src/a.ts", "node_modules/m/a.js", "logs/a.ts"] {
+            let signal = c(name, modified);
+            assert_eq!(signal, Some(Signal::Packages), "{name}, {modified}");
+        }
+    }
+}
+
 #[test]
 fn a_node_modules_that_holds_the_root_is_read_like_any_above_it() {
     let base = tmp("watch_classify_within");

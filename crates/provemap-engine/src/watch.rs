@@ -140,18 +140,22 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     // (the root boundary is the confined module's own: a differently cased spelling of the root is the same root)
     // (a name that is not UTF-8 is read with replacements, which keeps the components apart)
     let inside = root.components_below(Path::new(&*path.to_string_lossy()));
-    if let Ok(inside) = &inside
-        && inside
-            .iter()
-            .any(|c| crate::data_name::is_data_component(c))
+    // Linux takes `\` for part of a name, as Windows takes `/` in a verbatim path: every exclusion reads both as
+    // separators, as the spelling would be resolved where it is one
+    let names: Option<Vec<&str>> = inside.as_ref().ok().map(|names| {
+        let split = names.iter().flat_map(|name| name.split(['/', '\\']));
+        split.collect()
+    });
+    if let Some(names) = &names
+        && names.iter().any(|c| crate::data_name::is_data_component(c))
     {
         return None;
     }
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
-        return match &inside {
-            Ok(names) => refused(rules, path, names),
+        return match &names {
+            Some(names) => refused(rules, names),
             // the root itself or a path outside it
-            Err(_) => ancestor(root.path(), path, modified),
+            None => ancestor(root.path(), path, modified),
         };
     };
     let parts: Vec<String> = rel.split('/').map(fold_case).collect();
@@ -206,17 +210,13 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
 /// A path below the root with a name the confined module refuses (`names`: those below the root). No update can name
 /// it, but a full build lists it as skipped and what it may declare as unknown: a sweep that reads that again, unless
 /// no name there starts one (git's own files, a package cache, and in an ignored directory all but TypeScript files).
-fn refused(rules: &mut Rules<'_>, path: &Path, names: &[String]) -> Option<Signal> {
-    let own = path
-        .components()
-        .skip(path.components().count() - names.len());
-    // the directories above the first refused name, which the rules can still judge
-    let above: Vec<&str> = own
-        .zip(names)
-        .take_while(|(part, name)| {
-            part.as_os_str().to_str().is_some() && check_component(name).is_ok()
-        })
-        .map(|(_, name)| name.as_str())
+fn refused(rules: &mut Rules<'_>, names: &[&str]) -> Option<Signal> {
+    // the directories above the first refused name, which the rules can still judge; a name read with replacements
+    // is not one of them
+    let above: Vec<&str> = names
+        .iter()
+        .copied()
+        .take_while(|name| check_component(name).is_ok() && !name.contains('\u{FFFD}'))
         .collect();
     if above.iter().any(|name| fold_case(name) == ".GIT") {
         return None;
@@ -265,9 +265,7 @@ fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
             .is_some_and(|p| p.eq_ignore_ascii_case("node_modules"))
         {
             // nor does a scan read a data directory's writes there
-            let data = rest
-                .iter()
-                .any(|p| crate::data_name::is_data_component(&p.to_string_lossy()));
+            let data = crate::data_name::has_data_component(&rest.to_string_lossy());
             return match parts.next() {
                 Some(next) if data || package_cache(&next) => None,
                 _ => Some(Signal::Packages),
@@ -724,6 +722,24 @@ mod tests {
         for name in ["a.ts", ".provemap/graph.db", "node_modules/lib"] {
             assert_eq!(ancestor(&root, &root.join(name), false), None, "{name}");
         }
+    }
+
+    /// A data directory spelled with the separator its system takes for part of a name (`\` on Linux, `/` in a
+    /// Windows verbatim path) is still one, beside a root inside a `node_modules` too.
+    #[test]
+    fn the_ancestors_drop_a_data_directory_behind_either_separator() {
+        let (base, name) = if cfg!(windows) {
+            (r"\\?\C:\x\node_modules", r"\sibling/.provemap")
+        } else {
+            ("/x/node_modules", r"/sibling\.provemap")
+        };
+        let root = PathBuf::from(base).join("pkg");
+        let path = PathBuf::from(format!("{base}{name}"));
+        assert_eq!(
+            path.components().count(),
+            Path::new(base).components().count() + 1
+        );
+        assert_eq!(ancestor(&root, &path, false), None);
     }
 
     #[test]

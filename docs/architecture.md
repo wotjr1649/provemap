@@ -310,7 +310,8 @@ test fails, the rule is widened, never the test.
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
   An event for a path below the root that §10 refuses (a reserved name, a trailing dot, a name that is not UTF-8) makes
   such a sweep too: no update can name the path, but a full build lists it as skipped. Not under `.git` or a
-  `node_modules` package cache, and inside an ignored directory only for a TypeScript file name.
+  `node_modules` package cache, and inside an ignored directory only for a TypeScript file name; for these exclusions
+  and the data directory's, a `\` that Linux takes as part of a name separates, as it does on Windows.
 - On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher asks for a
   package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
   entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
