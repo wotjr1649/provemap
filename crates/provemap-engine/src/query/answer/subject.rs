@@ -191,6 +191,19 @@ fn is_member(key: &Key) -> bool {
             .is_some_and(|parent| parent.starts_with(char::is_uppercase))
 }
 
+/// The type of a member.
+pub(super) fn container(key: &Key) -> Option<&str> {
+    let separator = if key.qualified_name.contains("::") {
+        "::"
+    } else {
+        "."
+    };
+    key.qualified_name
+        .rsplit(separator)
+        .nth(1)
+        .filter(|_| is_member(key))
+}
+
 /// The name an answer gives a definition: a member with its type, anything else its own.
 pub(super) fn display(key: &Key) -> String {
     let separator = if key.qualified_name.contains("::") {

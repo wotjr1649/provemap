@@ -61,6 +61,12 @@ pub(super) struct Places {
     pub data: (usize, usize),
     /// The imports that bind a definition asked about and are not proven: the path and line of each.
     pub bound: Vec<(String, usize)>,
+    /// Lines where a member follows the name of a module from outside the repository: another item.
+    pub elsewhere: usize,
+    /// The files that name the type of a member asked about: their lines come first and are dropped last.
+    pub near: BTreeSet<String>,
+    /// The notes of the other names that unproven imports give, each with the file it counts in.
+    pub aliases: Vec<(String, String)>,
     pub warnings: Warnings,
     /// The answer cannot know that nothing is left out.
     pub unsure: bool,

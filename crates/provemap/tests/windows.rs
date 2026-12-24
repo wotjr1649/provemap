@@ -1227,6 +1227,83 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
 }
 
 #[test]
+fn explore_follows_the_name_an_unproven_import_gives() {
+    let f = Fixture::new();
+    f.files(&[
+        ("pkg/lib.py", "def dedupe(x):\n    return x\n"),
+        (
+            "pkg/app.py",
+            "def run():\n    from pkg.lib import dedupe as _dedupe\n    return _dedupe(1)\n",
+        ),
+        // the other name counts in its own file only
+        ("pkg/other.py", "def go():\n    return _dedupe(2)\n"),
+        ("rs/lib.rs", "use elsewhere::dedupe as trim;\nfn f() {\n    trim();\n}\n"),
+        ("ts/m.ts", "export function many() {}\n"),
+        (
+            "ts/use.ts",
+            "export async function late() {\n    const { many: lots } = await import(\"./m\");\n    lots();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let py = f.explore("dedupe", "users").1;
+    for expected in [
+        "\n_dedupe is an alias of dedupe (pkg/app.py:2)\n",
+        "  pkg/app.py:3  return _dedupe(1)\n",
+        "\ntrim is an alias of dedupe (rs/lib.rs:1)\n",
+        "  rs/lib.rs:3  trim();\n",
+    ] {
+        assert!(py.contains(expected), "{expected:?} in {py}");
+    }
+    assert!(!py.contains("pkg/other.py"), "{py}");
+    let ts = f.explore("many", "users").1;
+    for expected in [
+        "\nlots is an alias of many (ts/use.ts:2)\n",
+        "  ts/use.ts:3  lots();\n",
+    ] {
+        assert!(ts.contains(expected), "{expected:?} in {ts}");
+    }
+}
+
+#[test]
+fn explore_of_a_member_keeps_the_files_of_its_type_and_leaves_out_other_modules() {
+    let f = Fixture::new();
+    f.files(&[
+        ("timer.py", "class StageTimer:\n    def mark(self, stage):\n        pass\n"),
+        (
+            "use.py",
+            "from timer import StageTimer\n\ndef run():\n    stages = StageTimer()\n    stages.mark(\"load\")\n",
+        ),
+        // pytest is no part of the repository, so its member is another item
+        ("test_a.py", "import pytest\n\n@pytest.mark.slow\ndef test_a():\n    pass\n"),
+        // here the name is also used bare, so it is not taken for the module
+        ("shadow.py", "import pytest\n\ndef check(x):\n    pytest = x\n    return pytest.mark\n"),
+        // a module of the repository may hold anything, so its member stays
+        ("local.py", "import timer\n\nkept = timer.mark\n"),
+    ]);
+    f.run("index");
+    let small = f.explore("StageTimer.mark", "users").1;
+    for expected in [
+        "stages.mark(\"load\")",
+        "shadow.py:5",
+        "\nomitted 0 uses, 1 other line\n",
+        "local.py:3",
+    ] {
+        assert!(small.contains(expected), "{expected:?} in {small}");
+    }
+    assert!(!small.contains("test_a.py"), "{small}");
+    assert!(!small.contains("complete by name"), "{small}");
+
+    // too many lines in a file that sorts first and does not name the type: they go before those of the type's files
+    let other = format!("def f(thing):\n{}", "    thing.mark()\n".repeat(1500));
+    f.files(&[("aside.py", &other)]);
+    f.run("index");
+    let large = f.explore("StageTimer.mark", "users").1;
+    assert!(large.chars().count() <= 4000, "{}", large.chars().count());
+    assert!(large.contains("use.py:5"), "{large}");
+    assert!(large.contains("\nomitted "), "{large}");
+}
+
+#[test]
 fn explore_lists_unproven_test_lines_by_number_before_it_counts_them() {
     let f = Fixture::new();
     // the import leads nowhere, so it is a binding of the name that is not proven

@@ -250,7 +250,8 @@ impl<'a> Rendered<'a> {
         let left_out =
             cut.indirect + cut.walk + cut.possible + cut.test_files + cut.unlinked + cut.direct > 0
                 || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
-                || counted;
+                || counted
+                || found.elsewhere > 0;
         if !found.open.is_empty() {
             self.line(format!(
                 "NOT complete, {} open:",
@@ -273,7 +274,10 @@ impl<'a> Rendered<'a> {
         let unlinked = found.open.len() - possible;
         let mut merged: Vec<((String, &str), Vec<usize>)> = vec![];
         let (mut seen_possible, mut seen_unlinked) = (0, 0);
-        for (i, (at, open)) in found.open.iter().enumerate() {
+        // Lines are dropped from the end, so those of files that name a member's type go first.
+        let mut in_order: Vec<_> = found.open.iter().collect();
+        in_order.sort_by_key(|(at, _)| (!found.near.contains(&at.1), *at));
+        for (i, (at, open)) in in_order.into_iter().enumerate() {
             let is_possible = open.level == "possible";
             let dropped = if is_possible {
                 seen_possible += 1;
@@ -330,6 +334,8 @@ impl<'a> Rendered<'a> {
     fn counted(&mut self) {
         let tests = std::mem::take(&mut self.tests);
         let files: BTreeSet<&String> = tests.values().flat_map(BTreeMap::keys).collect();
+        let mut files: Vec<&String> = files.into_iter().collect();
+        files.sort_by_key(|path| (!self.found.near.contains(*path), *path));
         let hidden: BTreeSet<&String> = files
             .iter()
             .rev()
@@ -443,6 +449,7 @@ impl<'a> Rendered<'a> {
                 ));
             }
         }
+        self.omitted.1 += found.elsewhere;
         for warning in &found.warnings.lines {
             self.line(warning);
         }
@@ -477,6 +484,14 @@ impl<'a> Rendered<'a> {
             .partition(|b| self.cut.folded > 0 && self.listed.contains(b.0.as_str()));
         let note = "also bound by an import that is not proven:";
         let mut notes = String::new();
+        // another name is told where a line that may hold it is listed
+        for (_, alias) in found
+            .aliases
+            .iter()
+            .filter(|a| self.listed.contains(a.0.as_str()))
+        {
+            let _ = writeln!(notes, "{alias}");
+        }
         for (path, line) in apart.iter().take(NAMED_SHOWN) {
             let _ = writeln!(notes, "{note} {}:{line}", path_token(path));
         }

@@ -1244,7 +1244,10 @@ SEP      = two or more spaces
   name used is what a place is about, so a place no link accounts for is a row under its file, with that name, its level
   and `->-` or `->?N`. An unproven import is an open row (`import, not proven`), so the count of the status line and the
   rows below it agree. A proven import is one row per file with its line numbers. The lines of a name without a
-  definition are not open places: they are rows under their files, level `text`, as in a view.
+  definition are not open places: they are rows under their files, level `text`, as in a view. Where an import that is
+  not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
+  `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
+  links and the text say with `not proven`, and the alias note names it when such a file's lines are listed.
 - **State:** `building` until the first full pass and discovery are done; `stale` when files are queued or failed, or a
   file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
 - **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
@@ -1263,6 +1266,10 @@ SEP      = two or more spaces
   `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line
   keeps its number while it fits. The unproven import lines of test files are left out with the comment, string, document
   and import lines.
+- **A member of a type:** the open rows of the files that name the type come before the others, so they are cut last,
+  within the order above. A line where the member follows the name that `import` gives a module from outside the
+  repository (`pytest.mark`), in a file that never uses that name bare, is another item: it is not listed and counts
+  among the other lines.
 - **What `omitted` counts:** `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are
   or may be uses: the levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment,
   string, document and import lines, and matches the answer shows to be another definition. In a question of the view

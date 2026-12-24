@@ -108,7 +108,38 @@ pub fn answer(
         .chain(bound.iter().map(|b| b.name.clone()))
         .collect();
     let known: HashSet<Key> = targets.into_iter().map(|t| t.0).collect();
-    text::search(&mut files, &names, &known, &mut found)?;
+    // A name every definition of which is a member, and the types they belong to.
+    let members: BTreeSet<String> = names
+        .iter()
+        .filter(|name| {
+            subject
+                .defs
+                .iter()
+                .filter(|d| d.name == **name)
+                .all(|d| subject::container(&d.key).is_some())
+                && subject.defs.iter().any(|d| d.name == **name)
+        })
+        .cloned()
+        .collect();
+    let containers: BTreeSet<String> = subject
+        .defs
+        .iter()
+        .filter_map(|d| subject::container(&d.key))
+        .map(str::to_owned)
+        .collect();
+    // a definition that is no member is the one an import can name
+    let mut defs: Vec<_> = subject.defs.iter().collect();
+    defs.sort_by_key(|d| subject::container(&d.key).is_none());
+    let shown = defs
+        .iter()
+        .map(|d| (d.name.clone(), subject::display(&d.key)))
+        .collect();
+    let member = text::Members {
+        names: members,
+        containers,
+        shown,
+    };
+    text::search(&mut files, &names, &member, &known, &mut found)?;
     text::ends(&files, lone, &mut found)?;
     let mut head = vec![];
     for def in &subject.defs {
