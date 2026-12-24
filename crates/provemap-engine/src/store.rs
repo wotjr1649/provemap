@@ -834,6 +834,14 @@ impl Writer {
         .query_row(params![path,format!("{path}/"),format!("{path}0")],|r|r.get(0))?)
     }
 
+    /// Whether exactly this path is an indexed file.
+    pub(crate) fn indexed_file(&self, rel: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)")?
+            .query_row([rel], |r| r.get(0))?)
+    }
+
     /// The lease holder publishes reconciliation before exposing any cached answers.
     pub fn begin_startup(&self) -> Result<()> {
         self.conn

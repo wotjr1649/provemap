@@ -454,6 +454,15 @@ impl Root {
         )
     }
 
+    /// Whether a relative path names an ordinary file (no directory, link or placeholder), decided without opening it.
+    pub fn is_file(&self, rel: &str) -> Result<bool, ReadError> {
+        const DIRECTORY: u32 = 0x10;
+        Ok(
+            matches!(self.attributes(rel)?, Some((a, t)) if a & DIRECTORY == 0
+            && attribute_refusal(a, t).is_none()),
+        )
+    }
+
     /// A path as a caller names it — absolute, or relative with `/` (or `\\` on Windows) — as a checked relative path.
     pub fn to_rel(&self, path: &str) -> Result<String, Refusal> {
         let p = Path::new(path);

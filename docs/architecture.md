@@ -285,10 +285,16 @@ test fails, the rule is widened, never the test.
   an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
-- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher schedules
-  a package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
+- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher asks for a
+  package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
   entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
   Other hints, excluded paths, aliases and rule paths retain their classification.
+- A save through a rename reports its target as removed, so the hint for an indexed **file** is decided when the
+  pending work is taken, not when it arrives. If an ordinary file is then there under exactly that name, read through
+  the root like any path, it is a path update under the same rules as any other. Anything else (not there, a
+  directory, a link, a refused or unreadable entry, another spelling of the name) keeps the sweep and package refresh:
+  one not back at the 50 ms wait holds the pending work until the 300 ms wait, unless a later event brings a new
+  decision. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
@@ -300,7 +306,8 @@ test fails, the rule is widened, never the test.
   discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
   ancestor notification coverage retains the package-rescan fallback above.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
-  is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
+  is (nor a removed file found to be gone); otherwise 300 ms after it; and at most 1,000 ms after the first pending
+  event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
   changes. The periodic sweep bounds staleness when the watcher misses an event.
 - `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)
