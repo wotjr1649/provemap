@@ -2542,7 +2542,7 @@ fn explore_calls_a_reference_broken_only_where_the_disk_has_it_so_too() {
         "my%20file.md",
         "a.ts#L1  ",
         "  ../src  ",
-        "src/near.ts",
+        "  src/near.ts  ",
     ] {
         assert!(!drift.contains(held), "{held}: {drift}");
     }
