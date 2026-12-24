@@ -1137,3 +1137,69 @@ limits and trust boundaries remain.
   Fault tests also cover empty clean first sweep, same-hash and missing recovery, restart around queue registration,
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
+
+## 14. The text form of an answer (change 0003, step 1c)
+
+Step 1c introduces this form with its one tool `explore`. Until then the product prints the JSON of §8; what reads
+the form today is G1's scorer (`provemap-eval questions`). One line states one thing. A line at the left edge is the
+header, a statement, the head of a section, the path of a file or a definition; a row is indented by exactly 2 spaces,
+a line of a definition's body by exactly 4. A statement or the head of a section holds no two spaces in a row and is
+more than one word; a definition line holds two, and a path line is one token. So no name can make a line read as a
+statement.
+
+```text
+header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "stale" | "building")
+subject  = name SEP kind SEP path ":" N [SEP level]
+note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
+         | "also bound by an import that is not proven: " path ":" N
+         | name " is an alias of " name " (" path ":" N ")"
+file     = path                                                       (the rows below it are in this file)
+row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
+lines    = N {"," N} | N " lines"
+target   = path ":" N | "?" N | "-"
+summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
+status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
+         | "NOT complete, places left out" | "no users"
+open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
+counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
+indirect = "indirect users:"  then files and rows (last column "via " name)  [N " more indirect users not listed"]
+no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
+ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
+mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N}
+warning  = "changed since indexed: " path | "not read: " path " (" why ")"
+data     = "data files: " N " lines in " M " files, not quoted"
+cut      = "cut: dropped " what "; lines of one file: rg -n -w NAME FILE"
+omitted  = "omitted " U " uses, " O " other lines"
+block    = 4SP N SEP source
+lists    = N " definitions match " words "; the first " N ":" | "users: " N " definitions" | "users of " name ":"
+         | "no definition of " name "; definitions that start with it:"
+         | "also starting with it:"                                   (definitions follow as subject lines)
+         | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
+routes   = "route " I " of " N ", " H " hops:"  then files and rows
+         | N " open ends, nearest first:"  then open rows
+refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
+SEP      = two or more spaces
+```
+
+- **Level** says how a place is known: `exact`, `scoped` (proven links), `import` (a proven import: not a use),
+  `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
+  `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
+  `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
+  A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level.
+- **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
+  `path` the name used; in `outline` the definition; in `drift` the reference, under the path of the document.
+- **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
+  subject the row uses, when an answer is about several definitions.
+- **One token** is a name or a path: bare, or a JSON string when it holds a space, a quote or a control character (a
+  path also when it holds `:`). A query that holds `=` or two spaces in a row is a JSON string. Every string passes
+  the display escape (controls, format characters, line and paragraph separators, direction marks).
+- **Repository text cannot pass for an answer line:** source follows a line number (in a row, a level) on one
+  physical line, cut after 200 characters with `...`; a data file is never quoted.
+- **One form for open places,** the flat one, below the status line. An unproven import is an open row
+  (`import, not proven`), so the count of the status line and the rows below it agree. A proven import is one row per
+  file with its line numbers. The lines of a name without a definition are not open places: they are rows under their
+  files, level `text`, as in a view.
+- **What a cut says:** lines counted instead of listed (`test lines`, `other lines`), names kept without lines
+  (`N lines`), the indirect users not listed, and the `cut` and `omitted` lines. An answer with any of them does not
+  say `complete`.
+- **Budget:** 4,000 characters with a view, 12,000 without. A reader takes only the lines that end inside it.
