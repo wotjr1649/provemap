@@ -83,7 +83,10 @@ fn load_tracked(root: &Root) -> Result<BTreeSet<String>, String> {
     else {
         return Ok(BTreeSet::new());
     };
-    let names = crate::git_index::tracked_files(&bytes).map_err(|e| said(e.to_string()))?;
+    // what the reader trips over (a split index's empty names, a missing checksum) is not why: name no single cause
+    let names = crate::git_index::tracked_files(&bytes).map_err(|_| {
+        said("it is damaged, over the reader's limits or in a form provemap does not read (split or sparse index, SHA-256 repository, index.skipHash)".into())
+    })?;
     Ok(names
         .into_iter()
         .filter_map(|n| String::from_utf8(n).ok())

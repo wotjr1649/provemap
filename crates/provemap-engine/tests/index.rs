@@ -795,7 +795,10 @@ fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
     ix.sweep().unwrap();
     assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
     let why = tracked_unknown(&data).expect("said");
+    // the reader trips over a split index's empty names; that is not the reason and is not said
     assert!(why.contains("git index"), "{why}");
+    assert!(why.contains("split or sparse index"), "{why}");
+    assert!(!why.contains("separator"), "{why}");
     assert_eq!(dump(&data), full_dump(&root, &base.join("full1")));
 
     git(&root, &["update-index", "--no-split-index"]);
