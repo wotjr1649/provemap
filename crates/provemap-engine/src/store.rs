@@ -17,6 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const WAL_CHECKPOINT_BYTES: u64 = 64 << 20;
 /// The longest a reader waits for `min_version` (architecture §10).
 pub const MAX_WAIT: Duration = Duration::from_millis(2000);
+/// The git `HEAD` file. Every attempt also queues it beside its paths, so that an attempt that never finishes leaves it
+/// there and the next one hashes every file.
+pub const HEAD_PATH: &str = ".git/HEAD";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -132,6 +135,12 @@ pub struct Completion {
 }
 
 impl Completion {
+    /// The queued files. The [HEAD_PATH] every attempt queues is not one of them: it says that a check has not finished,
+    /// which [Completion::index_state] says too, not that a file changed.
+    pub fn queued_files(&self) -> impl Iterator<Item = &String> {
+        self.queued.iter().filter(|path| *path != HEAD_PATH)
+    }
+
     pub fn index_state(&self) -> &'static str {
         if self.full_sweep_seen
             && self.queued.is_empty()

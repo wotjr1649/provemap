@@ -265,7 +265,7 @@ pub fn run(project: &Project, tool: &str, mut args: Value) -> Result<Value> {
     let mut pending: BTreeSet<_> = health
         .pending
         .drain(..)
-        .chain(health.completion.queued.iter().cloned())
+        .chain(health.completion.queued_files().cloned())
         .chain(health.completion.failed_inputs.keys().cloned())
         .collect();
     let mut unchecked = vec![];
