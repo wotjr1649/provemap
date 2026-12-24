@@ -1330,6 +1330,8 @@ fn explore_of_a_member_keeps_the_files_of_its_type_and_leaves_out_other_modules(
         "stages.mark(\"load\")",
         "shadow.py:5",
         "\nomitted 0 uses, 1 other line\n",
+        // the reader of the answer sees what was taken for another item, and can check it
+        "\nanother item: 1 line of pytest.mark\n",
         "local.py:3",
     ] {
         assert!(small.contains(expected), "{expected:?} in {small}");

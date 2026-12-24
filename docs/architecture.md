@@ -1209,6 +1209,8 @@ warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path}
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"
+another  = "another item: " N " lines of " name                        (name is module.member; one line each)
+another  = "another item: " N " lines of " name                         (module.member, one line per module)
 block    = 4SP N SEP source
 lists    = N " definitions match " words "; the first " N ":" | "users: " N " definitions" | "users of " name ":"
          | "no definition of " name "; definitions that start with it:"
@@ -1290,7 +1292,8 @@ SEP      = two or more spaces
 - **A member of a type:** the open rows of the files that name the type come before the others, so they are cut last,
   within the order above. A line where the member follows the name that `import` gives a module from outside the
   repository (`pytest.mark`), in a file that never uses that name bare, is another item: it is not listed and counts
-  among the other lines.
+  among the other lines, and the answer says for each such module how many there are
+  (`another item: 1157 lines of pytest.mark`), so that it can be checked. That line excuses nothing.
 - **What `omitted` counts:** `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are
   or may be uses: the levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment,
   string, document and import lines, and matches the answer shows to be another definition. In a question of the view

@@ -488,6 +488,14 @@ impl<'a> Rendered<'a> {
             }
         }
         self.omitted.1 += found.elsewhere;
+        // what was taken for another item is said, so that it can be checked
+        for (what, &lines) in &found.another {
+            self.line(format!(
+                "another item: {} of {}",
+                plural(lines, "line"),
+                name_token(what)
+            ));
+        }
         // only where place lines are dropped: until then the names are worth their room
         let cut = self.cut.unlinked > 0 || self.cut.direct > 0;
         for warning in warning_lines(&found.warnings, |path| self.listed.contains(path), cut) {

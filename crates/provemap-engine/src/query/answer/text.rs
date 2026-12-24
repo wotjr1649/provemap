@@ -496,7 +496,7 @@ pub(super) fn search(
         })
         .collect();
     let mut aliases = BTreeMap::new();
-    let mut elsewhere: BTreeSet<(u8, String, usize)> = BTreeSet::new();
+    let mut elsewhere: BTreeSet<((u8, String, usize), String)> = BTreeSet::new();
     let hits: Vec<Hits> = docs
         .par_iter()
         .filter_map(|doc| {
@@ -578,8 +578,10 @@ pub(super) fn search(
             let Some(open) = open_at(files, &judge, &by_name[name], doc, at, found) else {
                 continue;
             };
-            if members.names.contains(name) && modules.iter().any(|m| follows(doc.text(), at, m)) {
-                elsewhere.insert(place);
+            if members.names.contains(name)
+                && let Some(module) = modules.iter().find(|m| follows(doc.text(), at, m))
+            {
+                elsewhere.insert((place, format!("{module}.{name}")));
                 continue;
             }
             if let Some(other) = aliased(files, doc, at, name) {
@@ -615,10 +617,15 @@ pub(super) fn search(
         }
     }
     // a line that holds more than another item stays
+    elsewhere.retain(|(at, _)| !found.uses.contains_key(at) && !found.open.contains_key(at));
+    for (_, what) in &elsewhere {
+        *found.another.entry(what.clone()).or_default() += 1;
+    }
     found.elsewhere = elsewhere
         .iter()
-        .filter(|at| !found.uses.contains_key(*at) && !found.open.contains_key(*at))
-        .count();
+        .map(|e| &e.0)
+        .collect::<BTreeSet<_>>()
+        .len();
     // A line that is listed as a use, an import or an open place is not listed again for a mention on it.
     let Places {
         mentions,

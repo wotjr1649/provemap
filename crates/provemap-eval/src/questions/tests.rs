@@ -1751,6 +1751,12 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
     };
     let cases: Vec<(&str, String, Verdict)> = vec![
         ("every place, and complete", complete(""), C),
+        // what was left to another item is no place and excuses none
+        (
+            "complete beside another item",
+            complete("another item: 1 line of pytest.mark\n"),
+            C,
+        ),
         // counts
         (
             "a scoped count is one of uses",

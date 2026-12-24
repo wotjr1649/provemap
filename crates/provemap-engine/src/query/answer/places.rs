@@ -61,6 +61,8 @@ pub(super) struct Places {
     pub data: (usize, usize),
     /// Lines where a member follows the name of a module from outside the repository: another item.
     pub elsewhere: usize,
+    /// Those lines by what the member follows, as `module.member`.
+    pub another: BTreeMap<String, usize>,
     /// The files that name the type of a member asked about: their lines come first and are dropped last.
     pub near: BTreeSet<String>,
     /// The notes of the other names that unproven imports give, each with the file it counts in.
