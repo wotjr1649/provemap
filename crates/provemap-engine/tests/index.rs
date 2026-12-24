@@ -7,6 +7,7 @@ use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
 use git_support::git;
 use provemap_engine::confine::Root;
 use provemap_engine::fresh::read_fresh;
+use provemap_engine::query::answer::{self, Cache, View};
 use provemap_engine::store::{self, Reader};
 use std::path::Path;
 use std::time::Duration;
@@ -836,4 +837,37 @@ fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
     assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
     assert_eq!(tracked_unknown(&data), None);
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+/// While the graph is brought up to date (after a `git checkout` every file is queued for a while) an answer must still
+/// answer: what is queued is named for a few files and counted for the rest.
+#[test]
+fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
+    let base = tmp("answer_queue");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let code = "pub fn target() {}\npub fn caller() {\n    target();\n}\n";
+    put(&root, "src/lib.rs", code);
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let queued: Vec<String> = (0..400)
+        .map(|i| format!("src/generated/module_{i:03}.rs"))
+        .collect();
+    ix.writer().set_queue(&queued).unwrap();
+    drop(ix);
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let mut reader = Reader::open(&data).unwrap();
+    let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
+        answer::answer(c, &root, &cache, "target", View::Users)
+    })
+    .unwrap();
+    let text = answer.value.text;
+    assert!(text.chars().count() <= 4000, "{text}");
+    assert!(text.contains("  caller  3  exact"), "{text}");
+    assert!(!text.contains("everything below"), "{text}");
+    assert_eq!(text.matches("changed since indexed: ").count(), 3, "{text}");
+    assert!(
+        text.contains("\n397 more files are queued to be indexed\n"),
+        "{text}"
+    );
 }

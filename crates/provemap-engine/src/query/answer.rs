@@ -86,9 +86,7 @@ pub fn answer(
         several: subject.defs.len() > 1,
         ..places::Places::default()
     };
-    for path in &behind {
-        found.warnings.changed(path);
-    }
+    found.warnings.queued = behind.iter().map(|path| (*path).to_owned()).collect();
     let bound = subject::bindings(&files, &subject)?;
     let targets: Vec<(Key, usize)> = subject
         .targets()
@@ -152,7 +150,7 @@ pub fn answer(
         found.bound.push((def.key.path.clone(), line));
     }
     head.extend(bound.into_iter().filter_map(|b| b.note));
-    let stale = found.warnings.stale || done.rehash_owed.is_some();
+    let stale = found.warnings.stale || !behind.is_empty() || done.rehash_owed.is_some();
     let state = state(building, stale);
     found.unsure = state != "current";
     let head = format!(

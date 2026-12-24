@@ -1208,6 +1208,7 @@ no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more
 ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = "changed since indexed: " path | "not read (" why "): " path {", " path} [", " N " more"]
+         | N (" more file is" | " more files are") " queued to be indexed"
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"

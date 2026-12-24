@@ -2,7 +2,7 @@
 //! places").
 
 use super::places::{LineAt, Places};
-use super::source::Doc;
+use super::source::{Doc, Warnings};
 use super::subject::NAMED_SHOWN;
 use super::*;
 use std::fmt::Write as _;
@@ -12,8 +12,10 @@ const SOURCE_CHARS: usize = 200;
 /// Functions with no user that an impact answer names before it counts the rest, and open ends likewise.
 const NO_USER_SHOWN: usize = 8;
 const ENDS_SHOWN: usize = 12;
-/// Files not read that one line names before it counts the rest.
+/// Files not read that one line names before it counts the rest, and queued files likewise.
 const UNREAD_SHOWN: usize = 8;
+/// Queued files an answer names at least, whether or not it lists them.
+const QUEUED_NAMED: usize = 3;
 
 /// A name or a path as one token: bare, or a JSON string.
 fn token(s: &str, quote_colon: bool) -> String {
@@ -40,6 +42,55 @@ pub(super) fn query_token(query: &str) -> String {
     } else {
         shown
     }
+}
+
+/// What the answer could not take from the graph or the disk. A long queue is named for the files the answer lists, a
+/// few at least, and counted for the rest, so that no queue crowds out the answer.
+pub(super) fn warning_lines(warnings: &Warnings, listed: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines = warnings.lines.clone();
+    let left: Vec<(&String, String)> = warnings
+        .queued
+        .iter()
+        .map(|path| (path, Warnings::changed_line(path)))
+        .filter(|(_, line)| !lines.contains(line))
+        .collect();
+    let mut uncounted = 0;
+    if left.len() <= UNREAD_SHOWN {
+        lines.extend(left.into_iter().map(|(_, line)| line));
+    } else {
+        let (mut named, rest): (Vec<_>, Vec<_>) =
+            left.into_iter().partition(|(path, _)| listed(path));
+        let mut rest = rest.into_iter();
+        named.truncate(UNREAD_SHOWN);
+        let short = QUEUED_NAMED.saturating_sub(named.len());
+        named.extend(rest.by_ref().take(short));
+        uncounted = warnings.queued.len() - named.len();
+        lines.extend(named.into_iter().map(|(_, line)| line));
+    }
+    let mut lines: Vec<String> = lines.into_iter().collect();
+    if uncounted > 0 {
+        let (files, are) = if uncounted == 1 {
+            ("file", "is")
+        } else {
+            ("files", "are")
+        };
+        lines.push(format!(
+            "{uncounted} more {files} {are} queued to be indexed"
+        ));
+    }
+    for (why, paths) in &warnings.unread {
+        let shown: Vec<&str> = paths
+            .iter()
+            .take(UNREAD_SHOWN)
+            .map(String::as_str)
+            .collect();
+        let more = match paths.len() - shown.len() {
+            0 => String::new(),
+            n => format!(", {n} more"),
+        };
+        lines.push(format!("not read ({why}): {}{more}", shown.join(", ")));
+    }
+    lines
 }
 
 pub(super) fn header(query: &str, view: View, version: u64, state: &str) -> String {
@@ -450,20 +501,8 @@ impl<'a> Rendered<'a> {
             }
         }
         self.omitted.1 += found.elsewhere;
-        for warning in &found.warnings.lines {
+        for warning in warning_lines(&found.warnings, |path| self.listed.contains(path)) {
             self.line(warning);
-        }
-        for (why, paths) in &found.warnings.unread {
-            let shown: Vec<&str> = paths
-                .iter()
-                .take(UNREAD_SHOWN)
-                .map(String::as_str)
-                .collect();
-            let more = match paths.len() - shown.len() {
-                0 => String::new(),
-                n => format!(", {n} more"),
-            };
-            self.line(format!("not read ({why}): {}{more}", shown.join(", ")));
         }
         let (lines, files) = found.data;
         if lines > 0 {

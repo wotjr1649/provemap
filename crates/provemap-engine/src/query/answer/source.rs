@@ -67,14 +67,17 @@ pub(super) struct Warnings {
     pub unread: BTreeMap<String, BTreeSet<String>>,
     /// A file the answer shows, or would, no longer matches the graph.
     pub stale: bool,
+    /// The files the indexer has yet to do.
+    pub queued: BTreeSet<String>,
 }
 
 impl Warnings {
+    pub fn changed_line(path: &str) -> String {
+        format!("changed since indexed: {}", render::path_token(path))
+    }
+
     pub fn changed(&mut self, path: &str) {
-        self.lines.insert(format!(
-            "changed since indexed: {}",
-            render::path_token(path)
-        ));
+        self.lines.insert(Self::changed_line(path));
         self.stale = true;
     }
 
@@ -87,7 +90,7 @@ impl Warnings {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.unread.is_empty()
+        self.lines.is_empty() && self.unread.is_empty() && self.queued.is_empty()
     }
 }
 
