@@ -254,6 +254,12 @@ pub(super) fn answer(
     }
 
     let mut text = header(warnings.stale);
+    // free text is `rg`'s: what is listed here shares words with it, no more
+    if query.split_whitespace().count() >= 3 {
+        for line in render::exact_search(query) {
+            let _ = writeln!(text, "{line}");
+        }
+    }
     let shown = matched.len().min(SHOWN);
     let matching = if matched.len() == 1 {
         "matches"

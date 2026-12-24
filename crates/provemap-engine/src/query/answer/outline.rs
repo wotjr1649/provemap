@@ -2,7 +2,9 @@
 
 use super::listing::Row;
 use super::source::{Files, Warnings};
+use super::text::is_source;
 use super::*;
+use crate::role;
 
 /// Kinds that are parts of a definition or of the file itself, not something a file is read for.
 const PARTS: &str = "'module', 'mod', 'crate', 'config', 'package', 'dependency', 'impl', 'inner_cfg', 'macro_items', \
@@ -45,6 +47,34 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
                 .as_deref()
                 .map_or_else(String::new, |d| render::source(d, line)),
         });
+    }
+    // what a document is read for is its headings
+    let headings: Vec<(String, i64)> = c
+        .prepare_cached(
+            "SELECT text, start FROM anchors WHERE path = ?1 AND text IS NOT NULL ORDER BY start",
+        )?
+        .query_map([path], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (heading, start) in headings {
+        let line = files.stored_line(path, start)?;
+        rows.push(Row {
+            file: render::path_token(path),
+            name: render::name_token(&heading),
+            lines: vec![line],
+            level: "heading".to_owned(),
+            target: String::new(),
+            source: doc
+                .as_deref()
+                .map_or_else(String::new, |d| render::source(d, line)),
+        });
+    }
+    rows.sort_by_key(|row| row.lines[0]);
+    if rows.is_empty()
+        && let Some(doc) = &doc
+        && doc.info.role == role::DATA
+        && is_source(path)
+    {
+        warnings.unread(path, "language not indexed");
     }
     Ok(rows)
 }

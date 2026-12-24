@@ -92,6 +92,34 @@ pub(super) fn warning_lines(
     lines
 }
 
+/// The commands that find `query` as it is written: one whose argument Bash and PowerShell both take literally, or one
+/// for each where no quoting serves both. `rg` looks through one line at a time, so of several the first is taken.
+pub(super) fn exact_search(query: &str) -> Vec<String> {
+    let query = query.lines().find(|line| !line.trim().is_empty());
+    let query = query.unwrap_or_default();
+    // PowerShell takes typographic quotes for quotes too
+    const SINGLE: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+    const DOUBLE: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
+    let line = |shell: &str, quoted: String| {
+        crate::display_text(&format!("exact text{shell}: rg -n -F -- {quoted}"))
+    };
+    if !query.contains(SINGLE) {
+        vec![line("", format!("'{query}'"))]
+    } else if !query.contains(DOUBLE) && !query.contains(['$', '`', '\\', '!']) {
+        vec![line("", format!("\"{query}\""))]
+    } else {
+        let bash = query.replace('\'', "'\\''");
+        let doubled: String = query
+            .chars()
+            .flat_map(|c| SINGLE.contains(&c).then_some(c).into_iter().chain([c]))
+            .collect();
+        vec![
+            line(" in Bash", format!("'{bash}'")),
+            line(" in PowerShell", format!("'{doubled}'")),
+        ]
+    }
+}
+
 pub(super) fn header(query: &str, view: Option<View>, version: u64, state: &str) -> String {
     let view = view.map_or_else(String::new, |v| format!(" view={}", v.as_str()));
     format!(

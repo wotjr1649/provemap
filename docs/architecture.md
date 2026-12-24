@@ -1183,6 +1183,7 @@ row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] 
 lines    = N {"," N} | N " lines"
 target   = path [":" N] | "?" N | "-"                                (in every row of `uses` and `path`, nowhere else)
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
+         | N " headings"                                              (`outline` of a document)
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
          | "NOT complete, places left out" | "no users"
 open     = 2SP level [", " reason] SEP path [":" N {"," N}] [SEP "->" target] [SEP source]
@@ -1202,6 +1203,8 @@ another  = "another item: " N " lines of " name                        (name is 
 another  = "another item: " N " lines of " name                         (module.member, one line per module)
 block    = 4SP N SEP source                                         (the body of the definition above it)
            ["the rest of " name ": " path ":" N "-" N]
+shell    = "exact text" [" in Bash" | " in PowerShell"] ": rg -n -F -- " quoted
+                                                                     (above `lists`, for three words or more)
 lists    = N (" definitions match " | " definition matches ") words "; the first " N ":"
          | "users: " N " definitions" | "users of " name ":"  [N " more user" ["s"]]
          | "no definition of " name "; definitions that start with it:"
@@ -1269,8 +1272,9 @@ SEP      = two or more spaces
   not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
   export, which a chain still runs through; and a definition whose file changed (`text, changed since indexed  PATH`,
   no line). `outline` lists the
-  definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
-  document. `uses` of a document, or of `PATH:N`, lists the links written there.
+  definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
+  language indexes it says `not read (language not indexed)`. `drift` lists the unresolved references of a document,
+  or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. `uses` of a document, or of `PATH:N`, lists the links written there.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.

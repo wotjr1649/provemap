@@ -129,6 +129,70 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     })
 }
 
+/// The folder `query` names, as the start of the paths under it; empty for everything.
+fn folder(files: &Files, query: &str) -> Result<Option<String>> {
+    let asked = query.trim().replace('\\', "/");
+    let asked = asked
+        .strip_prefix("./")
+        .unwrap_or(&asked)
+        .trim_end_matches('/');
+    if asked == "." || asked.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    let folder = format!("{asked}/");
+    let known = files
+        .c
+        .prepare_cached("SELECT 1 FROM files WHERE path >= ?1 AND path < ?1 || char(1114111)")?
+        .exists([&folder])?;
+    let inside = Path::new(asked)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    Ok((known || inside && files.root.path().join(asked).is_dir()).then_some(folder))
+}
+
+/// `drift` of the documents under a folder: each one's references that no longer hold.
+fn drift_under(files: &mut Files, answer: &mut Answer, folder: &str) -> Result<Reply> {
+    // besides the documents, a file of code whose comments link somewhere
+    let linking: HashSet<String> = files
+        .c
+        .prepare_cached(
+            "SELECT DISTINCT site_path FROM edges WHERE kind IN ('doc_link', 'doc_file', 'doc_symbol')",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (mut rows, mut unanswered) = (vec![], BTreeSet::new());
+    // every file as it is now, so that a new document is not passed over
+    for doc in text::load(files, &mut Places::default())? {
+        let document = doc.info.role == crate::role::DOCUMENT || linking.contains(&doc.path);
+        if !document || !doc.path.starts_with(folder) {
+            continue;
+        }
+        if doc.unindexed || files.check(&doc.path, &mut answer.warnings)?.is_none() {
+            unanswered.insert(render::path_token(&doc.path));
+            continue;
+        }
+        let (found, unsure) = super::drift::rows(files, &doc.path, true, &mut answer.warnings)?;
+        if unsure {
+            unanswered.insert(render::path_token(&doc.path));
+        }
+        rows.extend(found);
+    }
+    let folder = if folder.is_empty() { "." } else { folder };
+    let summary = not_answered(unanswered);
+    if rows.is_empty() {
+        let line = if summary.is_empty() {
+            format!("no drift in {}\n", render::path_token(folder))
+        } else {
+            summary
+        };
+        return Ok(answer.says(&line, Outcome::Answered));
+    }
+    Ok(Reply {
+        text: answer.listing(&[], &rows, &summary, false),
+        outcome: Outcome::Answered,
+    })
+}
+
 /// `uses` of a document, or of one of its lines: the links written there.
 fn links_of(files: &mut Files, answer: &mut Answer) -> Result<Option<Reply>> {
     let query = answer.asked.query;
@@ -257,6 +321,11 @@ pub(super) fn file(c: &Connection, query: &str) -> Result<Option<String>> {
 fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
     let Some(path) = &file(files.c, query)? else {
+        if answer.asked.view == View::Drift
+            && let Some(folder) = folder(files, query)?
+        {
+            return drift_under(files, answer, &folder);
+        }
         return answer.nothing(files, query);
     };
     // The graph says nothing sure about what is in a file that changed.
@@ -266,7 +335,13 @@ fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     }
     let (rows, summary) = if answer.asked.view == View::Outline {
         let rows = super::outline::rows(files, path, &mut answer.warnings)?;
-        let summary = format!("{}\n", render::plural(rows.len(), "definition"));
+        let headings = !rows.is_empty() && rows.iter().all(|row| row.level == "heading");
+        let what = if headings { "heading" } else { "definition" };
+        let mut summary = format!("{}\n", render::plural(rows.len(), what));
+        // of a file that is not read there is nothing to count
+        if rows.is_empty() && answer.warnings.unread.contains_key("language not indexed") {
+            summary = String::new();
+        }
         (rows, summary)
     } else {
         let (rows, unsure) = super::drift::rows(files, path, true, &mut answer.warnings)?;

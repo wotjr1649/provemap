@@ -2292,3 +2292,95 @@ fn explore_names_the_fresh_paths_it_skipped() {
         assert!(a.lines().next().unwrap().ends_with(", current"), "{a}");
     }
 }
+
+/// The outline of a document is its headings; of a file no language indexes, that it is not read.
+#[test]
+fn explore_outlines_headings_and_says_what_it_does_not_read() {
+    let f = Fixture::new();
+    f.files(&[
+        ("docs/guide.md", "# Guide\n\ntext\n\n## Real use\n"),
+        ("scripts/run.sh", "build() {\n  true\n}\n"),
+    ]);
+    f.run("index");
+    for view in ["outline", ""] {
+        let (_, guide) = f.explore("docs/guide.md", view);
+        for row in [
+            "  Guide  1  heading  # Guide",
+            "  \"Real use\"  5  heading  ## Real use",
+            "2 headings",
+        ] {
+            assert!(guide.lines().any(|l| l == row), "{row}: {guide}");
+        }
+        let (_, script) = f.explore("scripts/run.sh", view);
+        assert!(
+            script.contains("\nnot read (language not indexed): scripts/run.sh\n"),
+            "{script}"
+        );
+        assert!(!script.contains("0 definitions"), "{script}");
+    }
+}
+
+/// `drift` is asked about a document, a folder or everything: the references that no longer hold, by document.
+#[test]
+fn explore_gives_the_drift_of_a_folder_and_of_everything() {
+    let f = Fixture::new();
+    f.files(&[
+        ("docs/a.md", "[x](nowhere.md)\n"),
+        ("docs/sub/b.md", "[y](gone.md)\n"),
+        ("docs/sound.md", "[z](a.md)\n"),
+        ("sound/c.md", "# Sound\n"),
+    ]);
+    f.run("index");
+    for folder in ["docs", "docs/", "."] {
+        let (code, drift) = f.explore(folder, "drift");
+        assert_eq!(code, 0, "{drift}");
+        for part in [
+            "docs/a.md\n  nowhere.md  1  file not found",
+            "docs/sub/b.md\n  gone.md  1  file not found",
+        ] {
+            assert!(drift.contains(part), "{folder}: {part}: {drift}");
+        }
+        assert!(!drift.contains("sound.md"), "{drift}");
+        assert_eq!(drift.contains("absent.md"), folder == ".", "{drift}");
+    }
+    let (_, drift) = f.explore("sound", "drift");
+    assert!(drift.contains("\nno drift in sound/\n"), "{drift}");
+    f.files(&[("sound/new.md", "[n](none.md)\n")]);
+    let (_, drift) = f.explore("sound", "drift");
+    assert!(!drift.contains("no drift"), "{drift}");
+    assert!(drift.contains("not answered for sound/new.md"), "{drift}");
+}
+
+/// Free text is `rg`'s: an answer by words to three words or more says so first, with a command a shell takes as it is.
+#[test]
+fn explore_gives_the_command_that_finds_the_exact_text() {
+    let f = Fixture::new();
+    f.files(&[(
+        "src/store.ts",
+        "export function openStore() {}\nexport function storeTwice() {}\n",
+    )]);
+    f.run("index");
+    for (query, command) in [
+        (
+            "Cannot open the store twice",
+            "exact text: rg -n -F -- 'Cannot open the store twice'",
+        ),
+        (
+            "can't open the store",
+            "exact text: rg -n -F -- \"can't open the store\"",
+        ),
+        (
+            "can't open $store twice",
+            "exact text in Bash: rg -n -F -- 'can'\\''t open $store twice'\nexact text in PowerShell: rg -n -F -- 'can''t open $store twice'",
+        ),
+    ] {
+        let (_, answer) = f.explore(query, "");
+        let after_header = answer.split_once('\n').unwrap().1;
+        assert!(
+            after_header.starts_with(&format!("{command}\n")),
+            "{answer}"
+        );
+    }
+    let (_, answer) = f.explore("open store", "");
+    assert!(!answer.contains("exact text"), "{answer}");
+}
