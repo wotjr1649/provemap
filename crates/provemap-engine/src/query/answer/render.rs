@@ -133,23 +133,37 @@ struct Cut {
     direct: usize,
 }
 
-/// Lists the `text` test lines by number, without their reasons and source.
-const BY_NUMBER: &str = "text by number";
+/// One way the test lines get shorter.
+#[derive(PartialEq)]
+enum Turn {
+    /// The lines of a level become a count per file.
+    Count(&'static str),
+    /// The `text` lines are listed by number, without their reasons and source.
+    ByNumber,
+}
 
-/// The order in which the test lines of a level get shorter. A proven line needs no second look, so a count says enough
-/// of it; an unproven one is what the reader has to open, so its number is kept longest.
-const IN_TURN: [&str; 6] = [
-    "exact",
-    "scoped",
-    BY_NUMBER,
-    "possible",
-    "text",
-    "text only",
+/// The order in which the test lines get shorter. A proven line needs no second look, so a count says enough of it; an
+/// unproven one is what the reader has to open, so its number is kept longest.
+const IN_TURN: [Turn; 6] = [
+    Turn::Count("exact"),
+    Turn::Count("scoped"),
+    Turn::ByNumber,
+    Turn::Count("possible"),
+    Turn::Count("text"),
+    Turn::Count("text only"),
 ];
 
 /// Whether a line of `level` is or may be a use, as every level but `import` is: what `omitted` books under uses.
-fn may_be_use(level: &str) -> bool {
-    IN_TURN.contains(&level)
+fn may_be_use(level: &'static str) -> bool {
+    IN_TURN.contains(&Turn::Count(level))
+}
+
+/// Adds a line to the row of its `key`, which is new for the first line: lines listed without their source share a row.
+fn merge<K: PartialEq>(rows: &mut Vec<(K, Vec<usize>)>, key: K, line: usize) {
+    match rows.iter_mut().find(|row| row.0 == key) {
+        Some(row) => row.1.push(line),
+        None => rows.push((key, vec![line])),
+    }
 }
 
 /// Counts per level, then per file or directory.
@@ -169,7 +183,6 @@ struct Rendered<'a> {
     listed: BTreeSet<&'a str>,
     /// Uses and other lines that are neither listed nor counted.
     omitted: (usize, usize),
-    what: Vec<&'static str>,
 }
 
 impl<'a> Rendered<'a> {
@@ -178,7 +191,7 @@ impl<'a> Rendered<'a> {
         self.out.push('\n');
     }
 
-    fn omit(&mut self, level: &str, n: usize) {
+    fn omit(&mut self, level: &'static str, n: usize) {
         if may_be_use(level) {
             self.omitted.0 += n;
         } else {
@@ -186,9 +199,14 @@ impl<'a> Rendered<'a> {
         }
     }
 
-    /// Whether the test lines of `level` are counted instead of listed; of `BY_NUMBER`, whether it is its turn.
-    fn counts(&self, level: &str) -> bool {
-        IN_TURN[..self.cut.tests].contains(&level)
+    /// Whether this way of shortening the test lines has had its turn.
+    fn done(&self, turn: &Turn) -> bool {
+        IN_TURN[..self.cut.tests].contains(turn)
+    }
+
+    /// Whether the test lines of `level` are counted instead of listed.
+    fn counts(&self, level: &'static str) -> bool {
+        self.done(&Turn::Count(level))
     }
 
     /// A test line given as a count is one not listed with its number, so it is omitted too.
@@ -234,10 +252,7 @@ impl<'a> Rendered<'a> {
                     used.owner.as_str()
                 };
                 if i >= total + found.open.len() - self.cut.source {
-                    match merged.iter_mut().find(|m| m.0.0 == owner && m.0.1 == level) {
-                        Some(m) => m.1.push(at.2),
-                        None => merged.push(((owner, level), vec![at.2])),
-                    }
+                    merge(&mut merged, (owner, level), at.2);
                 } else {
                     let owner = name_token(owner);
                     rows.push(format!("  {owner}  {}  {level}  {}", at.2, used.source));
@@ -329,7 +344,7 @@ impl<'a> Rendered<'a> {
                 self.omitted.1 += 1;
             } else if open.test && self.counts(open.level) {
                 self.count_test(open.level, &at.1);
-            } else if open.test && open.level == "text" && self.counts(BY_NUMBER) {
+            } else if open.test && open.level == "text" && self.done(&Turn::ByNumber) {
                 self.listed.insert(&at.1);
                 self.by_number.entry((at.0, &at.1)).or_default().push(at.2);
             } else if dropped {
@@ -346,10 +361,7 @@ impl<'a> Rendered<'a> {
                     None => open.level.to_owned(),
                 };
                 if i + self.cut.source >= found.open.len() {
-                    match merged.iter_mut().find(|m| m.0.0 == level && m.0.1 == at.1) {
-                        Some(m) => m.1.push(at.2),
-                        None => merged.push(((level, &at.1), vec![at.2])),
-                    }
+                    merge(&mut merged, (level, at.1.as_str()), at.2);
                 } else {
                     self.line(format!(
                         "  {level}  {}:{}  {}",
@@ -542,10 +554,9 @@ impl<'a> Rendered<'a> {
             (self.cut.unlinked, "unlinked lines (counted per directory)"),
             (self.cut.direct, "direct uses"),
         ];
-        self.what
-            .extend(applied.iter().filter(|a| a.0 > 0).map(|a| a.1));
-        if !self.what.is_empty() {
-            let what = self.what.join(", ");
+        let what: Vec<_> = applied.iter().filter(|a| a.0 > 0).map(|a| a.1).collect();
+        if !what.is_empty() {
+            let what = what.join(", ");
             self.line(format!(
                 "cut: dropped {what}; lines of one file: rg -n -w NAME FILE"
             ));
@@ -572,7 +583,6 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
         by_number: BTreeMap::new(),
         listed: BTreeSet::new(),
         omitted: (0, 0),
-        what: vec![],
     };
     r.uses(found.several);
     r.summary();

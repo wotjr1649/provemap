@@ -1255,6 +1255,8 @@ SEP      = two or more spaces
 - **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
   string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
   a changed file, and alone it makes no answer `stale`.
+- **A lone CR** ends a line, but the parser ends no comment at it: in a file with such line ends, code after a line
+  comment is listed as a comment line. Not fixed: the indexer parses the file the same way.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
   that other: a `resolved` link, or a candidate set of Rust, which follows its syntax and paths. A set gathered by the
   name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what

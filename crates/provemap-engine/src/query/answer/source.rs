@@ -116,16 +116,7 @@ impl<'a> Files<'a> {
             .c
             .prepare_cached("SELECT path, hash, role, language, test_spans FROM files")?;
         let rows = statement
-            .query_map([], |r| {
-                let spans: String = r.get(4)?;
-                let info = Info {
-                    hash: Some(r.get(1)?),
-                    role: r.get(2)?,
-                    language: r.get(3)?,
-                    tests: serde_json::from_str(&spans).unwrap_or_default(),
-                };
-                Ok((r.get(0)?, info))
-            })?
+            .query_map([], |r| Ok((r.get(0)?, info(r, 1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(rows)
     }
@@ -165,15 +156,7 @@ impl<'a> Files<'a> {
                 .prepare_cached(
                     "SELECT hash, role, language, test_spans FROM files WHERE path = ?1",
                 )?
-                .query_row([path], |r| {
-                    let spans: String = r.get(3)?;
-                    Ok(Info {
-                        hash: Some(r.get(0)?),
-                        role: r.get(1)?,
-                        language: r.get(2)?,
-                        tests: serde_json::from_str(&spans).unwrap_or_default(),
-                    })
-                })
+                .query_row([path], |r| info(r, 0))
                 .optional()?;
             self.load_all(vec![(path.to_owned(), info, false)]);
         }
@@ -223,6 +206,17 @@ impl<'a> Files<'a> {
     pub fn retain(&self, paths: &HashSet<&str>) {
         self.cache.retain(paths);
     }
+}
+
+/// What the graph says of a file: the columns `hash, role, language, test_spans`, from `first` on.
+fn info(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Info> {
+    let spans: String = row.get(first + 3)?;
+    Ok(Info {
+        hash: Some(row.get(first)?),
+        role: row.get(first + 1)?,
+        language: row.get(first + 2)?,
+        tests: serde_json::from_str(&spans).unwrap_or_default(),
+    })
 }
 
 /// What the graph would say of a file it does not hold.
