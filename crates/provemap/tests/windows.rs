@@ -323,22 +323,34 @@ fn writer_handover() {
     let a = f.ready();
     let mut follower = Server::launch(&f, false);
     follower.explore(json!({"query":"hello"}));
-    let start = std::time::Instant::now();
     drop(w);
+    let start = std::time::Instant::now();
+    // The lease is taken over within 3 seconds: the writer is gone, so a sweep that ended since is the follower's. The
+    // command line holds no lease, and this is what its status shows of one.
+    loop {
+        let status = f.run("status");
+        let age = status["last_sweep_age_ms"].as_u64().unwrap();
+        if u128::from(age) < start.elapsed().as_millis() {
+            break;
+        }
+        assert!(
+            start.elapsed() <= Duration::from_secs(3),
+            "lease takeover exceeded 3 seconds: {status}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    // and a file saved since is answered within 5 seconds of the writer going
     f.put("saved.ts", "export function newlySaved() {}");
     loop {
-        // only a server that holds the lease indexes the file: 3 seconds to take it over, 2 to index
         let answer = follower
             .explore(json!({"query":"newlySaved","fresh_paths":["saved.ts"],"wait_ms":2000}));
         if answer.contains("\nnewlySaved  function  saved.ts:1\n") {
             break;
         }
-        assert!(
-            start.elapsed() <= Duration::from_secs(5),
-            "no lease takeover: {answer}"
-        );
+        assert!(start.elapsed() <= Duration::from_secs(5), "{answer}");
         thread::sleep(Duration::from_millis(25));
     }
+    assert!(start.elapsed() <= Duration::from_secs(5), "too late");
     assert_eq!(f.run("status")["db_epoch"], a["db_epoch"]);
 }
 
