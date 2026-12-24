@@ -5,7 +5,7 @@ use super::listing::Row;
 use super::places::{level_of, why};
 use super::source::{Files, Warnings};
 use super::subject::Subject;
-use super::text::left_open;
+use super::text::{left_open, taken_apart};
 use super::*;
 use std::fmt::Write as _;
 
@@ -220,15 +220,18 @@ fn out_of(
             });
             continue;
         }
-        // A link that may miss what it does not name is followed and is an open end too. A binding is walked no
-        // further, so what it stands for is open as well.
-        let unsure = if edge.status != "resolved" {
+        // A link that may miss what it does not name is followed and is an open end too. An import, or a constant taken
+        // apart of one, is walked no further, so what it stands for is open as well.
+        let mut unsure = if edge.status != "resolved" {
             left_open(&language, edge.reason.as_deref(), &targets)
-        } else if targets.iter().any(|t| is_binding(&t.kind)) {
-            Some("import not proven")
         } else {
             None
         };
+        for to in &targets {
+            if unsure.is_none() && (is_binding(&to.kind) || taken_apart(files, to)?) {
+                unsure = Some("import not proven");
+            }
+        }
         if let Some(reason) = unsure {
             open.push(Open {
                 path: edge.path.clone(),

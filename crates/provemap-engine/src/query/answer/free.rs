@@ -103,8 +103,8 @@ pub(super) fn users(
     Ok(users.into_iter().map(|u| (u.0, u.2)).collect())
 }
 
-/// The lines documents mention `name` on, one row for each document.
-fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<String>> {
+/// The lines documents mention `name` on, one row for each document with the number of lines it holds.
+fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<(String, usize)>> {
     let mut docs = load(files, found)?;
     docs.retain(|d| d.info.role == role::DOCUMENT);
     let mut rows = vec![];
@@ -114,11 +114,12 @@ fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<Str
             .collect();
         if !lines.is_empty() {
             let lines: Vec<usize> = lines.into_iter().collect();
-            rows.push(format!(
+            let row = format!(
                 "  document  {}:{}",
                 render::path_token(&doc.path),
                 render::numbers(&lines)
-            ));
+            );
+            rows.push((row, lines.len()));
         }
     }
     Ok(rows)
@@ -183,7 +184,7 @@ pub(super) fn overview(
     };
     let mut take_body = |body: &Vec<String>| body.iter().all(&mut take);
     let first = definitions.first().is_some_and(|d| take_body(&d.1));
-    let documented = documents.iter().take_while(|row| take(row)).count();
+    let documented = documents.iter().take_while(|row| take(&row.0)).count();
     let listed = used.iter().take_while(|line| take(line)).count();
     let others: Vec<bool> = definitions
         .iter()
@@ -205,7 +206,7 @@ pub(super) fn overview(
     notes.iter().chain(&also).for_each(|l| line(l));
     if documented > 0 {
         line("documents:");
-        documents[..documented].iter().for_each(|l| line(l));
+        documents[..documented].iter().for_each(|row| line(&row.0));
     }
     if !used.is_empty() {
         line(&format!(
@@ -220,11 +221,11 @@ pub(super) fn overview(
     }
     text += &warned;
     if documented < documents.len() {
-        let rows = documents.len() - documented;
+        let lines: usize = documents[documented..].iter().map(|row| row.1).sum();
         let _ = writeln!(
             text,
             "cut: dropped further documents; lines of one file: rg -n -w NAME FILE\nomitted 0 uses, {}",
-            render::plural(rows, "other line")
+            render::plural(lines, "other line")
         );
     }
     Ok(Reply {

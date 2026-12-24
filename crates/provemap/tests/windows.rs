@@ -1834,7 +1834,8 @@ fn explore_finds_definitions_by_the_words_of_their_names() {
     let (code, answer) = f.explore("where are schemas generated", "");
     assert_eq!(code, 0, "{answer}");
     for expected in [
-        "1 definition matches schemas generated; the first 1:\ngenerateSchema  function  src/schema.ts:1\n    1  export",
+        // `other` is found by the name of its file alone, and comes after what a name finds
+        "2 definitions match schemas generated; the first 2:\ngenerateSchema  function  src/schema.ts:1\n    1  export",
         "users of generateSchema:\nstart  function  src/main.ts:2  exact\n",
     ] {
         assert!(answer.contains(expected), "{expected:?}\n{answer}");
@@ -2174,4 +2175,64 @@ fn explore_says_nothing_matches_only_where_nothing_has_it() {
             "{answer}"
         );
     }
+}
+
+/// A constant taken apart of `require()` is itself an open place, so it accounts for nothing that is linked to it: the
+/// lines that use it are open too.
+#[test]
+fn explore_lists_the_lines_linked_to_a_binding_that_is_itself_open() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/m.js",
+            "function parse(s) {\n  return s;\n}\nmodule.exports = { parse };\n",
+        ),
+        ("src/re.ts", "export const { parse } = require(\"./m\");\n"),
+        (
+            "src/far.ts",
+            "import { parse } from \"./re\";\nexport const n = parse(\"x\");\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, users) = f.explore("src/m.js:parse", "users");
+    assert!(users.contains("src/far.ts:1"), "{users}");
+    assert!(users.contains("src/far.ts:2"), "{users}");
+    assert!(!users.contains("complete by name"), "{users}");
+    let (_, path) = f.explore("n -> src/m.js:parse", "path");
+    assert!(!path.contains("no path"), "{path}");
+}
+
+/// What an answer without a view leaves out is counted in lines, however many a document holds.
+#[test]
+fn explore_counts_the_lines_of_the_documents_it_drops() {
+    let f = Fixture::new();
+    let documents: Vec<(String, &str)> = (0..700)
+        .map(|i| (format!("docs/d{i:03}.md"), "alpha\n\nalpha\n"))
+        .collect();
+    let mut files: Vec<(&str, &str)> = documents.iter().map(|d| (d.0.as_str(), d.1)).collect();
+    files.push(("src/a.ts", "export function alpha() {}\n"));
+    f.files(&files);
+    f.run("index");
+    let (_, answer) = f.explore("alpha", "");
+    let listed = answer
+        .lines()
+        .filter(|l| l.starts_with("  document  "))
+        .count();
+    assert!(listed > 0 && listed < 700, "{answer}");
+    let omitted = format!("omitted 0 uses, {} other lines\n", 2 * (700 - listed));
+    assert!(answer.ends_with(&omitted), "{omitted}: {answer}");
+}
+
+/// A word that only the name of a file holds finds what the file defines.
+#[test]
+fn explore_finds_by_the_name_of_a_file() {
+    let f = Fixture::new();
+    f.files(&[("src/watcher.ts", "export function run() {}\n")]);
+    f.run("index");
+    let (code, answer) = f.explore("watcher", "");
+    assert_eq!(code, 0, "{answer}");
+    assert!(
+        answer.contains("run  function  src/watcher.ts:1"),
+        "{answer}"
+    );
 }

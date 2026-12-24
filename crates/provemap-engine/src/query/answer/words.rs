@@ -194,7 +194,7 @@ pub(super) fn answer(
     };
     let mut matched: Vec<(f64, &Item)> = items
         .iter()
-        .filter(|i| !asked.is_disjoint(&i.name))
+        .filter(|i| !asked.is_disjoint(&i.name) || !asked.is_disjoint(&i.file))
         .map(|i| {
             let name: f64 = asked.intersection(&i.name).map(worth).sum();
             let file: f64 = asked
@@ -208,11 +208,15 @@ pub(super) fn answer(
     if matched.is_empty() {
         return Ok(None);
     }
+    // what only the name of its file finds comes after everything a name finds
     matched.sort_by(|a, b| {
-        (a.1.rank.cmp(&b.1.rank))
-            .then(b.0.total_cmp(&a.0))
-            .then_with(|| links(b.1).cmp(&links(a.1)))
-            .then_with(|| a.1.path.cmp(&b.1.path))
+        (asked
+            .is_disjoint(&a.1.name)
+            .cmp(&asked.is_disjoint(&b.1.name)))
+        .then_with(|| a.1.rank.cmp(&b.1.rank))
+        .then(b.0.total_cmp(&a.0))
+        .then_with(|| links(b.1).cmp(&links(a.1)))
+        .then_with(|| a.1.path.cmp(&b.1.path))
     });
 
     // each definition as its line, the first ones with their bodies

@@ -1285,7 +1285,7 @@ SEP      = two or more spaces
   contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. `nothing
   matches` is said only where neither the graph, the text nor the disk has what is asked. Any
   other query is matched word by word against the names of definitions, headings and, at half weight, file names; a
-  heading is listed with the kind `heading`. Such an answer may take 12,000 characters, one with a view 4,000.
+  heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds. Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
@@ -1296,7 +1296,7 @@ SEP      = two or more spaces
   by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
-  (the `omitted` line stays). `complete by name, direct users` means
+  (the `omitted` line stays); an answer without a view has `further documents`, whose lines it counts as O. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and

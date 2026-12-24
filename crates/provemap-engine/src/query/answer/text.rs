@@ -235,12 +235,17 @@ struct Judge<'a> {
     /// The definitions asked about and the proven bindings that stand for them.
     known: &'a HashSet<Key>,
     targets: HashMap<Key, Target>,
+    /// The constants taken apart of `import()` or `require()`: open places themselves, so a link to one says nothing
+    /// of what it stands for.
+    taken: HashSet<Key>,
 }
 
 impl Judge<'_> {
     fn target(&self, name: &Name, key: &Key, path: &str) -> Verdict {
         if self.known.contains(key) {
             Verdict::Listed
+        } else if key.path != path && self.taken.contains(key) {
+            Verdict::Open("text", "import not proven")
         } else if is_binding(&key.kind) {
             // The binding stands for something else only when its own site is proven to lead there.
             let proven = self.targets.get(key).is_some_and(|binding| {
@@ -381,6 +386,20 @@ fn taken_from_import(text: &str, patterns: &[(usize, usize)], at: usize) -> bool
             let v = v.strip_prefix("await ").unwrap_or(v).trim_start();
             v.starts_with("import(") || v.starts_with("require(")
         })
+    })
+}
+
+/// Whether the definition is a constant taken apart of `import()` or `require()`.
+pub(super) fn taken_apart(files: &mut Files, key: &Key) -> Result<bool> {
+    let Some(def) = super::subject::def_of(files.c, key)? else {
+        return Ok(false);
+    };
+    Ok(match files.load(&key.path)? {
+        Ok(doc) if !doc.changed => {
+            let patterns = &files.lex(&doc).patterns;
+            taken_from_import(doc.text(), patterns, offset(def.name_start))
+        }
+        _ => false,
     })
 }
 
@@ -530,11 +549,20 @@ pub(super) fn search(
     let mut judge = Judge {
         known,
         targets: HashMap::new(),
+        taken: HashSet::new(),
     };
     let mut by_name: HashMap<&String, Name> = HashMap::new();
     for name in names.iter().chain(own.values().flatten()) {
         if !by_name.contains_key(name) {
             by_name.insert(name, facts(files.c, name, &mut judge.targets)?);
+        }
+    }
+    let read: HashMap<&str, &Arc<Doc>> = docs.iter().map(|d| (d.path.as_str(), d)).collect();
+    for ((path, at), key) in by_name.values().flat_map(|name| &name.defs) {
+        if let Some(doc) = read.get(path.as_str()).filter(|d| !d.changed)
+            && taken_from_import(doc.text(), &files.lex(doc).patterns, *at)
+        {
+            judge.taken.insert(key.clone());
         }
     }
     // Files of code with an occurrence nothing stored explains are parsed, side by side.
