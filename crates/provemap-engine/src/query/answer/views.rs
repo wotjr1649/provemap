@@ -165,6 +165,8 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
 /// references that no longer hold.
 fn drift(files: &mut Files, answer: &mut Answer, scope: &str) -> Result<Reply> {
     let mut unanswered = BTreeSet::new();
+    // what the look through a folder could not read: its `not read` line says it, and where nothing is listed this does too
+    let mut unread = vec![];
     let documents = if scope.is_empty() || scope.ends_with('/') {
         // besides the documents, a file of code whose comments link somewhere
         let linking: HashSet<String> = files
@@ -181,13 +183,15 @@ fn drift(files: &mut Files, answer: &mut Answer, scope: &str) -> Result<Reply> {
         };
         let docs = text::load(files, &mut found)?;
         answer.warnings = found.warnings;
+        // the look for a name a reference did not find reads the changed ones of these
+        files.behind = Some(docs.iter().filter(|d| d.changed).cloned().collect());
         for path in answer.warnings.unread.values().flatten() {
             if path.trim_start_matches('"').starts_with(scope) {
-                unanswered.insert(path.clone());
+                unread.push(path.clone());
             }
         }
         let mut under = docs.iter().filter(|d| d.path.starts_with(scope)).peekable();
-        if under.peek().is_none() && unanswered.is_empty() {
+        if under.peek().is_none() && unread.is_empty() {
             let line = format!("no indexed file under {}\n", render::path_token(scope));
             return Ok(answer.says(&line, Outcome::Nothing));
         }
@@ -209,6 +213,9 @@ fn drift(files: &mut Files, answer: &mut Answer, scope: &str) -> Result<Reply> {
             unanswered.insert(render::path_token(&path));
         }
         rows.extend(found);
+    }
+    if rows.is_empty() {
+        unanswered.extend(unread);
     }
     let summary = not_answered(unanswered);
     if rows.is_empty() {

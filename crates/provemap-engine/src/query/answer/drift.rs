@@ -62,19 +62,17 @@ fn now(
         Some((base, line)) if line.parse::<usize>().is_ok() => (base, true),
         _ => (base, false),
     };
-    // As the resolver reads them: a link from its document's folder, a mention of a path from the root, and a mention of a
-    // bare file name from either.
+    // A link is read from its document's folder. A mention is looked for there and from the root: the graph links a path
+    // in a code span from the root alone, but a file beside the document is not missing.
     let base = decoded(base);
     let folder = from.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let beside = match base.as_str() {
+    let mut written = vec![match base.as_str() {
         "" => from.to_owned(),
         _ => format!("{folder}/{base}"),
-    };
-    let written = match (link, base.contains('/')) {
-        (true, _) => vec![beside],
-        (false, true) => vec![base],
-        (false, false) => vec![beside, base],
-    };
+    }];
+    if !link {
+        written.push(base);
+    }
     let mut found = None;
     for written in written {
         let written = written.trim_start_matches('/');

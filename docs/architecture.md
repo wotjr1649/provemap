@@ -1281,7 +1281,8 @@ SEP      = two or more spaces
   language indexes it says `not read (language not indexed)`. `drift` lists the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
-  binary), to a folder, with `%20`, or with a `#L12` line anchor in range is no drift; one that a changed or new file
+  binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
+  document's folder, is no drift; one that a changed or new file
   may satisfy is `not answered`; one written in another case than the disk has says `case differs`. `uses` of a
   document, or of `PATH:N`, lists the links written there, such a one as `not linked`.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing

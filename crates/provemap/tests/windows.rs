@@ -2525,11 +2525,13 @@ fn explore_calls_a_reference_broken_only_where_the_disk_has_it_so_too() {
         ("src/a.ts", "export function alpha() {}\n"),
         ("docs/my file.md", "# Mine\n"),
         ("docs/other.md", "# Other\n"),
+        // a path written from the folder of its document, of which the graph makes no link
+        ("docs/src/near.ts", "export const near = 1;\n"),
         (
             "docs/guide.md",
             "[logo](../img/logo.png) [built](../build/out.js) [mine](my%20file.md) [at](../src/a.ts#L1)\n\
              [src](../src) [cased](../IMG/logo.png) [past](../src/a.ts#L9)\n\
-             [later](later.md) [part](other.md#new-part) `src/a.ts#beta`\n",
+             [later](later.md) [part](other.md#new-part) `src/a.ts#beta` `src/near.ts`\n",
         ),
     ]);
     f.run("index");
@@ -2540,6 +2542,7 @@ fn explore_calls_a_reference_broken_only_where_the_disk_has_it_so_too() {
         "my%20file.md",
         "a.ts#L1  ",
         "  ../src  ",
+        "src/near.ts",
     ] {
         assert!(!drift.contains(held), "{held}: {drift}");
     }
