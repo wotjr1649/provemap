@@ -1756,9 +1756,21 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
             C,
         ),
         (
+            "complete with names of definitions dropped",
+            cut("definition names"),
+            C,
+        ),
+        (
             "complete without indirect users",
             cut("source lines, indirect users"),
             W,
+        ),
+        (
+            "an open end after another section is an open row",
+            format!(
+                "{HEAD}{LINKS}{TESTS}comments, strings and documents:\n1 open end, nearest first:\n  text  src/cli.rs:41\n"
+            ),
+            C,
         ),
         (
             "complete with a stage of a cut the reader does not know",
@@ -1891,6 +1903,15 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
             counted(&(row(60) + &row(31)), 3, ""),
             W,
         ),
+        (
+            "a count of another file stands for no line of this one",
+            counted(
+                "",
+                1,
+                "  tests/u.rs  3 lines\nomitted 1 use, 0 other lines\n",
+            ),
+            W,
+        ),
     ];
     for (what, answer, due) in cases {
         assert_eq!(score(&held, &text(&answer)).verdict, due, "{what}");
@@ -1928,6 +1949,24 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
         |omitted: &str| score(&q, &text(&open(&(count("text", "2 lines") + omitted)))).verdict;
     assert_eq!(counted_text("omitted 0 uses, 2 other lines\n"), W);
     assert_eq!(counted_text("omitted 2 uses, 0 other lines\n"), P);
+
+    // the rows under `documents:` are mentions, and a mention meets no use
+    let mentioned = "explore run view=users  graph 1, current\nrun  fn  c.rs:1\ndocuments:\n  document  b.rs:4\n";
+    let use_line = small(
+        "users",
+        "",
+        "fact = [ { at = [\"b.rs:4\"], symbol = \"run\" } ]",
+    );
+    assert_eq!(score(&use_line, &text(mentioned)).verdict, W);
+    // a row in a test file stands before a fact that has to come first
+    let first = small(
+        "",
+        "",
+        "fact = [ { at = [\"a.rs:1\"], symbol = \"run\", first = true } ]",
+    );
+    let behind =
+        "explore run  graph 1, current\ndocuments:\n  document  tests/t.rs:3\nrun  fn  a.rs:1\n";
+    assert_eq!(score(&first, &text(behind)).verdict, P);
 
     // other definitions of the name are listed definitions
     let two = small(
