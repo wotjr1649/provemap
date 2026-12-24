@@ -10,7 +10,7 @@ file save ─► watcher (hint) ─► stat sweep + BLAKE3 ─► parse (bounded
                                                                                               │
                                      one SQLite write transaction: facts + edges + graph_version+1
                                                                                               │
-MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► query ─► answer {version, pending, ...}
+MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► query ─► a text answer (§14)
 ```
 
 ## 2. Process model
@@ -96,7 +96,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     buffer and facts about its components sit on stacks that a cut truncates. The SHA-1 is written in safe Rust, with no
     dependency, and only checks git's own checksum. Discovery (§3) also takes an all-zero trailer, which git writes
     under `index.skipHash` and `feature.manyFiles`, as git does; creating `.provemap` refuses it.
-- **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
+- **db_epoch:** a random 64-bit identifier created with each database. Versions and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
   the writer and runs the watcher and indexer. Other processes open the database read-only and retry the lease every
@@ -407,11 +407,11 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
   A query error or ordinary unwind ends the read transaction. If rollback cannot be confirmed, the reader drops
   the connection before it can be reused; an unwind still propagates to the caller. A later read reconnects.
-- **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
-  `wait_ms`. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
+- **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) with `wait_ms`; the engine also
+  takes a `min_version`, which no command or tool passes. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
   for) and, while any differs from the index or the version is below
-  `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers with `reached:
-  true|false`.
+  `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers, naming the paths it is still behind
+  (§8).
 - **Freshness:** an answer compares the files it shows with the disk (§8). `pending` of `status` lists the writer's
   `queue` and the failed inputs, without the `.git/HEAD` entry of the attempt itself: it names no changed file, and while
   it is queued the state is `building`, so a running or unfinished check is never answered as current. A file the watcher has not reported is caught by the next periodic sweep.
