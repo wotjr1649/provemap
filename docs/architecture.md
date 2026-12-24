@@ -1230,8 +1230,9 @@ SEP      = two or more spaces
 - **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
   `path` the name used; in `outline` the definition; in `drift` the reference, under the path of the document.
 - **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
-  subject the row uses, when an answer is about several definitions. A numbered row takes the aliases whose note names
-  that definition as its subject line writes it; two definitions written the same share them.
+  subject the row uses, when an answer is about several definitions. A row stands for the aliases whose note gives its
+  file; a numbered row only for those whose note also names that definition as its subject line writes it, and two
+  definitions written the same share them.
 - **One token** is a name or a path: bare, or a JSON string when it holds a space, a quote or a control character (a
   path also when it holds `:`). A query that holds `"`, `=` or two spaces in a row is a JSON string. Every string passes
   the display escape (controls, format characters, line and paragraph separators, direction marks).
