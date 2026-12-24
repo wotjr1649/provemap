@@ -134,13 +134,9 @@ impl Reader {
         if names.is_empty() {
             names.push(self.query.clone());
         }
-        // A numbered row takes an alias only when the note says it is of that subject: written the same, and no other
-        // subject written so.
-        let of_one = |of: &String| {
-            one.is_none_or(|one| {
-                of == one && self.subjects.iter().filter(|s| *s == one).count() == 1
-            })
-        };
+        // A numbered row takes an alias only when the note names that subject as its line writes it. Two written the
+        // same share it: the note cannot say which.
+        let of_one = |of: &String| one.is_none_or(|one| of == one);
         names.extend(
             self.aliases
                 .iter()

@@ -1590,7 +1590,7 @@ fn a_numbered_row_takes_only_the_aliases_of_its_subject() {
             "c.rs:8 g*",
         ]
     );
-    // The note has to name the subject as its line writes it, and only one subject may be written so.
+    // The note has to name the subject as its line writes it; two written the same share it.
     let takes = |subjects: &str, of: &str| {
         let answer = format!(
             "explore q view=users  graph 1, current\n{subjects}h is an alias of {of} (b.rs:1)\nb.rs\n  x  5  exact:1\n"
@@ -1601,7 +1601,30 @@ fn a_numbered_row_takes_only_the_aliases_of_its_subject() {
     assert!(takes(qualified, "A::g"));
     assert!(!takes(qualified, "B::g"));
     assert!(!takes(qualified, "g"));
-    assert!(!takes("g  fn  a.rs:1\ng  fn  c.rs:1\n", "g"));
+    assert!(takes("g  fn  a.rs:1\ng  fn  c.rs:1\n", "g"));
+}
+
+#[test]
+fn two_definitions_written_the_same_share_an_alias() {
+    let head = "explore f view=users  graph 1, current\nf  fn  a.rs:1\nf  fn  d.rs:1\nh is an alias of f (b.rs:1)\nb.rs\n  x  5  exact:1  h();\n";
+    let verdict = |facts: &str, more: &str| {
+        score(
+            &small("users", "", facts),
+            &text(&format!("{head}{more}complete by name\n")),
+        )
+        .verdict
+    };
+    // The note cannot say which of the two it means: a true answer is not judged by that.
+    let used = verdict(
+        "fact = [ { at = [\"b.rs:5\"], symbol = \"h\", need = \"link\" } ]",
+        "",
+    );
+    // Nor does a wrong link pass by it.
+    let linked = verdict(
+        "fact = [ { at = [\"c.rs:9\"], symbol = \"f\", need = \"link\" } ]\nwrong = [ { at = [\"b.rs:5\"], symbol = \"h\", need = \"link\", why = \"another\" } ]",
+        "c.rs\n  y  9  exact:2\n",
+    );
+    assert_eq!((used, linked), (Verdict::Correct, Verdict::Wrong));
 }
 
 #[test]

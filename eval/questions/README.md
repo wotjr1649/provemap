@@ -73,7 +73,7 @@ as today's compact JSON. The rules above are the same for both. In the text form
 - A fact's `symbol` is the name the place uses: the definition asked about or an alias a note names, the name used in a
   `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
   indirect row. A row that numbers a subject (`exact:2`) takes only the aliases whose note names that subject as its
-  line writes it, and none when two subjects are written so; a row without a number takes every alias its file binds.
+  line writes it, and two subjects written the same share them; a row without a number takes every alias its file binds.
 - A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
   lines, so it can complete the file's entry. Counts under other levels stand for no line of the file. A file has one count for a level; a
   repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
