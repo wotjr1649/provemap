@@ -2252,6 +2252,74 @@ fn only_what_every_build_without_tests_leaves_out_is_a_test_range() {
     assert_eq!(marked, expected);
 }
 
+#[test]
+fn explore_lists_whatever_an_alias_stands_for() {
+    let data = graph(
+        "alias_kinds",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"allowArbitraryExtensions":true}}"#,
+            ),
+            (
+                "web/m.ts",
+                "export function f() {}\nexport namespace N { export const c = 1; }\nexport enum E { A }\nexport class C { static s() {} }\n",
+            ),
+            ("web/types.d.ts", "export declare function v(): void;\n"),
+            ("web/notes.md", "# Title\n"),
+            (
+                "web/notes.d.md.ts",
+                "declare const page: number;\nexport default page;\n",
+            ),
+            (
+                "web/app.ts",
+                "import * as space from './m';\nimport req = require('./m');\nimport * as typed from './types';\nimport { f as named, N as grouped, E as listed, C as built } from './m';\nimport member = listed.A;\nimport inner = grouped.c;\nimport fixed = built.s;\nimport words from './notes.md';\nimport * as outside from 'package';\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod m;\nmod inline { pub mod deeper {} }\nuse crate::m as whole_file;\nuse crate::inline as block;\nuse self::inline::deeper as below;\nuse m::Kind::One as variant;\nuse m::run as function;\nuse m::Item as structure;\nuse crate as top;\nuse other_crate::thing as foreign;\n",
+            ),
+            (
+                "src/m.rs",
+                "pub enum Kind { One }\npub struct Item;\npub fn run() {}\n",
+            ),
+        ],
+    );
+    // every kind of thing an alias stands for; the last three stand for nothing, and the binding is the answer
+    for (alias, kind) in [
+        ("space", "module"),
+        ("req", "module"),
+        ("typed", "module"),
+        ("named", "function"),
+        ("grouped", "namespace"),
+        ("listed", "enum"),
+        ("built", "class"),
+        ("member", "enum_member"),
+        ("inner", "variable"),
+        ("fixed", "method"),
+        ("words", "variable"),
+        ("whole_file", "mod"),
+        ("block", "mod"),
+        ("below", "mod"),
+        ("variant", "variant"),
+        ("function", "fn"),
+        ("structure", "struct"),
+        ("outside", "import"),
+        ("top", "use"),
+        ("foreign", "use"),
+    ] {
+        let relations = ask(&data, "relations", json!({"target": alias}));
+        let key = &relations["target_resolution"]["key"];
+        assert_eq!(key["kind"], kind, "{alias}: {relations}");
+        let explore = ask(&data, "explore", json!({"query": alias}));
+        let listed = explore["items"].as_array().unwrap();
+        assert!(
+            listed.iter().any(|i| i["key"] == *key),
+            "{alias}: {explore}"
+        );
+    }
+}
+
 const FORMS: [(&str, &str); 6] = [
     (
         "src/lib.rs",
