@@ -1189,8 +1189,6 @@ it in a statement or the head of a section. So no name or path can make a defini
 header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "stale" | "building")
 subject  = name SEP kind SEP path ":" N [SEP level]                 (level only in a list of users without a view)
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
-         | "also bound by an import that is not proven: " path ":" N
-         | "also bound by an import that is not proven: " N " in files listed here"
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
 row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
@@ -1283,8 +1281,7 @@ SEP      = two or more spaces
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
   counts the rest; the reader also takes `not read: path (why)`, one file to a line. The files that changed or wait to
   be indexed share one line in the same way. Where an answer has to drop place lines these lines name three, so that no
-  list of files takes the place of a use; the files the answer lists are named first. After source lines and definition
-  names, the notes of unproven bindings in files whose lines the answer lists become one number. A line number under
+  list of files takes the place of a use; the files the answer lists are named first. A line number under
   `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
 - **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the
   `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line

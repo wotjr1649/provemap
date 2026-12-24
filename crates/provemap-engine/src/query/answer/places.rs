@@ -59,8 +59,6 @@ pub(super) struct Places {
     pub open_ends: BTreeSet<String>,
     /// Matches in data files, which are counted and never quoted: lines and files.
     pub data: (usize, usize),
-    /// The imports that bind a definition asked about and are not proven: the path and line of each.
-    pub bound: Vec<(String, usize)>,
     /// Lines where a member follows the name of a module from outside the repository: another item.
     pub elsewhere: usize,
     /// The files that name the type of a member asked about: their lines come first and are dropped last.

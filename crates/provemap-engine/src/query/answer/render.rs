@@ -3,7 +3,6 @@
 
 use super::places::{LineAt, Places};
 use super::source::{Doc, Warnings};
-use super::subject::NAMED_SHOWN;
 use super::*;
 use std::fmt::Write as _;
 
@@ -116,8 +115,6 @@ struct Cut {
     source: usize,
     /// Uses from the end that lose the name of the definition around them.
     names: usize,
-    /// 1: the notes of unproven bindings in files whose lines are listed become one number.
-    folded: usize,
     /// Indirect users left out, the farthest first.
     indirect: usize,
     /// 1: the functions on the way with no linked user are left out.
@@ -506,28 +503,17 @@ impl<'a> Rendered<'a> {
         }
     }
 
-    /// The notes of unproven bindings, which go at `at`, behind the definitions.
-    fn bound_notes(&mut self, at: usize) {
-        let found = self.found;
-        let (folded, apart): (Vec<_>, Vec<_>) = found
-            .bound
-            .iter()
-            .partition(|b| self.cut.folded > 0 && self.listed.contains(b.0.as_str()));
-        let note = "also bound by an import that is not proven:";
+    /// The alias notes, which go at `at`, behind the definitions.
+    fn alias_notes(&mut self, at: usize) {
         let mut notes = String::new();
         // another name is told where a line that may hold it is listed
-        for (_, alias) in found
+        for (_, alias) in self
+            .found
             .aliases
             .iter()
             .filter(|a| self.listed.contains(a.0.as_str()))
         {
             let _ = writeln!(notes, "{alias}");
-        }
-        for (path, line) in apart.iter().take(NAMED_SHOWN) {
-            let _ = writeln!(notes, "{note} {}:{line}", path_token(path));
-        }
-        if !folded.is_empty() {
-            let _ = writeln!(notes, "{note} {} in files listed here", folded.len());
         }
         self.out.insert_str(at, &notes);
     }
@@ -586,7 +572,7 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
     r.counted();
     r.indirect();
     r.tail();
-    r.bound_notes(head.len());
+    r.alias_notes(head.len());
     r.footer();
     r.out
 }
@@ -621,10 +607,9 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
     .collect();
     type Step = (fn(&mut Cut) -> &mut usize, usize);
     let walk = usize::from(!found.no_user.is_empty() || !found.open_ends.is_empty());
-    let steps: [Step; 11] = [
+    let steps: [Step; 10] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),
         (|c| &mut c.names, found.uses.len()),
-        (|c| &mut c.folded, usize::from(!found.bound.is_empty())),
         (|c| &mut c.indirect, found.indirect.len()),
         // The lists of the walk go with the indirect users they are about.
         (|c| &mut c.walk, walk),

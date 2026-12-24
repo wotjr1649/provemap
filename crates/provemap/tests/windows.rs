@@ -1231,7 +1231,7 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
 #[test]
 fn explore_keeps_the_numbers_of_test_lines_where_counting_them_is_longer() {
     let f = Fixture::new();
-    let callers: String = (0..680)
+    let callers: String = (0..710)
         .map(|i| format!("export function c{i}() {{\n  target();\n}}\n"))
         .collect();
     let code = format!("export function target() {{}}\n{callers}");
@@ -1352,9 +1352,9 @@ fn explore_lists_unproven_test_lines_by_number_before_it_counts_them() {
     let f = Fixture::new();
     // the import leads nowhere, so it is a binding of the name that is not proven
     let lazy = "import { many } from \"../gone\";\nexport function late() {\n    many();\n    many();\n}\n";
-    // it binds the name and uses nothing, so only the note names its line once the import lines are left out
+    // it binds the name and uses nothing, so its line is only counted once the import lines are left out
     let idle = "// it uses nothing\nimport { many } from \"../gone\";\n";
-    let mut files: Vec<(String, &str)> = (0..70)
+    let mut files: Vec<(String, &str)> = (0..90)
         .map(|i| (format!("ts/tests/t{i:02}.test.ts"), lazy))
         .collect();
     files.push(("ts/tests/idle.test.ts".to_owned(), idle));
@@ -1371,17 +1371,16 @@ fn explore_lists_unproven_test_lines_by_number_before_it_counts_them() {
     let answer = f.explore("many", "users").1;
     assert!(answer.chars().count() <= 4000, "{}", answer.chars().count());
     for expected in [
-        "\nNOT complete, 211 lines open:\n",
+        "\nNOT complete, 271 lines open:\n",
         "\ntest lines, text:\n  ts/tests/t00.test.ts  3,4\n",
-        "\n  ts/tests/t69.test.ts  3,4\n",
-        "\nalso bound by an import that is not proven: 70 in files listed here\n",
-        "\nalso bound by an import that is not proven: ts/tests/idle.test.ts:2\n",
+        "\n  ts/tests/t89.test.ts  3,4\n",
         "\nnot read (language not indexed): c0.c, c1.c, c2.c, c3.c, c4.c, c5.c, c6.c, c7.c, 2 more\n",
-        "\nomitted 0 uses, 71 other lines\n",
+        "\nomitted 0 uses, 91 other lines\n",
     ] {
         assert!(answer.contains(expected), "{expected:?} in {answer}");
     }
     for gone in [
+        "also bound by",
         "bound by import()",
         "import, not proven",
         "counted per file",

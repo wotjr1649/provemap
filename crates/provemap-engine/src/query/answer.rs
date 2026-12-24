@@ -181,11 +181,6 @@ pub fn answer(
         head.push(subject::line(&mut files, def, &mut found.warnings)?);
     }
     head.extend(subject::notes(&mut files, &subject, &mut found.warnings)?);
-    // The answer says these after it knows which files it lists.
-    for def in &subject.bound {
-        let line = def.line(&mut files, &mut found.warnings)?;
-        found.bound.push((def.key.path.clone(), line));
-    }
     head.extend(bound.into_iter().filter_map(|b| b.note));
     let stale = found.warnings.stale || !behind.is_empty() || done.rehash_owed.is_some();
     let state = state(building, stale);

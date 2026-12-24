@@ -36,11 +36,9 @@ pub(super) struct Subject {
     pub defs: Vec<Def>,
     /// The other definitions of the name, which the answer only places.
     pub also: Vec<Def>,
-    /// Imports of the name that are not proven.
-    pub bound: Vec<Def>,
 }
 
-/// Definitions listed by `also named` and unproven imports listed by their note before the rest is only counted.
+/// Definitions listed by `also named` before the rest is only counted.
 pub(super) const NAMED_SHOWN: usize = 5;
 
 pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
@@ -51,9 +49,8 @@ pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
         let Some(def) = def_of(c, &key)? else {
             continue;
         };
-        if is_binding(&def.key.kind) {
-            subject.bound.push(def);
-        } else {
+        // an import of the name is a place of it, which the search lists, and no definition
+        if !is_binding(&def.key.kind) {
             defs.push(def);
         }
     }

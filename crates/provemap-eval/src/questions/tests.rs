@@ -1884,11 +1884,6 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
             complete("not read (too large):\n"),
             W,
         ),
-        (
-            "a note about bound imports in listed files is no place",
-            complete("also bound by an import that is not proven: 5 in files listed here\n"),
-            C,
-        ),
         // the completeness claim
         (
             "complete beside an unread file",
