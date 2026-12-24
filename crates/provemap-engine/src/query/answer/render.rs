@@ -94,9 +94,9 @@ struct Cut {
 /// enough of it; an unproven one is what the reader has to open, so its number is kept longest.
 const IN_TURN: [&str; 5] = ["exact", "scoped", "possible", "text", "text only"];
 
-/// The levels of a proven use: the only ones counted and omitted as uses.
-fn is_use(level: &str) -> bool {
-    matches!(level, "exact" | "scoped")
+/// Whether a line of `level` is or may be a use, as every level but `import` is: what `omitted` books under uses.
+fn may_be_use(level: &str) -> bool {
+    IN_TURN.contains(&level)
 }
 
 /// Counts per level, then per file or directory.
@@ -122,7 +122,7 @@ impl Rendered<'_> {
     }
 
     fn omit(&mut self, level: &str, n: usize) {
-        if is_use(level) {
+        if may_be_use(level) {
             self.omitted.0 += n;
         } else {
             self.omitted.1 += n;
@@ -271,7 +271,7 @@ impl Rendered<'_> {
                 self.omit(open.level, 1);
             } else if !is_possible && seen_unlinked > unlinked - self.cut.unlinked {
                 let directory = at.1.rsplit_once('/').map_or(".", |d| d.0);
-                self.omitted.1 += 1;
+                self.omit(open.level, 1);
                 let files = self.others.entry(open.level).or_default();
                 *files.entry(directory.to_owned()).or_default() += 1;
             } else {

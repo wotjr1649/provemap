@@ -1287,7 +1287,7 @@ fn explore_turns_test_lines_into_counts_one_level_at_a_time_and_only_as_far_as_n
     );
     assert!(!rare.contains("test lines, import"), "{rare}");
     assert!(
-        rare.contains("\nomitted 1 use, 1502 other lines\n"),
+        rare.contains("\nomitted 1501 uses, 2 other lines\n"),
         "{rare}"
     );
 }
