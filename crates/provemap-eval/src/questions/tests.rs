@@ -1672,6 +1672,16 @@ fn quoted_paths_and_queries_targets_and_aliases_read() {
 }
 
 #[test]
+fn a_folded_warning_names_its_files_and_no_counted_one() {
+    let a = text(
+        "explore f view=users  graph 1, stale\nf  fn  a.rs:1\n\
+         changed since indexed: b.rs, \"my dir/c.rs\", 7 more\n",
+    );
+    assert_eq!(a.warned, ["b.rs", "my dir/c.rs"]);
+    assert!(a.open);
+}
+
+#[test]
 fn indirect_users_mentions_counted_names_and_refusals_read() {
     let answer = "explore f view=impact  graph 1, current\nf  fn  a.rs:1\nindirect users:\nb.rs\n  caller  4  exact  via Type::user\n2 more indirect users not listed\nno user (1):\n  lone  a.rs:30\ncomments, strings and documents:\n  comment  a.rs:2,3\n";
     let a = text(answer);

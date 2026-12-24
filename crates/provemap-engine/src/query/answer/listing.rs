@@ -21,6 +21,8 @@ pub(super) struct Listing<'a> {
     pub head: &'a str,
     pub rows: &'a [Row],
     pub tail: &'a str,
+    /// The tail of an answer that has to be cut: its warnings name fewer files.
+    pub cut_tail: &'a str,
     /// Whether the lines of a row are uses, whose names are kept before their numbers are.
     pub uses: bool,
 }
@@ -80,7 +82,11 @@ impl Listing<'_> {
             }
             out.push('\n');
         }
-        out += self.tail;
+        out += if dropped == 0 {
+            self.tail
+        } else {
+            self.cut_tail
+        };
         let mut stages = vec![];
         if bare {
             stages.push("source lines");

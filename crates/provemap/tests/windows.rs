@@ -1718,3 +1718,48 @@ fn explore_reads_a_file_past_the_size_cap_as_text() {
     assert!(answer.contains("NOT complete, 1 line open:"), "{answer}");
     assert!(answer.contains("comment  src/big.ts:2"), "{answer}");
 }
+
+/// Files changed since the index do not crowd out what the graph still knows: one line names a few and counts the rest.
+#[test]
+fn explore_lists_a_linked_use_beside_many_changed_files() {
+    let f = Fixture::new();
+    let lib = (0..120).fold("pub mod a;\npub fn target() {}\n".to_owned(), |text, i| {
+        text + &format!("pub mod m{i:03};\n")
+    });
+    let call = "pub fn run() {\n    crate::target();\n}\n";
+    let changed: Vec<String> = (0..120).map(|i| format!("src/m{i:03}.rs")).collect();
+    let mut files = vec![
+        (
+            "Cargo.toml",
+            "[package]\nname = \"m\"\nedition = \"2024\"\n",
+        ),
+        ("src/lib.rs", lib.as_str()),
+        ("src/a.rs", call),
+    ];
+    files.extend(changed.iter().map(|path| (path.as_str(), call)));
+    f.files(&files);
+    f.run("index");
+    let later = format!("// later\n{call}");
+    f.files(
+        &changed
+            .iter()
+            .map(|path| (path.as_str(), later.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    let answer = f.explore("target", "users").1;
+    assert!(answer.chars().count() <= 4000, "{answer}");
+    assert!(
+        answer.contains("src/a.rs\n  ") && answer.contains("  2  exact"),
+        "{answer}"
+    );
+    assert!(
+        !answer.contains("everything below") && answer.contains("\nomitted "),
+        "{answer}"
+    );
+    let lines: Vec<&str> = answer
+        .lines()
+        .filter(|l| l.starts_with("changed since indexed: "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{answer}");
+    assert!(lines[0].ends_with(" more"), "{answer}");
+}

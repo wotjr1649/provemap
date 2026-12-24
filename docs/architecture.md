@@ -1207,8 +1207,7 @@ indirect = "indirect users:"  then files and rows without source (last column "v
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
 ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
-warning  = "changed since indexed: " path | "not read (" why "): " path {", " path} [", " N " more"]
-         | N (" more file is" | " more files are") " queued to be indexed"
+warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"
@@ -1277,11 +1276,14 @@ SEP      = two or more spaces
   number. The other stages are `line numbers` and `further rows` (in `uses` and `outline`, whose rows are counted
   by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
-  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
+  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
+  (the `omitted` line stays). `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
-  counts the rest; the reader also takes `not read: path (why)`, one file to a line. After source lines and definition
+  counts the rest; the reader also takes `not read: path (why)`, one file to a line. The files that changed or wait to
+  be indexed share one line in the same way. Where an answer has to drop place lines these lines name three, so that no
+  list of files takes the place of a use; the files the answer lists are named first. After source lines and definition
   names, the notes of unproven bindings in files whose lines the answer lists become one number. A line number under
   `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
 - **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the

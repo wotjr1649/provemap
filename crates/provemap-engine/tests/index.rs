@@ -865,9 +865,11 @@ fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
     assert!(text.chars().count() <= 4000, "{text}");
     assert!(text.contains("  caller  3  exact"), "{text}");
     assert!(!text.contains("everything below"), "{text}");
-    assert_eq!(text.matches("changed since indexed: ").count(), 3, "{text}");
     assert!(
-        text.contains("\n397 more files are queued to be indexed\n"),
+        text.contains(
+            "\nchanged since indexed: src/generated/module_000.rs, src/generated/module_001.rs, \
+             src/generated/module_002.rs, 397 more\n"
+        ),
         "{text}"
     );
 }

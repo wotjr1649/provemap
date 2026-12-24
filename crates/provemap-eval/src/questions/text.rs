@@ -413,10 +413,10 @@ impl Reader {
             self.a.open = true;
             let paths = rest.split_once("): ").and_then(|(_, list)| unread(list));
             self.a.warned.extend(paths.into_iter().flatten());
-        } else if let Some(path) = line
-            .strip_prefix("changed since indexed: ")
-            .or_else(|| line.strip_prefix("not read: "))
-        {
+        } else if let Some(list) = line.strip_prefix("changed since indexed: ") {
+            self.a.open = true;
+            self.a.warned.extend(unread(list).into_iter().flatten());
+        } else if let Some(path) = line.strip_prefix("not read: ") {
             self.a.open = true;
             self.a.warned.extend(token(path).map(|t| t.0));
         } else if line.starts_with("cut: ") {

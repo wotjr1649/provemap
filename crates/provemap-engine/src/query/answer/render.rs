@@ -12,10 +12,10 @@ const SOURCE_CHARS: usize = 200;
 /// Functions with no user that an impact answer names before it counts the rest, and open ends likewise.
 const NO_USER_SHOWN: usize = 8;
 const ENDS_SHOWN: usize = 12;
-/// Files not read that one line names before it counts the rest, and queued files likewise.
+/// Files one warning line names before it counts the rest, and in an answer that has to be cut; the second is also how
+/// many it names at least, whether or not it lists them.
 const UNREAD_SHOWN: usize = 8;
-/// Queued files an answer names at least, whether or not it lists them.
-const QUEUED_NAMED: usize = 3;
+const FEW_SHOWN: usize = 3;
 
 /// A name or a path as one token: bare, or a JSON string.
 fn token(s: &str, quote_colon: bool) -> String {
@@ -44,51 +44,41 @@ pub(super) fn query_token(query: &str) -> String {
     }
 }
 
-/// What the answer could not take from the graph or the disk. A long queue is named for the files the answer lists, a
-/// few at least, and counted for the rest, so that no queue crowds out the answer.
-pub(super) fn warning_lines(warnings: &Warnings, listed: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut lines = warnings.lines.clone();
-    let left: Vec<(&String, String)> = warnings
-        .queued
-        .iter()
-        .map(|path| (path, Warnings::changed_line(path)))
-        .filter(|(_, line)| !lines.contains(line))
-        .collect();
-    let mut uncounted = 0;
-    if left.len() <= UNREAD_SHOWN {
-        lines.extend(left.into_iter().map(|(_, line)| line));
-    } else {
-        let (mut named, rest): (Vec<_>, Vec<_>) =
-            left.into_iter().partition(|(path, _)| listed(path));
-        let mut rest = rest.into_iter();
-        named.truncate(UNREAD_SHOWN);
-        let short = QUEUED_NAMED.saturating_sub(named.len());
-        named.extend(rest.by_ref().take(short));
-        uncounted = warnings.queued.len() - named.len();
-        lines.extend(named.into_iter().map(|(_, line)| line));
-    }
-    let mut lines: Vec<String> = lines.into_iter().collect();
-    if uncounted > 0 {
-        let (files, are) = if uncounted == 1 {
-            ("file", "is")
+/// What the answer could not take from the graph or the disk: one line for the files that changed or wait to be
+/// indexed, and one for each reason a file was not read. A line names a few files and counts the rest, so that no list
+/// crowds out the answer; an answer that has to be `cut` names fewer. The files the answer lists are named first.
+pub(super) fn warning_lines(
+    warnings: &Warnings,
+    listed: impl Fn(&str) -> bool,
+    cut: bool,
+) -> Vec<String> {
+    let most = if cut { FEW_SHOWN } else { UNREAD_SHOWN };
+    let list = |shown: Vec<String>, of: usize| match of - shown.len() {
+        0 => shown.join(", "),
+        more => format!("{}, {more} more", shown.join(", ")),
+    };
+    let mut lines = vec![];
+    let changed: BTreeSet<&String> = warnings.changed.iter().chain(&warnings.queued).collect();
+    if !changed.is_empty() {
+        let (mut named, rest): (Vec<&String>, Vec<&String>) =
+            changed.iter().partition(|path| listed(path));
+        if changed.len() <= most {
+            named.extend(rest);
         } else {
-            ("files", "are")
-        };
+            named.truncate(most);
+            let short = FEW_SHOWN.saturating_sub(named.len());
+            named.extend(rest.into_iter().take(short));
+        }
+        named.sort();
+        let named = named.iter().map(|path| path_token(path)).collect();
         lines.push(format!(
-            "{uncounted} more {files} {are} queued to be indexed"
+            "changed since indexed: {}",
+            list(named, changed.len())
         ));
     }
     for (why, paths) in &warnings.unread {
-        let shown: Vec<&str> = paths
-            .iter()
-            .take(UNREAD_SHOWN)
-            .map(String::as_str)
-            .collect();
-        let more = match paths.len() - shown.len() {
-            0 => String::new(),
-            n => format!(", {n} more"),
-        };
-        lines.push(format!("not read ({why}): {}{more}", shown.join(", ")));
+        let shown = paths.iter().take(most).cloned().collect();
+        lines.push(format!("not read ({why}): {}", list(shown, paths.len())));
     }
     lines
 }
@@ -501,7 +491,9 @@ impl<'a> Rendered<'a> {
             }
         }
         self.omitted.1 += found.elsewhere;
-        for warning in warning_lines(&found.warnings, |path| self.listed.contains(path)) {
+        // only where place lines are dropped: until then the names are worth their room
+        let cut = self.cut.unlinked > 0 || self.cut.direct > 0;
+        for warning in warning_lines(&found.warnings, |path| self.listed.contains(path), cut) {
             self.line(warning);
         }
         let (lines, files) = found.data;
@@ -684,9 +676,20 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
 /// The last resort, for an answer whose headings alone pass the budget: whole lines, and no claim of completeness.
 pub(super) fn truncate(text: &str, budget: usize) -> String {
     let note = "cut: dropped everything below; lines of one file: rg -n -w NAME FILE\n";
+    // what the stages left out is still counted
+    let omitted = text
+        .lines()
+        .rfind(|line| {
+            line.starts_with("omitted ")
+                && (line.ends_with(" other line") || line.ends_with(" other lines"))
+        })
+        .map(|line| (line, format!("{line}\n")));
     let mut out = String::new();
-    let mut used = note.len();
-    for line in text.lines() {
+    let mut used = note.len() + omitted.as_ref().map_or(0, |o| o.1.len());
+    for line in text
+        .lines()
+        .filter(|line| omitted.as_ref().is_none_or(|o| o.0 != *line))
+    {
         let line = if line.starts_with("complete by name") || line == "no users" {
             "NOT complete, places left out"
         } else {
@@ -698,5 +701,5 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
         }
         let _ = writeln!(out, "{line}");
     }
-    out + note
+    out + note + &omitted.map_or_else(String::new, |o| o.1)
 }

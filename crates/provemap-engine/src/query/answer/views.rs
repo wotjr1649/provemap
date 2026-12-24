@@ -38,7 +38,7 @@ impl Answer<'_> {
     /// An answer that says one thing and lists nothing.
     fn says(&self, lines: &str, outcome: Outcome) -> Reply {
         let mut text = self.header() + lines;
-        for line in render::warning_lines(&self.warnings, |_| false) {
+        for line in render::warning_lines(&self.warnings, |_| false, false) {
             let _ = writeln!(text, "{line}");
         }
         Reply { text, outcome }
@@ -56,16 +56,19 @@ impl Answer<'_> {
             let _ = writeln!(head, "{line}");
         }
         let files: HashSet<&str> = rows.iter().map(|r| r.file.as_str()).collect();
-        let mut tail = summary.to_owned();
-        for line in render::warning_lines(&self.warnings, |path| {
-            files.contains(render::path_token(path).as_str())
-        }) {
-            let _ = writeln!(tail, "{line}");
-        }
+        let tail = |cut: bool| {
+            let listed = |path: &str| files.contains(render::path_token(path).as_str());
+            let mut tail = summary.to_owned();
+            for line in render::warning_lines(&self.warnings, listed, cut) {
+                let _ = writeln!(tail, "{line}");
+            }
+            tail
+        };
         Listing {
             head: &head,
             rows,
-            tail: &tail,
+            tail: &tail(false),
+            cut_tail: &tail(true),
             uses,
         }
         .fit(BUDGET)
@@ -239,7 +242,7 @@ fn routes(
                 text.push('\n');
             }
         }
-        for line in render::warning_lines(&answer.warnings, |_| true) {
+        for line in render::warning_lines(&answer.warnings, |_| true, routes < shown.len()) {
             let _ = writeln!(text, "{line}");
         }
         let mut cut = vec![];

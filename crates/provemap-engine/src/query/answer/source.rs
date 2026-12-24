@@ -64,7 +64,8 @@ pub(super) type Read = std::result::Result<Arc<Doc>, &'static str>;
 /// The lines that name what an answer could not take from the graph or the disk. Any of them forbids `complete`.
 #[derive(Debug, Default)]
 pub(super) struct Warnings {
-    pub lines: BTreeSet<String>,
+    /// The files that no longer hold what the graph was built from.
+    pub changed: BTreeSet<String>,
     /// The files not read, as path tokens, by why.
     pub unread: BTreeMap<String, BTreeSet<String>>,
     /// A file the answer shows, or would, no longer matches the graph.
@@ -74,12 +75,8 @@ pub(super) struct Warnings {
 }
 
 impl Warnings {
-    pub fn changed_line(path: &str) -> String {
-        format!("changed since indexed: {}", render::path_token(path))
-    }
-
     pub fn changed(&mut self, path: &str) {
-        self.lines.insert(Self::changed_line(path));
+        self.changed.insert(path.to_owned());
         self.stale = true;
     }
 
@@ -92,7 +89,7 @@ impl Warnings {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.unread.is_empty() && self.queued.is_empty()
+        self.changed.is_empty() && self.unread.is_empty() && self.queued.is_empty()
     }
 }
 
