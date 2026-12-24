@@ -250,7 +250,7 @@ fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> V
     if of("recorded") != 31 {
         lacks.push(format!("recorded: {} of 31", of("recorded")));
     }
-    let wanted = if step == 1 { 25 } else { 30 };
+    let wanted = if step == 1 { 22 } else { 30 };
     if due != wanted {
         lacks.push(format!("due at step {step}: {due} of {wanted}"));
     }

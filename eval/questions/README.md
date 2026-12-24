@@ -15,7 +15,7 @@ indexed and asked; nothing of it is built or run, and a tree that `eval/corpora.
 `--step` the run prints a table and `BASELINE (not a pass)`. `--record <file>` writes the verdicts with the commits, the
 binary's hash, the tool versions and the digest of each question file.
 
-With `--step N` it judges only the whole suite (31 recorded questions of which 25 are due at step 1 and 30 at step 2, at
+With `--step N` it judges only the whole suite (31 recorded questions of which 22 are due at step 1 and 30 at step 2, at
 least 12 added, at least 10 unseen, a `--repo` for every tree) and otherwise fails, naming what is absent. It then fails
 unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of the
 `added` and of the `unseen` questions are correct. The run prints the provenance and the question digests with

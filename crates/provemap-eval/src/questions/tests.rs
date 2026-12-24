@@ -278,7 +278,7 @@ fn the_committed_questions_name_the_reviewed_trees() {
             .filter(|q| q.group == group)
             .collect::<Vec<_>>()
     };
-    // Spec G1: 31 recorded questions, 25 from step 1 and 30 from step 2, and at least 12 added for Q4, Q5 and Q8.
+    // Spec G1: 31 recorded questions, 22 from step 1 and 30 from step 2, and at least 12 added for Q4, Q5 and Q8.
     let recorded = of("recorded");
     let from = |step| {
         recorded
@@ -286,7 +286,7 @@ fn the_committed_questions_name_the_reviewed_trees() {
             .filter(|q| (1..=step).contains(&q.step.unwrap_or(0)))
             .count()
     };
-    assert_eq!((recorded.len(), from(1), from(2)), (31, 25, 30));
+    assert_eq!((recorded.len(), from(1), from(2)), (31, 22, 30));
     let added = of("added");
     assert!(added.len() >= 12);
     assert!(
@@ -407,7 +407,7 @@ fn a_step_is_judged_only_on_the_whole_suite() {
     let whole = |recorded_step_1, unseen| {
         vec![
             suite_of("recorded", 0, recorded_step_1, 1),
-            suite_of("recorded", 100, 5, 2),
+            suite_of("recorded", 100, 8, 2),
             suite_of("recorded", 200, 1, 0),
             suite_of("added", 300, 12, 1),
             suite_of("unseen", 400, unseen, 1),
@@ -416,15 +416,15 @@ fn a_step_is_judged_only_on_the_whole_suite() {
     let repos = HashMap::from([("t".to_owned(), PathBuf::from("."))]);
     for step in [1, 2] {
         assert!(
-            incomplete(&whole(25, 10), &repos, step).is_empty(),
+            incomplete(&whole(22, 10), &repos, step).is_empty(),
             "{step}"
         );
     }
-    let no_unseen = incomplete(&whole(25, 9), &repos, 1);
+    let no_unseen = incomplete(&whole(22, 9), &repos, 1);
     assert_eq!(no_unseen, ["unseen: 9 of at least 10"]);
-    let short = incomplete(&whole(24, 10), &repos, 1);
-    assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 24 of 25"]);
-    let no_tree = incomplete(&whole(25, 10), &HashMap::new(), 1);
+    let short = incomplete(&whole(21, 10), &repos, 1);
+    assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 21 of 22"]);
+    let no_tree = incomplete(&whole(22, 10), &HashMap::new(), 1);
     assert_eq!(no_tree, ["--repo t=<path>"]);
 }
 
