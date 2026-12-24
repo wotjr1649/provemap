@@ -77,6 +77,8 @@ pub(super) struct Warnings {
     pub stale: bool,
     /// The files the indexer has yet to do.
     pub queued: BTreeSet<String>,
+    /// The files the caller said it changed that no index takes, with why.
+    pub skipped: Vec<(String, String)>,
 }
 
 impl Warnings {

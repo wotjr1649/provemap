@@ -103,6 +103,7 @@ pub fn answer(
     let waiting = !behind.is_empty() || done.rehash_owed.is_some();
     let warnings = source::Warnings {
         queued: behind.iter().map(|path| (*path).to_owned()).collect(),
+        skipped: seen.skipped.clone(),
         ..source::Warnings::default()
     };
     let of = |view| views::Asked {

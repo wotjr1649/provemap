@@ -12,7 +12,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// The answer of `explore`. `changed` names files just edited, which the answer waits for up to `wait_ms`.
+/// Characters a query may have.
+pub const MAX_QUERY: usize = 256;
+
+/// The answer of `explore`. `changed` names files just edited, which the answer waits for up to `wait_ms`, or as long
+/// as a wait may be.
 pub fn explore(
     project: &Project,
     text: &str,
@@ -21,20 +25,17 @@ pub fn explore(
     wait_ms: u64,
 ) -> Result<query::answer::Reply> {
     ensure!(
-        !text.trim().is_empty() && text.chars().count() <= 256,
+        !text.trim().is_empty() && text.chars().count() <= MAX_QUERY,
         "query length"
     );
-    ensure!(
-        changed.len() <= MAX_FRESH_PATHS && wait_ms <= MAX_WAIT_MS,
-        "invalid limit"
-    );
+    ensure!(changed.len() <= MAX_FRESH_PATHS, "invalid limit");
     let mut reader = project.reader()?;
     let (answer, _) = read_fresh_with(
         &mut reader,
         &project.root,
         changed,
         None,
-        Duration::from_millis(wait_ms),
+        Duration::from_millis(wait_ms.min(MAX_WAIT_MS)),
         |c, seen| query::answer::answer(c, &project.root, &project.cache, text, view, seen),
     )?;
     Ok(answer.value)

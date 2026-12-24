@@ -220,6 +220,14 @@ fn both_protocols() {
         assert_eq!(tools.len(), 1, "{list}");
         assert_eq!(tools[0]["name"], "explore");
         assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        // the limits a call is held to, and what the two fields for one's own edits are for
+        let fields = &tools[0]["inputSchema"]["properties"];
+        assert_eq!(fields["query"]["maxLength"], 256, "{list}");
+        assert_eq!(fields["fresh_paths"]["maxItems"], 16, "{list}");
+        assert_eq!(fields["wait_ms"]["maximum"], 2000, "{list}");
+        for field in ["fresh_paths", "wait_ms"] {
+            assert!(fields[field]["description"].is_string(), "{list}");
+        }
         assert_eq!(f.ready()["languages"].as_array().unwrap().len(), 3);
         let a = s.explore(json!({"query":"target.md#start","view":"users"}));
         assert!(
@@ -404,7 +412,6 @@ fn freshness_and_limits() {
     let mut s = Server::launch(&f, false);
     f.ready();
     for args in [
-        json!({"query":"abc","wait_ms":2001}),
         json!({"query":"abc","fresh_paths":vec!["x";17]}),
         json!({"query":"q".repeat(257)}),
         json!({"query":" "}),
@@ -413,6 +420,8 @@ fn freshness_and_limits() {
     ] {
         s.refuses("explore", args);
     }
+    // a longer wait than there is, is the longest one
+    s.explore(json!({"query":"hello","wait_ms":999_999}));
     f.put("main.rs", "pub fn hello() { /* \u{202e} */ }");
     let after = s.explore(json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":2000}));
     assert!(after.contains(", current\n"), "{after}");
@@ -2247,4 +2256,39 @@ fn explore_finds_by_the_name_of_a_file() {
         answer.contains("run  function  src/watcher.ts:1"),
         "{answer}"
     );
+}
+
+/// The files a caller names that no index takes are named back, on one line, with why.
+#[test]
+fn explore_names_the_fresh_paths_it_skipped() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function target() {}\n"),
+        (".gitignore", "out/\n"),
+        ("out/x.ts", "target();\n"),
+        ("blob.bin", "\0\0\0"),
+    ]);
+    f.run("index");
+    for view in [&["--view", "users"][..], &["--view", "outline"], &[]] {
+        let mut command = f.cmd("explore");
+        command.arg(if view.contains(&"outline") {
+            "src/a.ts"
+        } else {
+            "target"
+        });
+        for path in ["../outside.ts", "out/x.ts", "blob.bin"] {
+            command.args(["--changed", path]);
+        }
+        let out = command.args(view).output().unwrap();
+        let a = String::from_utf8(out.stdout).unwrap();
+        let lines: Vec<_> = a
+            .lines()
+            .filter(|l| l.starts_with("fresh paths skipped: "))
+            .collect();
+        assert_eq!(lines.len(), 1, "{a}");
+        for named in ["../outside.ts (", "out/x.ts (ignored)", "blob.bin (binary)"] {
+            assert!(lines[0].contains(named), "{named}: {a}");
+        }
+        assert!(a.lines().next().unwrap().ends_with(", current"), "{a}");
+    }
 }

@@ -79,6 +79,16 @@ pub(super) fn warning_lines(
         let shown = paths.iter().take(most).cloned().collect();
         lines.push(format!("not read ({why}): {}", list(shown, paths.len())));
     }
+    if !warnings.skipped.is_empty() {
+        let skipped = warnings.skipped.iter().take(most);
+        let shown = skipped
+            .map(|(path, why)| format!("{} ({why})", path_token(path)))
+            .collect();
+        lines.push(format!(
+            "fresh paths skipped: {}",
+            list(shown, warnings.skipped.len())
+        ));
+    }
     lines
 }
 

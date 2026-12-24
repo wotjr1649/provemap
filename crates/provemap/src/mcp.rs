@@ -1,6 +1,7 @@
 //! The stdio service: one read-only tool, `explore`, answered in plain text.
 use super::{Project, answer};
 use clap::ValueEnum;
+use provemap_engine::fresh::{MAX_FRESH_PATHS, MAX_WAIT_MS};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -22,9 +23,18 @@ pub enum View {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Explore {
+    #[schemars(length(max = answer::MAX_QUERY))]
     pub query: String,
     pub view: Option<View>,
+    #[schemars(
+        length(max = MAX_FRESH_PATHS),
+        description = "Files you just edited: the answer waits for the index to hold them."
+    )]
     pub fresh_paths: Option<Vec<String>>,
+    #[schemars(
+        range(max = MAX_WAIT_MS),
+        description = "Milliseconds to wait for fresh_paths."
+    )]
     pub wait_ms: Option<u64>,
 }
 
