@@ -8,7 +8,6 @@ use super::text;
 use super::*;
 use crate::discover::{Admission, Rules};
 use std::fmt::Write as _;
-use std::path::{Component, Path};
 
 /// What an answer is about to say before its rows are known.
 pub(super) struct Asked<'a> {
@@ -24,6 +23,8 @@ pub(super) struct Asked<'a> {
 
 struct Answer<'a> {
     asked: &'a Asked<'a>,
+    /// What the whole query names as a path.
+    named: Option<Named>,
     warnings: Warnings,
 }
 
@@ -50,8 +51,30 @@ impl Answer<'_> {
         Reply { text, outcome }
     }
 
-    fn nothing(&mut self, files: &mut Files, query: &str) -> Result<Reply> {
-        let line = nothing(files, query, &mut self.warnings)?;
+    /// What a view says of a query that names no definition and is not what the view takes: what it is and what takes
+    /// it, or that there is nothing.
+    fn not_taken(
+        &mut self,
+        files: &mut Files,
+        query: &str,
+        named: Option<&Named>,
+    ) -> Result<Reply> {
+        let takes = match self.asked.view {
+            View::Uses => "view=uses takes a definition; view=outline lists the ones in a file",
+            View::Path => "view=path takes two definitions; view=outline lists the ones in a file",
+            View::Outline => "view=outline takes a file",
+            _ => "view=drift takes a file or a folder",
+        };
+        let line = match named {
+            Some(Named::Indexed(path)) => {
+                format!("{} is a file; {takes}\n", render::path_token(path))
+            }
+            _ if super::links::is_heading(files, query)? => format!(
+                "{} is a heading; view=users lists the links to it\n",
+                render::query_token(query)
+            ),
+            _ => nothing(files, query, named, &mut self.warnings)?,
+        };
         Ok(self.says(&line, Outcome::Nothing))
     }
 
@@ -91,8 +114,17 @@ impl Answer<'_> {
     }
 }
 
-pub(super) fn answer(files: &mut Files, asked: &Asked, warnings: Warnings) -> Result<Reply> {
-    let mut answer = Answer { asked, warnings };
+pub(super) fn answer(
+    files: &mut Files,
+    asked: &Asked,
+    named: Option<Named>,
+    warnings: Warnings,
+) -> Result<Reply> {
+    let mut answer = Answer {
+        asked,
+        named,
+        warnings,
+    };
     match asked.view {
         View::Outline | View::Drift => of_file(files, &mut answer),
         View::Path => path(files, &mut answer),
@@ -106,7 +138,7 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     if subject.defs.is_empty() {
         return match links_of(files, answer)? {
             Some(reply) => Ok(reply),
-            None => answer.nothing(files, query),
+            None => answer.not_taken(files, query, answer.named.clone().as_ref()),
         };
     }
     let lines = answer.about(files, &subject)?;
@@ -129,59 +161,60 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     })
 }
 
-/// The folder `query` names, as the start of the paths under it; empty for everything.
-fn folder(files: &Files, query: &str) -> Result<Option<String>> {
-    let asked = query.trim().replace('\\', "/");
-    let asked = asked
-        .strip_prefix("./")
-        .unwrap_or(&asked)
-        .trim_end_matches('/');
-    if asked == "." || asked.is_empty() {
-        return Ok(Some(String::new()));
-    }
-    let folder = format!("{asked}/");
-    let known = files
-        .c
-        .prepare_cached("SELECT 1 FROM files WHERE path >= ?1 AND path < ?1 || char(1114111)")?
-        .exists([&folder])?;
-    let inside = Path::new(asked)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)));
-    Ok((known || inside && files.root.path().join(asked).is_dir()).then_some(folder))
-}
-
-/// `drift` of the documents under a folder: each one's references that no longer hold.
-fn drift_under(files: &mut Files, answer: &mut Answer, folder: &str) -> Result<Reply> {
-    // besides the documents, a file of code whose comments link somewhere
-    let linking: HashSet<String> = files
-        .c
-        .prepare_cached(
-            "SELECT DISTINCT site_path FROM edges WHERE kind IN ('doc_link', 'doc_file', 'doc_symbol')",
-        )?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let (mut rows, mut unanswered) = (vec![], BTreeSet::new());
-    // every file as it is now, so that a new document is not passed over
-    for doc in text::load(files, &mut Places::default())? {
-        let document = doc.info.role == crate::role::DOCUMENT || linking.contains(&doc.path);
-        if !document || !doc.path.starts_with(folder) {
+/// `drift` of one document, or of the documents under a folder (`docs/`, or empty for everything): each one's
+/// references that no longer hold.
+fn drift(files: &mut Files, answer: &mut Answer, scope: &str) -> Result<Reply> {
+    let mut unanswered = BTreeSet::new();
+    let documents = if scope.is_empty() || scope.ends_with('/') {
+        // besides the documents, a file of code whose comments link somewhere
+        let linking: HashSet<String> = files
+            .c
+            .prepare_cached(
+                "SELECT DISTINCT site_path FROM edges WHERE kind IN ('doc_link', 'doc_file', 'doc_symbol')",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // every file as it is now, so that a new document is not passed over
+        let mut found = Places {
+            warnings: std::mem::take(&mut answer.warnings),
+            ..Places::default()
+        };
+        let docs = text::load(files, &mut found)?;
+        answer.warnings = found.warnings;
+        for path in answer.warnings.unread.values().flatten() {
+            if path.trim_start_matches('"').starts_with(scope) {
+                unanswered.insert(path.clone());
+            }
+        }
+        let mut under = docs.iter().filter(|d| d.path.starts_with(scope)).peekable();
+        if under.peek().is_none() && unanswered.is_empty() {
+            let line = format!("no indexed file under {}\n", render::path_token(scope));
+            return Ok(answer.says(&line, Outcome::Nothing));
+        }
+        under
+            .filter(|d| d.info.role == crate::role::DOCUMENT || linking.contains(&d.path))
+            .map(|d| (d.path.clone(), d.unindexed))
+            .collect()
+    } else {
+        vec![(scope.to_owned(), false)]
+    };
+    let mut rows = vec![];
+    for (path, unindexed) in documents {
+        if unindexed || files.check(&path, &mut answer.warnings)?.is_none() {
+            unanswered.insert(render::path_token(&path));
             continue;
         }
-        if doc.unindexed || files.check(&doc.path, &mut answer.warnings)?.is_none() {
-            unanswered.insert(render::path_token(&doc.path));
-            continue;
-        }
-        let (found, unsure) = super::drift::rows(files, &doc.path, true, &mut answer.warnings)?;
+        let (found, unsure) = super::drift::rows(files, &path, true, &mut answer.warnings)?;
         if unsure {
-            unanswered.insert(render::path_token(&doc.path));
+            unanswered.insert(render::path_token(&path));
         }
         rows.extend(found);
     }
-    let folder = if folder.is_empty() { "." } else { folder };
     let summary = not_answered(unanswered);
     if rows.is_empty() {
         let line = if summary.is_empty() {
-            format!("no drift in {}\n", render::path_token(folder))
+            let scope = if scope.is_empty() { "." } else { scope };
+            format!("no drift in {}\n", render::path_token(scope))
         } else {
             summary
         };
@@ -196,12 +229,14 @@ fn drift_under(files: &mut Files, answer: &mut Answer, folder: &str) -> Result<R
 /// `uses` of a document, or of one of its lines: the links written there.
 fn links_of(files: &mut Files, answer: &mut Answer) -> Result<Option<Reply>> {
     let query = answer.asked.query;
-    let (mut path, mut line) = (file(files.c, query)?, None);
-    if path.is_none()
-        && let Some((of, at)) = query.rsplit_once(':')
+    let (mut path, mut line) = (None, None);
+    if let Some(Named::Indexed(named)) = &answer.named {
+        path = Some(named.clone());
+    } else if let Some((of, at)) = query.rsplit_once(':')
         && let Ok(at) = at.parse::<usize>()
+        && let Some(Named::Indexed(of)) = named(files, of)?
     {
-        (path, line) = (file(files.c, of)?, Some(at));
+        (path, line) = (Some(of), Some(at));
     }
     let Some(path) = path else {
         return Ok(None);
@@ -228,55 +263,131 @@ fn links_of(files: &mut Files, answer: &mut Answer) -> Result<Option<Reply>> {
     }))
 }
 
-/// A path of the root as `query` writes it, where a file is there.
-pub(super) fn on_disk(files: &Files, query: &str) -> Option<String> {
-    let asked = query.trim().replace('\\', "/");
-    let path = asked.strip_prefix("./").unwrap_or(&asked);
-    let inside = Path::new(path)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)));
-    (inside && !path.is_empty() && files.root.path().join(path).is_file()).then(|| path.to_owned())
+/// What a query names as a path of the repository.
+#[derive(Clone)]
+pub(super) enum Named {
+    /// A file the graph holds, as the graph writes it.
+    Indexed(String),
+    /// A file of the root that the graph does not hold.
+    Disk(String),
+    /// A folder, as the start of the paths under it; empty for the root.
+    Folder(String),
 }
 
-/// The line that says a file `query` names is there and why the graph does not hold it.
-pub(super) fn not_indexed(files: &Files, query: &str) -> Result<Option<String>> {
-    if file(files.c, query)?.is_some() {
-        return Ok(None);
-    }
-    let Some(path) = on_disk(files, query) else {
+/// What `written` names, however the path is written: in the root or with it (`\\?\` too), with either separator, with
+/// `.`, `..` and a trailing slash, in another case.
+pub(super) fn named(files: &Files, written: &str) -> Result<Option<Named>> {
+    let Some(path) = relative(files.root, written) else {
         return Ok(None);
     };
+    if path.is_empty() {
+        return Ok(Some(Named::Folder(path)));
+    }
+    let (mut found, _) = find_file(files.c, &path)?;
+    if let Some(file) = found.pop()
+        && found.is_empty()
+    {
+        return Ok(Some(Named::Indexed(file)));
+    }
+    let as_on_disk = || files.root.disk_rel(&path).unwrap_or_else(|| path.clone());
+    if files.root.is_file(&path).unwrap_or(false) {
+        return Ok(Some(Named::Disk(as_on_disk())));
+    }
+    // a folder as the graph writes it where it holds files under it, else as the disk does
+    let held: Option<String> = files
+        .c
+        .prepare_cached(
+            "SELECT path FROM files WHERE folded_path >= ?1 AND folded_path < ?1 || char(1114111) LIMIT 1",
+        )?
+        .query_row([format!("{}/", crate::confine::fold_case(&path))], |r| r.get(0))
+        .optional()?;
+    let depth = path.split('/').count();
+    let folder = held
+        .map(|file| file.split('/').take(depth).collect::<Vec<_>>().join("/"))
+        .or_else(|| files.root.is_dir(&path).unwrap_or(false).then(as_on_disk));
+    Ok(folder.map(|folder| Named::Folder(format!("{folder}/"))))
+}
+
+/// The path below the root that `written` spells; empty for the root itself, none for what leaves it.
+pub(super) fn relative(root: &Root, written: &str) -> Option<String> {
+    let written = written.trim().replace('\\', "/");
+    let written = written.strip_prefix("//?/").unwrap_or(&written);
+    // `.` and `..` by the text, so that neither reaches the disk
+    let mut parts: Vec<&str> = vec![];
+    for part in written.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            "" if !parts.is_empty() => {}
+            part => parts.push(part),
+        }
+    }
+    let path = parts.join("/");
+    let whole = root.path().to_string_lossy().replace('\\', "/");
+    if crate::confine::fold_case(&path) == crate::confine::fold_case(whole.trim_end_matches('/')) {
+        return Some(String::new());
+    }
+    if path.is_empty() {
+        return (!written.starts_with('/')).then_some(path);
+    }
+    root.to_rel(&path).ok()
+}
+
+/// The line that says a file of the root is there and why the graph does not hold it.
+pub(super) fn not_indexed(files: &Files, path: &str) -> Result<String> {
     let skipped = store::meta(files.c, "skipped")?;
     let skipped: Vec<(String, String)> = serde_json::from_str(skipped.as_deref().unwrap_or("[]"))
         .map_err(|e| StoreError::Corrupt(e.to_string()))?;
     let why = match skipped.into_iter().find(|s| s.0 == path) {
         Some((_, why)) => why,
-        None => match Rules::new(files.root).admit(&path) {
+        None => match Rules::new(files.root).admit(path) {
             Admission::Admitted => "new since indexed".to_owned(),
             Admission::Ignored => "ignored".to_owned(),
             Admission::Skipped(why) => why.as_str().to_owned(),
             Admission::Unavailable => "unavailable".to_owned(),
         },
     };
-    let path = render::path_token(&path);
-    Ok(Some(format!("not indexed ({why}): {path}\n")))
+    Ok(format!(
+        "not indexed ({why}): {}\n",
+        render::path_token(path)
+    ))
 }
 
 /// What there is to say of a query that no definition, link, word or line answers. It is the one place that says nothing
 /// matches, and says so only where neither the graph, the text nor the disk has it.
-pub(super) fn nothing(files: &mut Files, query: &str, warnings: &mut Warnings) -> Result<String> {
-    if let Some(line) = not_indexed(files, query)? {
-        return Ok(line);
-    }
-    if let Some(path) = file(files.c, query)? {
-        let path = render::path_token(&path);
-        return Ok(format!("no line names {path}, and no link leads to it\n"));
+pub(super) fn nothing(
+    files: &mut Files,
+    query: &str,
+    named: Option<&Named>,
+    warnings: &mut Warnings,
+) -> Result<String> {
+    match named {
+        Some(Named::Disk(path)) => return not_indexed(files, path),
+        Some(Named::Indexed(path)) => {
+            // a link in a file that changed is not searched, so nothing is said of the links then
+            let unsearched = super::links::unsearched(files, path, warnings)?;
+            let path = render::path_token(path);
+            return Ok(if unsearched.is_empty() {
+                format!("no line names {path}, and no indexed link leads to it\n")
+            } else {
+                format!("no line names {path}\n{}", not_answered(unsearched))
+            });
+        }
+        _ => {}
     }
     let name = query.trim();
     let name = name.strip_suffix("()").unwrap_or(name);
     let mut held = false;
     if !name.is_empty() {
-        for doc in text::load(files, &mut Places::default())? {
+        let mut found = Places {
+            warnings: std::mem::take(warnings),
+            ..Places::default()
+        };
+        let docs = text::load(files, &mut found)?;
+        *warnings = found.warnings;
+        for doc in docs {
             if text::occurrences(doc.text(), name).next().is_some() {
                 held = true;
                 // the graph may not have what the file defines now
@@ -286,15 +397,25 @@ pub(super) fn nothing(files: &mut Files, query: &str, warnings: &mut Warnings) -
             }
         }
     }
+    // a bare word that the text holds is asked about as a name, although a folder bears it
+    if let Some(Named::Folder(folder)) = named
+        && (!held || query.contains(['/', '\\']))
+    {
+        let folder = if folder.is_empty() { "." } else { folder };
+        return Ok(format!(
+            "{} is a folder; view=drift reads one, the other views take a file or a name\n",
+            render::path_token(folder)
+        ));
+    }
     Ok(if held {
-        format!("no definition of {}\n", render::name_token(name))
+        format!("no definition of {}; try rg\n", render::name_token(name))
     } else {
         format!("nothing matches {}; try rg\n", render::query_token(query))
     })
 }
 
 /// The line that says which files an answer could not speak for; none when it could for all.
-fn not_answered(paths: BTreeSet<String>) -> String {
+pub(super) fn not_answered(paths: BTreeSet<String>) -> String {
     if paths.is_empty() {
         return String::new();
     }
@@ -310,57 +431,43 @@ fn several(defs: &[Def]) -> Outcome {
     }
 }
 
-/// The one file of the graph that `query` is the path of.
-pub(super) fn file(c: &Connection, query: &str) -> Result<Option<String>> {
-    let asked = query.trim().replace('\\', "/");
-    let (mut found, _) = find_file(c, asked.strip_prefix("./").unwrap_or(&asked))?;
-    Ok(found.pop().filter(|_| found.is_empty()))
-}
-
-/// `outline` and `drift` are asked about a file.
+/// `outline` and `drift` are asked about a file, and `drift` about a folder too.
 fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
-    let Some(path) = &file(files.c, query)? else {
-        if answer.asked.view == View::Drift
-            && let Some(folder) = folder(files, query)?
-        {
-            return drift_under(files, answer, &folder);
+    let view = answer.asked.view;
+    let named = answer.named.clone();
+    let path = &match named {
+        Some(Named::Indexed(path)) => path,
+        Some(Named::Folder(folder)) if view == View::Drift => return drift(files, answer, &folder),
+        _ => {
+            if let Some(def) = subject::find(files.c, query)?.defs.first() {
+                let line = format!(
+                    "{} is a definition in {}; view={} takes a file\n",
+                    render::query_token(query),
+                    render::path_token(&def.key.path),
+                    view.as_str()
+                );
+                return Ok(answer.says(&line, Outcome::Nothing));
+            }
+            return answer.not_taken(files, query, named.as_ref());
         }
-        return answer.nothing(files, query);
     };
+    if view == View::Drift {
+        return drift(files, answer, path);
+    }
     // The graph says nothing sure about what is in a file that changed.
     if files.check(path, &mut answer.warnings)?.is_none() {
         let line = not_answered(BTreeSet::from([render::path_token(path)]));
         return Ok(answer.says(&line, Outcome::Answered));
     }
-    let (rows, summary) = if answer.asked.view == View::Outline {
-        let rows = super::outline::rows(files, path, &mut answer.warnings)?;
-        let headings = !rows.is_empty() && rows.iter().all(|row| row.level == "heading");
-        let what = if headings { "heading" } else { "definition" };
-        let mut summary = format!("{}\n", render::plural(rows.len(), what));
-        // of a file that is not read there is nothing to count
-        if rows.is_empty() && answer.warnings.unread.contains_key("language not indexed") {
-            summary = String::new();
-        }
-        (rows, summary)
-    } else {
-        let (rows, unsure) = super::drift::rows(files, path, true, &mut answer.warnings)?;
-        // a link into a file that changed or is gone may no longer hold
-        let summary = not_answered(if unsure {
-            BTreeSet::from([render::path_token(path)])
-        } else {
-            BTreeSet::new()
-        });
-        if rows.is_empty() {
-            let line = if summary.is_empty() {
-                format!("no drift in {}\n", render::path_token(path))
-            } else {
-                summary
-            };
-            return Ok(answer.says(&line, Outcome::Answered));
-        }
-        (rows, summary)
-    };
+    let rows = super::outline::rows(files, path, &mut answer.warnings)?;
+    let headings = !rows.is_empty() && rows.iter().all(|row| row.level == "heading");
+    let what = if headings { "heading" } else { "definition" };
+    let mut summary = format!("{}\n", render::plural(rows.len(), what));
+    // of a file that is not read there is nothing to count
+    if rows.is_empty() && answer.warnings.unread.contains_key("language not indexed") {
+        summary = String::new();
+    }
     // a path line stands above the rows, and where there are none
     let lines = if rows.is_empty() {
         vec![render::path_token(path)]
@@ -375,14 +482,17 @@ fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
 
 fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
-    let Some((from, to)) = query.split_once("->") else {
-        return answer.nothing(files, query);
-    };
+    let (from, to) = query.split_once("->").unwrap_or_default();
     let (from, to) = (from.trim(), to.trim());
+    if from.is_empty() || to.is_empty() {
+        let line = "view=path takes A -> B, two definitions\n";
+        return Ok(answer.says(line, Outcome::Nothing));
+    }
     let (a, b) = (subject::find(files.c, from)?, subject::find(files.c, to)?);
     for (side, subject) in [(from, &a), (to, &b)] {
         if subject.defs.is_empty() {
-            return answer.nothing(files, side);
+            let named = named(files, side)?;
+            return answer.not_taken(files, side, named.as_ref());
         }
     }
     let mut lines = answer.about(files, &a)?;

@@ -92,32 +92,26 @@ pub(super) fn warning_lines(
     lines
 }
 
-/// The commands that find `query` as it is written: one whose argument Bash and PowerShell both take literally, or one
-/// for each where no quoting serves both. `rg` looks through one line at a time, so of several the first is taken.
-pub(super) fn exact_search(query: &str) -> Vec<String> {
-    let query = query.lines().find(|line| !line.trim().is_empty());
-    let query = query.unwrap_or_default();
+/// The command that finds the lines holding `query`: `rg` with the longest piece of it that every shell takes as it is
+/// written, so with no quote of any kind, no backslash and no line break, and not starting like a path or an option.
+pub(super) fn literal_search(query: &str) -> Option<String> {
     // PowerShell takes typographic quotes for quotes too
-    const SINGLE: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
-    const DOUBLE: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
-    let line = |shell: &str, quoted: String| {
-        crate::display_text(&format!("exact text{shell}: rg -n -F -- {quoted}"))
+    const QUOTES: [char; 12] = [
+        '\'', '"', '`', '\\', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}', '\u{201c}',
+        '\u{201d}', '\u{201e}', '\u{201f}',
+    ];
+    let unsafe_in_a_line = |c: char| {
+        let c_as_text = c.to_string();
+        QUOTES.contains(&c) || crate::display_text(&c_as_text) != c_as_text
     };
-    if !query.contains(SINGLE) {
-        vec![line("", format!("'{query}'"))]
-    } else if !query.contains(DOUBLE) && !query.contains(['$', '`', '\\', '!']) {
-        vec![line("", format!("\"{query}\""))]
-    } else {
-        let bash = query.replace('\'', "'\\''");
-        let doubled: String = query
-            .chars()
-            .flat_map(|c| SINGLE.contains(&c).then_some(c).into_iter().chain([c]))
-            .collect();
-        vec![
-            line(" in Bash", format!("'{bash}'")),
-            line(" in PowerShell", format!("'{doubled}'")),
-        ]
-    }
+    query
+        .split(unsafe_in_a_line)
+        .map(|piece| piece.trim_start_matches(['/', '-', ' ']).trim_end())
+        .rev()
+        // of pieces as long, the first
+        .max_by_key(|piece| piece.chars().count())
+        .filter(|piece| !piece.is_empty())
+        .map(|piece| format!("literal search: rg -n -F -- '{piece}'"))
 }
 
 pub(super) fn header(query: &str, view: Option<View>, version: u64, state: &str) -> String {

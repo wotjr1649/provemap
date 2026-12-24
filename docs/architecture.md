@@ -1202,8 +1202,8 @@ omitted  = "omitted " U " uses, " O " other lines"
 another  = "another item: " N " lines of " name                        (name is module.member; one line per module)
 block    = 4SP N SEP source                                         (the body of the definition above it)
            ["the rest of " name ": " path ":" N "-" N]
-shell    = "exact text" [" in Bash" | " in PowerShell"] ": rg -n -F -- " quoted
-                                                                     (above `lists`, for three words or more)
+literal  = "literal search: rg -n -F -- '" piece "'"             (above `lists`, for three words or more; the longest
+                                                                      piece of the query that every shell takes as written)
 lists    = N (" definitions match " | " definition matches ") words "; the first " N ":"
          | "users: " N " definitions" | "users of " name ":"  [N " more user" ["s"]]
          | "no definition of " name "; definitions that start with it:"
@@ -1212,11 +1212,16 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "lines that name " path ":"                                  (files and rows follow)
          | "no indexed definition of " name "; " ...                  (a line is in a file that is not indexed)
          | "links to " target ":"                                       (files and rows follow)
+         | "no user listed; view=users of a name lists the lines that are not linked"     (without a view)
 empty    = "no path from " name " to " name | "no drift in " path
          | "not answered for " path {", " path}                       (alone or under the rows)
-         | "no definition of " name                                     (in a view other than users and impact)
-         | "no line names " path ", and no link leads to it"
+         | "no definition of " name "; try rg"
+         | "no line names " path [", and no indexed link leads to it"]  (without it, `not answered for` the links follows)
          | "not indexed (" why "): " path                               (also above the lines that name the path)
+         | "no indexed file under " path
+         | path " is a " ("file" | "folder" | "heading") "; " what takes it
+         | name " is a definition in " path "; view=" view " takes a file"
+         | "view=path takes A -> B, two definitions"
 routes   = "route " I " of " N ", " H " hops:"  then files and rows
          | N " open ends, nearest first:"  then open rows
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
@@ -1266,14 +1271,21 @@ SEP      = two or more spaces
   included, one row for each name and target: proven links, then `possible` ones, then unlinked names, external ones
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
   five at most (`route I of N` counts them all, up to 1,000); a chain runs through `possible` links, which its rows say.
-  When no chain reaches the goal it gives the open ends on the way, nearest to the goal by file, and says `no path`
+  When no chain reaches the goal it gives the open ends on the way, those written with the goal's name first and then
+  the nearest to the goal by file, and says `no path`
   only when there is none: a call that could not be linked, those that leave the repository apart; a link that does
   not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
-  export, which a chain still runs through; and a definition whose file changed (`text, changed since indexed  PATH`,
-  no line). `outline` lists the
+  export, which a chain still runs through; and a definition whose file changed or is gone (`text, changed since
+  indexed  PATH`, no line). `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `drift` lists the unresolved references of a document,
-  or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. `uses` of a document, or of `PATH:N`, lists the links written there.
+  or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
+  not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
+  binary), to a folder, with `%20`, or with a `#L12` line anchor in range is no drift; one that a changed or new file
+  may satisfy is `not answered`; one written in another case than the disk has says `case differs`. `uses` of a
+  document, or of `PATH:N`, lists the links written there, such a one as `not linked`.
+- **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
+  slash, in another case. A view asked about what it does not take says what the query names and what takes it.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
@@ -1284,7 +1296,9 @@ SEP      = two or more spaces
   line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
   does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
   documents that link there, as rows under their files with the level of the link; where none does, the path is
-  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. A name
+  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. An
+  answer without a view that names definitions and lists no user says that `view=users` lists the lines that are not
+  linked, and `not answered for PATH` where the links of a changed file were not read. A name
   no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered from the lines that
   contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. `nothing
   matches` is said only where neither the graph, the text nor the disk has what is asked. Any

@@ -207,8 +207,12 @@ pub(super) fn container(key: &Key) -> Option<&str> {
         .filter(|_| is_member(key))
 }
 
-/// The name an answer gives a definition: a member with its type, anything else its own.
+/// The name an answer gives a definition: a member with its type, a module whole, anything else its own.
 pub(super) fn display(key: &Key) -> String {
+    // the module of a TypeScript file bears the file's name, whose extension is no name of its own
+    if key.kind == crate::typescript::kind::MODULE {
+        return key.qualified_name.clone();
+    }
     let separator = if key.qualified_name.contains("::") {
         "::"
     } else {

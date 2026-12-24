@@ -1,10 +1,11 @@
 //! A query that names nothing is matched word by word against the names of definitions, the headings and, at half
 //! weight, the file names (spec 0003, "Words").
 
-use super::free::{BODIES, Bodies, users};
+use super::free::{BODIES, Bodies, NO_USER, users};
 use super::places::rank;
 use super::source::{Files, Warnings};
 use super::subject;
+use super::views;
 use super::*;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -249,16 +250,21 @@ pub(super) fn answer(
         }
     }
     let mut users = vec![];
+    let mut unread = BTreeSet::new();
+    let asked_users = !used.is_empty();
     for (name, key) in used {
-        users.extend(users_of(files, key, &name, &mut warnings)?);
+        let (section, unlisted) = users_of(files, key, &name, &mut warnings)?;
+        users.extend(section);
+        unread.extend(unlisted);
     }
+    let none = asked_users && users.is_empty();
 
     let mut text = header(warnings.stale);
     // free text is `rg`'s: what is listed here shares words with it, no more
-    if query.split_whitespace().count() >= 3 {
-        for line in render::exact_search(query) {
-            let _ = writeln!(text, "{line}");
-        }
+    if query.split_whitespace().count() >= 3
+        && let Some(line) = render::literal_search(query)
+    {
+        let _ = writeln!(text, "{line}");
     }
     let shown = matched.len().min(SHOWN);
     let matching = if matched.len() == 1 {
@@ -272,7 +278,12 @@ pub(super) fn answer(
         render::plural(matched.len(), "definition"),
         typed.join(" ")
     );
-    let mut warned = String::new();
+    let mut warned = if none {
+        format!("{NO_USER}\n")
+    } else {
+        String::new()
+    };
+    warned += &views::not_answered(unread);
     for line in render::warning_lines(&warnings, |_| false, true) {
         let _ = writeln!(warned, "{line}");
     }
@@ -311,14 +322,15 @@ pub(super) fn answer(
     }))
 }
 
-/// `users of name:` and the definitions around the sites that lead to `key`, as one section; none when nothing does.
+/// `users of name:` and the definitions around the sites that lead to `key`, as one section, none when nothing does;
+/// and the files whose links could not be read.
 fn users_of(
     files: &mut Files,
     key: &Key,
     name: &str,
     warnings: &mut Warnings,
-) -> Result<Option<Vec<String>>> {
-    let users = users(files, &[key], warnings)?;
+) -> Result<(Option<Vec<String>>, BTreeSet<String>)> {
+    let (users, unread) = users(files, &[key], warnings)?;
     let mut lines = vec![format!("users of {}:", render::name_token(name))];
     for (level, def) in users.iter().take(USERS) {
         let line = subject::line(files, def, warnings)?;
@@ -328,7 +340,7 @@ fn users_of(
         let rest = render::plural(users.len() - USERS, "user");
         lines.push(rest.replacen(' ', " more ", 1));
     }
-    Ok((lines.len() > 1).then_some(lines))
+    Ok(((lines.len() > 1).then_some(lines), unread))
 }
 
 #[cfg(test)]

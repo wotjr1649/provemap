@@ -105,6 +105,8 @@ pub(super) struct Files<'a> {
     pub root: &'a Root,
     cache: &'a Cache,
     read: HashMap<String, Read>,
+    /// The files that are not what the graph was built from, new ones included, once an answer asked for them.
+    pub behind: Option<Vec<Arc<Doc>>>,
 }
 
 impl<'a> Files<'a> {
@@ -114,6 +116,7 @@ impl<'a> Files<'a> {
             root,
             cache,
             read: HashMap::new(),
+            behind: None,
         }
     }
 

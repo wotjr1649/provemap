@@ -35,6 +35,8 @@ struct Open {
     reason: &'static str,
     /// Links from A to the definition that holds the call.
     hops: usize,
+    /// The call is written with the name of what is looked for.
+    names_goal: bool,
 }
 
 #[derive(Default)]
@@ -67,6 +69,7 @@ pub(super) fn find(
     let starts: Vec<Key> = from.targets().into_iter().map(|t| t.0.clone()).collect();
     let mut nodes: HashMap<Key, Node> = HashMap::new();
     let mut open = vec![];
+    let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
     let mut owners = Owners::default();
@@ -76,7 +79,7 @@ pub(super) fn find(
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
         let mut next = vec![];
         for key in frontier {
-            let (links, ends) = out_of(files, &mut owners, &key, hops, warnings)?;
+            let (links, ends) = out_of(files, &mut owners, &key, hops, &sought, warnings)?;
             open.extend(ends);
             for link in &links {
                 if goals.contains(&link.to) {
@@ -142,23 +145,24 @@ fn out_of(
     owners: &mut Owners,
     key: &Key,
     hops: usize,
+    sought: &HashSet<&str>,
     warnings: &mut Warnings,
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
     let (mut links, mut open) = (vec![], vec![]);
     let language = match files.load(&key.path)? {
         Ok(doc) if !doc.changed => doc.info.language.clone(),
-        // A file that is gone calls nothing. Of one that changed, or cannot be read, nothing stored holds: it is open.
-        read => {
+        // Of a file that changed, is gone or cannot be read, nothing stored holds, nor does a link that led into it: it
+        // is open. What a file that is gone held may be elsewhere now.
+        _ => {
             files.check(&key.path, warnings)?;
-            if !matches!(read, Err("missing")) {
-                open.push(Open {
-                    path: key.path.clone(),
-                    start: None,
-                    reason: "changed since indexed",
-                    hops,
-                });
-            }
+            open.push(Open {
+                path: key.path.clone(),
+                start: None,
+                reason: "changed since indexed",
+                hops,
+                names_goal: false,
+            });
             return Ok((links, open));
         }
     };
@@ -185,6 +189,15 @@ fn out_of(
             continue;
         }
         let targets = edge_targets(c, &edge)?;
+        let name: String = c
+            .prepare_cached(
+                "SELECT name FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
+            )?
+            .query_row(
+                params![edge.path, edge.start, edge.end, edge.site_kind],
+                |r| r.get(0),
+            )?;
+        let names_goal = sought.contains(name.as_str());
         if targets.is_empty() {
             let call = matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
             // what leaves the repository does not lead to B
@@ -194,18 +207,11 @@ fn out_of(
                     start: Some(edge.start),
                     reason: why(edge.reason.as_deref()),
                     hops,
+                    names_goal,
                 });
             }
             continue;
         }
-        let name: String = c
-            .prepare_cached(
-                "SELECT name FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
-            )?
-            .query_row(
-                params![edge.path, edge.start, edge.end, edge.site_kind],
-                |r| r.get(0),
-            )?;
         let mut local = true;
         for to in &targets {
             local &= is_local(c, to)?;
@@ -217,6 +223,7 @@ fn out_of(
                 start: Some(edge.start),
                 reason: "callback",
                 hops,
+                names_goal,
             });
             continue;
         }
@@ -238,6 +245,7 @@ fn out_of(
                 start: Some(edge.start),
                 reason,
                 hops,
+                names_goal,
             });
         }
         for to in targets {
@@ -381,7 +389,7 @@ fn hop(files: &mut Files, to: &Key, links: &[&Link], warnings: &mut Warnings) ->
     Ok(rows)
 }
 
-/// The open calls, those nearest to `goal` by file first.
+/// The open calls: those written with the goal's name first, then those nearest to `goal` by file.
 fn ends(
     files: &mut Files,
     mut open: Vec<Open>,
@@ -400,8 +408,8 @@ fn ends(
         (path == goal, same)
     };
     open.sort_by(|a, b| {
-        shared(&b.path)
-            .cmp(&shared(&a.path))
+        (b.names_goal, shared(&b.path))
+            .cmp(&(a.names_goal, shared(&a.path)))
             .then_with(|| (a.hops, &a.path, a.start).cmp(&(b.hops, &b.path, b.start)))
     });
     // a call inside a nested function is seen from it and from the function around it

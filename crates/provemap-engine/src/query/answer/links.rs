@@ -4,13 +4,17 @@
 use super::listing::{Listing, Row};
 use super::places::{self, offset, rank, why};
 use super::source::{Files, Warnings};
+use super::views::{self, Named};
 use super::*;
 use crate::role;
 
-/// The keys of what `query` names as the target of a link: a heading of one file, or a file with its headings.
-fn target(c: &Connection, query: &str) -> Result<Vec<Key>> {
+/// The keys of what `query` names as the target of a link: a heading of one file, or a file with its headings, where
+/// `named` is what the whole query names as a path.
+fn target(files: &Files, query: &str, named: Option<&Named>) -> Result<Vec<Key>> {
+    let c = files.c;
     for (i, _) in query.match_indices('#') {
-        let (Some(path), anchor) = (views::file(c, &query[..i])?, &query[i + 1..]) else {
+        let part = views::named(files, &query[..i])?;
+        let (Some(Named::Indexed(path)), anchor) = (part, &query[i + 1..]) else {
             continue;
         };
         if !anchor_spans(c, &path, anchor)?.is_empty() {
@@ -22,9 +26,10 @@ fn target(c: &Connection, query: &str) -> Result<Vec<Key>> {
             }]);
         }
     }
-    let Some(path) = views::file(c, query)? else {
+    let Some(Named::Indexed(path)) = named else {
         return Ok(vec![]);
     };
+    let path = path.clone();
     let mut keys = vec![Key::file(&path)];
     let mut statement =
         c.prepare_cached("SELECT DISTINCT anchor FROM anchors WHERE path = ?1 ORDER BY anchor")?;
@@ -39,16 +44,38 @@ fn target(c: &Connection, query: &str) -> Result<Vec<Key>> {
     Ok(keys)
 }
 
+pub(super) fn is_heading(files: &Files, query: &str) -> Result<bool> {
+    let keys = target(files, query, None)?;
+    Ok(keys.first().is_some_and(|key| key.kind == "@anchor"))
+}
+
+/// The files with a link to the file at `path` that no longer hold what the graph was built from.
+pub(super) fn unsearched(
+    files: &mut Files,
+    path: &str,
+    warnings: &mut Warnings,
+) -> Result<BTreeSet<String>> {
+    let keys = target(files, path, Some(&Named::Indexed(path.to_owned())))?;
+    let mut unsearched = BTreeSet::new();
+    for edge in places::edges_to(files.c, &keys.iter().collect::<Vec<_>>())? {
+        if files.check(&edge.path, warnings)?.is_none() {
+            unsearched.insert(render::path_token(&edge.path));
+        }
+    }
+    Ok(unsearched)
+}
+
 /// The lines that link to what `query` names, as rows under their files. Nothing when it names no target or no link
 /// leads there.
 pub(super) fn answer(
     files: &mut Files,
     query: &str,
+    named: Option<&Named>,
     header: impl Fn(bool) -> String,
     mut warnings: Warnings,
     budget: usize,
 ) -> Result<Option<Reply>> {
-    let keys = target(files.c, query)?;
+    let keys = target(files, query, named)?;
     let mut rows: BTreeMap<(u8, String, usize), Row> = BTreeMap::new();
     for edge in places::edges_to(files.c, &keys.iter().collect::<Vec<_>>())? {
         let Some(doc) = files.check(&edge.path, &mut warnings)? else {

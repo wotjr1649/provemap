@@ -921,7 +921,10 @@ fn explore_lists_the_linked_uses_and_their_users() {
     // a document names the word in a link, so it is not nothing
     let (code, nothing) = f.explore("absent", "users");
     assert_eq!(code, 4, "{nothing}");
-    assert!(nothing.ends_with("no definition of absent\n"), "{nothing}");
+    assert!(
+        nothing.ends_with("no definition of absent; try rg\n"),
+        "{nothing}"
+    );
     let (code, nothing) = f.explore("nowhere_at_all", "users");
     assert_eq!(code, 4, "{nothing}");
     assert!(
@@ -2075,6 +2078,18 @@ fn explore_states_nothing_it_read_from_a_file_that_changed() {
             "{path}"
         );
     }
+    // the module on the way became a folder module: the link into the file that is gone no longer holds
+    let f = Fixture::new();
+    f.files(&files);
+    f.run("index");
+    fs::remove_file(f.0.join("한글/src/mid.ts")).unwrap();
+    f.files(&[("src/mid/index.ts", mid)]);
+    let (_, path) = f.explore("start -> goal", "path");
+    assert!(!path.contains("no path"), "{path}");
+    assert!(
+        path.contains("changed since indexed  src/mid.ts\n"),
+        "{path}"
+    );
     let f = Fixture::new();
     f.files(&files);
     f.run("index");
@@ -2140,15 +2155,23 @@ fn explore_says_nothing_matches_only_where_nothing_has_it() {
         "{answer}"
     );
     let (_, answer) = f.explore("details", "users");
-    assert!(answer.ends_with("no definition of details\n"), "{answer}");
+    assert!(
+        answer.ends_with("no definition of details; try rg\n"),
+        "{answer}"
+    );
     for view in ["uses", "path", "outline", "drift"] {
-        let (code, answer) = f.explore("MAX_RETRIES", view);
+        // a path is asked about two names
+        let of = |name: &str| match view {
+            "path" => format!("{name} -> {name}"),
+            _ => name.to_owned(),
+        };
+        let (code, answer) = f.explore(&of("MAX_RETRIES"), view);
         assert_eq!(code, 4, "{answer}");
         assert!(
-            answer.contains("\nno definition of MAX_RETRIES\n"),
+            answer.contains("\nno definition of MAX_RETRIES; try rg\n"),
             "{answer}"
         );
-        let (_, answer) = f.explore("MAX_ABSENT", view);
+        let (_, answer) = f.explore(&of("MAX_ABSENT"), view);
         assert!(
             answer.ends_with("nothing matches MAX_ABSENT; try rg\n"),
             "{answer}"
@@ -2360,27 +2383,256 @@ fn explore_gives_the_command_that_finds_the_exact_text() {
         "export function openStore() {}\nexport function storeTwice() {}\n",
     )]);
     f.run("index");
-    for (query, command) in [
-        (
-            "Cannot open the store twice",
-            "exact text: rg -n -F -- 'Cannot open the store twice'",
-        ),
-        (
-            "can't open the store",
-            "exact text: rg -n -F -- \"can't open the store\"",
-        ),
-        (
-            "can't open $store twice",
-            "exact text in Bash: rg -n -F -- 'can'\\''t open $store twice'\nexact text in PowerShell: rg -n -F -- 'can''t open $store twice'",
-        ),
+    for (query, piece) in [
+        ("Cannot open the store twice", "Cannot open the store twice"),
+        ("can't open the store", "t open the store"),
+        ("can't open $store twice", "t open $store twice"),
+        (r#"failed to open "store" file"#, "failed to open"),
+        ("/api/store open now", "api/store open now"),
+        (r"\-x is no store flag\", "x is no store flag"),
+        (r"C:\tmp\store can not open", "store can not open"),
     ] {
         let (_, answer) = f.explore(query, "");
         let after_header = answer.split_once('\n').unwrap().1;
-        assert!(
-            after_header.starts_with(&format!("{command}\n")),
-            "{answer}"
-        );
+        let line = format!("literal search: rg -n -F -- '{piece}'\n");
+        assert!(after_header.starts_with(&line), "{query}: {answer}");
+        assert!(!answer.contains("exact text"), "{answer}");
     }
     let (_, answer) = f.explore("open store", "");
-    assert!(!answer.contains("exact text"), "{answer}");
+    assert!(!answer.contains("literal search"), "{answer}");
+}
+
+#[test]
+fn explore_reads_a_path_however_it_is_written() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("docs/guide.md", "[gone](missing.md)\n[a](../src/a.ts)\n"),
+        (".gitignore", "build/\n"),
+        ("build/out.js", "x\n"),
+    ]);
+    f.run("index");
+    let root = f.0.join("한글").display().to_string();
+    for path in [
+        format!("{root}\\src\\a.ts"),
+        format!("{root}/src/a.ts").replace('\\', "/"),
+        format!(r"\\?\{root}\src\a.ts"),
+        "src/a.ts/".to_owned(),
+        "src/../src/a.ts".to_owned(),
+        r".\SRC\a.ts".to_owned(),
+    ] {
+        let (code, outline) = f.explore(&path, "outline");
+        assert_eq!(code, 0, "{path}: {outline}");
+        assert!(
+            outline.contains("\nsrc/a.ts\n  alpha  1  "),
+            "{path}: {outline}"
+        );
+        let (_, users) = f.explore(&path, "users");
+        assert!(users.contains("docs/guide.md\n"), "{path}: {users}");
+    }
+    for folder in ["docs", "DOCS", "Docs/", &format!("{root}\\docs\\")] {
+        let (_, drift) = f.explore(folder, "drift");
+        assert!(
+            drift.contains("docs/guide.md\n  missing.md  1  file not found"),
+            "{folder}: {drift}"
+        );
+    }
+    let (_, drift) = f.explore("build", "drift");
+    assert!(!drift.contains("no drift"), "{drift}");
+    assert!(
+        drift.contains("\nno indexed file under build/\n"),
+        "{drift}"
+    );
+    let (_, outline) = f.explore("src/", "outline");
+    assert!(outline.contains("\nsrc/ is a folder; "), "{outline}");
+}
+
+#[test]
+fn explore_says_of_a_query_a_view_does_not_take_what_takes_it() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("src/b.ts", "export const b = 1;\n"),
+        ("src/README.md", "[b](b.ts)\n"),
+        ("docs/guide.md", "# Setup\n[a](../src/a.ts)\n"),
+        ("src/use.ts", "// see docs/guide.md and src/a.ts\n"),
+    ]);
+    f.run("index");
+    for (query, view, said) in [
+        ("src/a.ts", "uses", "src/a.ts is a file; "),
+        ("src/a.ts -> alpha", "path", "src/a.ts is a file; "),
+        ("alpha -> src/a.ts", "path", "src/a.ts is a file; "),
+        ("alpha", "path", "view=path takes A -> B"),
+        ("alpha -> ", "path", "view=path takes A -> B"),
+        ("alpha", "outline", "alpha is a definition in src/a.ts; "),
+        ("alpha", "drift", "alpha is a definition in src/a.ts; "),
+        (
+            "docs/guide.md#setup",
+            "uses",
+            "docs/guide.md#setup is a heading; ",
+        ),
+        (
+            "docs/guide.md#setup",
+            "outline",
+            "docs/guide.md#setup is a heading; ",
+        ),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        assert!(answer.contains(said), "{query} {view}: {answer}");
+        for absent in ["no line names", "nothing matches", "no definition of"] {
+            assert!(!answer.contains(absent), "{query} {view}: {answer}");
+        }
+    }
+    // the one link to src/b.ts is in a file that changed: it is not searched, so nothing is said of it
+    f.files(&[("src/README.md", "moved\n[b](b.ts)\n")]);
+    let (_, users) = f.explore("src/b.ts", "users");
+    assert!(!users.contains("link leads to it"), "{users}");
+    assert!(
+        users.contains("not answered for src/README.md\n"),
+        "{users}"
+    );
+}
+
+#[test]
+fn explore_names_what_it_could_not_read_where_it_says_nothing() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&[
+        ("docs/locked.md", "[n](nowhere.md)\n"),
+        ("docs/sound.md", "# Sound\n"),
+    ]);
+    f.run("index");
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("한글/docs/locked.md"))
+        .unwrap();
+    let (_, users) = f.explore("zz_only_locked", "users");
+    assert!(users.contains("not read ("), "{users}");
+    let (_, drift) = f.explore("docs", "drift");
+    assert!(!drift.contains("no drift"), "{drift}");
+    assert!(drift.contains("not read ("), "{drift}");
+    drop(locked);
+}
+
+#[test]
+fn explore_calls_a_reference_broken_only_where_the_disk_has_it_so_too() {
+    let f = Fixture::new();
+    f.files(&[
+        (".gitignore", "build/\n"),
+        ("build/out.js", "x\n"),
+        ("img/logo.png", "\u{89}PNG\0\0"),
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("docs/my file.md", "# Mine\n"),
+        ("docs/other.md", "# Other\n"),
+        (
+            "docs/guide.md",
+            "[logo](../img/logo.png) [built](../build/out.js) [mine](my%20file.md) [at](../src/a.ts#L1)\n\
+             [src](../src) [cased](../IMG/logo.png) [past](../src/a.ts#L9)\n\
+             [later](later.md) [part](other.md#new-part) `src/a.ts#beta`\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, drift) = f.explore("docs/guide.md", "drift");
+    for held in [
+        "  ../img/logo.png  ",
+        "build/out.js  ",
+        "my%20file.md",
+        "a.ts#L1  ",
+        "  ../src  ",
+    ] {
+        assert!(!drift.contains(held), "{held}: {drift}");
+    }
+    for broken in [
+        "../IMG/logo.png  2  case differs",
+        "../src/a.ts#L9  2  line out of range",
+        "later.md  3  file not found",
+        "other.md#new-part  3  anchor not found",
+        "src/a.ts#beta  3  target not found",
+    ] {
+        assert!(drift.contains(broken), "{broken}: {drift}");
+    }
+    let (_, uses) = f.explore("docs/guide.md", "uses");
+    assert!(
+        uses.contains("../img/logo.png  1  text, not linked  ->-"),
+        "{uses}"
+    );
+    // what was missing is there now, and nothing indexed it yet
+    f.files(&[
+        ("docs/later.md", "# Later\n"),
+        ("docs/other.md", "# Other\n\n## New part\n"),
+        (
+            "src/a.ts",
+            "export function alpha() {}\nexport function beta() {}\n",
+        ),
+    ]);
+    let (_, drift) = f.explore("docs/guide.md", "drift");
+    for gone in ["file not found", "anchor not found", "target not found"] {
+        assert!(!drift.contains(gone), "{gone}: {drift}");
+    }
+    assert!(
+        drift.contains("not answered for docs/guide.md\n"),
+        "{drift}"
+    );
+}
+
+#[test]
+fn explore_says_without_a_view_which_users_it_does_not_list() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/a.ts",
+            "export function alpha() {}\nexport function lone() {}\n",
+        ),
+        (
+            "src/b.ts",
+            "import { alpha } from \"./a\";\nexport const x = () => alpha();\n",
+        ),
+    ]);
+    f.run("index");
+    let more = "\nno user listed; view=users of a name lists the lines that are not linked\n";
+    for query in ["lone", "the lone one"] {
+        let (_, answer) = f.explore(query, "");
+        assert!(answer.contains(more), "{query}: {answer}");
+    }
+    let (_, answer) = f.explore("alpha", "");
+    assert!(!answer.contains("no user listed"), "{answer}");
+    f.files(&[(
+        "src/b.ts",
+        "// moved down\nimport { alpha } from \"./a\";\nexport const x = () => alpha();\n",
+    )]);
+    for query in ["alpha", "the alpha one"] {
+        let (_, answer) = f.explore(query, "");
+        assert!(
+            answer.contains("not answered for src/b.ts\n"),
+            "{query}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn explore_shows_the_open_call_that_names_the_goal_first() {
+    let f = Fixture::new();
+    let mut lone = String::from("export async function lone(x: any) {\n");
+    for i in 0..8 {
+        lone += &format!("  x.other{i}();\n");
+    }
+    lone += "  const g = await import(\"./goal\");\n  return g.goal();\n}\n";
+    f.files(&[
+        ("src/lone.ts", &lone),
+        ("src/goal.ts", "export function goal() {}\n"),
+    ]);
+    f.run("index");
+    let (_, path) = f.explore("lone -> goal", "path");
+    let first = path.split_once("nearest first:\n").unwrap().1;
+    assert!(
+        first.lines().next().unwrap().ends_with("return g.goal();"),
+        "{path}"
+    );
+    // a module is shown by its whole name
+    let (_, answer) = f.explore("goal", "");
+    assert!(
+        answer.contains("\ngoal.ts  module  src/goal.ts:1\n"),
+        "{answer}"
+    );
 }

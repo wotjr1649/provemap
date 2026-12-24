@@ -6,7 +6,7 @@ use super::places::{Places, edges_to, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
 use super::text::{is_source, load, occurrences};
-use super::views;
+use super::views::{self, Named};
 use super::*;
 use crate::role;
 use std::fmt::Write as _;
@@ -53,20 +53,27 @@ fn starting_with(c: &Connection, name: &str) -> Result<Vec<Def>> {
     Ok(defs)
 }
 
+/// What an answer without a view says where it names a definition and no user of it.
+pub(super) const NO_USER: &str =
+    "no user listed; view=users of a name lists the lines that are not linked";
+
+/// Definitions with the level of the best link of each, and the files whose links could not be read.
+pub(super) type Users = (Vec<(&'static str, Def)>, BTreeSet<String>);
+
 /// The definitions that use one of `keys` through a link, each with the level of its best one: proven ones first,
 /// then those a link only may lead from.
-pub(super) fn users(
-    files: &mut Files,
-    keys: &[&Key],
-    warnings: &mut Warnings,
-) -> Result<Vec<(&'static str, Def)>> {
+pub(super) fn users(files: &mut Files, keys: &[&Key], warnings: &mut Warnings) -> Result<Users> {
     const LEVELS: [&str; 3] = ["exact", "scoped", "possible"];
     let c = files.c;
     let mut owners = Owners::default();
     let mut best: BTreeMap<Key, usize> = BTreeMap::new();
+    let mut unread = BTreeSet::new();
     for edge in edges_to(c, keys)? {
         // no stored link of a file that changed, and a document or an import uses nothing
         let Some(doc) = files.check(&edge.path, warnings)? else {
+            if edge.kind != "imports" && !edge.kind.starts_with("doc_") {
+                unread.insert(render::path_token(&edge.path));
+            }
             continue;
         };
         if edge.kind == "imports" || [role::DOCUMENT, role::DATA].contains(&doc.info.role.as_str())
@@ -100,7 +107,7 @@ pub(super) fn users(
             b.2.name_start,
         ))
     });
-    Ok(users.into_iter().map(|u| (u.0, u.2)).collect())
+    Ok((users.into_iter().map(|u| (u.0, u.2)).collect(), unread))
 }
 
 /// The lines documents mention `name` on, one row for each document with the number of lines it holds.
@@ -151,7 +158,7 @@ pub(super) fn overview(
     let bound = subject::bindings(files, subject, &mut warnings)?;
     let mut keys: Vec<&Key> = subject.targets().into_iter().map(|t| t.0).collect();
     keys.extend(bound.iter().map(|b| &b.key));
-    let users = users(files, &keys, &mut warnings)?;
+    let (users, unread) = users(files, &keys, &mut warnings)?;
     notes.extend(bound.iter().filter_map(|b| b.note.clone()));
     let also = prefixed(files, &name, "also starting with it:", &mut warnings)?;
     let mut found = Places {
@@ -218,7 +225,10 @@ pub(super) fn overview(
             let rest = render::plural(used.len() - listed, "user");
             line(&rest.replacen(' ', " more ", 1));
         }
+    } else {
+        line(NO_USER);
     }
+    text += &views::not_answered(unread);
     text += &warned;
     if documented < documents.len() {
         let lines: usize = documents[documented..].iter().map(|row| row.1).sum();
@@ -314,14 +324,15 @@ impl Bodies {
 pub(super) fn text(
     files: &mut Files,
     query: &str,
+    named: Option<&Named>,
     header: impl Fn(bool) -> String,
     mut warnings: Warnings,
     budget: usize,
 ) -> Result<Option<Reply>> {
     // a path is looked for as the graph writes paths
-    let path = match views::file(files.c, query)? {
-        Some(path) => Some(path),
-        None => views::on_disk(files, query),
+    let path = match named {
+        Some(Named::Indexed(path) | Named::Disk(path)) => Some(path.clone()),
+        _ => None,
     };
     let name = path
         .as_deref()
@@ -405,8 +416,8 @@ pub(super) fn text(
         }
         (_, None) => {}
     }
-    if let Some(line) = views::not_indexed(files, query)? {
-        lines.insert(0, line.trim_end().to_owned());
+    if let Some(Named::Disk(path)) = named {
+        lines.insert(0, views::not_indexed(files, path)?.trim_end().to_owned());
     }
     let mut head = header(found.warnings.stale);
     for line in &lines {

@@ -114,39 +114,59 @@ pub fn answer(
         stale: waiting,
         budget,
     };
+    // what the query names as a path, found once
+    let named = views::named(&files, query)?;
     if let Some(view) = view.filter(|v| !matches!(v, View::Users | View::Impact)) {
-        return views::answer(&mut files, &of(view), warnings);
+        return views::answer(&mut files, &of(view), named, warnings);
     }
     // a path is a path, although a definition can bear its name, as the module of a TypeScript file does
-    if view.is_none() && query.contains(['.', '/', '\\']) && views::file(c, query)?.is_some() {
-        return views::answer(&mut files, &of(View::Outline), warnings);
+    let indexed = matches!(named, Some(views::Named::Indexed(_)));
+    if view.is_none() && indexed && query.contains(['.', '/', '\\']) {
+        return views::answer(&mut files, &of(View::Outline), named, warnings);
     }
     let subject = subject::find(c, query)?;
     let header =
         |stale: bool| render::header(query, view, version, state(building, stale || waiting));
     if subject.defs.is_empty() {
-        if view.is_none() && views::file(c, query)?.is_some() {
-            return views::answer(&mut files, &of(View::Outline), warnings);
+        if view.is_none() && indexed {
+            return views::answer(&mut files, &of(View::Outline), named, warnings);
         }
-        if let Some(reply) = links::answer(&mut files, query, header, warnings.clone(), budget)? {
+        if let Some(reply) = links::answer(
+            &mut files,
+            query,
+            named.as_ref(),
+            header,
+            warnings.clone(),
+            budget,
+        )? {
             return Ok(reply);
         }
         // A name no definition has, or a path, is answered from the text, whichever view asks for its users.
-        let path = views::file(c, query)?.or_else(|| views::on_disk(&files, query));
+        let file = matches!(
+            named,
+            Some(views::Named::Indexed(_) | views::Named::Disk(_))
+        );
         let slashed = !query.contains(char::is_whitespace) && query.contains(['/', '\\']);
-        if (path.is_some() || free::is_name(query) || slashed)
-            && let Some(reply) = free::text(&mut files, query, header, warnings.clone(), budget)?
+        if (file || free::is_name(query) || slashed)
+            && let Some(reply) = free::text(
+                &mut files,
+                query,
+                named.as_ref(),
+                header,
+                warnings.clone(),
+                budget,
+            )?
         {
             return Ok(reply);
         }
         if view.is_none()
-            && path.is_none()
+            && !file
             && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), budget)?
         {
             return Ok(reply);
         }
         let mut warnings = warnings;
-        let line = views::nothing(&mut files, query, &mut warnings)?;
+        let line = views::nothing(&mut files, query, named.as_ref(), &mut warnings)?;
         let mut text = header(warnings.stale) + &line;
         for line in render::warning_lines(&warnings, |_| false, false) {
             text += &line;
