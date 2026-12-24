@@ -616,6 +616,14 @@ pub fn is_corrupt(error: &StoreError) -> bool {
     }
 }
 
+/// Why the last sweep could not read the git index, so that tracked files an ignore rule matches may be missing from
+/// the graph; `None` when nothing is missing for that reason. No answer may call itself complete while this is set.
+pub fn tracked_unknown(conn: &Connection) -> Result<Option<String>> {
+    let inputs = meta(conn, "walk_inputs")?;
+    let inputs: Option<serde_json::Value> = inputs.and_then(|t| serde_json::from_str(&t).ok());
+    Ok(inputs.and_then(|v| v["tracked_unknown"].as_str().map(String::from)))
+}
+
 /// The `walk_inputs` of one partition in the shape a language reads: `skipped` as an array, `packages` by directory with
 /// the partition's own value (an array of names or null for unknown; a directory it recorded nothing for is left out)
 /// and the shared `exclude` text. `None` when no version recorded any.

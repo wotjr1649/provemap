@@ -3488,12 +3488,12 @@ fn identity_is_unchanged_by_the_status() {
     );
     assert_eq!(
         hash,
-        "cbcd5fd56ca52ba04e8e65697fc3a0639d9d75aede2480d71e3a6a17a12412a1"
+        "e56fddd414293ac8e95fdf4089d71e4c4292f2141a8f4cff0049125e623bdfaf"
     );
     assert_eq!(
         history.lines().count(),
-        15,
-        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition, the end of stored configuration text, the recursion bounds, the reading of `cfg_attr`, file roles and marked locals, and test ranges that ignore `cfg_attr`, append one more each"
+        17,
+        "Tier 1 appends the identity with the Python, Go and Java extractors and resolvers; the JavaScript transition, the end of stored configuration text, the recursion bounds, the reading of `cfg_attr`, file roles and marked locals, test ranges that ignore `cfg_attr`, dotted dependency keys, and the TypeScript reading below an ignored directory append one more each"
     );
     assert!(history.lines().last().unwrap().starts_with(&hash));
     assert_eq!(engine_id(COMPONENTS).len(), 16);
