@@ -344,6 +344,50 @@ fn writer_handover() {
     assert_eq!(result["items"][0]["name"], "newlySaved");
 }
 
+/// Every pass queues `.git/HEAD`, so that one that never finishes hashes every file at the next: the answer is not
+/// current while it is there, but no file of that name changed.
+#[test]
+fn a_running_check_is_not_a_changed_file() {
+    use provemap_engine::store::Writer;
+    let f = Fixture::new();
+    assert_eq!(f.run("index")["index_state"], "ready");
+    let data = holds(&f.0.join("local"), "graph.db").expect("a graph");
+    for (queued, named) in [
+        (vec![".git/HEAD"], vec![]),
+        (vec![".git/HEAD", "main.rs"], vec!["main.rs"]),
+    ] {
+        let queued: Vec<String> = queued.into_iter().map(String::from).collect();
+        let mut writer = Writer::open(&data).unwrap().unwrap();
+        writer.set_queue(&queued).unwrap();
+        drop(writer);
+        let status = f.run("status");
+        assert_eq!(status["index_state"], "building", "{status}");
+        let pending = json!({"count": named.len(), "files": named});
+        assert_eq!(status["pending"], pending, "{status}");
+        let hook = f
+            .cmd("hook")
+            .arg("SessionStart")
+            .arg("--root")
+            .arg(f.0.join("한글"))
+            .output()
+            .unwrap();
+        let line = String::from_utf8(hook.stdout).unwrap();
+        let said = format!(" building pending {} tool explore", named.len());
+        assert!(line.trim_end().ends_with(&said), "{line}");
+    }
+}
+
+/// The directory below `dir` that holds a file of this name.
+fn holds(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    if dir.join(name).is_file() {
+        return Some(dir.to_path_buf());
+    }
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| holds(&e.ok()?.path(), name))
+        .next()
+}
+
 #[test]
 fn pagination_and_freshness() {
     let f = Fixture::new();

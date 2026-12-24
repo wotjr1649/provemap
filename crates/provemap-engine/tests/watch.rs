@@ -131,6 +131,300 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
     );
 }
 
+/// Windows may report a directory as modified when an entry in it changes, depending on the volume: a file created
+/// beside the root would then sweep the repository.
+#[test]
+fn a_modification_of_the_root_or_above_it_asks_for_nothing() {
+    let root = tmp("watch_classify_above").join("parent/root");
+    put(&root, "a.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c = |path: &Path, modified| classify(&r, &mut rules, path, modified);
+    let parent = r.path().parent().unwrap();
+    for directory in [r.path(), parent, parent.parent().unwrap()] {
+        assert_eq!(c(directory, true), None, "{directory:?}");
+        // the directory itself renamed or removed
+        assert_eq!(c(directory, false), Some(Signal::Sweep), "{directory:?}");
+    }
+    // an entry that matters has an event of its own
+    assert_eq!(c(&parent.join("beside.toy"), false), None);
+    for modified in [false, true] {
+        let packages = c(&parent.join("node_modules"), modified);
+        assert_eq!(packages, Some(Signal::Packages), "modified {modified}");
+    }
+}
+
+/// A name that is not UTF-8.
+fn not_utf8() -> std::ffi::OsString {
+    #[cfg(windows)]
+    return std::os::windows::ffi::OsStringExt::from_wide(&[0x61, 0xD800]);
+    #[cfg(not(windows))]
+    return std::os::unix::ffi::OsStringExt::from_vec(vec![0x61, 0xFF]);
+}
+
+/// No update can name such a file, but a full build lists it as skipped and what it may declare as unknown.
+#[test]
+fn a_name_below_the_root_that_is_refused_sweeps_unless_its_place_is_ignored() {
+    let root = tmp("watch_classify_refused").join("root");
+    put(&root, ".gitignore", "logs/\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "src/a.toy", "def a\n");
+    put(&root, "logs/x.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c = |names: &[&std::ffi::OsStr], modified| {
+        let path = names.iter().fold(r.path().to_path_buf(), |p, n| p.join(n));
+        classify(&r, &mut rules, &path, modified)
+    };
+    let bad = not_utf8();
+    let swept: &[&[&std::ffi::OsStr]] = &[
+        &["aux.ts".as_ref()],
+        &["src".as_ref(), "con".as_ref()],
+        &["src".as_ref(), "trailing.".as_ref()],
+        &["aux".as_ref(), "a.toy".as_ref()],
+        &[&bad],
+        &["src".as_ref(), &bad, "a.toy".as_ref()],
+        &["node_modules".as_ref(), "m".as_ref(), "aux.js".as_ref()],
+        // as for any TypeScript file there, which may declare an ambient module
+        &["logs".as_ref(), "aux.ts".as_ref()],
+    ];
+    let dropped: &[&[&std::ffi::OsStr]] = &[
+        &[".git".as_ref(), "aux".as_ref()],
+        &[".git".as_ref(), "aux.ts".as_ref()],
+        &[".git".as_ref(), "objects".as_ref(), &bad],
+        &["src".as_ref(), ".git".as_ref(), "aux".as_ref()],
+        &[".provemap".as_ref(), "aux".as_ref()],
+        &[".provemap".as_ref(), &bad],
+        &["node_modules".as_ref(), ".cache".as_ref(), "aux".as_ref()],
+        &["logs".as_ref(), "aux.txt".as_ref()],
+        &["logs".as_ref(), &bad],
+    ];
+    for modified in [false, true] {
+        for names in swept {
+            let signal = c(names, modified);
+            assert_eq!(signal, Some(Signal::Packages), "{names:?}, {modified}");
+        }
+        for names in dropped {
+            assert_eq!(c(names, modified), None, "{names:?}, {modified}");
+        }
+    }
+}
+
+/// One name below `dir` that holds the separator its system takes for part of a name: `\` on Linux, and on Windows
+/// `/` in a verbatim path.
+fn one_name(dir: &Path, name: &str) -> std::path::PathBuf {
+    let path: std::path::PathBuf = if cfg!(windows) {
+        let dir = dir.display().to_string();
+        let verbatim = if dir.starts_with(r"\\?\") {
+            ""
+        } else {
+            r"\\?\"
+        };
+        format!(r"{verbatim}{dir}\{name}").into()
+    } else {
+        dir.join(name.replace('/', r"\"))
+    };
+    assert_eq!(path.components().count(), dir.components().count() + 1);
+    path
+}
+
+/// The exclusions read either separator, so that a spelling Windows would resolve into an excluded place is excluded
+/// on Linux too, where it is one refused name.
+#[test]
+fn a_separator_inside_a_refused_name_does_not_hide_an_excluded_place() {
+    let root = tmp("watch_classify_separator").join("root");
+    put(&root, ".gitignore", "logs/\n");
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "logs/x.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c =
+        |name: &str, modified| classify(&r, &mut rules, &one_name(r.path(), name), modified);
+    for modified in [false, true] {
+        for name in [
+            "PROVEM~1/x",
+            "src/.PROVEMAP",
+            ".git/aux",
+            "src/.git/x",
+            "node_modules/.cache/x",
+            "logs/aux.txt",
+            "logs/plain.txt",
+        ] {
+            assert_eq!(c(name, modified), None, "{name}, {modified}");
+        }
+        // a full build lists each as skipped, so what no exclusion covers still sweeps
+        for name in ["src/a.ts", "node_modules/m/a.js", "logs/a.ts"] {
+            let signal = c(name, modified);
+            assert_eq!(signal, Some(Signal::Packages), "{name}, {modified}");
+        }
+    }
+}
+
+#[test]
+fn a_node_modules_that_holds_the_root_is_read_like_any_above_it() {
+    let base = tmp("watch_classify_within");
+    let root = base.join("node_modules/@scope/pkg");
+    put(&root, "a.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let scope = r.path().parent().unwrap();
+    let packages = scope.parent().unwrap();
+    let mut c = |path: &Path, modified| classify(&r, &mut rules, path, modified);
+    for modified in [false, true] {
+        for path in [
+            packages.to_path_buf(),
+            packages.join("lib"),
+            packages.join("lib/index.d.ts"),
+            scope.to_path_buf(),
+            scope.join("sibling"),
+        ] {
+            assert_eq!(c(&path, modified), Some(Signal::Packages), "{path:?}");
+        }
+        assert_eq!(c(&packages.join(".cache/x"), modified), None);
+        // another provemap's writes beside the root: no scan reads them, and two such roots would wake each other
+        assert_eq!(c(&scope.join("sibling/.provemap/graph.db"), modified), None);
+    }
+    // above it, as above any root
+    let above = packages.parent().unwrap();
+    assert_eq!(c(above, true), None);
+    assert_eq!(c(above, false), Some(Signal::Sweep));
+    assert_eq!(c(&above.join("beside.toy"), false), None);
+}
+
+/// Real events: a full build knows nothing of what a refused TypeScript file declares, so the link below stops being
+/// proven as soon as one is there.
+#[test]
+#[cfg(windows)]
+fn the_watcher_sweeps_for_a_refused_name() {
+    let base = tmp("watch_refused_name");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put_importer(&root);
+    // no periodic sweep: only events may bring the changes in
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| watch(&mut ts_indexer(&r2, &d2), &timing, stop));
+    // `wait_for` needs a published graph, so the startup build comes first
+    wait_built(&data);
+    let proven = ts_full_dump(&root, &base.join("full"));
+    wait_for(&data, &proven, Duration::from_secs(20));
+    // the verbatim form names the file whatever Windows makes of `aux`
+    let refused = root.canonicalize().unwrap().join("aux.ts");
+    std::fs::write(&refused, "export {};\n").unwrap();
+    let want = ts_full_dump(&root, &base.join("full"));
+    assert_ne!(
+        want, proven,
+        "a refused file that may declare anything counts"
+    );
+    wait_for(&data, &want, Duration::from_secs(10));
+    std::fs::remove_file(&refused).unwrap();
+    wait_for(&data, &proven, Duration::from_secs(10));
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// A root inside a `node_modules`: the other packages there are packages of an ancestor (architecture §3).
+#[test]
+fn the_watcher_reads_the_packages_beside_a_root_inside_node_modules() {
+    let base = tmp("watch_within_packages");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("node_modules/root");
+    put_importer(&root);
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| watch(&mut ts_indexer(&r2, &d2), &timing, stop));
+    // `wait_for` needs a published graph, so the startup build comes first
+    wait_built(&data);
+    let proven = ts_full_dump(&root, &base.join("full"));
+    wait_for(&data, &proven, Duration::from_secs(20));
+    let decl = "node_modules/lib/index.d.ts";
+    let step = |f: &dyn Fn()| {
+        f();
+        let want = ts_full_dump(&root, &base.join("full"));
+        wait_for(&data, &want, Duration::from_secs(10));
+        want
+    };
+    let graph = step(&|| put(&parent, decl, "declare module 'x';\n"));
+    assert_ne!(
+        graph, proven,
+        "a colliding declaration beside the root counts"
+    );
+    // inside the package, which only a recursive watch reports
+    let graph = step(&|| put(&parent, decl, "export {};\ndeclare module 'x' {}\n"));
+    assert_eq!(graph, proven);
+    let graph = step(&|| put(&parent, decl, "declare module 'x';\n"));
+    assert_ne!(graph, proven);
+    let graph = step(&|| std::fs::remove_dir_all(parent.join("node_modules/lib")).unwrap());
+    assert_eq!(graph, proven);
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// A call through a `paths` alias, proven while nothing declares a module of that name.
+fn put_importer(root: &Path) {
+    put(
+        root,
+        "tsconfig.json",
+        r#"{"compilerOptions": {"paths": {"x": ["./a.ts"]}}}"#,
+    );
+    put(root, "a.ts", "export function f() {}\n");
+    put(root, "main.ts", "import { f } from 'x';\nf();\n");
+}
+
+/// Real events, with watches above the root as the watcher sets them: what happens beside the root sweeps nothing.
+/// Where the volume reports no modification of a directory, this holds without the rule too: the tests of `classify`
+/// above guard it on every volume.
+#[test]
+fn a_change_beside_the_root_starts_no_sweep() {
+    use notify::{Event, RecursiveMode, Watcher};
+    let base = tmp("watch_beside");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("root");
+    put(&root, "a.toy", "def a\n");
+    put(&root, "canary.toy", "def old\n");
+    let (send, events) = std::sync::mpsc::channel();
+    // the canary's events are dropped: only a sweep can bring its change in
+    let mut watcher = notify::recommended_watcher(move |e: notify::Result<Event>| {
+        let canary = |p: &std::path::PathBuf| p.ends_with("canary.toy");
+        if !e.as_ref().is_ok_and(|e| e.paths.iter().any(canary)) {
+            let _ = send.send(e);
+        }
+    })
+    .unwrap();
+    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    for above in [&parent, &base] {
+        watcher.watch(above, RecursiveMode::NonRecursive).unwrap();
+    }
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &events, &timing, stop));
+    wait_built(&data);
+    put(&root, "canary.toy", "def changed\n");
+    put(&parent, "beside.txt", "x");
+    put(&parent, "other/x.txt", "x");
+    std::fs::rename(parent.join("beside.txt"), parent.join("renamed.txt")).unwrap();
+    std::fs::remove_file(parent.join("renamed.txt")).unwrap();
+    // longer than the longest a change waits for its commit
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!is_stored(&root, &data, "canary.toy"), "a sweep ran");
+    put(&root, "b.toy", "def b\n");
+    await_stored(&root, &data, "b.toy");
+    assert!(!is_stored(&root, &data, "canary.toy"), "a sweep ran");
+    // what does sweep shows the canary: packages above the root
+    put(&parent, "node_modules/lib/index.js", "");
+    await_stored(&root, &data, "canary.toy");
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
 type Change = fn(&Path);
 
 /// Whether the graph holds the content that `rel` has on disk now; no row and no file match each other.
@@ -667,35 +961,39 @@ fn the_watcher_reads_ancestor_packages() {
     };
     let (r2, d2) = (root.clone(), data.clone());
     let (stop, h) = spawn(move |stop| watch(&mut ts_indexer(&r2, &d2), &timing, stop));
+    // the graph is read only through a wait: a pass may be running at any moment
+    // `wait_for` needs a published graph, so the startup build comes first
     wait_built(&data);
-    let proven = dump(&data);
+    let proven = ts_full_dump(&root, &base.join("full"));
+    wait_for(&data, &proven, Duration::from_secs(20));
+    // the full build the watcher's graph became equal to
     let step = |what: &str, f: &dyn Fn()| {
         f();
         let want = ts_full_dump(&root, &base.join("full"));
         let took = wait_for(&data, &want, Duration::from_secs(10));
         eprintln!("{what}: {took:?}");
+        want
     };
     let decl = "node_modules/lib/index.d.ts";
-    step("ancestor node_modules created", &|| {
+    let graph = step("ancestor node_modules created", &|| {
         put(&parent, decl, "declare module 'x';\n")
     });
     assert_ne!(
-        dump(&data),
-        proven,
+        graph, proven,
         "a colliding declaration above the root counts"
     );
-    step("its package becomes a module file", &|| {
+    let graph = step("its package becomes a module file", &|| {
         put(&parent, decl, "export {};\ndeclare module 'x' {}\n")
     });
-    assert_eq!(dump(&data), proven);
-    step("declared again", &|| {
+    assert_eq!(graph, proven);
+    let graph = step("declared again", &|| {
         put(&parent, decl, "declare module 'x';\n")
     });
-    assert_ne!(dump(&data), proven);
-    step("ancestor node_modules deleted", &|| {
+    assert_ne!(graph, proven);
+    let graph = step("ancestor node_modules deleted", &|| {
         std::fs::remove_dir_all(parent.join("node_modules")).unwrap()
     });
-    assert_eq!(dump(&data), proven);
+    assert_eq!(graph, proven);
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
 }

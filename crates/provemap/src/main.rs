@@ -283,14 +283,17 @@ impl Project {
             Err(e) => return Err(e.into()),
         };
         let answer = reader.read(|c| {
-            let count: i64 = c.query_row("SELECT count(*) FROM queue", [], |r| r.get(0))?;
+            // the entries, and those among them that are files
+            let sql = "SELECT count(*), count(*) FILTER (WHERE path <> ?1) FROM queue";
+            let (queued, files): (i64, i64) =
+                c.query_row(sql, [store::HEAD_PATH], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let ready = store::meta(c, "full_sweep_seen")?.as_deref() == Some("true")
-                && count == 0
+                && queued == 0
                 && store::meta(c, "startup")?.as_deref() != Some("1")
                 && store::meta(c, "discovery_pending")?.as_deref() != Some("true")
                 && store::meta(c, "failed_inputs")?.is_none_or(|s| s == "[]")
                 && store::meta(c, "rehash_owed")?.is_none_or(|s| s == "null");
-            Ok((count, ready))
+            Ok((files, ready))
         })?;
         let line = format!(
             "provemap version {} {} pending {} tool explore",

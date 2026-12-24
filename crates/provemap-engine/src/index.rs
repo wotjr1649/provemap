@@ -11,7 +11,8 @@ use crate::model::{
 };
 use crate::role;
 use crate::store::{
-    self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
+    self, FailedInputs, HEAD_PATH, InputFailure, Progress, RehashOwed, StoreError, StoredFile,
+    Writer,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,7 +20,6 @@ use std::sync::{Arc, Weak};
 
 /// The reason `walk_inputs` gives a nested repository or worktree the walk did not enter.
 const REPOSITORY: &str = "repository";
-const HEAD_PATH: &str = ".git/HEAD";
 
 #[derive(Debug)]
 pub enum ExtractionError {
