@@ -869,9 +869,14 @@ matches are listed as candidates, definitions first, and none is chosen.
 An import, use or export binding stands for its definition: the proven target of the reference at the binding's own
 name (for `use a::b as c` the path's last segment, for `export default x` the one reference of the statement), and for
 `export default` of a declaration the declared item. Never another reference inside the statement. A binding with such
-a target stands for it whatever its qualified name. A binding without one stays a binding (`use a::{self as b}` among
-them), listed after the definitions. It is left out only when the target is a declared qualified name that it does not
-repeat and the reference at its own name leads nowhere in the repository (no `resolved` or `candidate` edge).
+a target stands for it whatever its qualified name. A binding without one stays a binding, listed after the
+definitions. It is left out only when the target is a declared qualified name that it does not repeat and it leads
+nowhere in the repository: the reference at its own name has no `resolved` or `candidate` edge. A renamed
+`use a::{self as b}` has no such reference and never stands for the module; it leads into the repository when the
+segment before `self` has such an edge, or is `super` or `crate`, which carry no reference. Only references that are
+recorded and resolved count, so a binding into the repository can still be left out: an alias into another crate of the
+same workspace, which the Rust resolver leaves `external`, and `export * as b from` inside `declare module`, which
+records no reference.
 
 **Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
 and variables declared in a function or block are stored for the resolvers and answered by position only: they are no

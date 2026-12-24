@@ -1087,7 +1087,8 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bo
 
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
 /// site, or for `export default` of a declaration the declared item. A binding whose own site is not proven has no entry.
-/// With them, the bindings whose own site leads somewhere in the repository: it has a `resolved` or `candidate` edge.
+/// With them, the bindings that lead somewhere in the repository: the own site has a `resolved` or `candidate` edge, or for
+/// a renamed `use a::{self as c}` the segment before `self` has one or is `super` or `crate`.
 /// One statement, as a name can be bound in a thousand files.
 fn alias_definitions(
     c: &Connection,
@@ -1103,15 +1104,22 @@ fn alias_definitions(
         "WITH every AS NOT MATERIALIZED (SELECT * FROM symbols AS s WHERE ({cond}) AND {}),
          -- the forms whose reference may be elsewhere in the statement; an import's is always at its name
          b AS MATERIALIZED (SELECT * FROM every WHERE kind IN ('{use_}', '{export}')),
-         own(path, kind, qn, ord, site_path, site_start, site_end, site_kind) AS (
+         -- `use a::{{self as c}}`: with the segment before `self`, where `c` is another name
+         renamed(path, kind, qn, ord, name, name_start, module) AS (
+             SELECT path, kind, qualified_name, ordinal, name, name_start,
+                 substr(prefix, length(rtrim(prefix, replace(prefix, ':', ''))) + 1)
+             FROM (SELECT *, substr(signature, 1, length(signature) - length('::self')) AS prefix FROM b
+                 WHERE kind = '{use_}' AND signature LIKE '%::self')),
+         -- `stands`: whether the reference can make the binding stand for its target, or only lead somewhere
+         own(path, kind, qn, ord, site_path, site_start, site_end, site_kind, stands) AS (
              -- an import, an export specifier and a `use` without `as` have the reference at their own name; a name
              -- that leads nowhere, as of a package, has no row in edge_targets, which is asked first
-             SELECT b.path, b.kind, b.qualified_name, b.ordinal, t.site_path, t.site_start, t.site_end, t.site_kind
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, t.site_path, t.site_start, t.site_end, t.site_kind, 1
              FROM every AS b CROSS JOIN edge_targets t
                  ON t.site_path = b.path AND t.site_start = b.name_start AND t.site_end = b.name_end
              UNION ALL
              -- `use a::b as c`: the last segment of the path, the one of that name closest before `as`
-             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind, 1
              FROM b JOIN sites y ON y.path = b.path AND y.start >= b.item_start AND y.start < b.name_start
                  AND y.name = substr(b.signature, length(rtrim(b.signature, replace(b.signature, ':', ''))) + 1)
              WHERE b.kind = 'use' AND NOT EXISTS (SELECT 1 FROM sites x WHERE {NAMED})
@@ -1119,15 +1127,22 @@ fn alias_definitions(
                      AND z.start < b.name_start AND z.name = y.name)
              UNION ALL
              -- `export default x` and `export = x`: the one reference the statement holds
-             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind, 1
              FROM b JOIN sites y ON y.path = b.path AND y.start >= b.item_start AND y.start < b.item_end
              WHERE b.kind = 'export' AND b.signature IS NOT 'none' AND NOT EXISTS (SELECT 1 FROM sites x WHERE {NAMED})
                  AND NOT EXISTS (SELECT 1 FROM symbols d WHERE {DECLARED})
                  AND (SELECT count(*) FROM sites z WHERE z.path = b.path AND z.start >= b.item_start
-                     AND z.start < b.item_end) = 1),
+                     AND z.start < b.item_end) = 1
+             UNION ALL
+             -- the segment before a renamed `self`, the one of that name closest before the new name. The binding's own
+             -- item starts at `self` in a group, so the segment may be before it
+             SELECT r.path, r.kind, r.qn, r.ord, y.path, y.start, y.end, y.kind, 0
+             FROM renamed AS r JOIN sites y ON y.path = r.path AND y.start < r.name_start AND y.name = r.module
+             WHERE r.name <> r.module AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path AND z.start > y.start
+                 AND z.start < r.name_start AND z.name = y.name)),
          target(path, kind, qn, ord, proven, to_path, to_kind, to_qn, to_ord) AS (
-             SELECT own.path, own.kind, own.qn, own.ord, e.status = 'resolved', t.path, t.kind, t.qualified_name,
-                 t.ordinal
+             SELECT own.path, own.kind, own.qn, own.ord, own.stands AND e.status = 'resolved', t.path, t.kind,
+                 t.qualified_name, t.ordinal
              FROM own JOIN edges e ON e.site_path = own.site_path AND e.site_start = own.site_start
                  AND e.site_end = own.site_end AND e.site_kind = own.site_kind
                  AND e.status IN ('resolved', 'candidate')
@@ -1136,7 +1151,11 @@ fn alias_definitions(
              UNION ALL
              -- `export default function f() {{}}`: the declaration itself
              SELECT b.path, b.kind, b.qualified_name, b.ordinal, 1, d.path, d.kind, d.qualified_name, d.ordinal
-             FROM b JOIN symbols d ON {DECLARED} WHERE b.kind = 'export')
+             FROM b JOIN symbols d ON {DECLARED} WHERE b.kind = 'export'
+             UNION ALL
+             -- `super` and `crate` have no reference and always name a module of the crate; the target is not read
+             SELECT path, kind, qn, ord, 0, path, kind, qn, ord FROM renamed
+             WHERE name <> module AND module IN ('super', 'crate'))
          SELECT target.path, target.kind, qn, ord, proven AND NOT {} AND NOT coalesce({}, 0), to_path, to_kind, to_qn,
              to_ord
          FROM target LEFT JOIN symbols y
@@ -1220,8 +1239,8 @@ fn order_definitions(c: &Connection, name: &str, keys: &mut Vec<Key>) -> Result<
 /// What a name names. A bare name is every definition of that name; a longer one is its exact qualified name, and with
 /// none that declares something also a `Type::method` / `Type.method` ending; with none of those, `file:name`. An import,
 /// use or export binding with a proven definition stands for it, whatever its qualified name; one without stays a match
-/// of its own. It is left out only when it is found by its name only, beside a declared one, and its own reference leads
-/// nowhere in the repository. Definitions come before bindings, and nothing is chosen among several.
+/// of its own. It is left out only when it is found by its name only, beside a declared one, and it leads nowhere in the
+/// repository (see [alias_definitions]). Definitions come before bindings, and nothing is chosen among several.
 fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
     let text = text.strip_suffix("()").unwrap_or(text);
     let bare = !text.contains(['.', ':']);

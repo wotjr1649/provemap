@@ -2420,6 +2420,43 @@ fn an_alias_the_resolver_cannot_choose_keeps_a_name_ambiguous() {
 }
 
 #[test]
+fn a_renamed_self_of_a_module_of_the_repository_keeps_a_name_ambiguous() {
+    let data = graph(
+        "renamed_self",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn b() {}\npub fn deep() {}\npub fn twin() {}\npub fn up() {}\npub fn root() {}\npub fn outside() {}\npub mod a;\npub mod d;\n",
+            ),
+            (
+                "src/a.rs",
+                "pub mod inner {}\n#[cfg(unix)]\npub mod t {}\n#[cfg(windows)]\npub mod t {}\n",
+            ),
+            (
+                "src/d.rs",
+                // an unrenamed `{self}` is found by the module's own name; `other_crate` leads nowhere in the repository
+                "use crate::a::{self};\nuse crate::a::{self as b};\nuse crate::{a::{inner::{self as deep}}};\nuse crate::a::t::{self as twin};\nuse crate::{self as root};\nuse other_crate::{self as outside};\npub mod k {\n    use super::{self as up};\n}\n",
+            ),
+        ],
+    );
+    for (name, expected) in [
+        ("b", "src/lib.rs b, src/d.rs d::b"),
+        ("deep", "src/lib.rs deep, src/d.rs d::deep"),
+        ("twin", "src/lib.rs twin, src/d.rs d::twin"),
+        ("up", "src/lib.rs up, src/d.rs d::k::up"),
+        ("root", "src/lib.rs root, src/d.rs d::root"),
+        ("outside", "src/lib.rs outside"),
+        ("a", "src/lib.rs a"),
+    ] {
+        assert_eq!(found(&data, name), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_name_that_stands_for_hundreds_of_definitions_is_still_explored() {
     let modules: Vec<_> = (0..520)
         .flat_map(|i| {
