@@ -34,17 +34,20 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
 A **use** is a line of code that uses the item or items the question asks about, by the name or through an import alias
 (the alias stands for its definition): not an import (a binding from a dynamic `import()` is one), definition, comment,
 string, document or `data` line, and a line with two uses is one. A line that takes the value is a use; a use of a
-variable or parameter that holds it is not. `total`, the `lines` under `file`, `omitted` and a count per file all count
-uses; a stated total counts linked uses.
+variable or parameter that holds it is not. `total` and the `lines` under `file` count uses; a stated total counts
+linked uses. What `omitted` and a count per test file stand for is said below.
 
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
   warning names the missing file, or it says in `omitted` how many places it left out, at least as many as are missing.
   A bare `truncated` excuses nothing, with or without a `total`.
-  `omitted` is one number: the uses that were left out or only counted, `possible` ones and test lines given as a count
-  per file included; no indirect users. For a question without `total` it counts the places the question asks for. It
-  counts only when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any
-  depth) plus `omitted` do not exceed the question's `total` plus its `wrong` places.
+  `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are or may be uses: the
+  levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment, string, document and
+  import lines, and matches the answer shows to be another definition. In a question of the view `users`, `uses`,
+  `impact` or `path`, with or without `total`, only U excuses a missing use; in the other views U and O count together.
+  Indirect users left out have their own line, and the lines of `data` files are only counted in theirs. The count counts
+  only when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any depth)
+  plus it do not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
@@ -78,9 +81,7 @@ JSON. The rules above are the same for both. In the text form:
   row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
   A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
   scorer does not know included, does.
-- `omitted` is the number in `omitted N uses, M other lines`: `N` for a question with `total`, `N` and `M` together for
-  one without. The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or
-  `not read:`.
+- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or `not read:`.
 - A last line without its newline is torn and does not count.
 
 ## Writing a question

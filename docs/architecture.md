@@ -1161,7 +1161,7 @@ summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in te
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
          | "NOT complete, places left out" | "no users"
 open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
-counted  = ("test lines, " | "other lines, ") level [", " reason] ":"  then rows  2SP path SEP N " lines"
+counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
@@ -1211,8 +1211,11 @@ SEP      = two or more spaces
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
-- **What `omitted` counts:** every line not listed with its number, counted ones included: uses are those proven
-  (`exact`, `scoped`), and everything else is an other line. In a count, only those two levels are uses; a file has one row
-  for a level.
+- **What `omitted` counts:** `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are
+  or may be uses: the levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment,
+  string, document and import lines, and matches the answer shows to be another definition. In a question of the view
+  `users`, `uses`, `impact` or `path`, with or without `total`, only U excuses a missing use; in the other views U and O
+  count together. Indirect users left out have their own line, and the lines of `data` files are only counted in theirs.
+  In a count per test file only `exact` and `scoped` stand for lines of the file; a file has one row for a level.
 - **Budget:** 4,000 characters with a view, 12,000 without. The writer cuts whole lines; a reader takes only the lines
   that end inside the budget with their newline.
