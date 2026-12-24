@@ -74,7 +74,7 @@ JSON. The rules above are the same for both. In the text form:
   `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
   indirect row.
 - A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
-  lines, so it can complete the file's entry. Counts under other levels are no uses. A file has one count for a level; a
+  lines, so it can complete the file's entry. Counts under other levels stand for no line of the file. A file has one count for a level; a
   repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
   shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
 - `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
