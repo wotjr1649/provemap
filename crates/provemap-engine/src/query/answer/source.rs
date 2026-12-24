@@ -26,6 +26,8 @@ pub(super) struct Doc {
     pub entry: Arc<Entry>,
     /// The file is not the one the graph was built from: none of its stored links and offsets holds.
     pub changed: bool,
+    /// The file is past the indexing size cap: the graph holds nothing of it, so it is read as text only.
+    pub unindexed: bool,
 }
 
 impl Doc {
@@ -146,7 +148,8 @@ impl<'a> Files<'a> {
                     let info = info.unwrap_or_else(|| unstored(&path, &entry.text));
                     Arc::new(Doc {
                         path: path.clone(),
-                        changed: info.hash.as_deref() != Some(entry.hash.as_str()),
+                        changed: !large && info.hash.as_deref() != Some(entry.hash.as_str()),
+                        unindexed: large,
                         info,
                         entry,
                     })

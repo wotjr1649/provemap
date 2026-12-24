@@ -1253,6 +1253,9 @@ SEP      = two or more spaces
   links and the text say with `not proven`, and the alias note names it when such a file's lines are listed. The other
   name a proven import gives is also searched in that file only; the other name an export gives (`export { a as b }`),
   which any file can use, is searched everywhere, as the name of a definition is.
+- **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
+  string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
+  a changed file, and alone it makes no answer `stale`.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
   that other: a `resolved` link, or a candidate set of Rust, which follows its syntax and paths. A set gathered by the
   name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what

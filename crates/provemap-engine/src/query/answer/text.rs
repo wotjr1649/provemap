@@ -434,7 +434,9 @@ fn open_at(
     at: usize,
     found: &mut Places,
 ) -> Option<(&'static str, &'static str)> {
-    let verdict = if doc.changed {
+    let verdict = if doc.unindexed {
+        Verdict::Unknown
+    } else if doc.changed {
         Verdict::Open("text", "changed since indexed")
     } else {
         judge.judge(name, doc, at)
@@ -465,6 +467,7 @@ fn open_at(
                 found.mentions.insert(place, kind);
                 None
             }
+            Err((level, _)) if doc.unindexed => Some((level, "not indexed (too_large)")),
             Err(open) => Some(open),
         },
     }

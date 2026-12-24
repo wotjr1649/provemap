@@ -1689,3 +1689,32 @@ fn explore_keeps_the_name_an_import_gives_in_its_own_file() {
     );
     assert!(!answer.contains("src/ui.ts"), "{answer}");
 }
+
+/// A file past the size cap was never indexed: it did not change, and its comments are no uses.
+#[test]
+fn explore_reads_a_file_past_the_size_cap_as_text() {
+    let f = Fixture::new();
+    let padding = format!("// {}\n", "x".repeat(1000)).repeat(4300);
+    let big = format!("target();\n// target is named here\n{padding}");
+    f.files(&[
+        (
+            "src/m.ts",
+            "export function target(): number {\n  return 1;\n}\n",
+        ),
+        ("src/big.ts", &big),
+    ]);
+    f.run("index");
+    let (code, answer) = f.explore("target", "users");
+    assert_eq!(code, 0, "{answer}");
+    assert!(
+        answer.starts_with("explore target view=users  graph 1, current\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains("changed since indexed"), "{answer}");
+    assert!(
+        answer.contains("  text, not indexed (too_large)  src/big.ts:1  target();\n"),
+        "{answer}"
+    );
+    assert!(answer.contains("NOT complete, 1 line open:"), "{answer}");
+    assert!(answer.contains("comment  src/big.ts:2"), "{answer}");
+}
