@@ -777,6 +777,31 @@ fn a_linked_worktree_reads_its_own_index() {
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
 }
 
+/// An update reads the index as it is then, and leaves the note to the sweep that follows.
+#[test]
+fn an_update_while_the_index_cannot_be_read_is_followed_by_a_sweep_that_says_so() {
+    let base = tmp("tracked_unread_update");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".gitignore", "gen/\n");
+    put(&root, "a.toy", "def a\n");
+    put(&root, "gen/t.toy", "def t\n");
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-f", ".gitignore", "a.toy", "gen/t.toy"]);
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+
+    std::fs::write(root.join(".git/index"), "not an index").unwrap();
+    put(&root, "gen/t.toy", "def u\n");
+    ix.update(&["gen/t.toy".to_string()]).unwrap();
+    assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
+    assert_eq!(tracked_unknown(&data), None);
+
+    ix.sweep().unwrap();
+    assert!(tracked_unknown(&data).expect("said").contains("git index"));
+    assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
 /// A split index is not read: the rules alone admit, and the graph says so. A missing index tracks nothing.
 #[test]
 fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
