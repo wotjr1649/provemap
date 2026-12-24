@@ -2558,4 +2558,24 @@ fn locals_and_parameters_are_answered_only_by_position() {
         json!({"target": key, "direction": "in"}),
     );
     assert!(!users["edges"].as_array().unwrap().is_empty(), "{users}");
+    // the key of a line, as an answer about `path:line` returns it, asks about the same place
+    let span = Reader::open(&data)
+        .unwrap()
+        .read(|c| provemap_engine::store::line_span(c, "src/lib.rs", 3))
+        .unwrap()
+        .value;
+    let of_line = |target: Value| {
+        ask(
+            &data,
+            "relations",
+            json!({"target": target, "direction": "out", "line_span": span}),
+        )
+    };
+    let by_text = of_line(json!("src/lib.rs:3"));
+    assert_eq!(
+        by_text["edges"][0]["to"]["key"]["qualified_name"],
+        "f::local"
+    );
+    let by_key = of_line(by_text["target_resolution"]["key"].clone());
+    assert_eq!(by_key["edges"], by_text["edges"], "{by_key}");
 }

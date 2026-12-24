@@ -883,7 +883,8 @@ all.
 and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
 search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
 target or as the owner of a site. Asked **by position** all of them are there: the target is a file (its path or
-`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line`, or a local's own key.
+`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line` or its `@line` key, or a
+local's own key.
 
 **Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
 list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source

@@ -1373,12 +1373,11 @@ fn relations(
         .get("line_span")
         .and_then(|v| Some((v.get("start_byte")?.as_i64()?, v.get("end_byte")?.as_i64()?)));
     let (resolution, root) = resolve_target(c, args)?;
-    // a file, a line of it, or the key of a local: the place itself is asked about
-    let by_position = resolution["how"] == "line"
-        || match &root {
-            Some(key) => key.kind == "@file" || is_local(c, key)?,
-            None => false,
-        };
+    // a file, a line of it, or the key of either or of a local: the place itself is asked about
+    let by_position = match &root {
+        Some(key) => matches!(key.kind.as_str(), "@file" | "@line") || is_local(c, key)?,
+        None => false,
+    };
     filter.locals = by_position;
     collect_paths(&resolution, paths);
     let mut body = Map::new();
