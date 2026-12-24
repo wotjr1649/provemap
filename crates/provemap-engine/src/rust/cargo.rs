@@ -143,7 +143,7 @@ fn segments(s: &str, at: usize) -> (Vec<(&str, usize)>, &str) {
     let mut rest = s.trim_start();
     loop {
         let (segment, start, after) = match rest.chars().next() {
-            Some(quote @ ('"' | '\'')) => match rest[1..].find(quote) {
+            Some(quote @ ('"' | '\'')) => match closing(&rest[1..], quote) {
                 Some(end) => (&rest[1..=end], offset(rest) + 1, &rest[end + 2..]),
                 None => break,
             },
@@ -165,6 +165,19 @@ fn segments(s: &str, at: usize) -> (Vec<(&str, usize)>, &str) {
         rest = next.trim_start();
     }
     (out, rest)
+}
+
+/// Where the string that `s` continues is closed. In a basic string a backslash takes the next character with it, so an
+/// escaped quote closes nothing; a literal string has no escapes.
+fn closing(s: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    s.char_indices()
+        .find(|&(_, c)| {
+            let closes = !escaped && c == quote;
+            escaped = !escaped && c == '\\' && quote == '"';
+            closes
+        })
+        .map(|(i, _)| i)
 }
 
 fn joined(segments: &[(&str, usize)]) -> String {
@@ -238,6 +251,70 @@ mod tests {
         for s in s.iter().filter(|s| s.kind == kind::DEPENDENCY) {
             let at = &text[s.name_span.start as usize..s.name_span.end as usize];
             assert_eq!(at.replace('-', "_"), s.name);
+        }
+    }
+
+    /// The ways TOML 1.0 lets a dependency table and a key in it be written, with LF and with CRLF.
+    #[test]
+    fn every_form_of_a_dependency_table_names_its_dependency() {
+        // each text declares the dependency `a` and no other
+        let forms = [
+            "[dependencies]\na = \"1\"\n",
+            "[dev-dependencies]\na = \"1\"\n",
+            "[build-dependencies]\na = \"1\"\n",
+            "[workspace.dependencies]\na = \"1\"\n",
+            "[target.x86_64-pc-windows-msvc.dependencies]\na = \"1\"\n",
+            "[target.'cfg(windows)'.dependencies]\na = \"1\"\n",
+            "[target.\"cfg(windows)\".dev-dependencies]\na = \"1\"\n",
+            // a basic string: a backslash takes the next character with it
+            r#"[target."cfg(target_os = \"windows\")".dependencies]
+a = "1"
+"#,
+            r#"[target."cfg(target_os = \"windows\")".dependencies.a]
+version = "1"
+"#,
+            r#"[target."x\\".dependencies]
+a = "1"
+"#,
+            r#"[target."x\\\"".dependencies]
+a = "1"
+"#,
+            r#"target."cfg(x = \"y\")".dependencies.a = "1"
+"#,
+            // a literal string: it does not
+            r#"[target.'x\'.dependencies]
+a = "1"
+"#,
+            "[target.'thumbv8m.main-none-eabi'.dependencies]\na = \"1\"\n",
+            "[target.'cfg(feature = \"]\")'.dependencies]\na = \"1\"\n",
+            "[target.'cfg(feature = \"#\")'.dependencies] # ]. \"b\"\na = \"1\"\n",
+            "[target.\"cfg(feature = 'x.dependencies')\".dependencies]\na = \"1\"\n",
+            "[ target . 'cfg(unix)' . dependencies ]\na = \"1\"\n",
+            "[\tdependencies\t]\n\ta\t=\t\"1\"\n",
+            "[dependencies . a]\nversion = \"1\"\n",
+            "[dependencies.\"a\"]\nversion = \"1\"\n",
+            "[dependencies.'a']\nversion = \"1\"\nfeatures = [\"f\"]\n",
+            "[\"dependencies\"]\na = \"1\"\n",
+            "[dependencies]\n\"a\" = \"1\"\n",
+            "[dependencies]\n'a' = \"1\"\n",
+            "[dependencies]\na . workspace = true\n",
+            "[dependencies]\n\"a\".path = \"../a\"\n",
+            "dependencies.a = \"1\"\n",
+            "[workspace]\ndependencies.a = \"1\"\n",
+            "[target.'cfg(unix)']\ndependencies.a = \"1\"\n",
+            "[dependencies]\na = { version = \"1\", features = [\"x=y\"] }\n",
+            "[dependencies]\na = { version = \"1\", features = [\n    \"x\",\n] }\n",
+            "[dependencies] # tests\n# b = \"1\"\na = \"1\" # c = \"2\"\n",
+        ];
+        for form in forms {
+            for text in [form.to_string(), form.replace('\n', "\r\n")] {
+                let names: Vec<String> = extract(&text)
+                    .into_iter()
+                    .filter(|s| s.kind == kind::DEPENDENCY)
+                    .map(|s| s.name)
+                    .collect();
+                assert_eq!(names, ["a"], "{text:?}");
+            }
         }
     }
 
