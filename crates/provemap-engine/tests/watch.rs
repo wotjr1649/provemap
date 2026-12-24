@@ -11,9 +11,9 @@ use provemap_engine::discover::Rules;
 use provemap_engine::store::{self, Completion, Reader, StoreError};
 use provemap_engine::watch::{Pending, Signal, Timing, classify, run, watch};
 use rusqlite::{Connection, OptionalExtension};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,353 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
         classify(&r, &mut rules, &r.path().join("a.toy"), true),
         Some(Signal::Path("a.toy".into()))
     );
+}
+
+type Change = fn(&Path);
+
+/// Whether the graph holds the content that `rel` has on disk now; no row and no file match each other.
+fn is_stored(root: &Path, data: &Path, rel: &str) -> bool {
+    let on_disk = std::fs::read(root.join(rel))
+        .ok()
+        .map(|b| provemap_engine::index::hash(&b));
+    let sql = "SELECT hash FROM files WHERE path = ?1";
+    let stored: Option<String> = Reader::open(data)
+        .unwrap()
+        .read(|c| Ok(c.query_row(sql, [rel], |r| r.get(0)).optional()?))
+        .unwrap()
+        .value;
+    stored == on_disk
+}
+
+fn await_stored(root: &Path, data: &Path, rel: &str) {
+    let start = Instant::now();
+    while !is_stored(root, data, rel) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{rel}: never committed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What inotify reports for a save through a temporary file renamed over the original, in notify's kinds, and for the
+/// reads that the indexer's own work then makes. Fed by hand, so that every system runs it.
+#[test]
+fn the_events_of_a_linux_save_by_rename_update_only_what_was_written() {
+    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RenameMode};
+    use notify::{Event, EventKind};
+    let base = tmp("watch_linux_events");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    for name in ["a", "b", "c", "d"] {
+        put(&root, &format!("{name}.toy"), "def x\n");
+    }
+    let mut ix = indexer(&root, &data);
+    let dir = ix.root().path().to_path_buf();
+    let (send, events) = std::sync::mpsc::channel();
+    // no periodic sweep: only events may bring the changes in
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (stop, h) = spawn(move |stop| run(&mut ix, &events, &timing, stop));
+    wait_built(&data);
+    let report = |kind: EventKind, paths: &[&str]| {
+        let event = paths.iter().fold(Event::new(kind), |event, p| {
+            event.add_path(if p.is_empty() {
+                dir.clone()
+            } else {
+                dir.join(p)
+            })
+        });
+        send.send(Ok(event)).unwrap();
+    };
+    let open = EventKind::Access(AccessKind::Open(AccessMode::Any));
+    let written = EventKind::Access(AccessKind::Close(AccessMode::Write));
+    let renamed = |mode| EventKind::Modify(ModifyKind::Name(mode));
+    // the root, a directory and a file of git, and a file, each opened to be read
+    let reads = || {
+        for p in ["", ".git", ".git/HEAD", "d.toy"] {
+            report(open, &[p]);
+        }
+    };
+    // changed and never reported as written: `b.toy` not at all, `d.toy` only as opened
+    put(&root, "b.toy", "def y\n");
+    put(&root, "d.toy", "def y\n");
+    reads();
+    replace(&root, "a.toy", "def y\n");
+    let temporary = "a.toy.pmtmp";
+    report(EventKind::Create(CreateKind::File), &[temporary]);
+    report(open, &[temporary]);
+    let data_change = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    report(data_change, &[temporary]);
+    report(written, &[temporary]);
+    report(renamed(RenameMode::From), &[temporary]);
+    report(renamed(RenameMode::To), &["a.toy"]);
+    report(renamed(RenameMode::Both), &[temporary, "a.toy"]);
+    await_stored(&root, &data, "a.toy");
+    // the reads of that commit, and behind them a save that only its close reports, as after a write through a mapping
+    reads();
+    put(&root, "c.toy", "def y\n");
+    report(written, &["c.toy"]);
+    await_stored(&root, &data, "c.toy");
+    for unreported in ["b.toy", "d.toy"] {
+        assert!(!is_stored(&root, &data, unreported), "{unreported}: read");
+    }
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
+/// Feeds `run` a removal hint for `a.toy` after `change` made it, with `b.toy` changed and never reported: only a sweep
+/// sees `b.toy`. Waits for the commit that shows the state of `awaited`, and returns whether `b.toy` is still as it was
+/// then and how long it took.
+fn removal_hint(case: &str, timing: Timing, awaited: &str, change: Change) -> (bool, Duration) {
+    let base = tmp(case);
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "a.toy", "def x\n");
+    put(&root, "b.toy", "def y\n");
+    let mut ix = indexer(&root, &data);
+    // watcher events carry the root's final spelling, not TEMP's
+    let hinted = ix.root().path().join("a.toy");
+    let (send, events) = std::sync::mpsc::channel();
+    let (stop, h) = spawn(move |stop| run(&mut ix, &events, &timing, stop));
+    wait_built(&data);
+    change(&root);
+    put(&root, "b.toy", "def y2\n");
+    let sent = Instant::now();
+    let hint = notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::Any));
+    send.send(Ok(hint.add_path(hinted))).unwrap();
+    await_stored(&root, &data, awaited);
+    let took = sent.elapsed();
+    let untouched = !is_stored(&root, &data, "b.toy");
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+    (untouched, took)
+}
+
+#[test]
+fn a_removal_hint_for_a_file_that_is_back_updates_that_path_only() {
+    // a sweep would have to wait this long
+    let timing = Timing {
+        quiet: Duration::from_secs(10),
+        max_delay: Duration::from_secs(20),
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (untouched, took) = removal_hint("watch_removed_back", timing, "a.toy", |root| {
+        std::fs::write(root.join("a.toy.pmtmp"), "def x2\n").unwrap();
+        std::fs::rename(root.join("a.toy.pmtmp"), root.join("a.toy")).unwrap();
+    });
+    assert!(untouched, "a sweep ran");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn a_removal_hint_for_a_file_that_is_not_back_sweeps_after_the_quiet_wait() {
+    let timing = Timing {
+        quiet: Duration::from_secs(1),
+        max_delay: Duration::from_secs(2),
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let cases: [(&str, Change); 3] = [
+        ("watch_removed_gone", |root| {
+            std::fs::remove_file(root.join("a.toy")).unwrap()
+        }),
+        ("watch_removed_directory", |root| {
+            std::fs::remove_file(root.join("a.toy")).unwrap();
+            std::fs::create_dir(root.join("a.toy")).unwrap();
+        }),
+        // another file to every other platform, and another spelling of the file here
+        ("watch_removed_case", |root| {
+            std::fs::rename(root.join("a.toy"), root.join("A.toy")).unwrap()
+        }),
+    ];
+    for (case, change) in cases {
+        let (untouched, took) = removal_hint(case, timing, "b.toy", change);
+        assert!(!untouched, "{case}: no sweep");
+        assert!(took >= timing.quiet, "{case}: {took:?}");
+    }
+}
+
+/// A save through a temporary file renamed over the original.
+fn replace(root: &Path, rel: &str, text: &str) {
+    let tmp = root.join(format!("{rel}.pmtmp"));
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, root.join(rel)).unwrap();
+}
+
+#[test]
+fn saves_by_rename_keep_the_graph_equal_to_a_full_build() {
+    // in a work tree and outside one, where a manifest decides which directories are build output
+    for work_tree in [true, false] {
+        let base = tmp(&format!("watch_rename_saves_{work_tree}"));
+        let (root, data) = (base.join("root"), base.join("data"));
+        if work_tree {
+            put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+        }
+        for (path, text) in [
+            (".gitignore", "logs/\n"),
+            ("Cargo.toml", "[package]\nname = \"p\"\n"),
+            ("package.json", r#"{"name":"p"}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"lib":["./a.ts"]}}}"#,
+            ),
+            ("canary.ts", "export const canary = 1;\n"),
+            ("a.ts", "export function f() {}\n"),
+            ("b.ts", "export function f() {}\nexport function g() {}\n"),
+            ("c.ts", "export function f() {}\nexport function h() {}\n"),
+            (
+                "types.d.ts",
+                "declare module 'amb' { export function amb(): void; }\n",
+            ),
+            (
+                "main.ts",
+                "import { f } from 'lib';\nimport { amb } from 'amb';\nimport { g } from './b';\nf();\namb();\ng();\n",
+            ),
+        ] {
+            put(&root, path, text);
+        }
+        let mut ix = ts_indexer(&root, &data);
+        // the events of the root alone: the watcher's ancestor watches sweep when another test writes beside the root
+        // none of `canary.ts`, so that only a sweep sees it, and none of `.git`, whose own late directory notification
+        // asks for a sweep
+        let (send, events) = std::sync::mpsc::channel();
+        // what the watcher reported since the step began, for a failure on a system that is not at hand
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                let unwanted = |p: &PathBuf| p.ends_with("canary.ts") || p.ends_with(".git");
+                if !matches!(&event, Ok(e) if e.paths.iter().any(unwanted)) {
+                    if let Ok(e) = &event {
+                        let report = format!("{:?} {:?}", e.kind, e.paths);
+                        record.lock().unwrap().push(report);
+                    }
+                    let _ = send.send(event);
+                }
+            })
+            .unwrap();
+        notify::Watcher::watch(
+            &mut watcher,
+            ix.root().path(),
+            notify::RecursiveMode::Recursive,
+        )
+        .unwrap();
+        // no periodic sweep: only events may bring the changes in
+        let timing = Timing {
+            sweep_every: Duration::from_secs(3600),
+            ..Timing::default()
+        };
+        let (stop, h) = spawn(move |stop| run(&mut ix, &events, &timing, stop));
+        wait_built(&data);
+        let stored_canary = || -> String {
+            let mut reader = Reader::open(&data).unwrap();
+            reader
+                .read(|c| {
+                    let sql = "SELECT hash FROM files WHERE path = 'canary.ts'";
+                    Ok(c.query_row(sql, [], |r| r.get(0))?)
+                })
+                .unwrap()
+                .value
+        };
+        let without_canary = |dump: String| -> Vec<String> {
+            let lines = dump.lines().filter(|l| !l.contains("canary"));
+            lines.map(str::to_owned).collect()
+        };
+        let changes = std::cell::Cell::new(1);
+        // `sweeps`: whether the change takes a sweep; without one the path update alone must give the full build
+        let step = |what: &str, sweeps: bool, f: &dyn Fn()| {
+            changes.set(changes.get() + 1);
+            let canary = format!("export const canary = {};\n", changes.get());
+            put(&root, "canary.ts", &canary);
+            seen.lock().unwrap().clear();
+            f();
+            let want = without_canary(ts_full_dump(&root, &base.join("full")));
+            let start = Instant::now();
+            // the raw dump while the queue is not yet drained
+            while without_canary(raw_dump(&data)) != want {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "{what}: {}",
+                    raw_dump(&data)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let took = start.elapsed();
+            // past every wait of the debounce, so that nothing is left pending
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(without_canary(dump(&data)), want, "{what}");
+            let swept = stored_canary() == provemap_engine::index::hash(canary.as_bytes());
+            assert_eq!(
+                swept,
+                sweeps,
+                "{what}, work tree {work_tree}: a sweep; events: {:#?}",
+                seen.lock().unwrap()
+            );
+            eprintln!("{what}, work tree {work_tree}: {took:?}");
+        };
+        step("a source file", false, &|| {
+            replace(&root, "a.ts", "export function f(n: number) {}\n")
+        });
+        step("an ambient module", false, &|| {
+            replace(
+                &root,
+                "types.d.ts",
+                "declare module 'other' { export function amb(): void; }\n",
+            )
+        });
+        step("tsconfig.json", false, &|| {
+            replace(
+                &root,
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"lib":["./c.ts"]}}}"#,
+            )
+        });
+        step("package.json", false, &|| {
+            replace(&root, "package.json", r#"{"name":"p","type":"module"}"#)
+        });
+        // outside a work tree an update of build evidence sweeps by its own rule
+        step("Cargo.toml", !work_tree, &|| {
+            replace(&root, "Cargo.toml", "[package]\nname = \"q\"\n")
+        });
+        step("twice within the wait", false, &|| {
+            replace(&root, "c.ts", "export function f() {}\n");
+            replace(
+                &root,
+                "c.ts",
+                "export function f() {}\nexport function i() {}\n",
+            );
+        });
+        // where names differ by case it is another file beside the old one, and nothing has gone
+        step("another case of the name", cfg!(windows), &|| {
+            std::fs::write(root.join("new.pmtmp"), "export function f() {}\n").unwrap();
+            std::fs::rename(root.join("new.pmtmp"), root.join("A.ts")).unwrap();
+        });
+        step("one indexed file over another", false, &|| {
+            std::fs::rename(root.join("c.ts"), root.join("b.ts")).unwrap()
+        });
+        step("five files", false, &|| {
+            for i in 0..5 {
+                put(&root, &format!("n{i}.ts"), "export const n = 1;\n");
+            }
+            for name in ["main.ts", "b.ts", "types.d.ts"] {
+                let text = std::fs::read_to_string(root.join(name)).unwrap();
+                replace(&root, name, &format!("{text}\n"));
+            }
+        });
+        step(".gitignore", true, &|| {
+            replace(&root, ".gitignore", "n0.ts\n")
+        });
+        step("a directory in its place", true, &|| {
+            std::fs::remove_file(root.join("b.ts")).unwrap();
+            put(&root, "b.ts/index.ts", "export function g() {}\n");
+        });
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap().unwrap();
+        drop(watcher);
+    }
 }
 
 /// Runs a closure's indexing loop on a thread until \`stop\` is set.

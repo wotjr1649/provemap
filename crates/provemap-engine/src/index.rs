@@ -1374,7 +1374,13 @@ impl<E: Extractor> Indexer<E> {
                 packages
             }
         };
-        let inputs = self.walk_inputs(None, &probed, Some(&packages), rules.exclude_text())?;
+        let inputs = self.walk_inputs(
+            None,
+            &probed,
+            Some(&packages),
+            rules.exclude_text(),
+            rules.tracked_unknown(),
+        )?;
         Ok((attempt, inputs, (dirs, packages)))
     }
     /// The walk's own inputs to resolution (architecture §3) as the JSON text of `meta` `walk_inputs`: the skipped
@@ -1383,13 +1389,15 @@ impl<E: Extractor> Indexer<E> {
     /// directory (`packages`, by path; absent when there is none), and the text of `.git/info/exclude` (`exclude`: `null` when it
     /// cannot be read or is past 64 KiB, absent when none applies). `scope`: the paths an update re-examined, the
     /// others keeping their state; `None` for a sweep, which also re-reads `.git/info/exclude` (whose change is a
-    /// sweep).
+    /// sweep). `tracked_unknown`: why a sweep could not read the git index, so tracked files that an ignore rule matches
+    /// may be missing (`tracked_unknown`, absent otherwise); an update keeps the last sweep's.
     fn walk_inputs(
         &self,
         scope: Option<&[String]>,
         skipped: &[(String, String)],
         packages: Option<&Packages>,
         exclude_text: Option<Option<&str>>,
+        tracked_unknown: Option<&str>,
     ) -> store::Result<String> {
         let old: serde_json::Value = self
             .writer
@@ -1464,6 +1472,13 @@ impl<E: Extractor> Indexer<E> {
         };
         if let Some(e) = exclude {
             inputs["exclude"] = e;
+        }
+        let unknown = match scope {
+            Some(_) => old.get("tracked_unknown").cloned(),
+            None => tracked_unknown.map(|why| serde_json::json!(why)),
+        };
+        if let Some(why) = unknown {
+            inputs["tracked_unknown"] = why;
         }
         Ok(inputs.to_string())
     }
@@ -1565,7 +1580,7 @@ impl<E: Extractor> Indexer<E> {
         }
         self.extract_reads(stored, &mut attempt)?;
         let scope: Vec<String> = attempt.paths.iter().cloned().collect();
-        let inputs = self.walk_inputs(Some(&scope), &attempt.skipped, None, None)?;
+        let inputs = self.walk_inputs(Some(&scope), &attempt.skipped, None, None, None)?;
         Ok((attempt, inputs))
     }
 

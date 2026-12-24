@@ -2165,7 +2165,162 @@ fn full_name_matches_are_one_rank_ordered_by_role() {
     );
 }
 
-const FORMS: [(&str, &str); 5] = [
+#[test]
+fn only_what_every_build_without_tests_leaves_out_is_a_test_range() {
+    // the file, what it holds and whether that is test code
+    let forms = [
+        ("outer", "#[cfg(test)]\nmod m {}\n", true),
+        ("all", "#[cfg(all(unix, test))]\nmod m {}\n", true),
+        ("inner", "mod m {\n    #![cfg(test)]\n}\n", true),
+        ("file", "#![cfg(test)]\npub fn f() {}\n", true),
+        (
+            "beside",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\n#[cfg(test)]\nmod m {}\n",
+            true,
+        ),
+        (
+            "any",
+            "#[cfg(any(test, feature = \"x\"))]\nmod m {}\n",
+            false,
+        ),
+        ("not", "#[cfg(not(test))]\nmod m {}\n", false),
+        // the module is there without the condition of the `cfg_attr`
+        (
+            "feature",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "when_test",
+            "#[cfg_attr(test, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "debug",
+            "#[cfg_attr(debug_assertions, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested",
+            "#[cfg_attr(feature = \"x\", cfg_attr(test, cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested_in_test",
+            "#[cfg_attr(test, cfg_attr(feature = \"x\", cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "listed",
+            "#[cfg_attr(feature = \"x\", allow(unused), cfg(all(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "inner_cfg_attr",
+            "mod m {\n    #![cfg_attr(feature = \"x\", cfg(test))]\n}\n",
+            false,
+        ),
+        (
+            "file_cfg_attr",
+            "#![cfg_attr(feature = \"x\", cfg(test))]\npub fn f() {}\n",
+            false,
+        ),
+    ];
+    let files: Vec<_> = forms
+        .iter()
+        .map(|(name, text, _)| (format!("src/{name}.rs"), *text))
+        .collect();
+    let files: Vec<_> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let data = graph("test_ranges", &files);
+    let marked: Vec<String> = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let sql = "SELECT path FROM files WHERE test_spans <> '[]' ORDER BY path";
+            let mut st = c.prepare(sql)?;
+            Ok(st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap()
+        .value;
+    let mut expected: Vec<String> = forms
+        .iter()
+        .filter(|form| form.2)
+        .map(|form| format!("src/{}.rs", form.0))
+        .collect();
+    expected.sort();
+    assert_eq!(marked, expected);
+}
+
+#[test]
+fn explore_lists_whatever_an_alias_stands_for() {
+    let data = graph(
+        "alias_kinds",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"allowArbitraryExtensions":true}}"#,
+            ),
+            (
+                "web/m.ts",
+                "export function f() {}\nexport namespace N { export const c = 1; }\nexport enum E { A }\nexport class C { static s() {} }\n",
+            ),
+            ("web/types.d.ts", "export declare function v(): void;\n"),
+            ("web/notes.md", "# Title\n"),
+            (
+                "web/notes.d.md.ts",
+                "declare const page: number;\nexport default page;\n",
+            ),
+            (
+                "web/app.ts",
+                "import * as space from './m';\nimport req = require('./m');\nimport * as typed from './types';\nimport { f as named, N as grouped, E as listed, C as built } from './m';\nimport member = listed.A;\nimport inner = grouped.c;\nimport fixed = built.s;\nimport words from './notes.md';\nimport * as outside from 'package';\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod m;\nmod inline { pub mod deeper {} }\nuse crate::m as whole_file;\nuse crate::inline as block;\nuse self::inline::deeper as below;\nuse m::Kind::One as variant;\nuse m::run as function;\nuse m::Item as structure;\nuse crate as top;\nuse other_crate::thing as foreign;\n",
+            ),
+            (
+                "src/m.rs",
+                "pub enum Kind { One }\npub struct Item;\npub fn run() {}\n",
+            ),
+        ],
+    );
+    // every kind of thing an alias stands for; the last three stand for nothing, and the binding is the answer
+    for (alias, kind) in [
+        ("space", "module"),
+        ("req", "module"),
+        ("typed", "module"),
+        ("named", "function"),
+        ("grouped", "namespace"),
+        ("listed", "enum"),
+        ("built", "class"),
+        ("member", "enum_member"),
+        ("inner", "variable"),
+        ("fixed", "method"),
+        ("words", "variable"),
+        ("whole_file", "mod"),
+        ("block", "mod"),
+        ("below", "mod"),
+        ("variant", "variant"),
+        ("function", "fn"),
+        ("structure", "struct"),
+        ("outside", "import"),
+        ("top", "use"),
+        ("foreign", "use"),
+    ] {
+        let relations = ask(&data, "relations", json!({"target": alias}));
+        let key = &relations["target_resolution"]["key"];
+        assert_eq!(key["kind"], kind, "{alias}: {relations}");
+        let explore = ask(&data, "explore", json!({"query": alias}));
+        let listed = explore["items"].as_array().unwrap();
+        assert!(
+            listed.iter().any(|i| i["key"] == *key),
+            "{alias}: {explore}"
+        );
+    }
+}
+
+const FORMS: [(&str, &str); 6] = [
     (
         "src/lib.rs",
         "mod shape;\nuse shape::Circle as Round;\npub fn run() -> u32 {\n    Round::new().area()\n}\n",
@@ -2183,6 +2338,11 @@ const FORMS: [(&str, &str); 5] = [
         "import { load as fetchAll } from \"./a\";\nimport { load } from \"./a\";\nexport function go() {\n    fetchAll();\n    load();\n}\n",
     ),
     ("web/c.ts", "export class Other {\n    keep() {}\n}\n"),
+    // a binding whose qualified name is dotted
+    (
+        "web/d.ts",
+        "import * as a from \"./a\";\nexport namespace Wrap {\n    export import again = a.load;\n}\n",
+    ),
 ];
 
 fn found(data: &Path, target: &str) -> String {
@@ -2213,7 +2373,7 @@ fn found(data: &Path, target: &str) -> String {
 #[test]
 fn any_reasonable_form_of_a_target_reaches_the_definition() {
     let data = graph("target_forms", &FORMS);
-    for (target, expected) in [
+    let forms = [
         ("save", "web/a.ts Store.save"),
         ("save()", "web/a.ts Store.save"),
         ("Store.save", "web/a.ts Store.save"),
@@ -2228,11 +2388,49 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         ("fetchAll", "web/a.ts load"),
         ("load", "web/a.ts load"),
         ("Round", "src/shape.rs shape::Circle"),
+        // the alias in every other form a target takes
+        ("web/b.ts:fetchAll", "web/a.ts load"),
+        ("web/b.ts:fetchAll()", "web/a.ts load"),
+        ("b.ts:fetchAll", "web/a.ts load"),
+        ("web\\b.ts:fetchAll", "web/a.ts load"),
+        ("WEB/B.TS:fetchAll", "web/a.ts load"),
+        ("Wrap.again", "web/a.ts load"),
+        ("Wrap::again", "web/a.ts load"),
+        ("Wrap.again()", "web/a.ts load"),
+        ("d.ts:again", "web/a.ts load"),
+        ("d.ts:Wrap.again", "web/a.ts load"),
+        // and only inside the file it names
+        ("c.ts:fetchAll", "not_found"),
         // several are listed, never one chosen
         ("keep", "web/a.ts Store.keep, web/c.ts Other.keep"),
         ("nothing::here", "not_found"),
-    ] {
+    ];
+    for (target, expected) in forms {
         assert_eq!(found(&data, target), expected, "{target}");
+        // `explore` of the same text lists every definition `relations` reaches by it
+        let answer = ask(&data, "explore", json!({"query": target}));
+        let listed: Vec<_> = answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                format!(
+                    "{} {}",
+                    i["path"].as_str().unwrap(),
+                    i["qualified_name"].as_str().unwrap()
+                )
+            })
+            .collect();
+        if expected == "not_found" {
+            assert!(
+                !listed.contains(&"web/a.ts load".into()),
+                "{target}: {answer}"
+            );
+        } else {
+            for definition in expected.split(", ") {
+                assert!(listed.contains(&definition.into()), "{target}: {answer}");
+            }
+        }
     }
     for (query, path, name) in [
         ("Circle::area", "src/shape.rs", "area"),
@@ -2242,6 +2440,8 @@ fn any_reasonable_form_of_a_target_reaches_the_definition() {
         ("fetchAll", "web/a.ts", "load"),
         ("Round", "src/shape.rs", "Circle"),
         ("load", "web/a.ts", "load"),
+        ("web/b.ts:fetchAll", "web/a.ts", "load"),
+        ("Wrap.again", "web/a.ts", "load"),
     ] {
         let answer = ask(&data, "explore", json!({"query": query}));
         let first = &answer["items"][0];
@@ -2558,4 +2758,24 @@ fn locals_and_parameters_are_answered_only_by_position() {
         json!({"target": key, "direction": "in"}),
     );
     assert!(!users["edges"].as_array().unwrap().is_empty(), "{users}");
+    // the key of a line, as an answer about `path:line` returns it, asks about the same place
+    let span = Reader::open(&data)
+        .unwrap()
+        .read(|c| provemap_engine::store::line_span(c, "src/lib.rs", 3))
+        .unwrap()
+        .value;
+    let of_line = |target: Value| {
+        ask(
+            &data,
+            "relations",
+            json!({"target": target, "direction": "out", "line_span": span}),
+        )
+    };
+    let by_text = of_line(json!("src/lib.rs:3"));
+    assert_eq!(
+        by_text["edges"][0]["to"]["key"]["qualified_name"],
+        "f::local"
+    );
+    let by_key = of_line(by_text["target_resolution"]["key"].clone());
+    assert_eq!(by_key["edges"], by_text["edges"], "{by_key}");
 }
