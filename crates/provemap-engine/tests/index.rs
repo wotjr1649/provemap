@@ -839,6 +839,42 @@ fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
 }
 
+/// Every attempt queues `.git/HEAD` beside its paths, so it is in the queue while a pass runs: the graph is being
+/// brought up to date, so no answer is current or complete, but no file of that name changed.
+#[test]
+fn an_answer_during_a_pass_is_building_and_names_no_git_head() {
+    let base = tmp("answer_during_pass");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let code = "pub fn target() {}\npub fn caller() {\n    target();\n}\n";
+    put(&root, "src/lib.rs", code);
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let mut reader = Reader::open(&data).unwrap();
+    let mut asked = |query: &str, view| {
+        let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
+            answer::answer(c, &root, &cache, query, view)
+        })
+        .unwrap();
+        answer.value.text
+    };
+    let before = asked("target", View::Users);
+    assert!(before.contains("graph 1, current\n"), "{before}");
+    assert!(before.contains("\ncomplete by name\n"), "{before}");
+    ix.writer().set_queue(&[".git/HEAD".to_owned()]).unwrap();
+    let during = asked("target", View::Users);
+    assert!(during.contains("graph 1, building\n"), "{during}");
+    assert!(
+        during.contains("\nNOT complete, places left out\n"),
+        "{during}"
+    );
+    assert!(!during.contains(".git/HEAD"), "{during}");
+    let outline = asked("src/lib.rs", View::Outline);
+    assert!(outline.contains("graph 1, building\n"), "{outline}");
+    assert!(!outline.contains(".git/HEAD"), "{outline}");
+}
+
 /// While the graph is brought up to date (after a `git checkout` every file is queued for a while) an answer must still
 /// answer: what is queued is named for a few files and counted for the rest.
 #[test]
@@ -851,6 +887,7 @@ fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
     ix.sweep().unwrap();
     let queued: Vec<String> = (0..400)
         .map(|i| format!("src/generated/module_{i:03}.rs"))
+        .chain([".git/HEAD".to_owned()])
         .collect();
     ix.writer().set_queue(&queued).unwrap();
     drop(ix);
@@ -862,6 +899,7 @@ fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
     })
     .unwrap();
     let text = answer.value.text;
+    assert!(text.contains("graph 1, building\n"), "{text}");
     assert!(text.chars().count() <= 4000, "{text}");
     assert!(text.contains("  caller  3  exact"), "{text}");
     assert!(!text.contains("everything below"), "{text}");

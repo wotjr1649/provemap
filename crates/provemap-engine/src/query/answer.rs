@@ -75,12 +75,13 @@ pub fn answer(
     }
     // What the indexer has yet to do: the graph says nothing sure about these files.
     let done = store::completion(c)?;
+    // A pass that has not finished has its stand-in in the queue (`queued_files` leaves it out of the files).
     let building = store::meta(c, "startup")?.as_deref() == Some("1")
         || done.discovery_pending
-        || !done.full_sweep_seen;
+        || !done.full_sweep_seen
+        || done.queued.iter().any(|path| path == store::HEAD_PATH);
     let behind: BTreeSet<&str> = done
-        .queued
-        .iter()
+        .queued_files()
         .chain(done.failed_inputs.keys())
         .chain(&done.retryable_parses)
         .map(String::as_str)

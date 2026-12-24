@@ -1281,8 +1281,9 @@ SEP      = two or more spaces
   repository apart, nearest to the goal by file, and says `no path` only when there is none. `outline` lists the
   definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
   document.
-- **State:** `building` until the first full pass and discovery are done; `stale` when files are queued or failed, or a
-  file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
+- **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
+  in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
+  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
 - **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
   (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
