@@ -933,3 +933,113 @@ fn java_tier1_through_the_product_binary() {
         ),
     );
 }
+
+impl Fixture {
+    /// Writes files of the repository, with the directories they are in.
+    fn files(&self, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let path = self.0.join("한글").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+    /// `explore` on the built index: its exit code and the lines of the answer.
+    fn explore(&self, query: &str, view: &str) -> (i32, String) {
+        let output = self
+            .cmd("explore")
+            .args([query, "--view", view])
+            .output()
+            .unwrap();
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+        )
+    }
+}
+
+/// A crate in which `outer` uses `middle`, which uses `target`, as a test does.
+const CHAIN: [(&str, &str); 4] = [
+    (
+        "Cargo.toml",
+        "[package]\nname = \"chain\"\nedition = \"2024\"\n",
+    ),
+    (
+        "src/lib.rs",
+        "pub mod a;\npub mod b;\npub struct Twice;\npub fn target_of_two() {}\n",
+    ),
+    (
+        "src/a.rs",
+        "pub fn target() {}\npub struct Twice;\npub fn outer() {\n    crate::b::middle();\n}\n",
+    ),
+    (
+        "src/b.rs",
+        "use crate::a::target;\npub fn middle() {\n    target();\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks() {\n        crate::a::target();\n    }\n}\n",
+    ),
+];
+
+#[test]
+fn explore_lists_the_linked_uses_and_their_users() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.run("index");
+    let (code, users) = f.explore("target", "users");
+    assert_eq!(code, 0, "{users}");
+    let lines: Vec<_> = users.lines().collect();
+    assert!(
+        lines[0].starts_with("explore target view=users  graph ")
+            && lines[0].ends_with(", current"),
+        "{users}"
+    );
+    for line in [
+        "target  fn  src/a.rs:1",
+        "src/b.rs",
+        "  middle  3  exact  target();",
+        "  checks  9  exact  crate::a::target();",
+        "  -  1  import",
+        "2 definitions, 2 lines, 1 of them in tests",
+        // the links alone never say that nothing is left out
+        "NOT complete, places left out",
+    ] {
+        assert!(lines.contains(&line), "{line}: {users}");
+    }
+    let (code, impact) = f.explore("target", "impact");
+    assert_eq!(code, 0, "{impact}");
+    assert!(
+        impact.contains("indirect users:\nsrc/a.rs\n  outer  3  exact  via middle\n"),
+        "{impact}"
+    );
+    let (code, several) = f.explore("Twice", "users");
+    assert_eq!(code, 3, "{several}");
+    assert!(
+        several.contains("Twice  struct  src/a.rs:2\n")
+            && several.contains("Twice  struct  src/lib.rs:3\n"),
+        "{several}"
+    );
+    let (code, nothing) = f.explore("absent", "users");
+    assert_eq!(code, 4, "{nothing}");
+    assert!(
+        nothing.ends_with("nothing matches absent; try rg\n"),
+        "{nothing}"
+    );
+}
+
+#[test]
+fn explore_gives_no_stored_link_of_a_file_that_changed() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.run("index");
+    f.files(&[("src/b.rs", &format!("// moved down\n{}", CHAIN[3].1))]);
+    let (_, users) = f.explore("target", "users");
+    let lines: Vec<_> = users.lines().collect();
+    assert!(lines[0].ends_with(", stale"), "{users}");
+    assert!(
+        lines.contains(&"changed since indexed: src/b.rs"),
+        "{users}"
+    );
+    assert!(!users.contains("exact"), "{users}");
+}

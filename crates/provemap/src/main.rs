@@ -46,6 +46,17 @@ enum Action {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// Answer from the graph in plain text. Exits with 3 when a name matches several definitions, 4 when none.
+    Explore {
+        query: String,
+        #[arg(long, value_enum)]
+        view: View,
+        /// Files just changed: the answer waits briefly for them to be indexed.
+        #[arg(long, num_args = 1..)]
+        changed: Vec<String>,
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     Serve {
         #[arg(long)]
         root: Option<PathBuf>,
@@ -62,6 +73,11 @@ enum Action {
     },
     /// Print the editor schema without opening a repository.
     SettingsSchema,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum View {
+    Users,
+    Impact,
 }
 #[derive(Clone, ValueEnum)]
 #[value(rename_all = "PascalCase")]
@@ -313,6 +329,26 @@ fn run() -> Result<u8> {
             return Project::open(root, false, cli.in_repository)?.index(full);
         }
         Action::Serve { root } => Project::open(root, false, cli.in_repository)?.serve()?,
+        Action::Explore {
+            query,
+            view,
+            changed,
+            root,
+        } => {
+            use provemap_engine::query::answer::{Outcome, View as Answer};
+            let project = Project::open(root, false, cli.in_repository)?;
+            let view = match view {
+                View::Users => Answer::Users,
+                View::Impact => Answer::Impact,
+            };
+            let reply = answer::explore(&project, &query, view, &changed)?;
+            print!("{}", reply.text);
+            return Ok(match reply.outcome {
+                Outcome::Answered => 0,
+                Outcome::Several => 3,
+                Outcome::Nothing => 4,
+            });
+        }
         Action::Status { root } => println!(
             "{}",
             Project::open(root, false, cli.in_repository)?.status()?

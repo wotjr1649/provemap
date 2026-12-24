@@ -1202,4 +1202,7 @@ SEP      = two or more spaces
 - **What a cut says:** lines counted instead of listed (`test lines`, `other lines`), names kept without lines
   (`N lines`), the indirect users not listed, and the `cut` and `omitted` lines. An answer with any of them does not
   say `complete`.
+- **State:** `building` until the first full pass and discovery are done; `stale` when files are queued or failed, or a
+  file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
+- **A count of one** is written in the singular (`1 line`, `1 use`).
 - **Budget:** 4,000 characters with a view, 12,000 without. A reader takes only the lines that end inside it.

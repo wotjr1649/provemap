@@ -1,0 +1,286 @@
+//! The places of an answer about definitions: the lines that use them, by the stored links, and the users of those
+//! users. A file that changed since it was indexed gives no stored link.
+
+use super::source::{Doc, Files};
+use super::subject::{self, Subject};
+use super::*;
+use crate::role;
+
+/// A line with a proven use.
+pub(super) struct Use {
+    /// The definition around the line, or `-`.
+    pub owner: String,
+    pub level: &'static str,
+    /// The index of the definition used, when the answer is about several.
+    pub which: usize,
+    pub test: bool,
+    pub source: String,
+}
+
+/// A line that no proven link accounts for.
+pub(super) struct Open {
+    /// The level, without the reason.
+    pub level: &'static str,
+    pub reason: Option<&'static str>,
+    pub test: bool,
+    pub source: String,
+}
+
+/// A definition that uses a user.
+pub(super) struct Indirect {
+    pub rank: u8,
+    pub path: String,
+    pub line: usize,
+    pub owner: String,
+    pub level: &'static str,
+    /// The definition it comes through.
+    pub via: String,
+    /// The number of links between it and the definition asked about.
+    pub hop: usize,
+}
+
+/// A file of a place, in the order of the answer: by role, then path.
+pub(super) type FileAt = (u8, String);
+/// A line of a place in that order.
+pub(super) type LineAt = (u8, String, usize);
+
+#[derive(Default)]
+pub(super) struct Places {
+    pub uses: BTreeMap<LineAt, Use>,
+    /// The lines of proven imports, which are no uses.
+    pub imports: BTreeMap<FileAt, BTreeSet<usize>>,
+    pub open: BTreeMap<LineAt, Open>,
+    /// Lines that only name what is asked about: what they are, by line.
+    pub mentions: BTreeMap<LineAt, &'static str>,
+    pub indirect: Vec<Indirect>,
+    pub warnings: BTreeSet<String>,
+    /// The answer cannot know that nothing is left out.
+    pub unsure: bool,
+    /// The answer is about several definitions, so a row says which one it uses.
+    pub several: bool,
+}
+
+/// Indirect users are walked as far as today's tools walk (`relations` takes a depth of 3 at most).
+const DEPTH: usize = 3;
+
+/// The order of the roles in an answer.
+pub(super) fn rank(role: &str) -> u8 {
+    match role {
+        role::CODE => 0,
+        role::DOCUMENT => 1,
+        role::TEST => 2,
+        role::FIXTURE | role::GENERATED => 3,
+        _ => 4,
+    }
+}
+
+/// `scoped` is a link that knows the receiver or owner and finds the member on it.
+fn level_of(decider: &str) -> &'static str {
+    match decider {
+        "rust.field" | "ts.this" | "ts.member" => "scoped",
+        _ => "exact",
+    }
+}
+
+/// Why a line has no link, in the words of the answer.
+pub(super) fn why(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("receiver_unknown") => "unknown receiver",
+        Some("cfg_unknown") => "import not proven",
+        Some("external" | "outside_root") => "external",
+        Some("no_such_target" | "missing_file") => "target not found",
+        Some("macro_unexpanded") => "a macro may define it",
+        Some("dynamic_arg" | "dynamic_sql_literal" | "dynamic_sql_variable") => "dynamic",
+        Some("parse_error") => "unparsed",
+        Some("ambiguous_name" | "ambiguous_schema") => "several targets",
+        _ => "not proven",
+    }
+}
+
+/// An edge to one of the definitions asked about.
+struct Edge {
+    /// The index of that definition.
+    to: usize,
+    path: String,
+    start: i64,
+    end: i64,
+    kind: String,
+    status: String,
+    reason: Option<String>,
+    decider: String,
+}
+
+/// The edges whose targets include one of `keys`, with one statement for all of them.
+fn edges_to(c: &Connection, keys: &[&Key]) -> Result<Vec<Edge>> {
+    let mut statement = c.prepare_cached(
+        "SELECT j.key, e.site_path, e.site_start, e.site_end, e.kind, e.status, e.reason, e.decider
+         FROM json_each(?1) AS j
+         CROSS JOIN edge_targets AS t ON t.path = j.value ->> 0 AND t.kind = j.value ->> 1
+             AND t.qualified_name = j.value ->> 2 AND t.ordinal = j.value ->> 3
+         JOIN edges AS e ON e.site_path = t.site_path AND e.site_start = t.site_start AND e.site_end = t.site_end
+             AND e.site_kind = t.site_kind
+         ORDER BY e.site_path, e.site_start, j.key",
+    )?;
+    let rows = statement
+        .query_map([keys_json(keys.iter().copied())], |r| {
+            Ok(Edge {
+                // `json_each` numbers the array from 0.
+                to: usize::try_from(r.get::<_, i64>(0)?).unwrap_or_default(),
+                path: r.get(1)?,
+                start: r.get(2)?,
+                end: r.get(3)?,
+                kind: r.get(4)?,
+                status: r.get(5)?,
+                reason: r.get(6)?,
+                decider: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// The definition around a site, when it is one that can itself be used: not a module, a crate or an `impl`.
+fn owner(c: &Connection, owners: &mut Owners, edge: &Edge) -> Result<Option<Key>> {
+    Ok(owners
+        .owner(c, &edge.path, edge.start, edge.end)?
+        .filter(|k| {
+            !matches!(
+                k.kind.as_str(),
+                "module" | "crate" | "mod" | "config" | "impl" | "namespace"
+            )
+        }))
+}
+
+fn offset(n: i64) -> usize {
+    usize::try_from(n).unwrap_or_default()
+}
+
+/// The lines that use the definitions asked about, by the graph's links.
+pub(super) fn linked(
+    c: &Connection,
+    files: &mut Files,
+    subject: &Subject,
+    found: &mut Places,
+) -> Result<()> {
+    let (keys, of): (Vec<&Key>, Vec<usize>) = subject.targets().into_iter().unzip();
+    let mut owners = Owners::default();
+    for mut edge in edges_to(c, &keys)? {
+        let Some(doc) = files.check(&edge.path, &mut found.warnings)? else {
+            continue;
+        };
+        edge.to = of[edge.to];
+        add(c, &mut owners, &doc, &edge, found)?;
+    }
+    Ok(())
+}
+
+fn add(
+    c: &Connection,
+    owners: &mut Owners,
+    doc: &Doc,
+    edge: &Edge,
+    found: &mut Places,
+) -> Result<()> {
+    let line = doc.line(offset(edge.start));
+    let at = (rank(&doc.info.role), edge.path.clone(), line);
+    // A document names a definition and does not use it.
+    if doc.info.role == role::DOCUMENT {
+        found.mentions.insert(at, "document");
+        return Ok(());
+    }
+    if doc.info.role == role::DATA {
+        return Ok(());
+    }
+    let import = edge.kind == "imports";
+    let test = doc.in_test(offset(edge.start));
+    match edge.status.as_str() {
+        "resolved" if import => {
+            found.imports.entry((at.0, at.1)).or_default().insert(line);
+        }
+        "resolved" => {
+            let owner = match owner(c, owners, edge)? {
+                Some(key) => subject::display(&key),
+                None => "-".into(),
+            };
+            found.uses.entry(at).or_insert_with(|| Use {
+                owner,
+                level: level_of(&edge.decider),
+                which: edge.to,
+                test,
+                source: render::source(doc, line),
+            });
+        }
+        _ => {
+            let (level, reason) = if import {
+                ("import", Some("not proven"))
+            } else {
+                ("possible", Some(why(edge.reason.as_deref())))
+            };
+            found.open.entry(at).or_insert_with(|| Open {
+                level,
+                reason,
+                test,
+                source: render::source(doc, line),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The definitions that use a user of what is asked about, by proven links.
+pub(super) fn indirect(
+    c: &Connection,
+    files: &mut Files,
+    subject: &Subject,
+    found: &mut Places,
+) -> Result<()> {
+    let asked: Vec<&Key> = subject.targets().into_iter().map(|t| t.0).collect();
+    let mut seen: HashSet<Key> = asked.iter().map(|&key| key.clone()).collect();
+    let mut owners = Owners::default();
+    let mut frontier = vec![];
+    for edge in edges_to(c, &asked)? {
+        if edge.status == "resolved"
+            && edge.kind != "imports"
+            && files.check(&edge.path, &mut found.warnings)?.is_some()
+            && let Some(key) = owner(c, &mut owners, &edge)?
+            && seen.insert(key.clone())
+        {
+            frontier.push(key);
+        }
+    }
+    for hop in 2..=DEPTH {
+        let mut next = vec![];
+        for edge in edges_to(c, &frontier.iter().collect::<Vec<_>>())? {
+            if edge.status != "resolved" || edge.kind == "imports" {
+                continue;
+            }
+            let Some(doc) = files.check(&edge.path, &mut found.warnings)? else {
+                continue;
+            };
+            let Some(key) = owner(c, &mut owners, &edge)? else {
+                continue;
+            };
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Some(def) = subject::def_of(c, &key)? else {
+                continue;
+            };
+            found.indirect.push(Indirect {
+                rank: rank(&doc.info.role),
+                path: key.path.clone(),
+                line: def.line(files, &mut found.warnings)?,
+                owner: subject::display(&key),
+                level: level_of(&edge.decider),
+                via: subject::display(&frontier[edge.to]),
+                hop,
+            });
+            next.push(key);
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}

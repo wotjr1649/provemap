@@ -13,6 +13,8 @@ use serde_json::{Map, Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+pub mod answer;
+
 /// The reasons `drift` reports (architecture §8); the same five as `markdown::drift`.
 const DRIFT_REASONS: [&str; 5] = [
     "missing_file",

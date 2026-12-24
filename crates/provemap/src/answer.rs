@@ -89,6 +89,34 @@ fn count<T: serde::Serialize>(files: &[T]) -> Value {
     json!({"count":files.len(),"files":files})
 }
 
+/// The plain-text answer of `explore`. `changed` names files just edited, which the answer waits for a little.
+pub fn explore(
+    project: &Project,
+    text: &str,
+    view: query::answer::View,
+    changed: &[String],
+) -> Result<query::answer::Reply> {
+    ensure!(
+        !text.trim().is_empty() && text.chars().count() <= 256,
+        "query length"
+    );
+    let wait = if changed.is_empty() {
+        0
+    } else {
+        settings::get().answers.max_wait_ms
+    };
+    let mut reader = project.reader()?;
+    let (answer, _) = read_fresh(
+        &mut reader,
+        &project.root,
+        changed,
+        None,
+        Duration::from_millis(wait),
+        |c| query::answer::answer(c, &project.root, text, view),
+    )?;
+    Ok(answer.value)
+}
+
 pub fn run(project: &Project, tool: &str, mut args: Value) -> Result<Value> {
     mcp::validate(tool, &args)?;
     let cfg = &settings::get().answers;

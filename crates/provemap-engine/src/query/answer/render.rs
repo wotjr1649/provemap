@@ -1,0 +1,487 @@
+//! The lines of the text form (architecture §14) and what is cut when they do not fit the budget (spec 0003, "Many
+//! places").
+
+use super::places::{LineAt, Places};
+use super::source::Doc;
+use super::*;
+use std::fmt::Write as _;
+
+/// Characters of a source line an answer quotes before it cuts it.
+const SOURCE_CHARS: usize = 200;
+
+/// A name or a path as one token: bare, or a JSON string.
+fn token(s: &str, quote_colon: bool) -> String {
+    let shown = crate::display_text(s);
+    if shown.is_empty() || shown != s || s.contains([' ', '"']) || quote_colon && s.contains(':') {
+        json!(shown).to_string()
+    } else {
+        shown
+    }
+}
+
+pub(super) fn name_token(name: &str) -> String {
+    token(name, false)
+}
+
+pub(super) fn path_token(path: &str) -> String {
+    token(path, true)
+}
+
+pub(super) fn query_token(query: &str) -> String {
+    let shown = crate::display_text(query);
+    if shown != query || query.starts_with('"') || query.contains('=') || query.contains("  ") {
+        json!(shown).to_string()
+    } else {
+        shown
+    }
+}
+
+pub(super) fn header(query: &str, view: View, version: u64, state: &str) -> String {
+    format!(
+        "explore {} view={}  graph {version}, {state}\n",
+        query_token(query),
+        view.as_str()
+    )
+}
+
+/// A line of a file as an answer quotes it: one physical line, escaped and cut.
+pub(super) fn source(doc: &Doc, line: usize) -> String {
+    let shown = crate::display_text(&doc.line_text(line).replace('\t', " "));
+    match shown.char_indices().nth(SOURCE_CHARS) {
+        Some((end, _)) => format!("{}...", &shown[..end]),
+        None => shown,
+    }
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn numbers(lines: &[usize]) -> String {
+    let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
+    lines.join(",")
+}
+
+/// How much is left out, one field for each step of "Many places", in its order.
+#[derive(Clone, Copy, Default)]
+struct Cut {
+    /// Places from the end of the list that lose their source line.
+    source: usize,
+    /// Uses from the end that lose the name of the definition around them.
+    names: usize,
+    /// Indirect users left out, the farthest first.
+    indirect: usize,
+    /// 1: the lines that only name it, and the lines that only import it, are left out.
+    mentions: usize,
+    /// 1: the lines of tests become a count per file and level.
+    tests: usize,
+    /// `possible` uses left out.
+    possible: usize,
+    /// Test files whose counts are left out.
+    test_files: usize,
+    /// Other unlinked lines that become a count per directory.
+    unlinked: usize,
+    /// Direct uses left out.
+    direct: usize,
+}
+
+/// Counts per level, then per file or directory.
+type Counted = BTreeMap<&'static str, BTreeMap<String, usize>>;
+
+struct Rendered<'a> {
+    found: &'a Places,
+    cut: Cut,
+    out: String,
+    tests: Counted,
+    others: Counted,
+    /// Uses and other lines that are neither listed nor counted.
+    omitted: (usize, usize),
+    what: Vec<&'static str>,
+}
+
+impl Rendered<'_> {
+    fn line(&mut self, line: impl AsRef<str>) {
+        self.out.push_str(line.as_ref());
+        self.out.push('\n');
+    }
+
+    fn count_test(&mut self, level: &'static str, path: &str) {
+        let files = self.tests.entry(level).or_default();
+        *files.entry(path.to_owned()).or_default() += 1;
+    }
+
+    /// The proven uses and import lines, under their files.
+    fn uses(&mut self, several: bool) {
+        let found = self.found;
+        let mut files: BTreeMap<(u8, &str), Vec<(usize, &LineAt)>> = BTreeMap::new();
+        for (i, at) in found.uses.keys().enumerate() {
+            files.entry((at.0, &at.1)).or_default().push((i, at));
+        }
+        for (rank, path) in found.imports.keys() {
+            files.entry((*rank, path)).or_default();
+        }
+        let total = found.uses.len();
+        for ((rank, path), lines) in files {
+            let mut rows = vec![];
+            let mut merged: Vec<((&str, String), Vec<usize>)> = vec![];
+            for (i, at) in lines {
+                let used = &found.uses[at];
+                let level = if several {
+                    format!("{}:{}", used.level, used.which + 1)
+                } else {
+                    used.level.to_owned()
+                };
+                if self.cut.tests > 0 && used.test {
+                    self.count_test(used.level, path);
+                    continue;
+                }
+                if i >= total - self.cut.direct {
+                    self.omitted.0 += 1;
+                    continue;
+                }
+                let owner = if i >= total - self.cut.names {
+                    "-"
+                } else {
+                    used.owner.as_str()
+                };
+                if i >= total + found.open.len() - self.cut.source {
+                    match merged.iter_mut().find(|m| m.0.0 == owner && m.0.1 == level) {
+                        Some(m) => m.1.push(at.2),
+                        None => merged.push(((owner, level), vec![at.2])),
+                    }
+                } else {
+                    let owner = name_token(owner);
+                    rows.push(format!("  {owner}  {}  {level}  {}", at.2, used.source));
+                }
+            }
+            for ((owner, level), lines) in merged {
+                let owner = name_token(owner);
+                rows.push(format!("  {owner}  {}  {level}", numbers(&lines)));
+            }
+            if let Some(imports) = found.imports.get(&(rank, path.to_owned())) {
+                if self.cut.mentions > 0 {
+                    self.omitted.1 += imports.len();
+                } else {
+                    let lines: Vec<usize> = imports.iter().copied().collect();
+                    rows.push(format!("  -  {}  import", numbers(&lines)));
+                }
+            }
+            if !rows.is_empty() {
+                self.line(path_token(path));
+                rows.iter().for_each(|row| self.line(row));
+            }
+        }
+    }
+
+    fn summary(&mut self) {
+        let found = self.found;
+        let owners: BTreeSet<(&str, &str)> = found
+            .uses
+            .iter()
+            .filter(|(_, u)| u.owner != "-")
+            .map(|(at, u)| (at.1.as_str(), u.owner.as_str()))
+            .collect();
+        let tests = found.uses.values().filter(|u| u.test).count();
+        self.line(format!(
+            "{}, {}, {tests} of them in tests",
+            plural(owners.len(), "definition"),
+            plural(found.uses.len(), "line")
+        ));
+    }
+
+    /// The status line, and the open places below it.
+    fn open(&mut self, view: View) {
+        let found = self.found;
+        let cut = &self.cut;
+        let test_lines = found.uses.values().any(|u| u.test) || found.open.values().any(|o| o.test);
+        let left_out = cut.indirect + cut.possible + cut.test_files + cut.unlinked + cut.direct > 0
+            || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
+            || cut.tests > 0 && test_lines;
+        if !found.open.is_empty() {
+            self.line(format!(
+                "NOT complete, {} open:",
+                plural(found.open.len(), "line")
+            ));
+        } else if found.unsure || !found.warnings.is_empty() || left_out {
+            self.line("NOT complete, places left out");
+        } else if found.uses.is_empty() {
+            self.line("no users");
+        } else if view == View::Impact {
+            self.line("complete by name, direct users");
+        } else {
+            self.line("complete by name");
+        }
+        let possible = found
+            .open
+            .values()
+            .filter(|o| o.level == "possible")
+            .count();
+        let unlinked = found.open.len() - possible;
+        let mut merged: Vec<((String, &str), Vec<usize>)> = vec![];
+        let (mut seen_possible, mut seen_unlinked) = (0, 0);
+        for (i, (at, open)) in found.open.iter().enumerate() {
+            let is_possible = open.level == "possible";
+            let dropped = if is_possible {
+                seen_possible += 1;
+                seen_possible > possible - self.cut.possible
+            } else {
+                seen_unlinked += 1;
+                false
+            };
+            if self.cut.tests > 0 && open.test {
+                self.count_test(open.level, &at.1);
+            } else if dropped {
+                self.omitted.0 += 1;
+            } else if !is_possible && seen_unlinked > unlinked - self.cut.unlinked {
+                let directory = at.1.rsplit_once('/').map_or(".", |d| d.0);
+                let files = self.others.entry(open.level).or_default();
+                *files.entry(directory.to_owned()).or_default() += 1;
+            } else {
+                let level = match open.reason {
+                    Some(reason) => format!("{}, {reason}", open.level),
+                    None => open.level.to_owned(),
+                };
+                if i + self.cut.source >= found.open.len() {
+                    match merged.iter_mut().find(|m| m.0.0 == level && m.0.1 == at.1) {
+                        Some(m) => m.1.push(at.2),
+                        None => merged.push(((level, &at.1), vec![at.2])),
+                    }
+                } else {
+                    self.line(format!(
+                        "  {level}  {}:{}  {}",
+                        path_token(&at.1),
+                        at.2,
+                        open.source
+                    ));
+                }
+            }
+        }
+        for ((level, path), lines) in merged {
+            self.line(format!(
+                "  {level}  {}:{}",
+                path_token(path),
+                numbers(&lines)
+            ));
+        }
+    }
+
+    fn counted(&mut self) {
+        let tests = std::mem::take(&mut self.tests);
+        let files: BTreeSet<&String> = tests.values().flat_map(BTreeMap::keys).collect();
+        let hidden: BTreeSet<&String> = files
+            .iter()
+            .rev()
+            .take(self.cut.test_files)
+            .copied()
+            .collect();
+        for (head, groups) in [
+            ("test lines", &tests),
+            ("other lines", &std::mem::take(&mut self.others)),
+        ] {
+            for (level, places) in groups {
+                let mut rows = vec![];
+                for (path, &n) in places {
+                    if head == "test lines" && hidden.contains(path) {
+                        self.omitted.0 += n;
+                    } else {
+                        rows.push(format!("  {}  {}", path_token(path), plural(n, "line")));
+                    }
+                }
+                if !rows.is_empty() {
+                    self.line(format!("{head}, {level}:"));
+                    rows.iter().for_each(|row| self.line(row));
+                }
+            }
+        }
+    }
+
+    fn indirect(&mut self) {
+        let all = &self.found.indirect;
+        if all.is_empty() {
+            return;
+        }
+        let mut kept: Vec<_> = all.iter().collect();
+        kept.sort_by_key(|u| (u.hop, u.rank, &u.path, u.line));
+        kept.truncate(all.len() - self.cut.indirect);
+        kept.sort_by_key(|u| (u.rank, &u.path, u.hop, u.line));
+        if !kept.is_empty() {
+            self.line("indirect users:");
+            let mut path = "";
+            for user in kept {
+                if user.path != path {
+                    path = &user.path;
+                    self.line(path_token(path));
+                }
+                self.line(format!(
+                    "  {}  {}  {}  via {}",
+                    name_token(&user.owner),
+                    user.line,
+                    user.level,
+                    name_token(&user.via)
+                ));
+            }
+        }
+        if self.cut.indirect > 0 {
+            self.line(format!(
+                "{} more indirect users not listed",
+                self.cut.indirect
+            ));
+        }
+    }
+
+    fn tail(&mut self) {
+        let found = self.found;
+        if self.cut.mentions > 0 {
+            self.omitted.1 += found.mentions.len();
+        } else if !found.mentions.is_empty() {
+            self.line("comments, strings and documents:");
+            let mut merged: BTreeMap<(u8, &str, &str), Vec<usize>> = BTreeMap::new();
+            for (at, kind) in &found.mentions {
+                merged.entry((at.0, &at.1, kind)).or_default().push(at.2);
+            }
+            for ((_, path, kind), lines) in merged {
+                self.line(format!(
+                    "  {kind}  {}:{}",
+                    path_token(path),
+                    numbers(&lines)
+                ));
+            }
+        }
+        for warning in &found.warnings {
+            self.line(warning);
+        }
+    }
+
+    fn footer(&mut self) {
+        let applied = [
+            (self.cut.source, "source lines"),
+            (self.cut.names, "definition names"),
+            (self.cut.indirect, "indirect users"),
+            (
+                self.cut.mentions,
+                "comment, string, document and import lines",
+            ),
+            (self.cut.tests, "test lines (counted per file)"),
+            (self.cut.possible, "possible uses"),
+            (self.cut.test_files, "test files"),
+            (self.cut.unlinked, "unlinked lines (counted per directory)"),
+            (self.cut.direct, "direct uses"),
+        ];
+        self.what
+            .extend(applied.iter().filter(|a| a.0 > 0).map(|a| a.1));
+        if !self.what.is_empty() {
+            let what = self.what.join(", ");
+            self.line(format!(
+                "cut: dropped {what}; lines of one file: rg -n -w NAME FILE"
+            ));
+        }
+        let (uses, others) = self.omitted;
+        if uses + others > 0 {
+            self.line(format!(
+                "omitted {}, {}",
+                plural(uses, "use"),
+                plural(others, "other line")
+            ));
+        }
+    }
+}
+
+fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
+    let mut r = Rendered {
+        found,
+        cut,
+        out: head.to_owned(),
+        tests: Counted::new(),
+        others: Counted::new(),
+        omitted: (0, 0),
+        what: vec![],
+    };
+    r.uses(found.several);
+    r.summary();
+    r.open(view);
+    r.counted();
+    r.indirect();
+    r.tail();
+    r.footer();
+    r.out
+}
+
+/// The answer within `budget` characters: detail is dropped before places, each step only as far as needed.
+pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> String {
+    let fits = |cut: Cut| {
+        let text = render(head, found, view, cut);
+        (text.chars().count() <= budget).then_some(text)
+    };
+    let mut cut = Cut::default();
+    if let Some(text) = fits(cut) {
+        return text;
+    }
+    let possible = found
+        .open
+        .values()
+        .filter(|o| o.level == "possible")
+        .count();
+    let test_files: BTreeSet<&str> = (found
+        .uses
+        .iter()
+        .filter(|u| u.1.test)
+        .map(|u| u.0.1.as_str()))
+    .chain(
+        found
+            .open
+            .iter()
+            .filter(|o| o.1.test)
+            .map(|o| o.0.1.as_str()),
+    )
+    .collect();
+    type Step = (fn(&mut Cut) -> &mut usize, usize);
+    let steps: [Step; 9] = [
+        (|c| &mut c.source, found.uses.len() + found.open.len()),
+        (|c| &mut c.names, found.uses.len()),
+        (|c| &mut c.indirect, found.indirect.len()),
+        (|c| &mut c.mentions, 1),
+        (|c| &mut c.tests, 1),
+        (|c| &mut c.possible, possible),
+        (|c| &mut c.test_files, test_files.len()),
+        (|c| &mut c.unlinked, found.open.len() - possible),
+        (|c| &mut c.direct, found.uses.len()),
+    ];
+    for (field, most) in steps {
+        *field(&mut cut) = most;
+        if fits(cut).is_some() {
+            let (mut low, mut high) = (0, most);
+            while low < high {
+                let middle = usize::midpoint(low, high);
+                *field(&mut cut) = middle;
+                if fits(cut).is_some() {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            *field(&mut cut) = low;
+            return render(head, found, view, cut);
+        }
+    }
+    truncate(&render(head, found, view, cut), budget)
+}
+
+/// The last resort, for an answer whose headings alone pass the budget: whole lines, and no claim of completeness.
+fn truncate(text: &str, budget: usize) -> String {
+    let note = "cut: dropped everything below; lines of one file: rg -n -w NAME FILE\n";
+    let mut out = String::new();
+    let mut used = note.len();
+    for line in text.lines() {
+        let line = if line.starts_with("complete by name") || line == "no users" {
+            "NOT complete, places left out"
+        } else {
+            line
+        };
+        used += line.chars().count() + 1;
+        if used > budget {
+            break;
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    out + note
+}
