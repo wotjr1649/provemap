@@ -108,10 +108,12 @@ impl Pending {
     }
 
     /// Decides the removed files as the work is taken: one that is there again is a path to re-read, any other asks for
-    /// the sweep that establishes absence and for the packages.
-    fn settle(&mut self, back: &mut impl FnMut(&str) -> bool) {
+    /// the sweep that establishes absence and for the packages. More than `few` of them ask for the sweep too, which
+    /// reads a tree faster than it updates that many paths one by one.
+    fn settle(&mut self, few: usize, back: &mut impl FnMut(&str) -> bool) {
+        let many = self.removed.len() > few;
         for rel in std::mem::take(&mut self.removed) {
-            if back(&rel) {
+            if !many && back(&rel) {
                 self.paths.insert(rel);
             } else {
                 (self.sweep, self.packages) = (true, true);
@@ -461,7 +463,9 @@ impl Schedule {
             if pending.due(timing).is_none_or(|due| now < due) {
                 return None;
             }
-            if !pending.held && !pending.removed.iter().all(|rel| back(rel)) {
+            // more than a few wait for the quiet time and sweep whatever is back
+            let probed = !pending.held && pending.removed.len() <= timing.few;
+            if probed && !pending.removed.iter().all(|rel| back(rel)) {
                 pending.held = true;
                 if pending.due(timing).is_some_and(|due| now < due) {
                     return None;
@@ -469,7 +473,7 @@ impl Schedule {
             }
         }
         let mut work = std::mem::take(pending);
-        work.settle(&mut back);
+        work.settle(timing.few, &mut back);
         if periodic {
             work.paths.append(&mut self.deferred);
         }
@@ -678,7 +682,7 @@ mod tests {
             pending.add(signal.unwrap(), Instant::now());
         }
         // the file is gone, which the work finds as it is taken
-        pending.settle(&mut |rel| back(&root, rel));
+        pending.settle(8, &mut |rel| back(&root, rel));
         assert!(pending.sweep && pending.packages && pending.paths.is_empty());
         #[cfg(windows)]
         assert_eq!(
@@ -1287,13 +1291,20 @@ mod tests {
         assert_eq!(taken(&mut queue, 150, true), Some((1, false)));
 
         // a file and its removal hint are one of the few paths
-        let saves = (0..8).flat_map(|i| {
-            let name = format!("{i}.toy");
-            [removed(&name), path(&name)]
-        });
-        let mut queue = pending(origin, 0, saves);
+        let saves = |count: usize| {
+            (0..count).flat_map(|i| {
+                let name = format!("{i}.toy");
+                [removed(&name), path(&name)]
+            })
+        };
+        let mut queue = pending(origin, 0, saves(8));
         assert_eq!(queue.due(&timing), Some(at(origin, 50)));
         assert_eq!(taken(&mut queue, 50, true), Some((8, false)));
+
+        // more than a few: one sweep reads them, whether they are back or not
+        let mut queue = pending(origin, 0, saves(9));
+        assert_eq!(queue.due(&timing), Some(at(origin, 300)));
+        assert_eq!(taken(&mut queue, 300, true), Some((9, true)));
 
         // the periodic sweep takes what is pending at once, and the maximum delay is not passed
         let mut queue = pending(origin, 1_200, [removed("a.toy")]);

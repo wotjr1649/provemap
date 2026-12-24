@@ -297,7 +297,8 @@ test fails, the rule is widened, never the test.
   the root like any path, it is a path update under the same rules as any other. Anything else (not there, a
   directory, a link, a refused or unreadable entry, another spelling of the name) keeps the sweep and package refresh:
   one not back at the 50 ms wait holds the pending work until the 300 ms wait, unless a later event brings a new
-  decision. The hint itself never removes a file from the graph.
+  decision. More than 8 removed files (the few paths of the quick wait) keep the sweep and package refresh as well:
+  one sweep reads a tree faster than it updates that many paths. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
