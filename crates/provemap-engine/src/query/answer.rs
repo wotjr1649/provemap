@@ -3,6 +3,7 @@
 
 mod cache;
 mod drift;
+mod free;
 mod lex;
 mod listing;
 mod outline;
@@ -14,12 +15,13 @@ mod subject;
 mod text;
 mod uses;
 mod views;
+mod words;
 
 pub use cache::Cache;
 
 use super::*;
 
-/// What an answer lists. `explore` without a view comes with the word search.
+/// What an answer lists. Without one, the query says what is meant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
     Users,
@@ -59,16 +61,21 @@ pub struct Reply {
 
 /// Characters of an answer with a view: 1,000 tokens (spec 0003, "Budget").
 const BUDGET: usize = 4000;
+/// Characters of an answer without a view: 3,000 tokens.
+const WIDE: usize = 12_000;
 
-/// Answers `view` of `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read
-/// in `cache`.
+/// Answers `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read in `cache`.
 pub fn answer(
     c: &Connection,
     root: &Root,
     cache: &Cache,
     query: &str,
-    view: View,
+    view: impl Into<Option<View>>,
 ) -> Result<Reply> {
+    let asked_view: Option<View> = view.into();
+    let budget = if asked_view.is_some() { BUDGET } else { WIDE };
+    // a chain asked for without a view is a path
+    let view = asked_view.or_else(|| query.contains(" -> ").then_some(View::Path));
     let (_, version) = store::read_version(c)?;
     if version == 0 {
         return Err(invalid("the graph is not built yet"));
@@ -87,35 +94,55 @@ pub fn answer(
         .map(String::as_str)
         .collect();
     let mut files = source::Files::new(c, root, cache);
-    if !matches!(view, View::Users | View::Impact) {
-        let asked = views::Asked {
-            query,
-            view,
-            version,
-            building,
-            stale: !behind.is_empty() || done.rehash_owed.is_some(),
-        };
-        let warnings = source::Warnings {
-            queued: behind.iter().map(|path| (*path).to_owned()).collect(),
-            ..source::Warnings::default()
-        };
-        return views::answer(&mut files, &asked, warnings);
+    let waiting = !behind.is_empty() || done.rehash_owed.is_some();
+    let warnings = source::Warnings {
+        queued: behind.iter().map(|path| (*path).to_owned()).collect(),
+        ..source::Warnings::default()
+    };
+    let of = |view| views::Asked {
+        query,
+        view,
+        version,
+        building,
+        stale: waiting,
+        budget,
+    };
+    if let Some(view) = view.filter(|v| !matches!(v, View::Users | View::Impact)) {
+        return views::answer(&mut files, &of(view), warnings);
     }
     let subject = subject::find(c, query)?;
+    let header =
+        |stale: bool| render::header(query, view, version, state(building, stale || waiting));
     if subject.defs.is_empty() {
-        let state = state(building, !behind.is_empty() || done.rehash_owed.is_some());
-        let mut text = render::header(query, view, version, state);
+        if view.is_none() && views::file(c, query)?.is_some() {
+            return views::answer(&mut files, &of(View::Outline), warnings);
+        }
+        // a name no definition has is answered from the text, whichever view asks for its users
+        if free::is_name(query)
+            && let Some(reply) = free::text(&mut files, query, header, warnings.clone(), budget)?
+        {
+            return Ok(reply);
+        }
+        if view.is_none()
+            && let Some(reply) = words::answer(&mut files, query, header, warnings, budget)?
+        {
+            return Ok(reply);
+        }
+        let mut text = header(false);
         text += &format!("nothing matches {}; try rg\n", render::query_token(query));
         return Ok(Reply {
             text,
             outcome: Outcome::Nothing,
         });
     }
+    let Some(view) = view else {
+        return free::overview(&mut files, &subject, header, warnings, budget);
+    };
     let mut found = places::Places {
         several: subject.defs.len() > 1,
+        warnings,
         ..places::Places::default()
     };
-    found.warnings.queued = behind.iter().map(|path| (*path).to_owned()).collect();
     let bound = subject::bindings(&files, &subject)?;
     let targets: Vec<(Key, usize)> = subject
         .targets()
@@ -188,11 +215,11 @@ pub fn answer(
     found.unsure = state != "current";
     let head = format!(
         "{}{}\n",
-        render::header(query, view, version, state),
+        render::header(query, Some(view), version, state),
         head.join("\n")
     );
     Ok(Reply {
-        text: render::fit(&head, &found, view, BUDGET),
+        text: render::fit(&head, &found, view, budget),
         outcome: if subject.defs.len() > 1 {
             Outcome::Several
         } else {

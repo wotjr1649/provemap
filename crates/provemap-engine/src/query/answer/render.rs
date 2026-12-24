@@ -82,17 +82,26 @@ pub(super) fn warning_lines(
     lines
 }
 
-pub(super) fn header(query: &str, view: View, version: u64, state: &str) -> String {
+pub(super) fn header(query: &str, view: Option<View>, version: u64, state: &str) -> String {
+    let view = view.map_or_else(String::new, |v| format!(" view={}", v.as_str()));
     format!(
-        "explore {} view={}  graph {version}, {state}\n",
-        query_token(query),
-        view.as_str()
+        "explore {}{view}  graph {version}, {state}\n",
+        query_token(query)
     )
 }
 
 /// A line of a file as an answer quotes it: one physical line, escaped and cut.
 pub(super) fn source(doc: &Doc, line: usize) -> String {
-    let shown = crate::display_text(&doc.line_text(line).replace('\t', " "));
+    quoted(&doc.line_text(line).replace('\t', " "))
+}
+
+/// A line of a body, which keeps its indentation: without it the structure of some code is lost.
+pub(super) fn body_line(doc: &Doc, line: usize) -> String {
+    quoted(&doc.raw_line(line).trim_end().replace('\t', "    "))
+}
+
+fn quoted(text: &str) -> String {
+    let shown = crate::display_text(text);
     match shown.char_indices().nth(SOURCE_CHARS) {
         Some((end, _)) => format!("{}...", &shown[..end]),
         None => shown,

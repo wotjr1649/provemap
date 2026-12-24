@@ -115,12 +115,12 @@ pub(super) struct Edge {
     /// The index of that key.
     to: usize,
     pub path: String,
-    start: i64,
-    end: i64,
-    kind: String,
-    status: String,
+    pub start: i64,
+    pub end: i64,
+    pub kind: String,
+    pub status: String,
     reason: Option<String>,
-    decider: String,
+    pub decider: String,
 }
 
 /// The edges whose targets include one of `keys`, with one statement for all of them.
@@ -155,18 +155,22 @@ pub(super) fn edges_to(c: &Connection, keys: &[&Key]) -> Result<Vec<Edge>> {
 }
 
 /// The definition around a site, when it is one that can itself be used: not a module, a crate or an `impl`.
-fn owner(c: &Connection, owners: &mut Owners, edge: &Edge) -> Result<Option<Key>> {
-    Ok(owners
-        .owner(c, &edge.path, edge.start, edge.end)?
-        .filter(|k| {
-            !matches!(
-                k.kind.as_str(),
-                "module" | "crate" | "mod" | "config" | "impl" | "namespace"
-            )
-        }))
+pub(super) fn owner(
+    c: &Connection,
+    owners: &mut Owners,
+    path: &str,
+    start: i64,
+    end: i64,
+) -> Result<Option<Key>> {
+    Ok(owners.owner(c, path, start, end)?.filter(|k| {
+        !matches!(
+            k.kind.as_str(),
+            "module" | "crate" | "mod" | "config" | "impl" | "namespace"
+        )
+    }))
 }
 
-fn offset(n: i64) -> usize {
+pub(super) fn offset(n: i64) -> usize {
     usize::try_from(n).unwrap_or_default()
 }
 
@@ -215,7 +219,7 @@ fn add(
             found.imports.entry((at.0, at.1)).or_default().insert(line);
         }
         "resolved" => {
-            let owner = match owner(c, owners, edge)? {
+            let owner = match owner(c, owners, &edge.path, edge.start, edge.end)? {
                 Some(key) => subject::display(&key),
                 None => "-".into(),
             };
@@ -260,7 +264,7 @@ pub(super) fn indirect(
         if edge.status == "resolved"
             && edge.kind != "imports"
             && let Some(doc) = files.check(&edge.path, &mut found.warnings)?
-            && let Some(key) = owner(c, &mut owners, &edge)?
+            && let Some(key) = owner(c, &mut owners, &edge.path, edge.start, edge.end)?
             && seen.insert(key.clone())
             && !doc.in_test(offset(edge.start))
         {
@@ -279,7 +283,7 @@ pub(super) fn indirect(
             let Some(doc) = files.check(&edge.path, &mut found.warnings)? else {
                 continue;
             };
-            let Some(key) = owner(c, &mut owners, &edge)? else {
+            let Some(key) = owner(c, &mut owners, &edge.path, edge.start, edge.end)? else {
                 continue;
             };
             if !seen.insert(key.clone()) {

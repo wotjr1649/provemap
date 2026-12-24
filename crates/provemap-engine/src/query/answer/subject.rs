@@ -10,7 +10,9 @@ pub(super) struct Def {
     pub key: Key,
     pub name: String,
     pub name_start: i64,
-    role: String,
+    /// The offsets of the whole definition.
+    pub item: (i64, i64),
+    pub role: String,
     /// The `impl` blocks of a type: no definitions of their own, but a link may lead to one.
     impls: Vec<Key>,
 }
@@ -157,7 +159,7 @@ pub(super) fn bindings(files: &Files, subject: &Subject) -> Result<Vec<Bound>> {
 
 pub(super) fn def_of(c: &Connection, key: &Key) -> Result<Option<Def>> {
     Ok(c.prepare_cached(
-        "SELECT s.name, s.name_start, f.role FROM symbols AS s JOIN files AS f ON f.path = s.path
+        "SELECT s.name, s.name_start, f.role, s.item_start, s.item_end FROM symbols AS s JOIN files AS f ON f.path = s.path
          WHERE s.path = ?1 AND s.kind = ?2 AND s.qualified_name = ?3 AND s.ordinal = ?4",
     )?
     .query_row(
@@ -168,6 +170,7 @@ pub(super) fn def_of(c: &Connection, key: &Key) -> Result<Option<Def>> {
                 name: r.get(0)?,
                 name_start: r.get(1)?,
                 role: r.get(2)?,
+                item: (r.get(3)?, r.get(4)?),
                 impls: vec![],
             })
         },

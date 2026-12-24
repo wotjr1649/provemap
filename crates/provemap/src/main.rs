@@ -49,8 +49,9 @@ enum Action {
     /// Answer from the graph in plain text. Exits with 3 when a name matches several definitions, 4 when none.
     Explore {
         query: String,
+        /// Without it the query says what is meant: a definition, a file, `A -> B`, a name or words.
         #[arg(long, value_enum)]
-        view: View,
+        view: Option<View>,
         /// Files just changed: the answer waits briefly for them to be indexed.
         #[arg(long, num_args = 1..)]
         changed: Vec<String>,
@@ -347,14 +348,14 @@ fn run() -> Result<u8> {
         } => {
             use provemap_engine::query::answer::{Outcome, View as Answer};
             let project = Project::open(root, false, cli.in_repository)?;
-            let view = match view {
+            let view = view.map(|view| match view {
                 View::Users => Answer::Users,
                 View::Impact => Answer::Impact,
                 View::Uses => Answer::Uses,
                 View::Path => Answer::Path,
                 View::Outline => Answer::Outline,
                 View::Drift => Answer::Drift,
-            };
+            });
             let wait = if changed.is_empty() {
                 0
             } else {

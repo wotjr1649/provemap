@@ -41,10 +41,15 @@ impl Doc {
     }
 
     pub fn line_text(&self, line: usize) -> &str {
+        self.raw_line(line).trim()
+    }
+
+    /// The line with its indentation and its end.
+    pub fn raw_line(&self, line: usize) -> &str {
         let start = self.entry.starts.get(line.wrapping_sub(1)).copied();
         let end = self.entry.starts.get(line).copied();
         let end = end.unwrap_or(self.entry.text.len());
-        start.map_or("", |start| self.entry.text[start..end].trim())
+        start.map_or("", |start| &self.entry.text[start..end])
     }
 
     /// Whether the byte offset is in test code: a test file, or a test module of a file of code.
@@ -62,7 +67,7 @@ impl Doc {
 pub(super) type Read = std::result::Result<Arc<Doc>, &'static str>;
 
 /// The lines that name what an answer could not take from the graph or the disk. Any of them forbids `complete`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Warnings {
     /// The files that no longer hold what the graph was built from.
     pub changed: BTreeSet<String>,

@@ -94,7 +94,7 @@ fn count<T: serde::Serialize>(files: &[T]) -> Value {
 pub fn explore(
     project: &Project,
     text: &str,
-    view: query::answer::View,
+    view: impl Into<Option<query::answer::View>>,
     changed: &[String],
     wait_ms: u64,
 ) -> Result<query::answer::Reply> {

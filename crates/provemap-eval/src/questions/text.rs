@@ -439,6 +439,7 @@ impl Reader {
             || line.starts_with("users: ")
             || line.starts_with("no definition of ")
             || line.contains(" definitions match ")
+            || line.contains(" definition matches ")
         {
             // The definitions below are entries of a list, not what is asked about.
             self.heading = false;

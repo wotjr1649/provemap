@@ -1222,8 +1222,10 @@ cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAM
 omitted  = "omitted " U " uses, " O " other lines"
 another  = "another item: " N " lines of " name                        (name is module.member; one line each)
 another  = "another item: " N " lines of " name                         (module.member, one line per module)
-block    = 4SP N SEP source
-lists    = N " definitions match " words "; the first " N ":" | "users: " N " definitions" | "users of " name ":"
+block    = 4SP N SEP source                                         (the body of the definition above it)
+           ["the rest of " name ": " path ":" N "-" N]
+lists    = N (" definitions match " | " definition matches ") words "; the first " N ":"
+         | "users: " N " definitions" | "users of " name ":"  [N " more user" ["s"]]
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
@@ -1281,6 +1283,15 @@ SEP      = two or more spaces
   repository apart, nearest to the goal by file, and says `no path` only when there is none. `outline` lists the
   definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
   document.
+- **Without a view** the query says what is meant: `A -> B` is a path; a query that names definitions gets their
+  lines, the bodies of the first three (30 lines each, 4,000 characters together, never of a data file), the
+  definitions whose names start with it, the lines of documents that mention it, and the definitions that use it
+  through a link, proven ones first, each with its level. It claims nothing complete: `users` and `impact` list every
+  line. The path of a file gets its outline. A name no
+  definition has (one token with a capital letter, a digit, `_`, `-` or `.`, and no path) is answered from the lines
+  that contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. Any
+  other query is matched word by word against the names of definitions, headings and, at half weight, file names; a
+  heading is listed with the kind `heading`. Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.

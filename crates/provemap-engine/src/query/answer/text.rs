@@ -30,7 +30,7 @@ pub(super) fn occurrences<'t>(text: &'t str, name: &'t str) -> impl Iterator<Ite
 }
 
 /// Whether a file that no extractor reads may still use a name: a program or markup, not data.
-fn is_source(path: &str) -> bool {
+pub(super) fn is_source(path: &str) -> bool {
     let language = detect(path, "");
     matches!(kind_of(language), Some(Kind::Programming | Kind::Markup)) || language == "sql"
 }
@@ -70,7 +70,7 @@ fn new_files(root: &Root, known: &HashSet<&str>, rules: &mut Rules<'_>) -> Vec<S
 }
 
 /// Loads every file a name could be used in, and warns of those that cannot be.
-fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>>> {
+pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>>> {
     let stored = files.stored()?;
     let skipped: Vec<(String, String)> =
         serde_json::from_str(store::meta(files.c, "skipped")?.as_deref().unwrap_or("[]"))

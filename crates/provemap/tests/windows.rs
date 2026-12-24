@@ -989,11 +989,13 @@ impl Fixture {
     }
     /// `explore` on the built index: its exit code and the lines of the answer.
     fn explore(&self, query: &str, view: &str) -> (i32, String) {
-        let output = self
-            .cmd("explore")
-            .args([query, "--view", view])
-            .output()
-            .unwrap();
+        let mut command = self.cmd("explore");
+        command.arg(query);
+        // an empty view asks without one
+        if !view.is_empty() {
+            command.args(["--view", view]);
+        }
+        let output = command.output().unwrap();
         assert!(
             output.stderr.is_empty(),
             "{}",
@@ -1891,4 +1893,122 @@ fn explore_lists_a_re_export_as_an_import() {
     ] {
         assert!(answer.contains(expected), "{expected:?} in {answer}");
     }
+}
+
+/// Without a view a defined name gets the definition with its body, then its places; a file its outline; a chain its
+/// routes.
+#[test]
+fn explore_without_a_view_shows_a_definition_with_its_body() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "package.json",
+            "{\"name\": \"free\", \"version\": \"1.0.0\"}\n",
+        ),
+        (
+            "src/m.ts",
+            "export function parse(s: string): number {\n  return s.length;\n}\nexport function parseAll(): void {}\n",
+        ),
+        (
+            "src/user.ts",
+            "import { parse } from \"./m\";\nexport function run(): number {\n  return parse(\"x\");\n}\n",
+        ),
+        ("docs/guide.md", "# Guide\n\nCall parse first.\n"),
+    ]);
+    f.run("index");
+    let (code, answer) = f.explore("parse", "");
+    assert_eq!(code, 0, "{answer}");
+    for expected in [
+        "explore parse  graph 1, current\n",
+        "parse  function  src/m.ts:1\n    1  export function parse(s: string): number {\n    2    return s.length;\n    3  }\n",
+        "also starting with it:\nparseAll  function  src/m.ts:4\n",
+        "documents:\n  document  docs/guide.md:3\n",
+        "users: 1 definition\nrun  function  src/user.ts:2  exact\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    let (code, outline) = f.explore("src/user.ts", "");
+    assert_eq!(code, 0, "{outline}");
+    assert!(
+        outline.starts_with("explore src/user.ts view=outline  graph 1, current\n"),
+        "{outline}"
+    );
+    let (code, path) = f.explore("run -> parse", "");
+    assert_eq!(code, 0, "{path}");
+    assert!(
+        path.starts_with("explore \"run -> parse\" view=path  ")
+            || path.starts_with("explore run -> parse view=path  "),
+        "{path}"
+    );
+    assert!(path.contains("route 1 of 1, 1 hop:\n"), "{path}");
+}
+
+/// A name no definition has is answered from the lines that contain it, the same under `users`; definitions that only
+/// start with it are listed first, and a data file is counted and not quoted.
+#[test]
+fn explore_answers_a_name_without_a_definition_from_the_text() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "package.json",
+            "{\"name\": \"env\", \"version\": \"1.0.0\"}\n",
+        ),
+        (
+            "src/home.ts",
+            "export function home(): string {\n  return process.env.APP_HOME ?? \"\";\n}\nexport const APP_HOMES = 2;\n",
+        ),
+        ("docs/guide.md", "# Guide\n\n`APP_HOME` names the folder.\n"),
+        ("settings.json", "{ \"APP_HOME\": \"secret-folder\" }\n"),
+    ]);
+    f.run("index");
+    for view in ["", "users"] {
+        let (code, answer) = f.explore("APP_HOME", view);
+        assert_eq!(code, 0, "{answer}");
+        for expected in [
+            "no definition of APP_HOME; definitions that start with it:\nAPP_HOMES  variable  src/home.ts:4\n",
+            "lines that contain it:\n",
+            "src/home.ts\n  home  2  text  return process.env.APP_HOME ?? \"\";\n",
+            "docs/guide.md\n  -  3  text  `APP_HOME` names the folder.\n",
+            "data files: 1 line in 1 file, not quoted\n",
+        ] {
+            assert!(answer.contains(expected), "{expected:?}\n{answer}");
+        }
+        assert!(!answer.contains("secret-folder"), "{answer}");
+    }
+}
+
+/// Words that name nothing find the definitions whose names hold them, and who uses the first ones.
+#[test]
+fn explore_finds_definitions_by_the_words_of_their_names() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "package.json",
+            "{\"name\": \"words\", \"version\": \"1.0.0\"}\n",
+        ),
+        (
+            "src/schema.ts",
+            "export function generateSchema(): string {\n  return \"\";\n}\nexport function other(): void {}\n",
+        ),
+        (
+            "src/main.ts",
+            "import { generateSchema } from \"./schema\";\nexport function start(): string {\n  return generateSchema();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let (code, answer) = f.explore("where are schemas generated", "");
+    assert_eq!(code, 0, "{answer}");
+    for expected in [
+        "1 definition matches schemas generated; the first 1:\ngenerateSchema  function  src/schema.ts:1\n    1  export",
+        "users of generateSchema:\nstart  function  src/main.ts:2  exact\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    let (code, answer) = f.explore("zebra crossing", "");
+    assert_eq!(code, 4, "{answer}");
+    assert!(
+        answer.ends_with("nothing matches \"zebra crossing\"; try rg\n")
+            || answer.ends_with("nothing matches zebra crossing; try rg\n"),
+        "{answer}"
+    );
 }

@@ -14,6 +14,8 @@ pub(super) struct Asked<'a> {
     pub building: bool,
     /// Files are queued, or their hashes are owed.
     pub stale: bool,
+    /// Characters the answer may take.
+    pub budget: usize,
 }
 
 struct Answer<'a> {
@@ -29,7 +31,7 @@ impl Answer<'_> {
     fn header(&self) -> String {
         render::header(
             self.asked.query,
-            self.asked.view,
+            Some(self.asked.view),
             self.asked.version,
             self.state(),
         )
@@ -71,7 +73,7 @@ impl Answer<'_> {
             cut_tail: &tail(true),
             uses,
         }
-        .fit(BUDGET)
+        .fit(self.asked.budget)
     }
 
     /// The lines that say what is asked about.
@@ -117,12 +119,17 @@ fn several(defs: &[Def]) -> Outcome {
     }
 }
 
+/// The one file of the graph that `query` is the path of.
+pub(super) fn file(c: &Connection, query: &str) -> Result<Option<String>> {
+    let asked = query.trim().replace('\\', "/");
+    let (mut found, _) = find_file(c, asked.strip_prefix("./").unwrap_or(&asked))?;
+    Ok(found.pop().filter(|_| found.is_empty()))
+}
+
 /// `outline` and `drift` are asked about a file.
 fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
-    let asked = query.trim().replace('\\', "/");
-    let (found, _) = find_file(files.c, asked.strip_prefix("./").unwrap_or(&asked))?;
-    let [path] = found.as_slice() else {
+    let Some(path) = &file(files.c, query)? else {
         return Ok(answer.nothing(query));
     };
     let (rows, summary) = if answer.asked.view == View::Outline {
@@ -261,7 +268,7 @@ fn routes(
         }
         text
     };
-    let fits = |text: &String| text.chars().count() <= BUDGET;
+    let fits = |text: &String| text.chars().count() <= answer.asked.budget;
     let all = render(shown.len(), true);
     if fits(&all) {
         return all;
@@ -270,5 +277,5 @@ fn routes(
         .rev()
         .map(|routes| render(routes, false))
         .find(fits)
-        .unwrap_or_else(|| render::truncate(&render(1, false), BUDGET))
+        .unwrap_or_else(|| render::truncate(&render(1, false), answer.asked.budget))
 }
