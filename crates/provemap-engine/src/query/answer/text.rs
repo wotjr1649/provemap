@@ -424,60 +424,59 @@ fn open_row(found: &mut Places, doc: &Doc, at: usize, open: (&'static str, &'sta
     }
 }
 
-/// Adds the lines of one file that use the name its import gives what is asked about.
-fn alias_uses(
+/// Where the occurrence of a name at `at` is open: `None` when the links list it, when it is another item, or when
+/// it only mentions the name, which is then noted.
+fn open_at(
     files: &Files,
+    judge: &Judge,
+    name: &Name,
     doc: &Doc,
-    alias: &str,
-    known: &HashSet<Key>,
+    at: usize,
     found: &mut Places,
-) -> Result<()> {
-    let mut targets = HashMap::new();
-    let facts = facts(files.c, alias, &mut targets)?;
-    let judge = Judge {
-        known,
-        targets,
-        candidates: crate::settings::get().graph.rust.max_candidates,
+) -> Option<(&'static str, &'static str)> {
+    let verdict = if doc.changed {
+        Verdict::Open("text", "changed since indexed")
+    } else {
+        judge.judge(name, doc, at)
     };
-    for at in occurrences(doc.text(), alias) {
-        let lex = files.lex(doc);
-        // the import itself is listed under the name it takes
-        if inside(&lex.imports, at)
-            || taken_from_import(doc.text(), &lex.patterns, at)
-            || facts.defs.contains_key(&(doc.path.clone(), at))
-        {
-            continue;
+    match verdict {
+        Verdict::Listed | Verdict::Explained => None,
+        // A name bound by taking something apart is a member of it, so it may be what is asked about.
+        Verdict::Local(declared) => {
+            if !inside(&files.lex(doc).patterns, declared) {
+                return None;
+            }
+            let text = doc.line_text(doc.line(declared));
+            Some(
+                if !(text.contains("import(") || text.contains("require(")) {
+                    ("text", "not proven")
+                } else if at == declared {
+                    // the binding itself is an import line, not a use
+                    ("import", "not proven")
+                } else {
+                    ("text", "bound by import()")
+                },
+            )
         }
-        let verdict = if doc.changed {
-            Verdict::Unknown
-        } else {
-            judge.judge(&facts, doc, at)
-        };
-        let level = match verdict {
-            Verdict::Listed | Verdict::Explained => continue,
-            // a local of the file is this name only when the import itself binds it
-            Verdict::Local(declared) if !inside(&lex.patterns, declared) => continue,
-            Verdict::Local(_) => "text",
-            Verdict::Open(level, _) => level,
-            Verdict::Unknown => match classify(files, doc, at) {
-                Ok(kind) => {
-                    let place = (rank(&doc.info.role), doc.path.clone(), doc.line(at));
-                    found.mentions.insert(place, kind);
-                    continue;
-                }
-                Err((level, _)) => level,
-            },
-        };
-        open_row(found, doc, at, (level, "not proven"));
+        Verdict::Open(level, reason) => Some((level, reason)),
+        Verdict::Unknown => match classify(files, doc, at) {
+            Ok(kind) => {
+                let place = (rank(&doc.info.role), doc.path.clone(), doc.line(at));
+                found.mentions.insert(place, kind);
+                None
+            }
+            Err(open) => Some(open),
+        },
     }
-    Ok(())
 }
 
-/// Adds to `found` every line that names one of `names`, or another name an unproven import gives one of them, and
-/// that the links did not list.
+/// Adds to `found` every line that names one of `names`, or in its file one of the other names `own` gives them, and
+/// that the links did not list. A file where an import that is not proven gives one of them another name is searched
+/// for that name too.
 pub(super) fn search(
     files: &mut Files,
     names: &BTreeSet<String>,
+    own: &BTreeMap<String, BTreeSet<String>>,
     members: &Members,
     known: &HashSet<Key>,
     found: &mut Places,
@@ -500,23 +499,24 @@ pub(super) fn search(
         .filter_map(|doc| {
             let mut at: Vec<(usize, &String)> = names
                 .iter()
+                .chain(own.get(&doc.path).into_iter().flatten())
                 .flat_map(|name| occurrences(doc.text(), name).map(move |at| (at, name)))
                 .collect();
             at.sort_unstable();
             (!at.is_empty()).then(|| (doc.clone(), at))
         })
         .collect();
-    let mut targets = HashMap::new();
-    let mut by_name: HashMap<&String, Name> = HashMap::new();
-    for name in names {
-        let facts = facts(files.c, name, &mut targets)?;
-        by_name.insert(name, facts);
-    }
-    let judge = Judge {
+    let mut judge = Judge {
         known,
-        targets,
+        targets: HashMap::new(),
         candidates: crate::settings::get().graph.rust.max_candidates,
     };
+    let mut by_name: HashMap<&String, Name> = HashMap::new();
+    for name in names.iter().chain(own.values().flatten()) {
+        if !by_name.contains_key(name) {
+            by_name.insert(name, facts(files.c, name, &mut judge.targets)?);
+        }
+    }
     // Files of code with an occurrence nothing stored explains are parsed, side by side.
     let unexplained: Vec<&Arc<Doc>> = hits
         .iter()
@@ -572,36 +572,8 @@ pub(super) fn search(
                 found.mentions.insert(place, "document");
                 continue;
             }
-            let verdict = if doc.changed {
-                Verdict::Open("text", "changed since indexed")
-            } else {
-                judge.judge(&by_name[name], doc, at)
-            };
-            let open = match verdict {
-                Verdict::Listed | Verdict::Explained => continue,
-                // A name bound by taking something apart is a member of it, so it may be what is asked about.
-                Verdict::Local(declared) => {
-                    if !inside(&files.lex(doc).patterns, declared) {
-                        continue;
-                    }
-                    let text = doc.line_text(doc.line(declared));
-                    if !(text.contains("import(") || text.contains("require(")) {
-                        ("text", "not proven")
-                    } else if at == declared {
-                        // the binding itself is an import line, not a use
-                        ("import", "not proven")
-                    } else {
-                        ("text", "bound by import()")
-                    }
-                }
-                Verdict::Open(level, reason) => (level, reason),
-                Verdict::Unknown => match classify(files, doc, at) {
-                    Ok(kind) => {
-                        found.mentions.insert(place, kind);
-                        continue;
-                    }
-                    Err(open) => open,
-                },
+            let Some(open) = open_at(files, &judge, &by_name[name], doc, at, found) else {
+                continue;
             };
             if members.names.contains(name) && modules.iter().any(|m| follows(doc.text(), at, m)) {
                 elsewhere.insert(place);
@@ -624,7 +596,20 @@ pub(super) fn search(
             render::path_token(&path)
         );
         found.aliases.push((path, note));
-        alias_uses(files, &doc, &alias, known, found)?;
+        let facts = facts(files.c, &alias, &mut judge.targets)?;
+        for at in occurrences(doc.text(), &alias) {
+            let lex = files.lex(&doc);
+            // the import itself is listed under the name it takes
+            if inside(&lex.imports, at)
+                || taken_from_import(doc.text(), &lex.patterns, at)
+                || facts.defs.contains_key(&(doc.path.clone(), at))
+            {
+                continue;
+            }
+            if let Some((level, _)) = open_at(files, &judge, &facts, &doc, at, found) {
+                open_row(found, &doc, at, (level, "not proven"));
+            }
+        }
     }
     // a line that holds more than another item stays
     found.elsewhere = elsewhere

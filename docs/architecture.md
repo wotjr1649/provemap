@@ -1250,7 +1250,9 @@ SEP      = two or more spaces
   definition are not open places: they are rows under their files, level `text`, as in a view. Where an import that is
   not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
   `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
-  links and the text say with `not proven`, and the alias note names it when such a file's lines are listed.
+  links and the text say with `not proven`, and the alias note names it when such a file's lines are listed. The other
+  name a proven import gives is also searched in that file only; the other name an export gives (`export { a as b }`),
+  which any file can use, is searched everywhere, as the name of a definition is.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
   that other: a `resolved` link, or a candidate set of Rust, which follows its syntax and paths. A set gathered by the
   name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what

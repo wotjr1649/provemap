@@ -127,12 +127,21 @@ pub fn answer(
         View::Impact => places::indirect(c, &mut files, &targets, &mut found)?,
         _ => vec![],
     };
+    // A name of a definition is searched everywhere, and so is one an export gives it, which any file can use; the name
+    // an import gives is its own file's.
+    let exported = |b: &&subject::Bound| b.key.kind == crate::typescript::kind::EXPORT;
     let names: BTreeSet<String> = subject
         .defs
         .iter()
         .map(|d| d.name.clone())
-        .chain(bound.iter().map(|b| b.name.clone()))
+        .chain(bound.iter().filter(exported).map(|b| b.name.clone()))
         .collect();
+    let mut own: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for b in bound.iter().filter(|b| !names.contains(&b.name)) {
+        own.entry(b.key.path.clone())
+            .or_default()
+            .insert(b.name.clone());
+    }
     let known: HashSet<Key> = targets.into_iter().map(|t| t.0).collect();
     // A name every definition of which is a member, and the types they belong to.
     let members: BTreeSet<String> = names
@@ -165,7 +174,7 @@ pub fn answer(
         containers,
         shown,
     };
-    text::search(&mut files, &names, &member, &known, &mut found)?;
+    text::search(&mut files, &names, &own, &member, &known, &mut found)?;
     text::ends(&files, lone, &mut found)?;
     let mut head = vec![];
     for def in &subject.defs {

@@ -1650,3 +1650,42 @@ fn explore_takes_rust_method_syntax_as_another_item() {
         "{answer}"
     );
 }
+
+/// The other name a file's import gives is that file's alone; the other name an export gives can be used anywhere.
+#[test]
+fn explore_keeps_the_name_an_import_gives_in_its_own_file() {
+    let f = Fixture::new();
+    f.files(&[
+        ("package.json", "{\"name\": \"pd\", \"version\": \"1.0.0\"}\n"),
+        ("src/m.ts", "export function parse(s: string): number {\n  return s.length;\n}\n"),
+        ("src/a.ts", "import { parse as t } from \"./m\";\nexport const a = t(\"x\");\n"),
+        (
+            "src/ui.ts",
+            "import { t } from \"i18next\";\nexport function f(x: any) {\n  return t(\"key\") + x.t;\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let answer = f.explore("parse", "users").1;
+    assert!(
+        answer.contains("t is an alias of parse (src/a.ts:1)"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("complete by name") && !answer.contains("src/ui.ts"),
+        "{answer}"
+    );
+    f.files(&[
+        ("src/barrel.ts", "export { parse as parseIt } from \"./m\";\n"),
+        (
+            "src/late.ts",
+            "export async function g() {\n  const b = await import(\"./barrel\");\n  return b.parseIt(\"x\");\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let answer = f.explore("parse", "users").1;
+    assert!(
+        answer.contains("src/late.ts:3  return b.parseIt(\"x\");"),
+        "{answer}"
+    );
+    assert!(!answer.contains("src/ui.ts"), "{answer}");
+}
