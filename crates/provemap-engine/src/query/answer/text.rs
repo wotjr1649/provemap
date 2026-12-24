@@ -2,7 +2,7 @@
 //! documents that holds a name of what is asked about is accounted for by the graph, only mentions it, or is open.
 //! Lines come from disk, so a file that changed or that the graph does not hold yet is searched too.
 
-use super::lex::inside;
+use super::lex::{holding, inside};
 use super::places::{Open, Places, rank, why};
 use super::source::{Doc, Files, Info};
 use super::*;
@@ -357,7 +357,7 @@ fn aliased(files: &Files, doc: &Doc, at: usize, name: &str) -> Option<String> {
 
 /// Whether `at` is in a pattern that takes apart what `import()` or `require()` gives.
 fn taken_from_import(text: &str, patterns: &[(usize, usize)], at: usize) -> bool {
-    patterns.iter().filter(|r| r.0 <= at && at < r.1).any(|r| {
+    holding(patterns, at).is_some_and(|r| {
         text[r.1..].trim_start().strip_prefix('=').is_some_and(|v| {
             let v = v.trim_start();
             let v = v.strip_prefix("await ").unwrap_or(v).trim_start();
@@ -541,6 +541,8 @@ pub(super) fn search(
             files.lex(doc);
         });
     }
+    // a name can be a member of hundreds of types: they are all looked for in one pass over a text
+    let containers: BTreeSet<&str> = members.containers.iter().map(String::as_str).collect();
     let mut data = (0, 0);
     for (doc, at) in &hits {
         let path = &doc.path;
@@ -556,11 +558,7 @@ pub(super) fn search(
         if doc.changed {
             found.warnings.changed(path);
         }
-        if members
-            .containers
-            .iter()
-            .any(|c| occurrences(doc.text(), c).next().is_some())
-        {
+        if named(doc.text(), &containers).next().is_some() {
             found.near.insert(path.clone());
         }
         let modules = if at.iter().any(|(_, name)| members.names.contains(*name)) {
@@ -644,6 +642,25 @@ pub(super) fn search(
     Ok(())
 }
 
+/// The places where one of `names` stands as a whole name, in one pass over `text` however many names there are. A
+/// name with another character than those a name is continued by (`$emit`) is looked for by itself.
+fn named<'t, 'n: 't>(
+    text: &'t str,
+    names: &'t BTreeSet<&'n str>,
+) -> impl Iterator<Item = (usize, &'n str)> + 't {
+    let words = text.split(|c| !continues(c)).filter_map(|word| {
+        Some((
+            word.as_ptr().addr() - text.as_ptr().addr(),
+            *names.get(word)?,
+        ))
+    });
+    let others = names
+        .iter()
+        .filter(|name| !name.chars().all(continues))
+        .flat_map(|&name| occurrences(text, name).map(move |at| (at, name)));
+    words.chain(others)
+}
+
 /// Splits the functions on the way of an impact walk that have no linked user: `no user` when the only lines that
 /// name them define something, else an open end of the walk.
 pub(super) fn ends(files: &Files, lone: Vec<Key>, found: &mut Places) -> Result<()> {
@@ -658,23 +675,18 @@ pub(super) fn ends(files: &Files, lone: Vec<Key>, found: &mut Places) -> Result<
         .docs()
         .filter(|d| d.info.role != role::DATA && d.info.role != role::DOCUMENT)
         .collect();
-    let lines: BTreeMap<&str, usize> = names
+    let found_in: Vec<HashSet<(&str, usize)>> = docs
         .par_iter()
-        .map(|&name| {
-            let lines = docs
-                .iter()
-                .map(|doc| {
-                    let lines: BTreeSet<usize> = occurrences(doc.text(), name)
-                        .map(|at| doc.line(at))
-                        .collect();
-                    lines.len()
-                })
-                .sum();
-            (name, lines)
+        .map(|doc| {
+            named(doc.text(), &names)
+                .map(|(at, name)| (name, doc.line(at)))
+                .collect()
         })
-        .collect::<Vec<_>>()
-        .into_iter()
         .collect();
+    let mut lines: HashMap<&str, usize> = names.iter().map(|&name| (name, 0)).collect();
+    for (name, _) in found_in.iter().flatten() {
+        *lines.entry(name).or_default() += 1;
+    }
     let mut defined = files.c.prepare_cached(
         "SELECT count(*) FROM (SELECT DISTINCT path, name_start FROM symbols WHERE name = ?1)",
     )?;
@@ -693,4 +705,23 @@ pub(super) fn ends(files: &Files, lone: Vec<Key>, found: &mut Places) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_names_are_found_in_one_pass_as_each_alone_is_found() {
+        let text = "axe(x) + x_x(x1) + a.x + $x + x$ + 한x x한 x";
+        let names = BTreeSet::from(["x", "$x", "x_x"]);
+        let mut one_pass: Vec<_> = named(text, &names).collect();
+        one_pass.sort_unstable();
+        let mut alone: Vec<_> = names
+            .iter()
+            .flat_map(|&name| occurrences(text, name).map(move |at| (at, name)))
+            .collect();
+        alone.sort_unstable();
+        assert_eq!(one_pass, alone);
+    }
 }

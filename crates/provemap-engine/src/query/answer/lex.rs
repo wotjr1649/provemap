@@ -15,10 +15,15 @@ pub(super) struct Lex {
     pub patterns: Vec<(usize, usize)>,
 }
 
+/// The range that holds `offset`, of ranges that are in order and apart: a binary search, since a file can hold a
+/// comment on every line and a name on each.
+pub(super) fn holding(ranges: &[(usize, usize)], offset: usize) -> Option<(usize, usize)> {
+    let after = ranges.partition_point(|r| r.0 <= offset);
+    ranges[..after].last().copied().filter(|r| offset < r.1)
+}
+
 pub(super) fn inside(ranges: &[(usize, usize)], offset: usize) -> bool {
-    ranges
-        .iter()
-        .any(|&(start, end)| start <= offset && offset < end)
+    holding(ranges, offset).is_some()
 }
 
 fn grammar(language: &str) -> Option<tree_sitter::Language> {
@@ -48,7 +53,7 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
         return lex;
     };
     let mut cursor = tree.walk();
-    loop {
+    'walk: loop {
         let node = cursor.node();
         let kind = node.kind();
         let range = (node.start_byte(), node.end_byte());
@@ -90,8 +95,41 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return lex;
+                break 'walk;
             }
+        }
+    }
+    // A walk gives ranges in the order of their starts, and some hold others, as token trees do.
+    for ranges in [
+        &mut lex.comments,
+        &mut lex.strings,
+        &mut lex.imports,
+        &mut lex.macros,
+        &mut lex.errors,
+        &mut lex.patterns,
+    ] {
+        ranges.dedup_by(|next, kept| {
+            let within = next.0 < kept.1;
+            if within {
+                kept.1 = kept.1.max(next.1);
+            }
+            within
+        });
+    }
+    lex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_within_a_range_does_not_hide_what_follows_it() {
+        let text = "fn f() { m!(a (b) c); }";
+        let lex = lex("rust", text);
+        for name in ["a", "b", "c"] {
+            let at = text.rfind(name).unwrap();
+            assert!(inside(&lex.macros, at), "{name}: {:?}", lex.macros);
         }
     }
 }

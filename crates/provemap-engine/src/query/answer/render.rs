@@ -587,12 +587,15 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
 
 /// The answer within `budget` characters: detail is dropped before places, each step only as far as needed.
 pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> String {
-    let fits = |cut: Cut| {
+    let measured = |cut: Cut| {
         let text = render(head, found, view, cut);
-        (text.chars().count() <= budget).then_some(text)
+        let length = text.chars().count();
+        (text, length)
     };
     let mut cut = Cut::default();
-    if let Some(text) = fits(cut) {
+    // `over` is the length of the answer as `cut` stands, which does not fit
+    let (text, mut over) = measured(cut);
+    if over <= budget {
         return text;
     }
     let possible = found
@@ -639,8 +642,7 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
             let mut shortest = (usize::MAX, most);
             for level in 1..=most {
                 *field(&mut cut) = level;
-                let text = render(head, found, view, cut);
-                let length = text.chars().count();
+                let (text, length) = measured(cut);
                 if length <= budget {
                     return text;
                 }
@@ -648,24 +650,36 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
                     shortest = (length, level);
                 }
             }
-            *field(&mut cut) = shortest.1;
+            if shortest.0 < usize::MAX {
+                (*field(&mut cut), over) = (shortest.1, shortest.0);
+            }
             continue;
         }
         *field(&mut cut) = most;
-        if fits(cut).is_some() {
-            let (mut low, mut high) = (0, most);
-            while low < high {
-                let middle = usize::midpoint(low, high);
-                *field(&mut cut) = middle;
-                if fits(cut).is_some() {
-                    high = middle;
-                } else {
-                    low = middle + 1;
-                }
-            }
-            *field(&mut cut) = low;
-            return render(head, found, view, cut);
+        let (mut best, mut under) = measured(cut);
+        if under > budget {
+            over = under;
+            continue;
         }
+        // The smallest step that fits. The length falls about evenly with the step, so every other probe is guessed
+        // from the two ends, which needs far fewer renders than halving alone.
+        let (mut low, mut high, mut guess) = (0, most, true);
+        while low + 1 < high {
+            let middle = if guess {
+                low + (over - budget) * (high - low) / (over - under)
+            } else {
+                usize::midpoint(low, high)
+            };
+            guess = !guess;
+            *field(&mut cut) = middle.clamp(low + 1, high - 1);
+            let (text, length) = measured(cut);
+            if length <= budget {
+                (best, under, high) = (text, length, *field(&mut cut));
+            } else {
+                (low, over) = (*field(&mut cut), length);
+            }
+        }
+        return best;
     }
     truncate(&render(head, found, view, cut), budget)
 }
