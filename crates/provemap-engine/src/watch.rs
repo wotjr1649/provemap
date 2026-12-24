@@ -1,7 +1,7 @@
 //! Change detection (docs/architecture.md §4): `notify` events as hints, provemap's own debounce, and stat sweeps at
 //! startup, every 10 s, on watcher overflow and when git `HEAD` changes.
 
-use crate::confine::{ReadError, Root, fold_case};
+use crate::confine::{ReadError, Root, check_component, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
@@ -138,16 +138,21 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     // the data directory's own writes are never an update, before any other rule and whatever the spelling (the path
     // may be one the confined module refuses, such as `.provemap:s` or `.provemap.`)
     // (the root boundary is the confined module's own: a differently cased spelling of the root is the same root)
-    if let Ok(inside) = root.components_below(path)
+    // (a name that is not UTF-8 is read with replacements, which keeps the components apart)
+    let inside = root.components_below(Path::new(&*path.to_string_lossy()));
+    if let Ok(inside) = &inside
         && inside
             .iter()
             .any(|c| crate::data_name::is_data_component(c))
     {
         return None;
     }
-    // a name that is not UTF-8, the root itself or a path the confined module refuses: a sweep decides
     let Some(rel) = path.to_str().and_then(|p| root.to_rel(p).ok()) else {
-        return ancestor(root.path(), path, modified);
+        return match &inside {
+            Ok(names) => refused(rules, path, names),
+            // the root itself or a path outside it
+            Err(_) => ancestor(root.path(), path, modified),
+        };
     };
     let parts: Vec<String> = rel.split('/').map(fold_case).collect();
     if parts[0] == ".GIT" {
@@ -198,30 +203,83 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     }
 }
 
-/// An event outside the root, from the watches on its ancestors (§4): an ancestor's `node_modules`, or anything under
-/// it, reads the packages again; the root or a directory above it renamed or deleted, or any other path, sweeps;
-/// another entry of an ancestor is nothing. So is a modification of the root or of a directory above it: it only says
-/// that an entry inside changed (Windows says so for every file created beside the repository), and an entry that
-/// matters, `node_modules` or the next directory down to the root, has an event of its own.
-fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
-    if path == root {
-        return (!modified).then_some(Signal::Sweep);
+/// A path below the root with a name the confined module refuses (`names`: those below the root). No update can name
+/// it, but a full build lists it as skipped and what it may declare as unknown: a sweep that reads that again, unless
+/// no name there starts one (git's own files, a package cache, and in an ignored directory all but TypeScript files).
+fn refused(rules: &mut Rules<'_>, path: &Path, names: &[String]) -> Option<Signal> {
+    let own = path
+        .components()
+        .skip(path.components().count() - names.len());
+    // the directories above the first refused name, which the rules can still judge
+    let above: Vec<&str> = own
+        .zip(names)
+        .take_while(|(part, name)| {
+            part.as_os_str().to_str().is_some() && check_component(name).is_ok()
+        })
+        .map(|(_, name)| name.as_str())
+        .collect();
+    if above.iter().any(|name| fold_case(name) == ".GIT") {
+        return None;
     }
-    let Some(rest) = root
-        .ancestors()
-        .skip(1)
-        .find_map(|a| path.strip_prefix(a).ok())
-    else {
-        return Some(Signal::Sweep);
-    };
-    let mut parts = rest.iter().map(|p| p.to_string_lossy());
-    match parts.next() {
-        Some(p) if p.eq_ignore_ascii_case("node_modules") => match parts.next() {
-            Some(next) if package_cache(&next) => None,
+    let folded: Vec<String> = names.iter().map(|name| fold_case(name)).collect();
+    if let Some(i) = folded.iter().position(|name| name == "NODE_MODULES") {
+        return match folded.get(i + 1) {
+            Some(next) if package_cache(next) => None,
             _ => Some(Signal::Packages),
-        },
-        _ if root.starts_with(path) => (!modified).then_some(Signal::Sweep),
-        _ => None,
+        };
+    }
+    if above.is_empty() {
+        return Some(Signal::Packages);
+    }
+    match rules.admit_dir(&above.join("/")) {
+        Admission::Ignored => names
+            .last()
+            .is_some_and(|name| ambient_source(name))
+            .then_some(Signal::Packages),
+        Admission::Unavailable => Some(Signal::DiscoveryUnavailable),
+        _ => Some(Signal::Packages),
+    }
+}
+
+/// An event outside the root, from the watches on its ancestors (§4): anything under a `node_modules` of a directory
+/// above the root, that directory's changes included when the root lies inside it, reads the packages again; the root or
+/// a directory above it renamed or deleted, or any other path, sweeps; another entry of an ancestor is nothing. So is a
+/// modification of the root or of a directory above it: it only says that an entry inside changed (Windows may report
+/// one, depending on the volume, when an entry is created beside the repository), and an entry that matters,
+/// `node_modules` or the next directory down to the root, has an event of its own.
+fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
+    // below the root is the root watch's business, though a `node_modules` that holds the root reports it as well
+    if path.starts_with(root) {
+        return (path == root && !modified).then_some(Signal::Sweep);
+    }
+    let mut outside = true;
+    // the nearest first: a `node_modules` that holds the root is one of a directory further up
+    for above in root.ancestors().skip(1) {
+        let Ok(rest) = path.strip_prefix(above) else {
+            continue;
+        };
+        outside = false;
+        let mut parts = rest.iter().map(|p| p.to_string_lossy());
+        if parts
+            .next()
+            .is_some_and(|p| p.eq_ignore_ascii_case("node_modules"))
+        {
+            // nor does a scan read a data directory's writes there
+            let data = rest
+                .iter()
+                .any(|p| crate::data_name::is_data_component(&p.to_string_lossy()));
+            return match parts.next() {
+                Some(next) if data || package_cache(&next) => None,
+                _ => Some(Signal::Packages),
+            };
+        }
+    }
+    if outside {
+        Some(Signal::Sweep)
+    } else if root.starts_with(path) {
+        (!modified).then_some(Signal::Sweep)
+    } else {
+        None
     }
 }
 
@@ -387,7 +445,11 @@ impl Watches {
             let Ok(Some(dir)) = probe(path) else {
                 break; // descendants can only be probed while their ancestors stay in place
             };
-            let mode = if path == root {
+            // a `node_modules` that holds the root is watched as an ancestor's packages are
+            let holds_packages = path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("node_modules"));
+            let mode = if path == root || holds_packages {
                 RecursiveMode::Recursive
             } else {
                 RecursiveMode::NonRecursive
@@ -422,6 +484,9 @@ impl Watches {
                 coverage.packages_current &= status == Registration::Kept;
                 let packages = path.join("node_modules");
                 coverage.packages_current &= match probe(&packages) {
+                    // one that holds the root is registered at its own step, and holds the root's own files, which
+                    // an update does not mark as packages: every sweep reads it again
+                    Ok(Some(_)) if root.starts_with(&packages) => false,
                     Ok(Some(dir)) => {
                         ensure(&packages, &dir, RecursiveMode::Recursive) == Registration::Kept
                     }
@@ -651,6 +716,16 @@ mod tests {
     use crate::store::{Reader, Writer, completion};
     use crate::typescript::TypeScript;
 
+    /// What `run_with` asks while it has no rules: the root's own entries are not the ancestors' business, though a
+    /// `node_modules` that holds the root reports them too, and the data directory's writes must not start an attempt.
+    #[test]
+    fn the_ancestors_say_nothing_of_what_is_below_the_root() {
+        let root = Path::new("x").join("node_modules").join("pkg");
+        for name in ["a.ts", ".provemap/graph.db", "node_modules/lib"] {
+            assert_eq!(ancestor(&root, &root.join(name), false), None, "{name}");
+        }
+    }
+
     #[test]
     fn removal_of_an_indexed_subtree_schedules_discovery_without_probing_it() {
         let base = std::env::temp_dir().join(format!(
@@ -869,6 +944,40 @@ mod tests {
                         .value
                 );
             });
+        }
+
+        #[test]
+        fn a_node_modules_that_holds_the_root_stays_watched_with_what_is_below_it() {
+            let base = std::env::temp_dir().join(format!(
+                "provemap-watch-within-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let root = base.join("node_modules").join("pkg");
+            std::fs::create_dir_all(&root).unwrap();
+            let mut watches = Watches::default();
+            let mut backend = WatchBackend {
+                active: ActiveWatches::default(),
+                reject_once: None,
+                reject_unwatch: None,
+            };
+            for resync in 0..2 {
+                // nothing is registered a second time, which would leave a moment with no watch
+                backend.reject_once = (resync == 1).then(|| base.join("node_modules"));
+                let coverage = watches.resync(&mut backend, &root, Directory::probe);
+                assert!(coverage.root_available && !coverage.force_hash, "{resync}");
+                // it holds the root's own files, so every sweep reads it again
+                assert!(!coverage.packages_current, "{resync}");
+                let active = backend.active.lock().unwrap();
+                let mode = active.get(&base.join("node_modules"));
+                assert_eq!(mode, Some(&RecursiveMode::Recursive), "{resync}");
+                assert_eq!(active.get(&base), Some(&RecursiveMode::NonRecursive));
+            }
+            drop(watches);
+            std::fs::remove_dir_all(&base).unwrap();
         }
 
         #[test]

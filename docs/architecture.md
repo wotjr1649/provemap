@@ -308,6 +308,9 @@ test fails, the rule is widened, never the test.
   an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
+  An event for a path below the root that §10 refuses (a reserved name, a trailing dot, a name that is not UTF-8) makes
+  such a sweep too: no update can name the path, but a full build lists it as skipped. Not under `.git` or a
+  `node_modules` package cache, and inside an ignored directory only for a TypeScript file name.
 - On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher asks for a
   package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
   entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
@@ -321,9 +324,11 @@ test fails, the rule is widened, never the test.
   one sweep reads a tree faster than it updates that many paths. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
-  every sweep. The root or a directory above it renamed or deleted sweeps too. A modification of one of them asks
-  for nothing: it only says that an entry inside changed (Windows says so for every file created beside the
-  repository), and an entry that matters has an event of its own.
+  every sweep. A change below one sweeps (outside its package cache and any `.provemap`), also when the root itself
+  lies inside it; that one holds the root's own files, so every sweep reads it again. The root or a directory above it renamed or deleted sweeps too. A
+  modification of one of them otherwise asks for nothing: it only says that an entry inside changed (Windows may report
+  one, depending on the volume, when an entry is created beside the repository), and an entry that matters has an event
+  of its own.
   Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
   the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
   one is stale for at most 10 s.
@@ -338,8 +343,8 @@ test fails, the rule is widened, never the test.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
   changes. The periodic sweep bounds staleness when the watcher misses an event. A write of the git index is not an
   event of its own (a linked worktree's index is outside the root), so what git tracks (§3) follows at the next sweep.
-- `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)
-  and stored with each version.
+- `HEAD` is read from the root's `.git/HEAD` and stored with each version. A linked worktree or a submodule, whose
+  `.git` is a file, has none: its `gitdir:` file is not followed for `HEAD`.
 
 ## 5. Storage and versions
 
