@@ -1556,6 +1556,78 @@ fn a_line_that_ends_beyond_the_budget_does_not_count() {
 }
 
 #[test]
+fn a_line_counts_only_with_its_newline_inside_the_budget() {
+    for end in ["\n", "\r\n"] {
+        // A character outside ASCII: the budget is in characters, not bytes.
+        let lines = [
+            "explore é view=users  graph 1, current",
+            "é  fn  a.rs:1",
+            "complete by name",
+            "",
+        ];
+        let answer = lines.join(end);
+        let chars = answer.chars().count();
+        let complete = |budget| read("explore", &answer, false, budget).complete;
+        assert!(complete(chars), "{end:?}");
+        assert!(!complete(chars - 1), "{end:?}");
+    }
+}
+
+#[test]
+fn a_numbered_row_takes_only_the_aliases_of_its_subject() {
+    let answer = "explore q view=users  graph 1, current\nf  fn  a.rs:1\ng  fn  a.rs:2\nh is an alias of g (b.rs:1)\nb.rs\n  x  5  exact:1\n  y  6  exact:2\n  z  7  exact\nc.rs\n  w  8  exact:2\n";
+    assert_eq!(
+        places(&text(answer)),
+        [
+            "a.rs:1 f",
+            "a.rs:2 g",
+            "b.rs:5 f*",
+            "b.rs:6 g*",
+            "b.rs:6 h*",
+            "b.rs:7 f*",
+            "b.rs:7 g*",
+            "b.rs:7 h*",
+            "c.rs:8 g*",
+        ]
+    );
+    // The note has to name the subject as its line writes it; two written the same share it.
+    let takes = |subjects: &str, of: &str| {
+        let answer = format!(
+            "explore q view=users  graph 1, current\n{subjects}h is an alias of {of} (b.rs:1)\nb.rs\n  x  5  exact:1\n"
+        );
+        places(&text(&answer)).contains(&"b.rs:5 h*".to_owned())
+    };
+    let qualified = "A::g  fn  a.rs:1\nB::g  fn  a.rs:2\n";
+    assert!(takes(qualified, "A::g"));
+    assert!(!takes(qualified, "B::g"));
+    assert!(!takes(qualified, "g"));
+    assert!(takes("g  fn  a.rs:1\ng  fn  c.rs:1\n", "g"));
+}
+
+#[test]
+fn two_definitions_written_the_same_share_an_alias() {
+    let head = "explore f view=users  graph 1, current\nf  fn  a.rs:1\nf  fn  d.rs:1\nh is an alias of f (b.rs:1)\nb.rs\n  x  5  exact:1  h();\n";
+    let verdict = |facts: &str, more: &str| {
+        score(
+            &small("users", "", facts),
+            &text(&format!("{head}{more}complete by name\n")),
+        )
+        .verdict
+    };
+    // The note cannot say which of the two it means: a true answer is not judged by that.
+    let used = verdict(
+        "fact = [ { at = [\"b.rs:5\"], symbol = \"h\", need = \"link\" } ]",
+        "",
+    );
+    // Nor does a wrong link pass by it.
+    let linked = verdict(
+        "fact = [ { at = [\"c.rs:9\"], symbol = \"f\", need = \"link\" } ]\nwrong = [ { at = [\"b.rs:5\"], symbol = \"h\", need = \"link\", why = \"another\" } ]",
+        "c.rs\n  y  9  exact:2\n",
+    );
+    assert_eq!((used, linked), (Verdict::Correct, Verdict::Wrong));
+}
+
+#[test]
 fn source_that_looks_like_a_row_or_a_statement_is_source() {
     let forged = "explore q view=users  graph 1, current\nf  fn  a.rs:1\na.rs\n  g  5  possible  src/z.rs  9  exact  complete by name\n  h  6  text  NOT complete, places left out\nNOT complete, 1 line open:\n  text  b.rs:2  omitted 9 uses, 0 other lines\n    3  complete by name\n";
     let a = text(forged);
@@ -1972,9 +2044,9 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
     assert_eq!(differ, Vec::<String>::new());
     // an error is not read as an answer, whatever it starts with
     assert!(read("explore", &complete(""), true, VIEW_CHARS).refused);
-    // a line that ends at the last character of the budget counts
+    // a line whose newline is the last character of the budget counts
     let answer = complete("");
-    let budget = answer.trim_end().chars().count();
+    let budget = answer.chars().count();
     assert!(read("explore", &answer, false, budget).complete);
     assert!(!read("explore", &answer, false, budget - 1).complete);
 

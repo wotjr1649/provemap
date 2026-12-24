@@ -29,12 +29,12 @@ struct Reader {
     a: Answer,
     view: String,
     query: String,
-    /// The names of the definitions asked about, in order.
+    /// The names of the definitions asked about, in order, as their lines write them.
     subjects: Vec<String>,
     /// Whether a subject line still names what is asked about, and not an entry of a list.
     heading: bool,
-    /// Aliases a note names, with the file that binds each.
-    aliases: Vec<(String, String)>,
+    /// Aliases a note names: the alias, the definition as the note writes it, and the file that binds the alias.
+    aliases: Vec<(String, String, String)>,
     path: String,
     rows: Rows,
     /// The last subject line, which the body lines below it belong to.
@@ -154,21 +154,24 @@ impl Reader {
     }
 
     /// The names a row under no name of its own stands for: the definition its level numbers, or each one, and the
-    /// aliases the file binds.
+    /// aliases the file binds for them.
     fn asked(&self, path: &str, which: Option<usize>) -> Vec<String> {
-        let mut names: Vec<String> = match which.and_then(|i| self.subjects.get(i.checked_sub(1)?))
-        {
-            Some(one) => vec![one.clone()],
-            None => self.subjects.clone(),
+        let one = which.and_then(|i| self.subjects.get(i.checked_sub(1)?));
+        let mut names: Vec<String> = match one {
+            Some(one) => vec![short(one)],
+            None => self.subjects.iter().map(|s| short(s)).collect(),
         };
         if names.is_empty() {
             names.push(self.query.clone());
         }
+        // A numbered row takes an alias only when the note names that subject as its line writes it. Two written the
+        // same share it: the note cannot say which.
+        let of_one = |of: &String| one.is_none_or(|one| of == one);
         names.extend(
             self.aliases
                 .iter()
-                .filter(|(_, bound)| bound == path)
-                .map(|(alias, _)| alias.clone()),
+                .filter(|(_, of, bound)| bound == path && of_one(of))
+                .map(|(alias, ..)| alias.clone()),
         );
         names.sort();
         names.dedup();
@@ -324,7 +327,7 @@ impl Reader {
         let (path, lines, _) = place(rest)?;
         let noise = noisy(kind, &path);
         if self.heading {
-            self.subjects.push(short(&name));
+            self.subjects.push(name.clone());
         }
         self.claim(&path, lines[0], &short(&name), false, noise, line);
         self.body = Some(self.a.claims.len() - 1);
@@ -363,9 +366,9 @@ impl Reader {
     fn alias(&mut self, line: &str) -> Option<()> {
         let (alias, rest) = token(line)?;
         let rest = rest.strip_prefix(" is an alias of ")?;
-        let (_, rest) = token(rest)?;
+        let (of, rest) = token(rest)?;
         let (path, ..) = place(rest.strip_prefix(" (")?.strip_suffix(')')?)?;
-        self.aliases.push((short(&alias), path));
+        self.aliases.push((short(&alias), of, path));
         Some(())
     }
 
@@ -451,8 +454,8 @@ fn summary(line: &str) -> Option<u64> {
     count(rest, "line")
 }
 
-/// Reads a plain-text answer. A line counts only when all of it ends within `budget` characters; a last line without
-/// its end is a torn one and does not count.
+/// Reads a plain-text answer. A line counts only when it ends within `budget` characters, its newline included; a
+/// last line without its newline is a torn one and does not count.
 pub fn read_text(text: &str, budget: usize) -> Answer {
     let mut r = Reader {
         a: Answer::default(),
@@ -473,11 +476,10 @@ pub fn read_text(text: &str, budget: usize) -> Answer {
         .map_while(|line| line.strip_suffix('\n'))
         .enumerate()
     {
-        let end = used + raw.chars().count();
-        if end > budget {
+        used += raw.chars().count() + 1;
+        if used > budget {
             break;
         }
-        used = end + 1;
         let line = raw.trim_end_matches('\r');
         if i == 0 {
             r.header(line);
