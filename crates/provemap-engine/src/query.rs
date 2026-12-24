@@ -1085,14 +1085,13 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bo
     Ok((keys, aliased))
 }
 
-/// The condition that the site `site` is inside the own item of a `use` or `use_glob` binding.
-fn in_use_sql(site: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM symbols u WHERE u.path = {site}.path AND u.kind IN ('{}', '{}')
-             AND {site}.start >= u.item_start AND {site}.start < u.item_end)",
-        crate::rust::kind::USE,
-        crate::rust::kind::USE_GLOB,
-    )
+/// The whole path of the Rust site `site` as written: the segments its qualifier holds before the first tag, and its name.
+/// `::` alone is the qualifier of a path that starts with it.
+fn site_path_sql(site: &str) -> String {
+    let before = format!(
+        "substr(coalesce({site}.qualifier, ''), 1, instr(coalesce({site}.qualifier, '') || '.', '.') - 1)"
+    );
+    format!("iif({before} IN ('', '::'), {before}, {before} || '::') || {site}.name")
 }
 
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
@@ -1115,11 +1114,13 @@ fn alias_definitions(
          -- the forms whose reference may be elsewhere in the statement; an import's is always at its name
          b AS MATERIALIZED (SELECT * FROM every WHERE kind IN ('{use_}', '{export}')),
          -- `use a::{{self as c}}`: with the segment before `self`, where `c` is another name
-         renamed(path, kind, qn, ord, name, name_start, module) AS (
-             SELECT path, kind, qualified_name, ordinal, name, name_start,
+         -- `prefix` is the path before `self` as written, without the mark of a block, and `module` its last segment
+         renamed(path, kind, qn, ord, name, name_start, prefix, module) AS (
+             SELECT path, kind, qualified_name, ordinal, name, name_start, prefix,
                  substr(prefix, length(rtrim(prefix, replace(prefix, ':', ''))) + 1)
-             FROM (SELECT *, substr(signature, 1, length(signature) - length('::self')) AS prefix FROM b
-                 WHERE kind = '{use_}' AND signature LIKE '%::self')),
+             FROM (SELECT *, iif(written LIKE '@%', substr(written, instr(written, '::') + 2), written) AS prefix
+                 FROM (SELECT *, substr(signature, 1, length(signature) - length('::self')) AS written FROM b
+                     WHERE kind = '{use_}' AND signature LIKE '%::self'))),
          -- `stands`: whether the reference can make the binding stand for its target, or only lead somewhere
          own(path, kind, qn, ord, site_path, site_start, site_end, site_kind, stands) AS (
              -- an import, an export specifier and a `use` without `as` have the reference at their own name; a name
@@ -1144,13 +1145,13 @@ fn alias_definitions(
                  AND (SELECT count(*) FROM sites z WHERE z.path = b.path AND z.start >= b.item_start
                      AND z.start < b.item_end) = 1
              UNION ALL
-             -- the segment before a renamed `self`: the site of that name closest before the new name that is in no
-             -- `use` binding's own item. A group member's item starts at the member, so the path before the group is in
-             -- none, while another member such as `inner::a` holds its own
+             -- the segment before a renamed `self`: the site closest before the new name whose whole path is the one
+             -- before `self`, so never one of another member of the group, as of `inner::a` beside `a`
              SELECT r.path, r.kind, r.qn, r.ord, y.path, y.start, y.end, y.kind, 0
              FROM renamed AS r JOIN sites y ON y.path = r.path AND y.start < r.name_start AND y.name = r.module
-             WHERE r.name <> r.module AND NOT {in_use_y} AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path
-                 AND z.start > y.start AND z.start < r.name_start AND z.name = y.name AND NOT {in_use_z})),
+                 AND {path_y} = r.prefix
+             WHERE r.name <> r.module AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path AND z.start > y.start
+                 AND z.start < r.name_start AND z.name = y.name AND {path_z} = r.prefix)),
          target(path, kind, qn, ord, proven, to_path, to_kind, to_qn, to_ord) AS (
              SELECT own.path, own.kind, own.qn, own.ord, own.stands AND e.status = 'resolved', t.path, t.kind,
                  t.qualified_name, t.ordinal
@@ -1174,8 +1175,8 @@ fn alias_definitions(
         binding_sql("s.kind"),
         binding_sql("to_kind"),
         local_sql("y"),
-        in_use_y = in_use_sql("y"),
-        in_use_z = in_use_sql("z"),
+        path_y = site_path_sql("y"),
+        path_z = site_path_sql("z"),
         use_ = crate::rust::kind::USE,
         export = crate::typescript::kind::EXPORT,
     );
