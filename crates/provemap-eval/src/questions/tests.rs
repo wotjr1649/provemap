@@ -1909,10 +1909,25 @@ fn each_rule_of_the_text_reader_decides_a_verdict() {
     assert_eq!(verdict("omitted 1 use, 0 other lines\n"), P);
     // a mention meets the fact of a question that does not list uses
     assert_eq!(verdict("  document  docs/b.md:4\n"), C);
-    // with a total, other lines are not uses
+    // in a view of uses, with or without a total, only a line that is or may be a use excuses a missing one
+    let untotalled = small(
+        "users",
+        "",
+        "fact = [ { at = [\"a.rs:3\"], symbol = \"run\" }, { at = [\"b.rs:4\"], symbol = \"run\" } ]",
+    );
+    let one = "explore run view=users  graph 1, current\nrun  fn  c.rs:1\na.rs\n  g  3  exact\n";
+    let verdict = |more: &str| score(&untotalled, &text(&format!("{one}{more}"))).verdict;
+    assert_eq!(verdict("omitted 0 uses, 1 other line\n"), W);
+    assert_eq!(verdict("omitted 1 use, 0 other lines\n"), P);
     let q = fold_case();
-    let none = open("omitted 0 uses, 2 other lines\n");
-    assert_eq!(score(&q, &text(&none)).verdict, W);
+    let missing = |more: &str| score(&q, &text(&format!("{HEAD}{LINKS}{TESTS}{more}"))).verdict;
+    assert_eq!(missing("omitted 0 uses, 1 other line\n"), W);
+    assert_eq!(missing("omitted 1 use, 0 other lines\n"), P);
+    // test lines counted under `text` are no lines of the file, and are said when booked as uses
+    let counted_text =
+        |omitted: &str| score(&q, &text(&open(&(count("text", "2 lines") + omitted)))).verdict;
+    assert_eq!(counted_text("omitted 0 uses, 2 other lines\n"), W);
+    assert_eq!(counted_text("omitted 2 uses, 0 other lines\n"), P);
 
     // other definitions of the name are listed definitions
     let two = small(

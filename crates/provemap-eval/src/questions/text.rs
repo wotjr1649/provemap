@@ -267,7 +267,7 @@ impl Reader {
                 Some(())
             }
         };
-        // An open row has its own shape wherever it stands: dropped, it would let `complete` pass beside it.
+        // A row this section cannot read may be an open row: dropped, it would let `complete` pass beside it.
         read.or_else(|| self.open_row(row))
     }
 

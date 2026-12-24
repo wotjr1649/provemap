@@ -526,8 +526,8 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
                 .is_some_and(|sum| sum <= uses + traps as u64)
         })
     };
-    // A question without a total does not tell uses from other lines: both numbers count.
-    let other = if q.total.is_none() { a.other } else { 0 };
+    // Only the uses left out excuse a missing use; a view that does not list uses may miss any line, so both numbers count.
+    let other = if linking(q) { 0 } else { a.other };
     if a.omitted
         .map(|n| n.saturating_add(other))
         .is_some_and(|n| n >= places && can_be_true(n))
