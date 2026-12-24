@@ -562,11 +562,11 @@ fn a_damaged_schema_page_is_replaced_once_readers_let_go() {
 // ---- S4 PR 1: language columns and engine identity (docs/architecture.md §2, §5, §11) ----
 
 /// Every `name=version` line of the identity. A limit or a version that changes shows here, so the change is deliberate.
-const IDENTITY: &str = "schema=7
+const IDENTITY: &str = "schema=8
 detector=1
-extractor.rust=3
+extractor.rust=5
 resolver.rust=1
-extractor.typescript=3
+extractor.typescript=4
 resolver.typescript=3
 extractor.go=1
 resolver.go=1

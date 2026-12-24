@@ -5,7 +5,7 @@ use crate::confine::{ReadError, Root, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
-use notify::event::ModifyKind;
+use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -52,6 +52,9 @@ pub enum Signal {
     Sweep,
     /// Something under a `node_modules` directory changed: a sweep that reads the packages again.
     Packages,
+    /// An indexed file was reported removed, as when a save renames another file over it. If it is there again when the
+    /// work is taken it is re-read; else it is what [Signal::Packages] asks for.
+    Removed(String),
     /// A rule or directory probe was unavailable.
     DiscoveryUnavailable,
 }
@@ -60,9 +63,13 @@ pub enum Signal {
 #[derive(Debug, Default)]
 pub struct Pending {
     pub paths: BTreeSet<String>,
+    /// The indexed files reported removed, decided when the work is taken.
+    pub removed: BTreeSet<String>,
     pub head: bool,
     pub sweep: bool,
     pub packages: bool,
+    /// A removed file was not there at the quick wait: the work waits as a sweep does, until the next event.
+    held: bool,
     first: Option<Instant>,
     last: Option<Instant>,
 }
@@ -76,16 +83,22 @@ impl Pending {
             Signal::Head => self.head = true,
             Signal::Sweep => self.sweep = true,
             Signal::Packages => (self.sweep, self.packages) = (true, true),
+            Signal::Removed(p) => {
+                self.removed.insert(p);
+            }
             Signal::DiscoveryUnavailable => self.sweep = true,
         }
+        self.held = false;
         self.first.get_or_insert(now);
         self.last = Some(now);
     }
 
-    /// When the pending work is committed: `quick` after the last event while it is at most `few` paths and no
-    /// sweep or `HEAD` change, else `quiet`; at most `max_delay` after the first event.
+    /// When the pending work is committed: `quick` after the last event while it is at most `few` paths, no sweep or
+    /// `HEAD` change and no removed file found to be gone, else `quiet`; at most `max_delay` after the first event.
     pub fn due(&self, timing: &Timing) -> Option<Instant> {
-        let few = self.paths.len() <= timing.few && !(self.head || self.sweep || self.packages);
+        // a save by rename reports its file both as removed and as renamed to: one path
+        let paths = self.paths.len() + self.removed.difference(&self.paths).count();
+        let few = paths <= timing.few && !(self.head || self.sweep || self.packages || self.held);
         let wait = if few { timing.quick } else { timing.quiet };
         Some((self.last? + wait).min(self.first? + timing.max_delay))
     }
@@ -93,6 +106,25 @@ impl Pending {
     pub fn is_empty(&self) -> bool {
         self.first.is_none()
     }
+
+    /// Decides the removed files as the work is taken: one that is there again is a path to re-read, any other asks for
+    /// the sweep that establishes absence and for the packages. More than `few` of them ask for the sweep too, which
+    /// reads a tree faster than it updates that many paths one by one.
+    fn settle(&mut self, few: usize, back: &mut impl FnMut(&str) -> bool) {
+        let many = self.removed.len() > few;
+        for rel in std::mem::take(&mut self.removed) {
+            if !many && back(&rel) {
+                self.paths.insert(rel);
+            } else {
+                (self.sweep, self.packages) = (true, true);
+            }
+        }
+    }
+}
+
+/// Whether a removed file is there again: an ordinary file under exactly that name. A probe that fails says no.
+fn back(root: &Root, rel: &str) -> bool {
+    matches!(root.is_file(rel), Ok(true)) && root.disk_rel(rel).as_deref() == Some(rel)
 }
 
 /// Decides what an event path asks for. Paths discovery ignores are dropped here, before they arm the timer, except
@@ -132,10 +164,13 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
             _ => Some(Signal::Packages),
         };
     }
-    // an 8.3 alias may name anything; the update resolves it
+    // an 8.3 alias may name anything; the update resolves it. Outside a work tree a manifest or project file decides which
+    // directories are build output, whatever the ignore rules say of the file itself
     if rel.contains('~')
         || parts.iter().any(|p| p == ".GIT")
         || parts.last().is_some_and(|p| p == ".GITIGNORE")
+        || !rules.work_tree()
+            && crate::discover::build_evidence(rel.rsplit('/').next().unwrap_or(&rel))
     {
         return Some(Signal::Path(rel));
     }
@@ -186,6 +221,13 @@ fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
         _ if root.starts_with(path) => Some(Signal::Sweep),
         _ => None,
     }
+}
+
+/// Whether an event only reports a read, which changes nothing. inotify reports every open, the indexer's own included:
+/// each sweep opens the root, which would ask for the next one. A close after writing is not one, since a write through
+/// a memory mapping has no other event.
+fn only_reads(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Access(access) if *access != AccessKind::Close(AccessMode::Write))
 }
 
 /// Watches the indexer's root until `stop` is set: a startup sweep, then commits as §4 describes.
@@ -407,18 +449,31 @@ struct Schedule {
 
 impl Schedule {
     /// Takes pending work once it or the periodic sweep is due at `now`. A periodic selection adds the deferred paths.
-    /// Returns whether it was periodic.
+    /// Returns whether it was periodic. `back` says whether a removed file is there again; while one is not, the work
+    /// waits for the quiet time.
     fn select(
         &mut self,
         now: Instant,
         timing: &Timing,
         pending: &mut Pending,
+        mut back: impl FnMut(&str) -> bool,
     ) -> Option<(bool, Pending)> {
         let periodic = now >= self.next_sweep;
-        if !periodic && pending.due(timing).is_none_or(|due| now < due) {
-            return None;
+        if !periodic {
+            if pending.due(timing).is_none_or(|due| now < due) {
+                return None;
+            }
+            // more than a few wait for the quiet time and sweep whatever is back
+            let probed = !pending.held && pending.removed.len() <= timing.few;
+            if probed && !pending.removed.iter().all(|rel| back(rel)) {
+                pending.held = true;
+                if pending.due(timing).is_some_and(|due| now < due) {
+                    return None;
+                }
+            }
         }
         let mut work = std::mem::take(pending);
+        work.settle(timing.few, &mut back);
         if periodic {
             work.paths.append(&mut self.deferred);
         }
@@ -465,7 +520,8 @@ fn classify_event(
     kind: &EventKind,
     modified: bool,
 ) -> store::Result<Option<Signal>> {
-    // A delete hint is not proof of absence. Reconcile from discovery after debounce.
+    // A delete hint is not proof of absence. Reconcile from discovery after debounce; an indexed file may be back by
+    // then, as after a save by rename, and is then only re-read.
     if matches!(kind, EventKind::Remove(_))
         && let Ok(rel) = ix.root().rel_of(path)
         && !rel.contains('~')
@@ -477,11 +533,16 @@ fn classify_event(
                 )
         })
     {
-        match ix.writer().indexed_subtree(&rel) {
-            Ok(true) => return Ok(Some(Signal::Packages)),
+        let writer = ix.writer();
+        let found = writer
+            .indexed_subtree(&rel)
+            .and_then(|under| under.then(|| writer.indexed_file(&rel)).transpose());
+        match found {
+            Ok(Some(true)) => return Ok(Some(Signal::Removed(rel))),
+            Ok(Some(false)) => return Ok(Some(Signal::Packages)),
             Err(e) if e.is_busy() => return Ok(Some(Signal::Packages)),
             Err(e) => return Err(e),
-            Ok(false) => (),
+            Ok(None) => (),
         }
     }
     Ok(classify(ix.root(), rules, path, modified))
@@ -513,6 +574,7 @@ fn run_with<E: Extractor>(
                 .min(schedule.next_sweep)
                 .min(now + Duration::from_millis(crate::settings::get().watch.stop_poll_ms));
             match events.recv_timeout(next.saturating_duration_since(now)) {
+                Ok(Ok(event)) if only_reads(&event.kind) => {}
                 Ok(Ok(event)) if !event.need_rescan() => {
                     // a content or metadata change, not a rename
                     let modified = matches!(
@@ -545,7 +607,9 @@ fn run_with<E: Extractor>(
                 }
             }
         }
-        let Some((periodic, work)) = schedule.select(Instant::now(), timing, &mut pending) else {
+        let Some((periodic, work)) =
+            schedule.select(Instant::now(), timing, &mut pending, |rel| back(&root, rel))
+        else {
             continue;
         };
         let coverage = resync();
@@ -608,12 +672,17 @@ mod tests {
         let mut rules = Rules::new(&root);
         let kind = EventKind::Remove(notify::event::RemoveKind::Any);
         let mut pending = Pending::default();
-        for path in ["sub", "sub/a.toy"] {
+        for (path, expected) in [
+            ("sub", Signal::Packages),
+            ("sub/a.toy", Signal::Removed("sub/a.toy".into())),
+        ] {
             let signal =
                 classify_event(&mut ix, &mut rules, &dir.join(path), &kind, false).unwrap();
-            assert_eq!(signal, Some(Signal::Packages));
+            assert_eq!(signal, Some(expected));
             pending.add(signal.unwrap(), Instant::now());
         }
+        // the file is gone, which the work finds as it is taken
+        pending.settle(8, &mut |rel| back(&root, rel));
         assert!(pending.sweep && pending.packages && pending.paths.is_empty());
         #[cfg(windows)]
         assert_eq!(
@@ -1032,7 +1101,9 @@ mod tests {
         pending: &mut Pending,
         at: Instant,
     ) -> (bool, Pending, Vec<String>) {
-        let (periodic, mut work) = schedule.select(at, timing, pending).expect("work is due");
+        let (periodic, mut work) = schedule
+            .select(at, timing, pending, |_| false)
+            .expect("work is due");
         let paths = std::mem::take(&mut work.paths).into_iter().collect();
         (periodic, work, paths)
     }
@@ -1067,7 +1138,9 @@ mod tests {
         let origin = Instant::now();
         let (mut schedule, timing) = spanning_busy(origin);
         let (periodic, work) = schedule
-            .select(at(origin, 1_600), &timing, &mut Pending::default())
+            .select(at(origin, 1_600), &timing, &mut Pending::default(), |_| {
+                false
+            })
             .expect(
                 "O5_RECOVERY_DUE: the deferred path was not selected after the deadline passed",
             );
@@ -1093,7 +1166,7 @@ mod tests {
         for ms in [200, 300] {
             assert!(
                 schedule
-                    .select(at(origin, ms), &timing, &mut queue)
+                    .select(at(origin, ms), &timing, &mut queue, |_| false)
                     .is_none()
             );
         }
@@ -1113,7 +1186,7 @@ mod tests {
         // still not due just before the deadline
         assert!(
             schedule
-                .select(at(origin, 1_199), &timing, &mut queue)
+                .select(at(origin, 1_199), &timing, &mut queue, |_| false)
                 .is_none()
         );
         let (periodic, _, paths) = select(&mut schedule, &timing, &mut queue, at(origin, 1_200));
@@ -1172,7 +1245,7 @@ mod tests {
         for ms in [1_600, 2_799] {
             assert!(
                 schedule
-                    .select(at(origin, ms), &timing, &mut queue)
+                    .select(at(origin, ms), &timing, &mut queue, |_| false)
                     .is_none()
             );
         }
@@ -1180,6 +1253,65 @@ mod tests {
         assert!(periodic);
         assert_eq!(paths, ["a.toy"]);
         assert!(schedule.deferred.is_empty());
+    }
+
+    #[test]
+    fn a_removed_file_waits_as_a_sweep_only_while_it_is_not_back() {
+        let origin = Instant::now();
+        let removed = |name: &str| Signal::Removed(name.into());
+        let timing = timing(50, 300, 1_000);
+        let taken = |queue: &mut Pending, ms: u64, there: bool| {
+            armed(origin)
+                .select(at(origin, ms), &timing, queue, |_| there)
+                .map(|(_, work)| {
+                    assert!(work.removed.is_empty());
+                    (work.paths.len(), work.sweep && work.packages)
+                })
+        };
+
+        // back at the quick wait: a path update
+        let mut queue = pending(origin, 0, [removed("a.toy")]);
+        assert_eq!(queue.due(&timing), Some(at(origin, 50)));
+        assert_eq!(taken(&mut queue, 50, true), Some((1, false)));
+
+        // not back: held until the quiet wait counted from the hint, and decided again there
+        for (there, work) in [(false, (0, true)), (true, (1, false))] {
+            let mut queue = pending(origin, 0, [removed("a.toy")]);
+            assert_eq!(taken(&mut queue, 50, false), None);
+            assert_eq!(queue.due(&timing), Some(at(origin, 300)));
+            assert_eq!(taken(&mut queue, 299, there), None);
+            assert_eq!(taken(&mut queue, 300, there), Some(work));
+        }
+
+        // a later event, such as the rename onto the file, asks again after the quick wait
+        let mut queue = pending(origin, 0, [removed("a.toy")]);
+        assert_eq!(taken(&mut queue, 50, false), None);
+        queue.add(path("a.toy"), at(origin, 100));
+        assert_eq!(queue.due(&timing), Some(at(origin, 150)));
+        assert_eq!(taken(&mut queue, 150, true), Some((1, false)));
+
+        // a file and its removal hint are one of the few paths
+        let saves = |count: usize| {
+            (0..count).flat_map(|i| {
+                let name = format!("{i}.toy");
+                [removed(&name), path(&name)]
+            })
+        };
+        let mut queue = pending(origin, 0, saves(8));
+        assert_eq!(queue.due(&timing), Some(at(origin, 50)));
+        assert_eq!(taken(&mut queue, 50, true), Some((8, false)));
+
+        // more than a few: one sweep reads them, whether they are back or not
+        let mut queue = pending(origin, 0, saves(9));
+        assert_eq!(queue.due(&timing), Some(at(origin, 300)));
+        assert_eq!(taken(&mut queue, 300, true), Some((9, true)));
+
+        // the periodic sweep takes what is pending at once, and the maximum delay is not passed
+        let mut queue = pending(origin, 1_200, [removed("a.toy")]);
+        assert_eq!(taken(&mut queue, 1_200, false), Some((0, true)));
+        let mut queue = pending(origin, 0, [removed("a.toy")]);
+        queue.add(removed("a.toy"), at(origin, 990));
+        assert_eq!(taken(&mut queue, 1_000, false), Some((0, true)));
     }
 
     #[test]
@@ -1193,7 +1325,7 @@ mod tests {
         let mut queue = pending(origin, 1_100, [path("a.toy"), path("b.toy")]);
         assert!(
             schedule
-                .select(at(origin, 1_199), &timing, &mut queue)
+                .select(at(origin, 1_199), &timing, &mut queue, |_| false)
                 .is_none()
         );
         assert_eq!(names(&queue.paths), ["a.toy", "b.toy"]);

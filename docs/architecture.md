@@ -108,8 +108,14 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
 ## 3. Pipeline
 
 1. **Discover:** walk the root honouring the root's `.gitignore` files and `.git/info/exclude` (crate `ignore` with
-   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `.provemap`, `target`,
-   `node_modules`, `bin`, `obj`, `dist`, `build`). `.provemap` is the in-repository data directory (spec B10): it and every
+   parent-directory and global ignore files off) and the built-in ignore list (`.git`, `.provemap`, `node_modules`).
+   No other name is skipped inside a git work tree, so `src/bin` is indexed. A root is inside a work tree when it holds
+   `.git` itself (a directory, or the file of a linked worktree or submodule, whose `info/exclude` is not read); a
+   root below a work tree's top counts as outside. Outside a work tree a build directory is also skipped, on evidence
+   only: `target` beside a `Cargo.toml`, `obj` and `bin` beside a `.csproj`, `.fsproj` or `.vbproj` (files: a directory
+   of such a name is no evidence). The walk and the
+   check of a single path apply the same rule, and the evidence is an input: a file that is evidence appearing, going
+   or being renamed triggers a full sweep. `.provemap` is the in-repository data directory (spec B10): it and every
    spelling Windows resolves to it (an alternate data stream such as `.provemap:x`, trailing dots and spaces, any ASCII case,
    the 8.3 alias `PROVEM~<digits>`) are skipped silently at every depth, before any link or placeholder rule, and are
    never scanned for ambient modules, so nothing inside it is indexed or read, whatever it holds. Skip nested git repositories and worktrees inside the root, files above the size
@@ -135,6 +141,15 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      replaces the facts in one transaction. Other files are indexed as paths with the detector label.
    - Encoding: UTF-8 (a BOM is removed and recorded); UTF-16 with BOM is transcoded to UTF-8 first; anything else is
      skipped as `unsupported_encoding`. Spans are byte offsets in the BOM-less UTF-8 text; `files` records the source encoding.
+   - Roles: every file has one of `code`, `document`, `test`, `fixture`, `generated` or `data`, from one table
+     (`src/role.rs`). A file no extractor reads as code or a document (configuration, a key, an unread language) is
+     `data` wherever it is. For the others, in this order: a fixture directory, then a generated directory, file-name
+     pattern or header in the leading comments, then `document`, then a test directory or file-name pattern, else
+     `code`. The spans of Rust `#[cfg(test)]` items (a module, or a whole file by inner attribute) are stored with the
+     file, and a definition inside one has the role `test`; an out-of-line `#[cfg(test)] mod x;` marks only the
+     declaration. A `cfg(test)` listed in a `cfg_attr` marks nothing: the item is there in a build without tests
+     whenever that condition fails. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
+     nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
@@ -263,17 +278,27 @@ test fails, the rule is widened, never the test.
 
 ## 4. Change detection
 
-- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
+- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only. An event that
+  reports a read is dropped (inotify reports every open, the indexer's own included, and a sweep opens the root, so
+  acting on one would sweep without end); a close after writing is kept. An event for the
   data directory `.provemap` (any spelling, any depth, §3) is dropped first, so the engine's own writes into it never start
   an update (the recursive watch still receives them; dropping them is the whole cost), and events for
   ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
-  `.cache`; `.pnpm` counts) and for an ignored TypeScript file or an ignored directory created, deleted or renamed:
+  `.cache`; `.pnpm` counts), for a name that is build evidence outside a work tree (§3: an update then sweeps), and for
+  an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
-- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher schedules
-  a package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
+- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher asks for a
+  package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
   entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
   Other hints, excluded paths, aliases and rule paths retain their classification.
+- A save through a rename reports its target as removed, so the hint for an indexed **file** is decided when the
+  pending work is taken, not when it arrives. If an ordinary file is then there under exactly that name, read through
+  the root like any path, it is a path update under the same rules as any other. Anything else (not there, a
+  directory, a link, a refused or unreadable entry, another spelling of the name) keeps the sweep and package refresh:
+  one not back at the 50 ms wait holds the pending work until the 300 ms wait, unless a later event brings a new
+  decision. More than 8 removed files (the few paths of the quick wait) keep the sweep and package refresh as well:
+  one sweep reads a tree faster than it updates that many paths. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
@@ -285,7 +310,8 @@ test fails, the rule is widened, never the test.
   discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
   ancestor notification coverage retains the package-rescan fallback above.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
-  is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
+  is (nor a removed file found to be gone); otherwise 300 ms after it; and at most 1,000 ms after the first pending
+  event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
   changes. The periodic sweep bounds staleness when the watcher misses an event.
 - `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)
@@ -299,13 +325,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 |---|---|
 | `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
-| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends |
+| `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends, role, `cfg(test)` spans |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
 | `sites` | reference sites with looked-up name, qualifier, site kind, language and conditional silence flag |
 | `edges` | site → symbol or document key(s) with kind, status, reason, decider |
 | `anchors` | Markdown heading anchors and explicit ids |
 | `names_fts` | FTS5 trigram index over symbol names, qualified names, heading text and file paths |
 
+- **Schema 8:** `files` holds `role` and `test_spans` (§3).
 - **Schema 6:** CRLF, LF and lone CR each end one physical line. A trailing ending adds no extra line.
   Empty text has zero lines. Failed and undecodable inputs cannot prove a line or anchor. A suppressed
   Markdown code site is marked silent and has no edge or targets. A later eligible resolution clears that flag.
@@ -823,21 +850,58 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   default 0), `cursor`.
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
-  heading text and paths only — not file bodies. Ranking, then `(path, start byte)`: exact qualified name, exact name,
-  prefix, trigram. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
+  heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
+  do for `relations`, and an import alias matches its definition by each of these forms (by `file:name` only an alias
+  bound in that file). Locals and parameters are not results. Ranking: every
+  match of the full name is one rank (exact qualified name or path, exact name, `Type::method` / `Type.method` ending,
+  `file:name`, an alias's definition), then prefix, then trigram. Within a rank: definitions before bindings (import,
+  use, export), then by role (code, documents, tests, then fixtures and generated files, then data), then, among the
+  matches of the full name, an exact qualified name or path before the others, then `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
   start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
   from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
   Only code and documents are quoted (§10, "Not quoted").
-- **`relations`**: input `target` (symbol key, qualified name, path, `path#anchor` or `path:line`), `direction`
+- **`relations`**: input `target` (symbol key, qualified name, name, `Type::method`, `Type.method`, `file:name`, any of
+  these followed by `()`, path, `path#anchor` or `path:line`), `direction`
   (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
   `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
 - **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
-  skipped files by reason, parse errors, last sweep age, writer state, component versions, and the assumptions
-  `resolved` rests on (§7).
+  skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
+  `resolved` rests on (§7), and `roles`: file counts by language and role.
 - Server instructions stay under 4,096 characters and state facts only.
+
+**Target forms.** A key, `path#anchor`, `path:line` and a path are matched first. A name is then matched against
+qualified names. A bare name (no `.`, `::` or `:`) is every definition of that name, exact qualified names first, then
+by role. A longer name is also matched as a `Type::method` / `Type.method` ending when nothing declares it as a
+qualified name. When nothing matches, it is read as `file:name`, where `file` is a path or its last parts. Several
+matches are listed as candidates, definitions first, and none is chosen.
+
+An import, use or export binding stands for its definition: the proven target of the reference at the binding's own
+name (for `use a::b as c` the path's last segment, for `export default x` the one reference of the statement), and for
+`export default` of a declaration the declared item. Never another reference inside the statement. A binding with such
+a target stands for it whatever its qualified name. A binding without one stays a binding, listed after the
+definitions. It is left out only when the target is a declared qualified name that it does not repeat and it leads
+nowhere in the repository: the reference at its own name has no `resolved` or `candidate` edge. A renamed
+`use a::{self as b}` has no such reference and never stands for the module; it leads into the repository when the
+segment before `self` has such an edge, or is `self`, `super` or `crate`, which carry no reference. Only a recorded
+reference with a `resolved` or `candidate` edge counts, so a binding into the repository can still be left out: an alias
+into another crate of the same workspace, which the Rust resolver leaves `external`, and `export * as b from` inside
+`declare module`, which records no reference. `extern crate self as b` and `export as namespace b` make no binding at
+all.
+
+**Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
+and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
+search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
+target or as the owner of a site. Asked **by position** all of them are there: the target is a file (its path or
+`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line` or its `@line` key, or a
+local's own key.
+
+**Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
+list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source
+text cannot pass for a field of the answer. A plain-text answer must keep that property: mark each quoted line as
+quoted (for example by its line number) and keep names and paths escaped.
 
 The key object contains path, kind, qualified_name and ordinal. Explore includes incoming counts in
 `in_counts` alongside outgoing counts. Relations traverse breadth first and deduplicate sites. A line target uses the indexed line table for outgoing spans.
@@ -871,13 +935,15 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   downloaded as `placeholder`. Cloud-synced folders are not supported (owner decision, 2026-12-06, same record): a
   repository inside one, such as a Desktop or Documents folder that OneDrive backs up, yields an almost empty graph,
   its entries listed as skipped with those reasons.
-- **Not quoted:** an answer quotes a file only when an extractor reads it as code or a document. Any other file (data,
+- **Not quoted:** an answer quotes a file only when an extractor reads it as code or a document (the role table of
+  §3: every other file is `data`). Any other file (data,
   configuration, `.env`, a key) may hold credentials and is answered by name and path only: a client's own read rules do
   not bind an MCP server. A `config` symbol's stored data is never answered. A credential written in source code is
   source code and is quoted.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
-  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
+  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`; only the line breaks and tabs of a
+  snippet stay (§8). Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy

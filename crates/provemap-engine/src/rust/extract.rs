@@ -3,7 +3,7 @@
 //! blocks) are resolved here and travel in the qualifier as the bound symbol's name start.
 
 use super::{Qual, is_crate_root, kind, module_prefix};
-use crate::index::{Extraction, parse};
+use crate::index::{Extracted, ExtractionError, parse};
 use crate::model::{EdgeKind, Site, Span, Symbol};
 use std::collections::HashSet;
 use tree_sitter::Node;
@@ -110,7 +110,7 @@ struct Seg<'t> {
     node: Option<Node<'t>>,
 }
 
-pub(super) fn extract(path: &str, text: &str) -> Extraction {
+pub(super) fn extract(path: &str, text: &str) -> Result<Extracted, ExtractionError> {
     let tree = parse(
         tree_sitter_rust::LANGUAGE.into(),
         text,
@@ -143,6 +143,7 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
         deep: HashSet::new(),
         file_mods: vec![],
         taken: HashSet::new(),
+        test_spans: vec![],
     };
     let root = tree.root_node();
     ex.taken = ex.taken_names(root);
@@ -169,7 +170,7 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
             ex.attribute(at, &mut a);
         }
     }
-    ex.cfg = a.cfg;
+    ex.cfg = std::mem::take(&mut a.cfg);
     ex.mac = a.proc_macro;
     if !ex.cfg.is_empty() {
         // the module itself is under the condition, which a `mod` declaration, in another file, does not carry
@@ -181,8 +182,16 @@ pub(super) fn extract(path: &str, text: &str) -> Extraction {
             }
         }
     }
+    if a.test {
+        ex.test_spans.push(span(root));
+    }
     ex.children(root);
-    Ok((ex.symbols, ex.sites))
+    Ok(Extracted {
+        symbols: ex.symbols,
+        sites: ex.sites,
+        test_spans: ex.test_spans,
+        ..Extracted::default()
+    })
 }
 
 fn named(n: Node) -> Vec<Node> {
@@ -232,6 +241,8 @@ struct Attrs<'t> {
     /// The first and last node of the first proc-macro attribute's path: it may expand to any items.
     proc_attr: Option<(Node<'t>, Node<'t>)>,
     path: Option<String>,
+    /// Only a build with tests has it: `#[cfg(test)]`, or an `all(...)` that lists `test`, written outside `cfg_attr`.
+    test: bool,
 }
 
 /// Attributes that are no proc macros; any other attribute may be one. The names of the compiler's table (rust-lang/rust
@@ -386,6 +397,25 @@ fn eval_cfg(tokens: &[&str], depth: u32) -> (Option<bool>, usize) {
     }
 }
 
+/// Whether a cfg predicate holds only in a test build: `test`, or an `all(...)` that lists it.
+fn only_in_tests(tokens: &[&str]) -> bool {
+    match tokens {
+        ["test"] => true,
+        ["all", "(", args @ ..] => {
+            let mut i = 0;
+            while i < args.len() {
+                let len = predicate_len(&args[i..]);
+                if args[i..i + len] == ["test"] {
+                    return true;
+                }
+                i += len.max(1);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// The number of tokens of the first predicate or listed attribute: up to the `,` or `)` that ends it, or all of them
 /// when the delimiters do not balance. A loop, as it reads what is too deep to walk.
 fn predicate_len(tokens: &[&str]) -> usize {
@@ -493,6 +523,8 @@ struct Ex<'a> {
     /// Qualified names of the `mod x;` declarations walked so far.
     file_mods: Vec<String>,
     taken: HashSet<&'static str>,
+    /// The `#[cfg(test)]` modules.
+    test_spans: Vec<Span>,
 }
 
 impl<'a> Ex<'a> {
@@ -799,6 +831,9 @@ impl<'a> Ex<'a> {
             _ => None,
         };
         let (cfg_len, mac) = (self.cfg.len(), self.mac);
+        if a.test && n.kind() == "mod_item" {
+            self.test_spans.push(span(n));
+        }
         self.cfg.extend(a.cfg);
         self.mac |= a.proc_macro;
         if ITEM_KINDS.contains(&n.kind()) || item_macro.is_some() {
@@ -966,6 +1001,9 @@ impl<'a> Ex<'a> {
         let inner = rest.get(1..rest.len().saturating_sub(1)).unwrap_or(&[]);
         match path {
             ["cfg"] => {
+                // in a `cfg_attr` it applies only where that condition holds, and a condition read as holding here is
+                // one of the test configuration, not of every build
+                a.test |= depth == 0 && only_in_tests(inner);
                 if eval_cfg(inner, depth).0 != Some(true) {
                     a.cfg.push(format!("cfg{}", rest.concat()));
                 }

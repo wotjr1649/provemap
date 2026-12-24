@@ -10,13 +10,15 @@ pub(crate) mod extract;
 mod invalidate;
 pub(crate) mod resolve;
 
-use crate::index::{Extraction, Extractor, Reach, SiteRow, SymbolChange};
+use crate::index::{
+    Extracted, Extraction, ExtractionError, Extractor, Reach, SiteRow, SymbolChange,
+};
 use crate::model::Edge;
 use crate::store;
 use rusqlite::Connection;
 
 /// Bump whenever the facts the Rust extractor stores for the same bytes change (architecture §2, engine identity).
-pub const EXTRACTOR_VERSION: u32 = 3;
+pub const EXTRACTOR_VERSION: u32 = 5;
 /// Bump whenever the edge the Rust binder gives the same graph changes.
 pub const RESOLVER_VERSION: u32 = 1;
 
@@ -38,10 +40,23 @@ impl Extractor for Rust {
     }
 
     fn extract(&self, language: &str, path: &str, text: &str) -> Extraction {
+        self.extract_all(language, path, text)
+            .map(|f| (f.symbols, f.sites))
+    }
+
+    fn extract_all(
+        &self,
+        language: &str,
+        path: &str,
+        text: &str,
+    ) -> Result<Extracted, ExtractionError> {
         match language {
             "rust" => extract::extract(path, text),
-            "cargo" => Ok((cargo::extract(text), vec![])),
-            _ => Ok((vec![], vec![])),
+            "cargo" => Ok(Extracted {
+                symbols: cargo::extract(text),
+                ..Extracted::default()
+            }),
+            _ => Ok(Extracted::default()),
         }
     }
 

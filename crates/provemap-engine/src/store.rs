@@ -459,7 +459,8 @@ CREATE TABLE queue (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE files (
     path TEXT PRIMARY KEY, language TEXT NOT NULL, encoding TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
     hash TEXT NOT NULL, parse_status TEXT NOT NULL, error_ranges TEXT NOT NULL,
-    line_count INTEGER NOT NULL DEFAULT 0 CHECK(line_count >= 0), folded_path TEXT NOT NULL DEFAULT '', line_ends BLOB NOT NULL DEFAULT X''
+    line_count INTEGER NOT NULL DEFAULT 0 CHECK(line_count >= 0), folded_path TEXT NOT NULL DEFAULT '', line_ends BLOB NOT NULL DEFAULT X'',
+    role TEXT NOT NULL DEFAULT 'data', test_spans TEXT NOT NULL DEFAULT '[]'
 ) WITHOUT ROWID;
 CREATE INDEX files_folded ON files(folded_path);
 CREATE TABLE symbols (
@@ -831,6 +832,14 @@ impl Writer {
         let path = crate::confine::fold_case(rel);
         Ok(self.conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM files WHERE folded_path=?1 OR (folded_path>=?2 AND folded_path<?3))")?
         .query_row(params![path,format!("{path}/"),format!("{path}0")],|r|r.get(0))?)
+    }
+
+    /// Whether exactly this path is an indexed file.
+    pub(crate) fn indexed_file(&self, rel: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM files WHERE path = ?1)")?
+            .query_row([rel], |r| r.get(0))?)
     }
 
     /// The lease holder publishes reconciliation before exposing any cached answers.
@@ -1391,10 +1400,13 @@ impl WriteTxn<'_> {
         let f = &facts.file;
         self.remove_file_inner(&f.path)?;
         let c = self.conn();
-        let ranges: Vec<[u32; 2]> = f.error_ranges.iter().map(|s| [s.start, s.end]).collect();
+        let pairs = |spans: &[Span]| {
+            let pairs: Vec<[u32; 2]> = spans.iter().map(|s| [s.start, s.end]).collect();
+            serde_json::to_string(&pairs).expect("plain data")
+        };
         c.prepare_cached(
-            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges, line_count, folded_path, line_ends)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO files (path, language, encoding, size, mtime_ns, hash, parse_status, error_ranges, line_count, folded_path, line_ends,
+             role, test_spans) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?
         .execute(
             params![
@@ -1405,7 +1417,8 @@ impl WriteTxn<'_> {
                 f.mtime_ns,
                 f.hash,
                 f.parse_status,
-                serde_json::to_string(&ranges).expect("plain data"), f.line_count, crate::confine::fold_case(&f.path), f.line_ends
+                pairs(&f.error_ranges), f.line_count, crate::confine::fold_case(&f.path), f.line_ends,
+                f.role, pairs(&f.test_spans)
             ],
         )?;
         // symbols and sites carry the language of the file that holds them (architecture §5): never another value
@@ -1901,11 +1914,12 @@ pub fn dump(conn: &Connection) -> Result<String> {
         },
     )?;
     rows(
-        "SELECT path, hash, encoding, parse_status, error_ranges, language, line_count, line_ends FROM files ORDER BY path",
+        "SELECT path, hash, encoding, parse_status, error_ranges, language, line_count, line_ends, role, test_spans
+         FROM files ORDER BY path",
         &mut |r, o| {
             write!(
                 o,
-                "file\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "file\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 s(r, 0)?,
                 s(r, 1)?,
                 s(r, 2)?,
@@ -1913,6 +1927,8 @@ pub fn dump(conn: &Connection) -> Result<String> {
                 r.get::<_, String>(4)?,
                 r.get::<_, u32>(6)?,
                 blake3::hash(&r.get::<_, Vec<u8>>(7)?),
+                s(r, 8)?,
+                r.get::<_, String>(9)?,
                 s(r, 5)?
             )
             .ok();

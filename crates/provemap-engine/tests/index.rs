@@ -202,6 +202,10 @@ fn sample(root: &std::path::Path) {
     put(root, "target/t.toy", "def hidden\n");
     put(root, "node_modules/n.toy", "def hidden\n");
     put(root, "Build/x.toy", "def hidden\n");
+    // a built-in name in another case
+    put(root, "sub/Node_Modules/n.toy", "def hidden\n");
+    // the evidence that makes target/ a build directory
+    put(root, "Cargo.toml", "");
     put(root, "nested/n.toy", "def hidden\n");
     std::fs::create_dir_all(root.join("nested/.git")).unwrap();
     put(root, "bin.dat", b"\x00\x01binary");
@@ -237,6 +241,8 @@ fn a_full_build_applies_every_discovery_rule() {
         files_of(&d),
         [
             ".gitignore",
+            "Build/x.toy",
+            "Cargo.toml",
             "a.toy",
             "b.toy",
             "bom.toy",

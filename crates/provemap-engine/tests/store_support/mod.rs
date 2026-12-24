@@ -48,6 +48,8 @@ pub fn file(path: &str, hash: &str) -> FileRecord {
         size: 100,
         line_count: 1,
         line_ends: vec![],
+        role: "code".into(),
+        test_spans: vec![],
         mtime_ns: 0,
         hash: hash.into(),
         parse_status: "ok".into(),

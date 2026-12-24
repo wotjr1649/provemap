@@ -2,11 +2,14 @@
 //! re-resolve the invalidated sites and commit one version.
 
 use crate::confine::{FileRead, ReadError, Refusal, Root, check_rel, fold_case};
-use crate::discover::{Admission, Hidden, Rules, ambient_source, discover_with_rules, maybe_dir};
+use crate::discover::{
+    Admission, Hidden, Rules, ambient_source, build_evidence, discover_with_rules, maybe_dir,
+};
 use crate::model::{
     Anchor, Edge, EdgeKind, FileFacts, FileRecord, Reason, Site, SiteKey, Span, Status, Symbol,
     SymbolKey,
 };
+use crate::role;
 use crate::store::{
     self, FailedInputs, InputFailure, Progress, RehashOwed, StoreError, StoredFile, Writer,
 };
@@ -151,6 +154,8 @@ pub struct Extracted {
     pub symbols: Vec<Symbol>,
     pub sites: Vec<Site>,
     pub anchors: Vec<Anchor>,
+    /// Ranges that hold test code only (see [FileRecord::test_spans]).
+    pub test_spans: Vec<Span>,
 }
 
 /// A language's extractor and resolver. [Extractor::extract] runs on worker threads (architecture §10).
@@ -186,7 +191,7 @@ pub trait Extractor: Sync {
             .map(|(symbols, sites)| Extracted {
                 symbols,
                 sites,
-                anchors: vec![],
+                ..Extracted::default()
             })
     }
     /// Discard resolution caches after the transaction whose facts populated them rolls back.
@@ -1522,6 +1527,8 @@ impl<E: Extractor> Indexer<E> {
             packages |= pkg_path || unread || skipped_ambient || link || path.contains('~');
             let below = format!("{}/", path_identity(path));
             sweep |= is_dir
+                // outside a work tree these decide which directories beside them are indexed
+                || !admit.work_tree() && build_evidence(path.rsplit(['/', '\\']).next().unwrap_or(path))
                 || folded.split('/').any(|p| p == ".GIT")
                 || folded.rsplit('/').next() == Some(".GITIGNORE")
                 || keys
@@ -1719,6 +1726,7 @@ impl<E: Extractor> Indexer<E> {
         let language = extractor.language(&f.rel);
         let mut owner = extractor.owner(&f.rel);
         let label: String;
+        let role: &str;
         let mut lines = Vec::new();
         let (encoding, parse_status) = match decode(&f.bytes) {
             Decoded::Text { text, encoding } => {
@@ -1736,10 +1744,12 @@ impl<E: Extractor> Indexer<E> {
                 let failure = match extracted {
                     Ok(Ok(facts)) => {
                         let label = Self::label(&f.rel, owner, &text);
+                        let role = role::role(&f.rel, language.filter(|_| owner.is_some()), &text);
                         return Ok(Self::file_facts(
                             f,
                             hash,
                             label,
+                            role,
                             owner.is_some(),
                             encoding,
                             "ok",
@@ -1760,12 +1770,14 @@ impl<E: Extractor> Indexer<E> {
                     }
                 };
                 label = Self::label(&f.rel, owner, &text);
+                role = role::role(&f.rel, language.filter(|_| owner.is_some()), &text);
                 (encoding, failure.parse_status())
             }
             // the path alone decides: there is no text to read (S5-1)
             Decoded::Unsupported => {
                 owner = owner.filter(|o| *o != "markdown");
                 label = Self::label(&f.rel, owner, "");
+                role = role::role(&f.rel, language.filter(|_| owner.is_some()), "");
                 ("unknown", "unsupported_encoding")
             }
         };
@@ -1773,6 +1785,7 @@ impl<E: Extractor> Indexer<E> {
             f,
             hash,
             label,
+            role,
             owner.is_some(),
             encoding,
             parse_status,
@@ -1793,6 +1806,7 @@ impl<E: Extractor> Indexer<E> {
         f: FileRead,
         hash: String,
         language: String,
+        role: &str,
         owned: bool,
         encoding: &str,
         parse_status: &str,
@@ -1812,6 +1826,8 @@ impl<E: Extractor> Indexer<E> {
                 hash,
                 parse_status: parse_status.to_string(),
                 error_ranges: vec![],
+                role: role.to_string(),
+                test_spans: facts.test_spans,
             },
             symbols: facts.symbols,
             sites: facts.sites,

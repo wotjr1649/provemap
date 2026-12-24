@@ -79,6 +79,10 @@ pub struct FileRecord {
     pub hash: String,
     pub parse_status: String,
     pub error_ranges: Vec<Span>,
+    /// What the file is for (see [crate::role]).
+    pub role: String,
+    /// The byte ranges whose definitions are test code whatever the file's role: a Rust `#[cfg(test)]` module.
+    pub test_spans: Vec<Span>,
 }
 
 /// Everything extraction stores for one file.

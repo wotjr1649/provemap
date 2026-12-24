@@ -446,7 +446,7 @@ impl StaticQuery {
         Ok(Extracted {
             symbols,
             sites,
-            anchors: vec![],
+            ..Extracted::default()
         })
     }
 }

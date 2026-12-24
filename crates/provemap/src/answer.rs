@@ -1,11 +1,10 @@
 use crate::{Project, mcp};
 use anyhow::{Result, ensure};
 use provemap_engine::{
-    detect::{Kind, kind_of},
     display_text,
     fresh::read_fresh,
     index::{Decoded, Extractor, decode, hash},
-    markdown, query, settings,
+    markdown, query, role, settings, source_text,
     store::{self, MinVersion},
 };
 use serde_json::{Value, json};
@@ -28,7 +27,12 @@ fn escape(v: &mut Value) {
                     }
                 }
             }
-            m.values_mut().for_each(escape);
+            for (field, value) in m.iter_mut() {
+                match value {
+                    Value::String(s) if field == "snippet" => *s = source_text(s),
+                    _ => escape(value),
+                }
+            }
         }
         _ => (),
     }
@@ -57,12 +61,7 @@ fn decode_key(s: &str) -> Result<String> {
 /// `.env`, a key) may hold credentials and is answered by name and path: a client's own read rules do not bind this server.
 fn snippets(items: &mut Value, files: &BTreeMap<String, String>) {
     let owners = markdown::mixed();
-    let quoted = |path: &str| {
-        owners
-            .language(path)
-            .and_then(kind_of)
-            .is_some_and(|k| k != Kind::Data)
-    };
+    let quoted = |path: &str| role::quotable(owners.language(path));
     if let Some(list) = items.as_array_mut() {
         for item in list {
             let span = &item["item_span"];

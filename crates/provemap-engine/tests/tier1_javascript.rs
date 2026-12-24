@@ -301,9 +301,9 @@ fn the_javascript_pin_and_the_spec_digest_are_bumped_together() {
             provemap_engine::typescript::EXTRACTOR_VERSION,
             provemap_engine::typescript::RESOLVER_VERSION
         ),
-        (3, 3)
+        (4, 3)
     );
-    assert_eq!(components["extractor.typescript"], 3);
+    assert_eq!(components["extractor.typescript"], 4);
     assert_eq!(components["resolver.typescript"], 3);
 }
 

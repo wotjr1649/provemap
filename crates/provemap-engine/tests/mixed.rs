@@ -16,6 +16,7 @@ use provemap_engine::store::{self, Reader, Writer};
 use provemap_engine::toy::Toy;
 use provemap_engine::typescript::TypeScript;
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -2052,4 +2053,729 @@ fn dropping_a_dispatch_frees_its_members_after_a_typescript_site_resolved() {
         1,
         "the TypeScript member outlived its indexer"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// what answers stand on (change 0003, step 1b): file roles, target forms, locals
+
+fn graph(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let base = tmp(name);
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (path, text) in files {
+        put(&root, path, text);
+    }
+    common::indexer_with(&root, &data, provemap_engine::markdown::mixed())
+        .sweep()
+        .unwrap();
+    data
+}
+
+fn ask(data: &Path, tool: &str, args: Value) -> Value {
+    let page = Reader::open(data)
+        .unwrap()
+        .read(|c| provemap_engine::query::page(c, tool, &args, 0, 50))
+        .unwrap();
+    page.value
+}
+
+fn paths(answer: &Value) -> Vec<&str> {
+    let items = answer["items"].as_array().unwrap();
+    items.iter().map(|i| i["path"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn explore_orders_by_role_and_status_counts_roles() {
+    // every definition is a method, so all match by name alike and only the role orders them
+    let method = "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n";
+    let checks = "mod z;\n#[cfg(all(test, windows))]\nmod checks {\n    pub struct S;\n    impl S {\n        pub fn parse(&self) {}\n    }\n}\n";
+    let data = graph(
+        "roles_order",
+        &[
+            ("src/z.rs", method),
+            ("src/lib.rs", checks),
+            ("tests/a.rs", method),
+            ("tests/fixtures/f.rs", method),
+            (
+                "a.ts",
+                "// @generated\nexport class S {\n    parse() {}\n}\n",
+            ),
+            ("docs.md", "# Guide\n\n## parse\n"),
+            ("notes.json", "{}\n"),
+        ],
+    );
+    let answer = ask(&data, "explore", json!({"query": "parse"}));
+    assert_eq!(
+        paths(&answer),
+        [
+            "src/z.rs",
+            "docs.md",
+            "src/lib.rs",
+            "tests/a.rs",
+            "a.ts",
+            "tests/fixtures/f.rs",
+        ]
+    );
+    let status = ask(&data, "status", json!({}));
+    assert_eq!(
+        status["roles"],
+        json!({
+            "markdown": {"document": 1},
+            "rust": {"code": 2, "fixture": 1, "test": 1},
+            "typescript": {"data": 1, "generated": 1},
+        })
+    );
+}
+
+#[test]
+fn full_name_matches_are_one_rank_ordered_by_role() {
+    let top = "export function parse() {}\n";
+    let data = graph(
+        "full_name_order",
+        &[
+            (
+                "src/z.rs",
+                "pub struct S;\nimpl S {\n    pub fn parse(&self) {}\n}\n",
+            ),
+            ("src/top.ts", top),
+            ("src/render.ts", "export function render() {}\n"),
+            ("src/use.ts", "import { parse } from \"./top\";\n"),
+            (
+                "tests/a.ts",
+                "import { render as parse } from \"../src/render\";\n",
+            ),
+            ("tests/b.ts", top),
+            ("docs.md", "# parse\n"),
+            ("src/longer.ts", "export function parser() {}\n"),
+        ],
+    );
+    let answer = ask(&data, "explore", json!({"query": "parse"}));
+    // definitions before bindings, then code, documents and tests, then the exact qualified name before the others
+    assert_eq!(
+        paths(&answer),
+        [
+            "src/top.ts",
+            "src/render.ts",
+            "src/z.rs",
+            "docs.md",
+            "tests/b.ts",
+            "src/use.ts",
+            "tests/a.ts",
+            "src/longer.ts",
+        ]
+    );
+}
+
+#[test]
+fn only_what_every_build_without_tests_leaves_out_is_a_test_range() {
+    // the file, what it holds and whether that is test code
+    let forms = [
+        ("outer", "#[cfg(test)]\nmod m {}\n", true),
+        ("all", "#[cfg(all(unix, test))]\nmod m {}\n", true),
+        ("inner", "mod m {\n    #![cfg(test)]\n}\n", true),
+        ("file", "#![cfg(test)]\npub fn f() {}\n", true),
+        (
+            "beside",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\n#[cfg(test)]\nmod m {}\n",
+            true,
+        ),
+        (
+            "any",
+            "#[cfg(any(test, feature = \"x\"))]\nmod m {}\n",
+            false,
+        ),
+        ("not", "#[cfg(not(test))]\nmod m {}\n", false),
+        // the module is there without the condition of the `cfg_attr`
+        (
+            "feature",
+            "#[cfg_attr(feature = \"x\", cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "when_test",
+            "#[cfg_attr(test, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "debug",
+            "#[cfg_attr(debug_assertions, cfg(test))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested",
+            "#[cfg_attr(feature = \"x\", cfg_attr(test, cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "nested_in_test",
+            "#[cfg_attr(test, cfg_attr(feature = \"x\", cfg(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "listed",
+            "#[cfg_attr(feature = \"x\", allow(unused), cfg(all(test)))]\nmod m {}\n",
+            false,
+        ),
+        (
+            "inner_cfg_attr",
+            "mod m {\n    #![cfg_attr(feature = \"x\", cfg(test))]\n}\n",
+            false,
+        ),
+        (
+            "file_cfg_attr",
+            "#![cfg_attr(feature = \"x\", cfg(test))]\npub fn f() {}\n",
+            false,
+        ),
+    ];
+    let files: Vec<_> = forms
+        .iter()
+        .map(|(name, text, _)| (format!("src/{name}.rs"), *text))
+        .collect();
+    let files: Vec<_> = files.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let data = graph("test_ranges", &files);
+    let marked: Vec<String> = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            let sql = "SELECT path FROM files WHERE test_spans <> '[]' ORDER BY path";
+            let mut st = c.prepare(sql)?;
+            Ok(st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap()
+        .value;
+    let mut expected: Vec<String> = forms
+        .iter()
+        .filter(|form| form.2)
+        .map(|form| format!("src/{}.rs", form.0))
+        .collect();
+    expected.sort();
+    assert_eq!(marked, expected);
+}
+
+#[test]
+fn explore_lists_whatever_an_alias_stands_for() {
+    let data = graph(
+        "alias_kinds",
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"allowArbitraryExtensions":true}}"#,
+            ),
+            (
+                "web/m.ts",
+                "export function f() {}\nexport namespace N { export const c = 1; }\nexport enum E { A }\nexport class C { static s() {} }\n",
+            ),
+            ("web/types.d.ts", "export declare function v(): void;\n"),
+            ("web/notes.md", "# Title\n"),
+            (
+                "web/notes.d.md.ts",
+                "declare const page: number;\nexport default page;\n",
+            ),
+            (
+                "web/app.ts",
+                "import * as space from './m';\nimport req = require('./m');\nimport * as typed from './types';\nimport { f as named, N as grouped, E as listed, C as built } from './m';\nimport member = listed.A;\nimport inner = grouped.c;\nimport fixed = built.s;\nimport words from './notes.md';\nimport * as outside from 'package';\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod m;\nmod inline { pub mod deeper {} }\nuse crate::m as whole_file;\nuse crate::inline as block;\nuse self::inline::deeper as below;\nuse m::Kind::One as variant;\nuse m::run as function;\nuse m::Item as structure;\nuse crate as top;\nuse other_crate::thing as foreign;\n",
+            ),
+            (
+                "src/m.rs",
+                "pub enum Kind { One }\npub struct Item;\npub fn run() {}\n",
+            ),
+        ],
+    );
+    // every kind of thing an alias stands for; the last three stand for nothing, and the binding is the answer
+    for (alias, kind) in [
+        ("space", "module"),
+        ("req", "module"),
+        ("typed", "module"),
+        ("named", "function"),
+        ("grouped", "namespace"),
+        ("listed", "enum"),
+        ("built", "class"),
+        ("member", "enum_member"),
+        ("inner", "variable"),
+        ("fixed", "method"),
+        ("words", "variable"),
+        ("whole_file", "mod"),
+        ("block", "mod"),
+        ("below", "mod"),
+        ("variant", "variant"),
+        ("function", "fn"),
+        ("structure", "struct"),
+        ("outside", "import"),
+        ("top", "use"),
+        ("foreign", "use"),
+    ] {
+        let relations = ask(&data, "relations", json!({"target": alias}));
+        let key = &relations["target_resolution"]["key"];
+        assert_eq!(key["kind"], kind, "{alias}: {relations}");
+        let explore = ask(&data, "explore", json!({"query": alias}));
+        let listed = explore["items"].as_array().unwrap();
+        assert!(
+            listed.iter().any(|i| i["key"] == *key),
+            "{alias}: {explore}"
+        );
+    }
+}
+
+const FORMS: [(&str, &str); 6] = [
+    (
+        "src/lib.rs",
+        "mod shape;\nuse shape::Circle as Round;\npub fn run() -> u32 {\n    Round::new().area()\n}\n",
+    ),
+    (
+        "src/shape.rs",
+        "pub struct Circle;\nimpl Circle {\n    pub fn new() -> Circle {\n        Circle\n    }\n    pub fn area(&self) -> u32 {\n        1\n    }\n}\n",
+    ),
+    (
+        "web/a.ts",
+        "export class Store {\n    save() {}\n    keep() {}\n}\nexport function load() {}\n",
+    ),
+    (
+        "web/b.ts",
+        "import { load as fetchAll } from \"./a\";\nimport { load } from \"./a\";\nexport function go() {\n    fetchAll();\n    load();\n}\n",
+    ),
+    ("web/c.ts", "export class Other {\n    keep() {}\n}\n"),
+    // a binding whose qualified name is dotted
+    (
+        "web/d.ts",
+        "import * as a from \"./a\";\nexport namespace Wrap {\n    export import again = a.load;\n}\n",
+    ),
+];
+
+fn found(data: &Path, target: &str) -> String {
+    let answer = ask(data, "relations", json!({"target": target}));
+    let r = &answer["target_resolution"];
+    let key = |k: &Value| {
+        format!(
+            "{} {}",
+            k["path"].as_str().unwrap(),
+            k["qualified_name"].as_str().unwrap()
+        )
+    };
+    match r["status"].as_str().unwrap() {
+        "resolved" => key(&r["key"]),
+        "ambiguous" => {
+            let all: Vec<_> = r["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(key)
+                .collect();
+            all.join(", ")
+        }
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn any_reasonable_form_of_a_target_reaches_the_definition() {
+    let data = graph("target_forms", &FORMS);
+    let forms = [
+        ("save", "web/a.ts Store.save"),
+        ("save()", "web/a.ts Store.save"),
+        ("Store.save", "web/a.ts Store.save"),
+        ("Store::save", "web/a.ts Store.save"),
+        ("a.ts:save", "web/a.ts Store.save"),
+        ("web/a.ts:Store.save()", "web/a.ts Store.save"),
+        ("Circle::area", "src/shape.rs shape::Circle::area"),
+        ("Circle.area", "src/shape.rs shape::Circle::area"),
+        ("shape.rs:area", "src/shape.rs shape::Circle::area"),
+        ("area()", "src/shape.rs shape::Circle::area"),
+        // an import alias stands for the definition, and so does an import of the same name
+        ("fetchAll", "web/a.ts load"),
+        ("load", "web/a.ts load"),
+        ("Round", "src/shape.rs shape::Circle"),
+        // the alias in every other form a target takes
+        ("web/b.ts:fetchAll", "web/a.ts load"),
+        ("web/b.ts:fetchAll()", "web/a.ts load"),
+        ("b.ts:fetchAll", "web/a.ts load"),
+        ("web\\b.ts:fetchAll", "web/a.ts load"),
+        ("WEB/B.TS:fetchAll", "web/a.ts load"),
+        ("Wrap.again", "web/a.ts load"),
+        ("Wrap::again", "web/a.ts load"),
+        ("Wrap.again()", "web/a.ts load"),
+        ("d.ts:again", "web/a.ts load"),
+        ("d.ts:Wrap.again", "web/a.ts load"),
+        // and only inside the file it names
+        ("c.ts:fetchAll", "not_found"),
+        // several are listed, never one chosen
+        ("keep", "web/a.ts Store.keep, web/c.ts Other.keep"),
+        ("nothing::here", "not_found"),
+    ];
+    for (target, expected) in forms {
+        assert_eq!(found(&data, target), expected, "{target}");
+        // `explore` of the same text lists every definition `relations` reaches by it
+        let answer = ask(&data, "explore", json!({"query": target}));
+        let listed: Vec<_> = answer["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                format!(
+                    "{} {}",
+                    i["path"].as_str().unwrap(),
+                    i["qualified_name"].as_str().unwrap()
+                )
+            })
+            .collect();
+        if expected == "not_found" {
+            assert!(
+                !listed.contains(&"web/a.ts load".into()),
+                "{target}: {answer}"
+            );
+        } else {
+            for definition in expected.split(", ") {
+                assert!(listed.contains(&definition.into()), "{target}: {answer}");
+            }
+        }
+    }
+    for (query, path, name) in [
+        ("Circle::area", "src/shape.rs", "area"),
+        ("Circle.area", "src/shape.rs", "area"),
+        ("area()", "src/shape.rs", "area"),
+        ("shape.rs:area", "src/shape.rs", "area"),
+        ("fetchAll", "web/a.ts", "load"),
+        ("Round", "src/shape.rs", "Circle"),
+        ("load", "web/a.ts", "load"),
+        ("web/b.ts:fetchAll", "web/a.ts", "load"),
+        ("Wrap.again", "web/a.ts", "load"),
+    ] {
+        let answer = ask(&data, "explore", json!({"query": query}));
+        let first = &answer["items"][0];
+        assert_eq!(
+            (first["path"].as_str(), first["name"].as_str()),
+            (Some(path), Some(name)),
+            "{query}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn an_alias_stands_for_the_target_of_its_own_site() {
+    let data = graph(
+        "alias_own_site",
+        &[
+            (
+                "m.ts",
+                "function impl() {}\nexport { impl as a };\nexport default function main() {}\n",
+            ),
+            ("app.ts", "import a, { a as x } from './m';\na();\nx();\n"),
+            (
+                "ns.ts",
+                "import dflt, * as space from './m';\nimport { a as beside } from './m';\n",
+            ),
+            ("eq.ts", "function eqfn() {}\nexport = eqfn;\n"),
+            (
+                "req.ts",
+                "import req = require('./eq');\nimport { a as other } from './m';\n",
+            ),
+            (
+                "cfg.ts",
+                "export default class Config {\n    static default = new Config();\n    get() {\n        return Config.default;\n    }\n}\n",
+            ),
+            (
+                "anon.ts",
+                "import Config from './cfg';\nexport default class {\n    get() {\n        return Config.default;\n    }\n}\n",
+            ),
+            (
+                "asdef.ts",
+                "function chosen() {}\nexport { chosen as default };\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod m;\nuse m::{one, two as second};\nuse m::deep::{self};\nuse m::deep::deep as inner;\nuse m::deep::{self as module};\n",
+            ),
+            (
+                "src/m.rs",
+                "pub mod deep {\n    pub fn deep() {}\n}\npub fn one() {}\npub fn two() {}\n",
+            ),
+        ],
+    );
+    for (target, expected) in [
+        ("app.ts:a", "m.ts main"),
+        ("app.ts:x", "m.ts impl"),
+        ("a", "m.ts impl, m.ts main"),
+        ("x", "m.ts impl"),
+        ("ns.ts:dflt", "m.ts main"),
+        ("ns.ts:space", "m.ts m.ts"),
+        ("space", "m.ts m.ts"),
+        ("ns.ts:beside", "m.ts impl"),
+        ("req.ts:req", "eq.ts eqfn"),
+        ("req", "eq.ts eqfn"),
+        ("req.ts:other", "m.ts impl"),
+        // the declared item itself, not a name its body mentions
+        ("m.ts:default", "m.ts main"),
+        ("cfg.ts:default", "cfg.ts Config, cfg.ts Config.default"),
+        // an anonymous default declares nothing to stand for
+        ("anon.ts:default", "anon.ts default"),
+        ("asdef.ts:default", "asdef.ts chosen"),
+        (
+            "default",
+            "asdef.ts chosen, cfg.ts Config, cfg.ts Config.default, m.ts main, anon.ts default",
+        ),
+        ("lib.rs:one", "src/m.rs m::one"),
+        ("lib.rs:second", "src/m.rs m::two"),
+        ("lib.rs:deep", "src/m.rs m::deep"),
+        ("lib.rs:inner", "src/m.rs m::deep::deep"),
+        ("inner", "src/m.rs m::deep::deep"),
+        // `{self as name}` has no reference of its own, so it stays a binding
+        ("lib.rs:module", "src/lib.rs module"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+}
+
+#[test]
+fn a_bare_name_lists_every_definition_of_it() {
+    let data = graph(
+        "bare_name",
+        &[
+            ("n.ts", "export function core() {}\n"),
+            ("svc.ts", "export class Svc {\n    core() {}\n}\n"),
+            ("tests/t.ts", "export function core() {}\n"),
+            (
+                "use.ts",
+                "import { core as kernel } from './n';\nexport function solo() {\n    kernel();\n}\n",
+            ),
+        ],
+    );
+    // the exact qualified names first, then by role
+    let all = "n.ts core, tests/t.ts core, svc.ts Svc.core";
+    for (target, expected) in [
+        ("core", all),
+        ("core()", all),
+        ("Svc.core", "svc.ts Svc.core"),
+        ("solo", "use.ts solo"),
+        ("kernel", "n.ts core"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+}
+
+#[test]
+fn an_import_that_repeats_a_declared_name_stands_for_its_definition() {
+    let data = graph(
+        "repeated_name",
+        &[
+            (
+                "lib.ts",
+                "export function thing() {}\nexport function helper() {}\nexport function other() {}\nexport function both() {}\n",
+            ),
+            ("a.ts", "import { thing } from './lib';\nthing();\n"),
+            (
+                "b.ts",
+                "import { thing } from './lib';\nimport { other as helper } from './lib';\nthing();\nhelper();\n",
+            ),
+            ("c.ts", "import { both } from './lib';\n"),
+            ("d.ts", "import { both } from 'elsewhere';\n"),
+            ("Cargo.toml", "[package]\nname = \"app\"\n"),
+            ("src/lib.rs", "pub fn run() {}\n"),
+            ("src/main.rs", "use app::run;\nfn main() {\n    run();\n}\n"),
+        ],
+    );
+    for (target, expected) in [
+        ("thing", "lib.ts thing"),
+        // the import of `other` under this name is a definition of the name too
+        ("helper", "lib.ts helper, lib.ts other"),
+        // only the import without a proven definition is listed as itself
+        ("both", "lib.ts both, d.ts both"),
+        ("run", "src/lib.rs run"),
+    ] {
+        assert_eq!(found(&data, target), expected, "{target}");
+    }
+    let answer = ask(
+        &data,
+        "relations",
+        json!({"target": "thing", "direction": "in", "kinds": ["calls"]}),
+    );
+    assert_eq!(answer["edges"].as_array().unwrap().len(), 2, "{answer}");
+}
+
+#[test]
+fn an_alias_the_resolver_cannot_choose_keeps_a_name_ambiguous() {
+    let data = graph(
+        "unchosen_alias",
+        &[
+            ("Cargo.toml", "[package]\nname = \"app\"\n"),
+            (
+                "src/lib.rs",
+                "pub fn alone() {}\npub mod a;\npub mod d;\npub mod e;\n",
+            ),
+            (
+                "src/a.rs",
+                "#[cfg(unix)]\npub fn other() {}\n#[cfg(windows)]\npub fn other() {}\n",
+            ),
+            (
+                "src/d.rs",
+                "use crate::a::other as alone;\npub fn go() {\n    alone();\n}\n",
+            ),
+            // leads nowhere in the repository, so it stays left out
+            ("src/e.rs", "use other_crate::alone;\n"),
+        ],
+    );
+    assert_eq!(found(&data, "alone"), "src/lib.rs alone, src/d.rs d::alone");
+}
+
+#[test]
+fn a_renamed_self_of_a_module_of_the_repository_keeps_a_name_ambiguous() {
+    let data = graph(
+        "renamed_self",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn b() {}\npub fn deep() {}\npub fn twin() {}\npub fn up() {}\npub fn root() {}\npub fn outside() {}\npub fn here() {}\npub fn same() {}\npub fn starred() {}\npub fn sibling() {}\npub mod a;\npub mod d;\n",
+            ),
+            (
+                "src/a.rs",
+                // the resolver sees neither `inner::a`, which the macro makes
+                "pub mod inner {\n    macro_rules! mk {\n        () => {\n            pub fn a() {}\n            pub mod a {}\n        };\n    }\n    mk!();\n}\n#[cfg(unix)]\npub mod t {}\n#[cfg(windows)]\npub mod t {}\n",
+            ),
+            (
+                "src/d.rs",
+                // an unrenamed `{self}` is found by the module's own name; `other_crate` leads nowhere in the repository
+                "use crate::a::{self};\nuse crate::a::{self as b};\nuse crate::{a::{inner::{self as deep}}};\nuse crate::a::t::{self as twin};\nuse crate::{self as root};\nuse other_crate::{self as outside};\npub mod k {\n    use super::{self as up};\n}\nuse self::{self as here};\nuse crate::a::{inner::a, self as same};\nuse crate::a::{\n    inner::a::*, // another `a` before the new name\n    self as starred,\n};\nuse crate::a::{inner::a::{self}, /* `inner::a::` is no member */ self as sibling};\n",
+            ),
+        ],
+    );
+    for (name, expected) in [
+        ("b", "src/lib.rs b, src/d.rs d::b"),
+        ("deep", "src/lib.rs deep, src/d.rs d::deep"),
+        ("twin", "src/lib.rs twin, src/d.rs d::twin"),
+        ("up", "src/lib.rs up, src/d.rs d::k::up"),
+        ("root", "src/lib.rs root, src/d.rs d::root"),
+        ("outside", "src/lib.rs outside"),
+        ("same", "src/lib.rs same, src/d.rs d::same"),
+        ("starred", "src/lib.rs starred, src/d.rs d::starred"),
+        ("here", "src/lib.rs here, src/d.rs d::here"),
+        ("sibling", "src/lib.rs sibling, src/d.rs d::sibling"),
+        ("a", "src/lib.rs a"),
+    ] {
+        assert_eq!(found(&data, name), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_name_that_stands_for_hundreds_of_definitions_is_still_explored() {
+    let modules: Vec<_> = (0..520)
+        .flat_map(|i| {
+            [
+                (
+                    format!("m{i}.ts"),
+                    format!("export default function f{i}() {{}}\n"),
+                ),
+                (format!("u{i}.ts"), format!("import thing from './m{i}';\n")),
+            ]
+        })
+        .collect();
+    let files: Vec<_> = modules
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let data = graph("many_aliases", &files);
+    let answer = ask(&data, "explore", json!({"query": "thing"}));
+    assert_eq!(answer["items"][0]["name"], "f0", "{answer}");
+}
+
+#[test]
+fn locals_and_parameters_are_answered_only_by_position() {
+    let data = graph(
+        "locals",
+        &[
+            (
+                "l.ts",
+                "export const shared = 1;\nexport class Box {\n    constructor(private width: number) {\n        const scratch = width;\n    }\n}\nexport function take<Kind>(arg: number) {\n    const inner = arg + shared;\n    return inner;\n}\nif (shared) {\n    const blocked = 2;\n}\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn f(param: u32) -> u32 {\n    let local = param;\n    local\n}\n",
+            ),
+        ],
+    );
+    for name in [
+        "inner", "arg", "scratch", "blocked", "Kind", "param", "local",
+    ] {
+        let answer = ask(&data, "explore", json!({"query": name}));
+        assert_eq!(answer["items"], json!([]), "{name}");
+        assert_eq!(found(&data, name), "not_found", "{name}");
+    }
+    assert_eq!(found(&data, "shared"), "l.ts shared");
+    let answer = ask(&data, "explore", json!({"query": "width"}));
+    let kinds: Vec<_> = answer["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["parameter"], "a parameter property is a member");
+
+    let targets = |target: Value| -> Vec<String> {
+        let answer = ask(
+            &data,
+            "relations",
+            json!({"target": target, "direction": "out"}),
+        );
+        let edges = answer["edges"].as_array().unwrap();
+        let mut names: Vec<_> = edges
+            .iter()
+            .filter_map(|e| e["to"]["key"]["qualified_name"].as_str())
+            .map(String::from)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    assert_eq!(targets(json!("take")), ["shared"]);
+    assert_eq!(targets(json!("f")), Vec::<String>::new());
+    let answer = ask(&data, "explore", json!({"query": "f"}));
+    assert_eq!(
+        answer["items"][0]["edge_counts"]["resolved"],
+        json!(0),
+        "{answer}"
+    );
+    // asked by position, they are there, and their keys can be followed
+    assert!(targets(json!("l.ts")).contains(&"take.arg".to_string()));
+    let file = ask(
+        &data,
+        "relations",
+        json!({"target": "src/lib.rs", "direction": "out"}),
+    );
+    let edges = file["edges"].as_array().unwrap();
+    let key = edges
+        .iter()
+        .map(|e| e["to"]["key"].clone())
+        .find(|k| k["kind"] == json!("local"))
+        .unwrap();
+    let users = ask(
+        &data,
+        "relations",
+        json!({"target": key, "direction": "in"}),
+    );
+    assert!(!users["edges"].as_array().unwrap().is_empty(), "{users}");
+    // the key of a line, as an answer about `path:line` returns it, asks about the same place
+    let span = Reader::open(&data)
+        .unwrap()
+        .read(|c| provemap_engine::store::line_span(c, "src/lib.rs", 3))
+        .unwrap()
+        .value;
+    let of_line = |target: Value| {
+        ask(
+            &data,
+            "relations",
+            json!({"target": target, "direction": "out", "line_span": span}),
+        )
+    };
+    let by_text = of_line(json!("src/lib.rs:3"));
+    assert_eq!(
+        by_text["edges"][0]["to"]["key"]["qualified_name"],
+        "f::local"
+    );
+    let by_key = of_line(by_text["target_resolution"]["key"].clone());
+    assert_eq!(by_key["edges"], by_text["edges"], "{by_key}");
 }

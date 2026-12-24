@@ -195,16 +195,79 @@ fn in_counts(c: &Connection, key: &Key) -> Result<Value> {
     Ok(counts_json(counts[0], counts[1], None))
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// locals and bindings
+
+/// The condition on a `symbols` row `t` that it is a local or a parameter. Such a row is stored for the resolvers, is no
+/// search result, and shows in an answer only when it is asked for by position.
+fn local_sql(t: &str) -> String {
+    use crate::{rust::kind as rust, typescript::kind as ts};
+    format!(
+        "({t}.kind IN ('{}', '{}', '{}') OR {t}.kind = '{}' AND {t}.attributes NOT LIKE '%\"property\"%'
+         OR {t}.kind = '{}' AND {t}.attributes LIKE '%\"local\"%')",
+        rust::LOCAL,
+        rust::GENERIC,
+        ts::TYPE_PARAMETER,
+        ts::PARAMETER,
+        ts::VARIABLE
+    )
+}
+
+/// The condition on the symbol kind `column` that it only binds a name to something declared elsewhere.
+fn binding_sql(column: &str) -> String {
+    format!("{column} IN ('{}')", bindings().join("', '"))
+}
+
+fn is_binding(kind: &str) -> bool {
+    bindings().contains(&kind)
+}
+
+/// The symbol kinds that only bind a name: an import, a use or an export of something.
+fn bindings() -> [&'static str; 6] {
+    use crate::{rust::kind as rust, typescript::kind as ts};
+    [
+        rust::USE,
+        rust::USE_GLOB,
+        ts::IMPORT,
+        ts::IMPORT_ALIAS,
+        ts::EXPORT,
+        ts::EXPORT_STAR,
+    ]
+}
+
+fn is_local(c: &Connection, key: &Key) -> Result<bool> {
+    let sql = format!(
+        "SELECT {} FROM symbols AS s WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
+        local_sql("s")
+    );
+    Ok(c.prepare_cached(&sql)?
+        .query_row(
+            params![key.path, key.kind, key.qualified_name, key.ordinal],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// The symbols of files, for the innermost definition around a site.
 #[derive(Default)]
-struct Owners(HashMap<String, Vec<(Key, i64, i64)>>);
+struct Owners {
+    /// A local may own a site only when the answer was asked for by position.
+    locals: bool,
+    files: HashMap<String, Vec<(Key, i64, i64)>>,
+}
 
 impl Owners {
     fn symbols(&mut self, c: &Connection, path: &str) -> Result<&Vec<(Key, i64, i64)>> {
-        if !self.0.contains_key(path) {
-            let mut stmt = c.prepare_cached(
-                "SELECT kind, qualified_name, ordinal, item_start, item_end FROM symbols WHERE path = ?1",
-            )?;
+        if !self.files.contains_key(path) {
+            let hidden = if self.locals {
+                String::new()
+            } else {
+                format!(" AND NOT {}", local_sql("s"))
+            };
+            let mut stmt = c.prepare_cached(&format!(
+                "SELECT kind, qualified_name, ordinal, item_start, item_end FROM symbols AS s WHERE path = ?1{hidden}"
+            ))?;
             let rows = stmt
                 .query_map([path], |r| {
                     Ok((
@@ -219,9 +282,9 @@ impl Owners {
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            self.0.insert(path.into(), rows);
+            self.files.insert(path.into(), rows);
         }
-        Ok(&self.0[path])
+        Ok(&self.files[path])
     }
 
     /// The definition with the smallest item span that contains the site (ties: the later start, then key order).
@@ -312,6 +375,13 @@ fn duplicate_anchor(
 // ---------------------------------------------------------------------------------------------------------------------
 // explore
 
+/// Where a hit's role puts it: code, documents, tests, then fixtures and generated files, then data. A definition in a
+/// test range of its file (`files.test_spans`) is a test.
+const ROLE_ORDER: &str = "max(CASE f.role WHEN 'code' THEN 0 WHEN 'document' THEN 1 WHEN 'test' THEN 2
+         WHEN 'fixture' THEN 3 WHEN 'generated' THEN 3 ELSE 4 END,
+     CASE WHEN hit.t = 's' AND f.test_spans <> '[]' AND EXISTS (SELECT 1 FROM json_each(f.test_spans) AS m
+         WHERE hit.start >= json_extract(m.value, '$[0]') AND hit.start < json_extract(m.value, '$[1]')) THEN 2 ELSE 0 END)";
+
 /// The FTS5 trigram query of `text`: its words of at least three characters, each quoted, all required. `None` when no word
 /// is long enough (trigram search needs 3; shorter names match by exact and prefix lookups only).
 fn fts_query(text: &str) -> Option<String> {
@@ -338,18 +408,26 @@ fn explore(
         bind(&mut p, Sql::Text(format!("{q}\u{10FFFF}"))),
         bind(&mut p, Sql::Text(fold_case(q))),
     );
+    // `name()` asks for `name`
+    let called = q.strip_suffix("()").unwrap_or(q);
+    let (ps, pshi) = (
+        bind(&mut p, Sql::Text(called.into())),
+        bind(&mut p, Sql::Text(format!("{called}\u{10FFFF}"))),
+    );
     let sym = |rank: u8, cond: String| {
         format!(
-            "SELECT 's', path, kind, qualified_name, ordinal, name_start, {rank} FROM symbols WHERE {cond}"
+            "SELECT 's', path, kind, qualified_name, ordinal, name_start, {rank} FROM symbols AS s
+             WHERE ({cond}) AND NOT {}",
+            local_sql("s")
         )
     };
     let mut hits = vec![
-        sym(0, format!("qualified_name = {pq}")),
-        sym(1, format!("name = {pq}")),
-        sym(2, format!("name >= {pq} AND name < {phi}")),
+        sym(0, format!("qualified_name = {ps}")),
+        sym(1, format!("name = {ps}")),
+        sym(2, format!("name >= {ps} AND name < {pshi}")),
         sym(
             2,
-            format!("qualified_name >= {pq} AND qualified_name < {phi}"),
+            format!("qualified_name >= {ps} AND qualified_name < {pshi}"),
         ),
         format!(
             "SELECT 'f', path, '@file', path, 0, 0, CASE WHEN path = {pq} THEN 0 ELSE 1 END FROM files WHERE folded_path = {pfold}"
@@ -358,6 +436,51 @@ fn explore(
             "SELECT 'f', path, '@file', path, 0, 0, 2 FROM files WHERE path >= {pq} AND path < {phi}"
         ),
     ];
+    let (name, dotted) = spoken(called);
+    if name != called {
+        let cond = spoken_sql(
+            &bind(&mut p, Sql::Text(name)),
+            &bind(&mut p, Sql::Text(dotted)),
+        );
+        hits.push(sym(1, cond));
+    }
+    if let Some((file, rest)) = file_form(called) {
+        let (name, dotted) = spoken(rest);
+        let cond = format!(
+            "{} AND {}",
+            spoken_sql(
+                &bind(&mut p, Sql::Text(name)),
+                &bind(&mut p, Sql::Text(dotted))
+            ),
+            file_sql(
+                "path",
+                &bind(&mut p, Sql::Text(fold_case(&file.replace('\\', "/"))))
+            )
+        );
+        hits.push(sym(1, cond));
+    }
+    // an import alias stands for its definition, by every form of the text that `relations` reads a binding by
+    let (cond, named) = alias_condition(called);
+    let aliased: bool = c
+        .prepare_cached(&format!(
+            "SELECT EXISTS (SELECT 1 FROM symbols AS s WHERE ({cond}) AND {})",
+            may_alias_sql("s")
+        ))?
+        .query_row(params_from_iter(&named), |r| r.get(0))?;
+    let aliases = if aliased {
+        alias_definitions(c, &cond, &named)?.0
+    } else {
+        HashMap::new()
+    };
+    let definitions: BTreeSet<&Key> = aliases.values().collect();
+    if !definitions.is_empty() {
+        // one arm for all of them: a compound SELECT holds at most 500
+        let list = bind(&mut p, Sql::Text(keys_json(definitions)));
+        hits.push(format!(
+            "SELECT 's', s.path, s.kind, s.qualified_name, s.ordinal, s.name_start, 1
+             FROM json_each({list}) AS j CROSS JOIN {KEY_SYMBOL}"
+        ));
+    }
     // path#anchor: every split at a '#', since a path may contain one
     for (i, _) in q.match_indices('#') {
         let (path, anchor) = (&q[..i], &q[i + 1..]);
@@ -387,7 +510,9 @@ fn explore(
         let from = "FROM names_fts JOIN names n ON n.id = names_fts.rowid";
         hits.push(format!(
             "SELECT 's', s.path, s.kind, s.qualified_name, s.ordinal, s.name_start, 3 {from}
-             JOIN symbols s ON s.path = n.path AND (s.name = n.text OR s.qualified_name = n.text) WHERE names_fts MATCH {pm}"
+             JOIN symbols s ON s.path = n.path AND (s.name = n.text OR s.qualified_name = n.text) WHERE names_fts MATCH {pm}
+             AND NOT {}",
+            local_sql("s")
         ));
         hits.push(format!(
             "SELECT 'a', a.path, '@anchor', a.anchor, 0, a.start,
@@ -407,13 +532,18 @@ fn explore(
         bind(&mut p, Sql::Integer(limit as i64 + 1)),
         bind(&mut p, Sql::Integer(offset as i64)),
     );
+    // a hit is found by several arms: they are grouped first, so the file is read and the order computed once for each
     let sql = format!(
-        "WITH hit(t, path, kind, qn, ord, start, rank) AS ({})
-         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, min(hit.rank) AS r
-         FROM hit JOIN files f ON f.path = hit.path{lang}
-         GROUP BY hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start
-         ORDER BY r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
-        hits.join(" UNION ALL ")
+        "WITH hit(t, path, kind, qn, ord, start, rank) AS ({}),
+         one AS MATERIALIZED (SELECT t, path, kind, qn, ord, start, min(rank) AS r FROM hit
+             GROUP BY t, path, kind, qn, ord, start)
+         SELECT hit.t, hit.path, hit.kind, hit.qn, hit.ord, hit.start, {ROLE_ORDER} AS o
+         FROM one AS hit JOIN files f ON f.path = hit.path{lang}
+         ORDER BY max(hit.r, 1), {}, o, hit.r, hit.path, hit.start, hit.kind, hit.qn, hit.ord, hit.t LIMIT {pl} OFFSET {po}",
+        hits.join(" UNION ALL "),
+        // Ranks 0 (an exact qualified name or path) and 1 (every other match of the full name) are one rank: within it the
+        // definitions come before the bindings, then the role orders, and only then the exact one goes first.
+        binding_sql("hit.kind")
     );
     let rows = c
         .prepare(&sql)?
@@ -481,6 +611,29 @@ fn explore(
     Ok((body, more))
 }
 
+/// The condition on `symbols`, and its parameters, that a row is named `called`: as a name, and for a text with a
+/// separator also as a qualified name, a `Type::method` / `Type.method` ending and `file:name`. Each term is read by the
+/// index of the name or of the qualified name.
+fn alias_condition(called: &str) -> (String, Vec<String>) {
+    let mut cond = "name = ?1".to_owned();
+    let mut p = vec![called.to_owned()];
+    if called.contains(['.', ':']) {
+        let (name, dotted) = spoken(called);
+        cond += &format!(" OR qualified_name = ?1 OR ({})", spoken_sql("?2", "?3"));
+        p.extend([name, dotted]);
+    }
+    if let Some((file, rest)) = file_form(called) {
+        let (name, dotted) = spoken(rest);
+        cond += &format!(
+            " OR ({} AND {})",
+            spoken_sql("?4", "?5"),
+            file_sql("path", "?6")
+        );
+        p.extend([name, dotted, fold_case(&file.replace('\\', "/"))]);
+    }
+    (cond, p)
+}
+
 /// The outgoing edges of `key` by status: for a file all its sites, for a definition the sites it owns (the innermost definition).
 fn out_counts(c: &Connection, owners: &mut Owners, key: &Key, anchor: bool) -> Result<Value> {
     let mut counts = [0; 3];
@@ -533,6 +686,8 @@ const EDGE_COLS: &str = "e.site_path, e.site_start, e.site_end, e.site_kind, e.k
 struct EdgeFilter {
     kinds: Vec<String>,
     statuses: Vec<String>,
+    /// Whether edges that lead only to locals are wanted.
+    locals: bool,
 }
 
 impl EdgeFilter {
@@ -545,8 +700,24 @@ impl EdgeFilter {
         if !self.statuses.is_empty() {
             out += &format!(" AND e.status IN ({})", in_list(p, &self.statuses));
         }
+        if !self.locals {
+            out += &without_local_edges();
+        }
         out
     }
+}
+
+/// The clause on the edge alias `e` that drops an edge whose targets are all locals.
+fn without_local_edges() -> String {
+    const SITE: &str =
+        "x.site_path = e.site_path AND x.site_start = e.site_start AND x.site_end = e.site_end
+         AND x.site_kind = e.site_kind";
+    format!(
+        " AND (NOT EXISTS (SELECT 1 FROM edge_targets x WHERE {SITE}) OR EXISTS (SELECT 1 FROM edge_targets x
+         LEFT JOIN symbols y ON y.path = x.path AND y.kind = x.kind AND y.qualified_name = x.qualified_name
+              AND y.ordinal = x.ordinal WHERE {SITE} AND NOT coalesce({}, 0)))",
+        local_sql("y")
+    )
 }
 
 fn edge_rows(c: &Connection, sql: &str, p: Vec<Sql>) -> Result<Vec<EdgeRow>> {
@@ -670,6 +841,17 @@ fn out_edges(
         }
         _ => owned_edges(c, owners, key, filter, need),
     }
+}
+
+/// The targets an answer lists: without the locals, unless it was asked for by position.
+fn shown_targets(c: &Connection, e: &EdgeRow, locals: bool) -> Result<Vec<Key>> {
+    let mut out = vec![];
+    for key in edge_targets(c, e)? {
+        if locals || !is_local(c, &key)? {
+            out.push(key);
+        }
+    }
+    Ok(out)
 }
 
 fn edge_targets(c: &Connection, e: &EdgeRow) -> Result<Vec<Key>> {
@@ -845,12 +1027,77 @@ fn resolve_target(c: &Connection, args: &Value) -> Result<(Value, Option<Key>)> 
             ));
         }
     }
-    // a qualified name
-    let mut stmt = c.prepare_cached(
-        "SELECT path, kind, qualified_name, ordinal FROM symbols WHERE qualified_name = ?1 ORDER BY path, name_start, kind, ordinal",
-    )?;
-    let mut keys = stmt
-        .query_map([text], |r| {
+    // a name, in any of the forms an agent writes it
+    let (how, mut keys) = named_targets(c, text)?;
+    Ok(match keys.len() {
+        0 => missing(reason),
+        1 => found(how, keys.remove(0)),
+        _ => ambiguous(how, keys),
+    })
+}
+
+/// The condition of `Type::method`, `Type.method` or a bare name on `symbols`: the name `?1`, and the qualified name
+/// ends with the dotted form `?2` (see [spoken]).
+fn spoken_sql(name: &str, dotted: &str) -> String {
+    format!(
+        "name = {name} AND (replace(qualified_name, '::', '.') = {dotted}
+         OR substr(replace(qualified_name, '::', '.'), -length({dotted}) - 1) = '.' || {dotted})"
+    )
+}
+
+/// The name and the dotted form of a target written `Type::method`, `Type.method` or `method`.
+fn spoken(text: &str) -> (String, String) {
+    let dotted = text.replace("::", ".");
+    let name = dotted.rsplit('.').next().unwrap_or_default().to_owned();
+    (name, dotted)
+}
+
+/// `file:name`, split at the last `:` that is not part of a `::`.
+fn file_form(text: &str) -> Option<(&str, &str)> {
+    let b = text.as_bytes();
+    let at = (1..b.len()).rev().find(|&i| {
+        b[i] == b':' && b[i - 1] != b':' && b.get(i + 1).is_some_and(|&next| next != b':')
+    })?;
+    Some((&text[..at], &text[at + 1..]))
+}
+
+/// The condition that `column` holds the path of an indexed file that `folded` names in full or by its last parts.
+fn file_sql(column: &str, folded: &str) -> String {
+    format!(
+        "{column} IN (SELECT path FROM files WHERE folded_path = {folded}
+         OR substr(folded_path, -length({folded}) - 1) = '/' || {folded})"
+    )
+}
+
+/// Whether [`alias_definitions`] can find anything for the symbol: a `use` or an export may have its reference elsewhere in
+/// the statement, another binding only at its own name. Asked first, as the statement is costly and most names bound in a
+/// thousand files are a package's, which lead nowhere.
+fn may_alias_sql(symbol: &str) -> String {
+    format!(
+        "{} AND ({symbol}.kind IN ('{}', '{}') OR EXISTS (SELECT 1 FROM edge_targets t WHERE t.site_path = {symbol}.path
+             AND t.site_start = {symbol}.name_start AND t.site_end = {symbol}.name_end))",
+        binding_sql(&format!("{symbol}.kind")),
+        crate::rust::kind::USE,
+        crate::typescript::kind::EXPORT,
+    )
+}
+
+/// The definitions and bindings (never locals) that meet `cond`, and whether one of them [may
+/// stand](may_alias_sql) for a definition.
+fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bool)> {
+    let sql = format!(
+        "SELECT path, kind, qualified_name, ordinal, {}
+         FROM symbols AS s WHERE ({cond}) AND NOT {}
+         -- `+path`: ordered by the key itself, SQLite reads the whole table rather than the index of the name
+         ORDER BY +path, name_start, kind, ordinal",
+        may_alias_sql("s"),
+        local_sql("s")
+    );
+    let mut aliased = false;
+    let keys = c
+        .prepare_cached(&sql)?
+        .query_map(params_from_iter(p), |r| {
+            aliased |= r.get::<_, bool>(4)?;
             Ok(Key {
                 path: r.get(0)?,
                 kind: r.get(1)?,
@@ -859,11 +1106,252 @@ fn resolve_target(c: &Connection, args: &Value) -> Result<(Value, Option<Key>)> 
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(match keys.len() {
-        0 => missing(reason),
-        1 => found("qualified_name", keys.remove(0)),
-        _ => ambiguous("qualified_name", keys),
-    })
+    Ok((keys, aliased))
+}
+
+/// The whole path of the Rust site `site` as written: the segments its qualifier holds before the first tag, and its name.
+/// `::` alone is the qualifier of a path that starts with it.
+fn site_path_sql(site: &str) -> String {
+    let before = format!(
+        "substr(coalesce({site}.qualifier, ''), 1, instr(coalesce({site}.qualifier, '') || '.', '.') - 1)"
+    );
+    format!("iif({before} IN ('', '::'), {before}, {before} || '::') || {site}.name")
+}
+
+/// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
+/// site, or for `export default` of a declaration the declared item. A binding whose own site is not proven has no entry.
+/// With them, the bindings that lead somewhere in the repository: the own site has a `resolved` or `candidate` edge, or for
+/// a renamed `use a::{self as c}` the segment before `self` has one or is `self`, `super` or `crate`.
+/// One statement, as a name can be bound in a thousand files.
+fn alias_definitions(
+    c: &Connection,
+    cond: &str,
+    p: &[String],
+) -> Result<(HashMap<Key, Key>, HashSet<Key>)> {
+    // the reference at the binding's own name
+    const NAMED: &str = "x.path = b.path AND x.start = b.name_start AND x.end = b.name_end";
+    // a declaration inside the binding's own statement that its signature points at
+    const DECLARED: &str = "d.path = b.path AND b.signature = 'local' || char(9) || d.name_start
+        AND d.name_start >= b.item_start AND d.name_start < b.item_end AND d.kind NOT IN ('export', 'export_star')";
+    let sql = format!(
+        "WITH every AS NOT MATERIALIZED (SELECT * FROM symbols AS s WHERE ({cond}) AND {}),
+         -- the forms whose reference may be elsewhere in the statement; an import's is always at its name
+         b AS MATERIALIZED (SELECT * FROM every WHERE kind IN ('{use_}', '{export}')),
+         -- `use a::{{self as c}}`: with the segment before `self`, where `c` is another name
+         -- `prefix` is the path before `self` as written, without the mark of a block, and `module` its last segment
+         renamed(path, kind, qn, ord, name, name_start, prefix, module) AS (
+             SELECT path, kind, qualified_name, ordinal, name, name_start, prefix,
+                 substr(prefix, length(rtrim(prefix, replace(prefix, ':', ''))) + 1)
+             FROM (SELECT *, iif(written LIKE '@%', substr(written, instr(written, '::') + 2), written) AS prefix
+                 FROM (SELECT *, substr(signature, 1, length(signature) - length('::self')) AS written FROM b
+                     WHERE kind = '{use_}' AND signature LIKE '%::self'))),
+         -- `stands`: whether the reference can make the binding stand for its target, or only lead somewhere
+         own(path, kind, qn, ord, site_path, site_start, site_end, site_kind, stands) AS (
+             -- an import, an export specifier and a `use` without `as` have the reference at their own name; a name
+             -- that leads nowhere, as of a package, has no row in edge_targets, which is asked first
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, t.site_path, t.site_start, t.site_end, t.site_kind, 1
+             FROM every AS b CROSS JOIN edge_targets t
+                 ON t.site_path = b.path AND t.site_start = b.name_start AND t.site_end = b.name_end
+             UNION ALL
+             -- `use a::b as c`: the last segment of the path, the one of that name closest before `as`
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind, 1
+             FROM b JOIN sites y ON y.path = b.path AND y.start >= b.item_start AND y.start < b.name_start
+                 AND y.name = substr(b.signature, length(rtrim(b.signature, replace(b.signature, ':', ''))) + 1)
+             WHERE b.kind = 'use' AND NOT EXISTS (SELECT 1 FROM sites x WHERE {NAMED})
+                 AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path AND z.start > y.start
+                     AND z.start < b.name_start AND z.name = y.name)
+             UNION ALL
+             -- `export default x` and `export = x`: the one reference the statement holds
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, y.path, y.start, y.end, y.kind, 1
+             FROM b JOIN sites y ON y.path = b.path AND y.start >= b.item_start AND y.start < b.item_end
+             WHERE b.kind = 'export' AND b.signature IS NOT 'none' AND NOT EXISTS (SELECT 1 FROM sites x WHERE {NAMED})
+                 AND NOT EXISTS (SELECT 1 FROM symbols d WHERE {DECLARED})
+                 AND (SELECT count(*) FROM sites z WHERE z.path = b.path AND z.start >= b.item_start
+                     AND z.start < b.item_end) = 1
+             UNION ALL
+             -- the segment before a renamed `self`: the site closest before the new name whose whole path is the one
+             -- before `self`, so never one of another member of the group, as of `inner::a` beside `a`
+             SELECT r.path, r.kind, r.qn, r.ord, y.path, y.start, y.end, y.kind, 0
+             FROM renamed AS r JOIN sites y ON y.path = r.path AND y.start < r.name_start AND y.name = r.module
+                 AND {path_y} = r.prefix
+             WHERE r.name <> r.module AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path AND z.start > y.start
+                 AND z.start < r.name_start AND z.name = y.name AND {path_z} = r.prefix)),
+         target(path, kind, qn, ord, proven, to_path, to_kind, to_qn, to_ord) AS (
+             SELECT own.path, own.kind, own.qn, own.ord, own.stands AND e.status = 'resolved', t.path, t.kind,
+                 t.qualified_name, t.ordinal
+             FROM own JOIN edges e ON e.site_path = own.site_path AND e.site_start = own.site_start
+                 AND e.site_end = own.site_end AND e.site_kind = own.site_kind
+                 AND e.status IN ('resolved', 'candidate')
+             JOIN edge_targets t ON t.site_path = e.site_path AND t.site_start = e.site_start
+                 AND t.site_end = e.site_end AND t.site_kind = e.site_kind
+             UNION ALL
+             -- `export default function f() {{}}`: the declaration itself
+             SELECT b.path, b.kind, b.qualified_name, b.ordinal, 1, d.path, d.kind, d.qualified_name, d.ordinal
+             FROM b JOIN symbols d ON {DECLARED} WHERE b.kind = 'export'
+             UNION ALL
+             -- `self`, `super` and `crate` have no reference and always name a module of the crate; the target is not read
+             SELECT path, kind, qn, ord, 0, path, kind, qn, ord FROM renamed
+             WHERE name <> module AND module IN ('self', 'super', 'crate'))
+         SELECT target.path, target.kind, qn, ord, proven AND NOT {} AND NOT coalesce({}, 0), to_path, to_kind, to_qn,
+             to_ord
+         FROM target LEFT JOIN symbols y
+             ON y.path = to_path AND y.kind = to_kind AND y.qualified_name = to_qn AND y.ordinal = to_ord",
+        binding_sql("s.kind"),
+        binding_sql("to_kind"),
+        local_sql("y"),
+        path_y = site_path_sql("y"),
+        path_z = site_path_sql("z"),
+        use_ = crate::rust::kind::USE,
+        export = crate::typescript::kind::EXPORT,
+    );
+    let key = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Key> {
+        Ok(Key {
+            path: r.get(i)?,
+            kind: r.get(i + 1)?,
+            qualified_name: r.get(i + 2)?,
+            ordinal: r.get(i + 3)?,
+        })
+    };
+    let rows = c
+        .prepare_cached(&sql)?
+        .query_map(params_from_iter(p), |r| {
+            Ok((key(r, 0)?, r.get::<_, bool>(4)?, key(r, 5)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // a binding with two different targets stands for neither
+    let mut targets: HashMap<Key, Option<Key>> = HashMap::new();
+    let mut leads = HashSet::new();
+    for (binding, stands, to) in rows {
+        leads.insert(binding.clone());
+        if !stands {
+            continue;
+        }
+        let entry = targets.entry(binding).or_insert_with(|| Some(to.clone()));
+        if entry.as_ref() != Some(&to) {
+            *entry = None;
+        }
+    }
+    let stands = targets
+        .into_iter()
+        .filter_map(|(binding, to)| Some((binding, to?)))
+        .collect();
+    Ok((stands, leads))
+}
+
+/// `keys` as a JSON array for `json_each`: `[path, kind, qualified name, ordinal]` each.
+fn keys_json<'a>(keys: impl IntoIterator<Item = &'a Key>) -> String {
+    let rows: Vec<_> = keys
+        .into_iter()
+        .map(|k| (&k.path, &k.kind, &k.qualified_name, k.ordinal))
+        .collect();
+    json!(rows).to_string()
+}
+
+/// The join of `json_each(..) AS j` over [keys_json] with the symbol each entry names.
+const KEY_SYMBOL: &str = "symbols AS s ON s.path = j.value ->> 0 AND s.kind = j.value ->> 1
+     AND s.qualified_name = j.value ->> 2 AND s.ordinal = j.value ->> 3";
+
+/// Orders the definitions a bare `name` found: exact qualified names first, then by role, then path and position.
+fn order_definitions(c: &Connection, name: &str, keys: &mut Vec<Key>) -> Result<()> {
+    let sql = format!(
+        "WITH hit(t, path, kind, qn, ord, start) AS (
+             SELECT iif(s.path IS NULL, 'f', 's'), j.value ->> 0, j.value ->> 1, j.value ->> 2, j.value ->> 3, s.name_start
+             FROM json_each(?1) AS j LEFT JOIN {KEY_SYMBOL})
+         SELECT hit.path, hit.kind, hit.qn, hit.ord FROM hit JOIN files f ON f.path = hit.path
+         ORDER BY hit.qn != ?2, {ROLE_ORDER}, hit.path, hit.start, hit.kind, hit.ord"
+    );
+    *keys = c
+        .prepare_cached(&sql)?
+        .query_map(params![keys_json(keys.iter()), name], |r| {
+            Ok(Key {
+                path: r.get(0)?,
+                kind: r.get(1)?,
+                qualified_name: r.get(2)?,
+                ordinal: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(())
+}
+
+/// What a name names. A bare name is every definition of that name; a longer one is its exact qualified name, and with
+/// none that declares something also a `Type::method` / `Type.method` ending; with none of those, `file:name`. An import,
+/// use or export binding with a proven definition stands for it, whatever its qualified name; one without stays a match
+/// of its own. It is left out only when it is found by its name only, beside a declared one, and it leads nowhere in the
+/// repository (see [alias_definitions]). Definitions come before bindings, and nothing is chosen among several.
+fn named_targets(c: &Connection, text: &str) -> Result<(&'static str, Vec<Key>)> {
+    let text = text.strip_suffix("()").unwrap_or(text);
+    let bare = !text.contains(['.', ':']);
+    let declared = |keys: &[Key]| {
+        keys.iter()
+            .any(|k| k.qualified_name == text && !is_binding(&k.kind))
+    };
+    let mut cond = "qualified_name = ?1".to_owned();
+    let mut p = vec![text.to_owned()];
+    let (mut keys, mut aliased) = if bare {
+        (vec![], false)
+    } else {
+        symbol_keys(c, &cond, &p)?
+    };
+    let mut declares = declared(&keys);
+    if bare || !declares {
+        if bare {
+            // every symbol of the name; an exact qualified name without a separator has that name
+            cond = "name = ?1".to_owned();
+        } else {
+            let (name, dotted) = spoken(text);
+            cond = format!("qualified_name = ?1 OR {}", spoken_sql("?2", "?3"));
+            p.extend([name, dotted]);
+        }
+        (keys, aliased) = symbol_keys(c, &cond, &p)?;
+        // exact qualified names first
+        keys.sort_by_key(|k| k.qualified_name != text);
+        declares = declared(&keys);
+    }
+    let mut how = if keys.iter().any(|k| k.qualified_name == text) {
+        "qualified_name"
+    } else {
+        "name"
+    };
+    if keys.is_empty()
+        && let Some((file, rest)) = file_form(text)
+    {
+        how = "file_name";
+        let (name, dotted) = spoken(rest);
+        cond = format!("{} AND {}", spoken_sql("?1", "?2"), file_sql("path", "?3"));
+        p = vec![name, dotted, fold_case(&file.replace('\\', "/"))];
+        (keys, aliased) = symbol_keys(c, &cond, &p)?;
+    }
+    let (aliases, leads) = if aliased {
+        alias_definitions(c, &cond, &p)?
+    } else {
+        Default::default()
+    };
+    let (mut definitions, mut bindings) = (vec![], vec![]);
+    let mut seen = HashSet::new();
+    for mut key in keys {
+        let mut bound = is_binding(&key.kind);
+        if bound {
+            match aliases.get(&key) {
+                Some(definition) => (key, bound) = (definition.clone(), false),
+                // found by its name only, beside a declared one, and leading nowhere in the repository
+                None if declares && key.qualified_name != text && !leads.contains(&key) => continue,
+                None => {}
+            }
+        }
+        if seen.insert(key.clone()) {
+            if bound {
+                bindings.push(key);
+            } else {
+                definitions.push(key);
+            }
+        }
+    }
+    if bare && definitions.len() > 1 {
+        order_definitions(c, text, &mut definitions)?;
+    }
+    definitions.append(&mut bindings);
+    Ok((how, definitions))
 }
 
 /// A reference site: path, start, end, site kind, in the order the store sorts them.
@@ -900,14 +1388,21 @@ fn relations(
             .filter(|d| (1..=3).contains(d))
             .ok_or_else(|| invalid("depth must be 1 to 3"))?,
     };
-    let filter = EdgeFilter {
+    let mut filter = EdgeFilter {
         kinds: list_arg(args, "kinds")?,
         statuses: list_arg(args, "status")?,
+        locals: false,
     };
     let line = args
         .get("line_span")
         .and_then(|v| Some((v.get("start_byte")?.as_i64()?, v.get("end_byte")?.as_i64()?)));
     let (resolution, root) = resolve_target(c, args)?;
+    // a file, a line of it, or the key of either or of a local: the place itself is asked about
+    let by_position = match &root {
+        Some(key) => matches!(key.kind.as_str(), "@file" | "@line") || is_local(c, key)?,
+        None => false,
+    };
+    filter.locals = by_position;
     collect_paths(&resolution, paths);
     let mut body = Map::new();
     body.insert("target_resolution".into(), resolution);
@@ -917,7 +1412,10 @@ fn relations(
     };
     paths.insert(root.path.clone());
     let need = offset + limit + 1;
-    let mut owners = Owners::default();
+    let mut owners = Owners {
+        locals: by_position,
+        ..Owners::default()
+    };
     let mut hops: Vec<Hop> = vec![];
     let mut seen_sites: HashSet<Site> = HashSet::new();
     let mut visited: HashSet<Key> = HashSet::from([root.clone()]);
@@ -976,7 +1474,7 @@ fn relations(
             for hop in &layer {
                 if hop.outgoing {
                     if hop.row.status != "unresolved" {
-                        next.extend(edge_targets(c, &hop.row)?);
+                        next.extend(shown_targets(c, &hop.row, by_position)?);
                     }
                 } else {
                     next.insert(
@@ -1022,7 +1520,7 @@ fn relations(
         if let Some(n) = e.count {
             edge["count"] = json!(n);
         }
-        let targets = edge_targets(c, e)?;
+        let targets = shown_targets(c, e, by_position)?;
         match e.status.as_str() {
             "resolved" => {
                 let key = targets
@@ -1252,6 +1750,17 @@ fn status(c: &Connection) -> Result<Map<String, Value>> {
         ),
     );
     body.insert("files".into(), json!(files));
+    let mut roles = BTreeMap::<String, BTreeMap<String, i64>>::new();
+    let mut stmt =
+        c.prepare_cached("SELECT language, role, count(*) FROM files GROUP BY language, role")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        roles
+            .entry(r.get(0)?)
+            .or_default()
+            .insert(r.get(1)?, r.get(2)?);
+    }
+    body.insert("roles".into(), json!(roles));
     body.insert(
         "edge_counts".into(),
         counts_json(counts[0], counts[1], Some(counts[2])),
