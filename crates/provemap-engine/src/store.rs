@@ -412,50 +412,6 @@ pub fn line_span(conn: &Connection, path: &str, line: usize) -> Result<serde_jso
     Ok(serde_json::json!({"start_byte":start,"end_byte":end}))
 }
 
-pub fn add_coordinates(conn: &Connection, page: &mut serde_json::Value) -> Result<()> {
-    use serde_json::Value;
-    fn visit<'a>(node: &'a mut Value, by_path: &mut BTreeMap<String, Vec<&'a mut Value>>) {
-        match node {
-            Value::Array(items) => {
-                for item in items {
-                    visit(item, by_path)
-                }
-            }
-            Value::Object(obj) => {
-                let path = obj.get("path").and_then(Value::as_str).map(str::to_owned);
-                for (k, value) in obj {
-                    if matches!(k.as_str(), "span" | "item_span")
-                        && value.is_object()
-                        && let Some(p) = &path
-                    {
-                        by_path.entry(p.clone()).or_default().push(value);
-                    } else {
-                        visit(value, by_path);
-                    }
-                }
-            }
-            _ => (),
-        }
-    }
-    let mut spans = BTreeMap::new();
-    visit(page, &mut spans);
-    for (path, items) in spans {
-        let bytes = line_table(conn, &path)?;
-        let (table, _) = bytes.as_chunks::<4>();
-        let line =
-            |pos: u64| 1 + table.partition_point(|v| u64::from(u32::from_le_bytes(*v) >> 2) <= pos);
-        for span in items {
-            if let (Some(start), Some(end)) =
-                (span["start_byte"].as_u64(), span["end_byte"].as_u64())
-            {
-                span["start_line"] = Value::from(line(start));
-                span["end_line"] = Value::from(line(end.saturating_sub(1).max(start)));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn meta(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
@@ -1882,7 +1838,7 @@ impl Reader {
         wait: Duration,
         query: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<Answer<T>> {
-        let deadline = Instant::now() + wait.min(crate::settings::wait());
+        let deadline = Instant::now() + wait.min(Duration::from_millis(crate::fresh::MAX_WAIT_MS));
         loop {
             let now = self.read(|_| Ok(()))?;
             if now.db_epoch != min.db_epoch

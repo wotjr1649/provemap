@@ -1,0 +1,106 @@
+//! The links to a document target: a heading (`path#anchor`), or a file no definition of the query's name stands for.
+//! A document that names a definition only mentions it; one that leads to a heading or a file uses it.
+
+use super::listing::{Listing, Row};
+use super::places::{self, offset, rank, why};
+use super::source::{Files, Warnings};
+use super::*;
+use crate::role;
+
+/// The keys of what `query` names as the target of a link: a heading of one file, or a file with its headings.
+fn target(c: &Connection, query: &str) -> Result<Vec<Key>> {
+    for (i, _) in query.match_indices('#') {
+        let (Some(path), anchor) = (views::file(c, &query[..i])?, &query[i + 1..]) else {
+            continue;
+        };
+        if !anchor_spans(c, &path, anchor)?.is_empty() {
+            return Ok(vec![Key {
+                kind: "@anchor".into(),
+                qualified_name: anchor.into(),
+                ordinal: 0,
+                path,
+            }]);
+        }
+    }
+    let Some(path) = views::file(c, query)? else {
+        return Ok(vec![]);
+    };
+    let mut keys = vec![Key::file(&path)];
+    let mut statement =
+        c.prepare_cached("SELECT DISTINCT anchor FROM anchors WHERE path = ?1 ORDER BY anchor")?;
+    for anchor in statement.query_map([&path], |r| r.get::<_, String>(0))? {
+        keys.push(Key {
+            path: path.clone(),
+            kind: "@anchor".into(),
+            qualified_name: anchor?,
+            ordinal: 0,
+        });
+    }
+    Ok(keys)
+}
+
+/// The lines that link to what `query` names, as rows under their files. Nothing when it names no target or no link
+/// leads there.
+pub(super) fn answer(
+    files: &mut Files,
+    query: &str,
+    header: impl Fn(bool) -> String,
+    mut warnings: Warnings,
+    budget: usize,
+) -> Result<Option<Reply>> {
+    let keys = target(files.c, query)?;
+    let mut rows: BTreeMap<(u8, String, usize), Row> = BTreeMap::new();
+    for edge in places::edges_to(files.c, &keys.iter().collect::<Vec<_>>())? {
+        let Some(doc) = files.check(&edge.path, &mut warnings)? else {
+            continue;
+        };
+        if doc.info.role == role::DATA {
+            continue;
+        }
+        let line = doc.line(offset(edge.start));
+        let level = match (edge.status.as_str(), edge.kind == "imports") {
+            ("resolved", false) => places::level_of(&edge.decider).to_owned(),
+            ("resolved", true) => "import".to_owned(),
+            (_, true) => "import, not proven".to_owned(),
+            _ => format!("possible, {}", why(edge.reason.as_deref())),
+        };
+        rows.entry((rank(&doc.info.role), edge.path.clone(), line))
+            .or_insert_with(|| Row {
+                file: render::path_token(&edge.path),
+                name: "-".into(),
+                lines: vec![line],
+                level,
+                target: String::new(),
+                source: render::source(&doc, line),
+            });
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let rows: Vec<Row> = rows.into_values().collect();
+    let head = format!(
+        "{}links to {}:\n",
+        header(warnings.stale),
+        render::query_token(query)
+    );
+    let listed: HashSet<&str> = rows.iter().map(|r| r.file.as_str()).collect();
+    let tail = |cut: bool| {
+        let listed = |path: &str| listed.contains(render::path_token(path).as_str());
+        render::warning_lines(&warnings, listed, cut)
+            .into_iter()
+            .map(|line| line + "\n")
+            .collect::<String>()
+    };
+    let text = Listing {
+        head: &head,
+        rows: &rows,
+        tail: &tail(false),
+        cut_tail: &tail(true),
+        uses: true,
+    }
+    .fit(budget);
+    Ok(Some(Reply {
+        text,
+        outcome: Outcome::Answered,
+    }))
+}

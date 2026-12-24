@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use provemap_engine::{
     confine::{Root, fold_case, local_path, user_file},
     data_dir::{self, Placement},
+    fresh::MAX_WAIT_MS,
     index::Indexer,
     markdown, settings,
     store::{self, Reader, Writer},
@@ -24,6 +25,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// The longest line a host's hook may print.
+const HOOK_CHARS: usize = 1000;
 
 #[derive(Parser)]
 #[command(version)]
@@ -51,7 +55,7 @@ enum Action {
         query: String,
         /// Without it the query says what is meant: a definition, a file, `A -> B`, a name or words.
         #[arg(long, value_enum)]
-        view: Option<View>,
+        view: Option<mcp::View>,
         /// Files just changed: the answer waits briefly for them to be indexed.
         #[arg(long, num_args = 1..)]
         changed: Vec<String>,
@@ -74,15 +78,6 @@ enum Action {
     },
     /// Print the editor schema without opening a repository.
     SettingsSchema,
-}
-#[derive(Clone, Copy, ValueEnum)]
-enum View {
-    Users,
-    Impact,
-    Uses,
-    Path,
-    Outline,
-    Drift,
 }
 #[derive(Clone, ValueEnum)]
 #[value(rename_all = "PascalCase")]
@@ -225,7 +220,7 @@ impl Project {
         Ok(w)
     }
     fn status(&self) -> Result<Value> {
-        answer::run(self, "status", json!({}))
+        answer::status(self)
     }
     fn index(&self, full: bool) -> Result<u8> {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -325,10 +320,7 @@ impl Project {
             if answer.value.1 { "ready" } else { "building" },
             answer.value.0
         );
-        ensure!(
-            line.len() < settings::get().answers.hook_chars,
-            "hook limit"
-        );
+        ensure!(line.len() < HOOK_CHARS, "hook limit");
         println!("{line}");
         Ok(())
     }
@@ -346,21 +338,10 @@ fn run() -> Result<u8> {
             changed,
             root,
         } => {
-            use provemap_engine::query::answer::{Outcome, View as Answer};
+            use provemap_engine::query::answer::{Outcome, View};
             let project = Project::open(root, false, cli.in_repository)?;
-            let view = view.map(|view| match view {
-                View::Users => Answer::Users,
-                View::Impact => Answer::Impact,
-                View::Uses => Answer::Uses,
-                View::Path => Answer::Path,
-                View::Outline => Answer::Outline,
-                View::Drift => Answer::Drift,
-            });
-            let wait = if changed.is_empty() {
-                0
-            } else {
-                settings::get().answers.max_wait_ms
-            };
+            let wait = if changed.is_empty() { 0 } else { MAX_WAIT_MS };
+            let view = view.map(View::from);
             let reply = answer::explore(&project, &query, view, &changed, wait)?;
             print!("{}", reply.text);
             return Ok(match reply.outcome {

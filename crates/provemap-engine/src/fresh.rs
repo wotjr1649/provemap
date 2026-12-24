@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 /// At most this many fresh_paths per call (architecture §10).
 pub const MAX_FRESH_PATHS: usize = 16;
+/// The longest a query waits for the files it names to be indexed.
+pub const MAX_WAIT_MS: u64 = 2000;
 
 /// What fresh_paths found in the answer's graph snapshot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,10 +82,11 @@ pub fn read_fresh<T>(
     wait: Duration,
     query: impl FnOnce(&Connection) -> store::Result<T>,
 ) -> store::Result<(Answer<T>, Freshness)> {
-    let deadline = Instant::now() + wait.min(crate::settings::wait());
-    let max = crate::settings::get().answers.max_fresh_paths;
-    if paths.len() > max {
-        return Err(StoreError::Invalid(format!("at most {max} fresh_paths")));
+    let deadline = Instant::now() + wait.min(Duration::from_millis(MAX_WAIT_MS));
+    if paths.len() > MAX_FRESH_PATHS {
+        return Err(StoreError::Invalid(format!(
+            "at most {MAX_FRESH_PATHS} fresh_paths"
+        )));
     }
     let mut rules = Rules::new(root);
     let mut expected = Vec::new();

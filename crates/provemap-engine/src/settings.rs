@@ -80,8 +80,9 @@ group!(Storage {
     reset_wait_ms: u64 = 2000,
     poll_interval_ms: u64 = 10
 });
+// Read and checked so that an older file still loads; nothing uses a value until step 3 removes the group.
 group!(Answers {
-    max_wait_ms: u64 = 2000,
+    max_wait_ms: u64 = crate::fresh::MAX_WAIT_MS,
     max_fresh_paths: usize = crate::fresh::MAX_FRESH_PATHS,
     rehash_files: usize = 64,
     rehash_bytes: u64 = 32 << 20,
@@ -221,9 +222,6 @@ pub(crate) fn poll() -> std::time::Duration {
 }
 pub(crate) fn reset_wait() -> std::time::Duration {
     std::time::Duration::from_millis(get().storage.reset_wait_ms)
-}
-pub(crate) fn wait() -> std::time::Duration {
-    std::time::Duration::from_millis(get().answers.max_wait_ms)
 }
 
 #[cfg(test)]

@@ -250,10 +250,14 @@ fn edit(session: &mut Session, root: &Path, file: &str, n: usize) -> Result<f64>
     let start = Instant::now();
     f.write_all(code.as_bytes())?;
     drop(f);
-    let named = format!("\"name\":\"{name}\"");
+    // The line of the new definition in the answer: `name  kind  path:line`.
+    let (named, at) = (format!("{name}  "), format!("  {file}:"));
     loop {
         let (text, _) = session.call("explore", &json!({"query": name}))?;
-        if text.contains(&named) || start.elapsed() > EDIT_LIMIT {
+        let shown = text
+            .lines()
+            .any(|l| l.starts_with(&named) && l.contains(&at));
+        if shown || start.elapsed() > EDIT_LIMIT {
             return Ok(start.elapsed().as_secs_f64());
         }
         std::thread::sleep(Duration::from_millis(20));

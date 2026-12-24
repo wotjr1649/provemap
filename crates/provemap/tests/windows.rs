@@ -52,6 +52,20 @@ impl Fixture {
     fn put(&self, path: &str, text: &str) {
         fs::write(self.0.join("한글").join(path), text).unwrap();
     }
+    /// Waits for the first build, as `status` tells it.
+    fn ready(&self) -> Value {
+        for _ in 0..120 {
+            // until a server has made the database the command fails and prints nothing
+            let out = self.cmd("status").output().unwrap().stdout;
+            if let Ok(a) = serde_json::from_slice::<Value>(&out)
+                && a["index_state"] == "ready"
+            {
+                return a;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        panic!("not ready")
+    }
     fn settings(&self, raw: &str) {
         fs::write(self.0.join(".provemap/settings.json"), raw).unwrap();
     }
@@ -144,26 +158,15 @@ impl Server {
             }
         }
     }
-    fn call(&mut self, name: &str, args: Value) -> Value {
-        let r = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+    /// The text of an `explore` answer.
+    fn explore(&mut self, args: Value) -> String {
+        let r = self.rpc("tools/call", json!({"name":"explore","arguments":args}));
         assert_ne!(r["isError"], true, "{r}");
-        let a = &r["structuredContent"];
-        assert_eq!(
-            serde_json::from_str::<Value>(r["content"][0]["text"].as_str().unwrap()).unwrap(),
-            *a
-        );
-        assert!(a["db_epoch"].is_string() && a["graph_version"].is_number());
-        a.clone()
+        r["content"][0]["text"].as_str().unwrap().to_owned()
     }
-    fn ready(&mut self) -> Value {
-        for _ in 0..120 {
-            let a = self.call("status", json!({}));
-            if a["index_state"] == "ready" {
-                return a;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        panic!("not ready")
+    fn refuses(&mut self, name: &str, args: Value) {
+        let r = self.rpc("tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(r["isError"], true, "{r}");
     }
 }
 #[test]
@@ -214,35 +217,28 @@ fn both_protocols() {
         let mut s = Server::launch(&f, modern);
         let list = s.rpc("tools/list", json!({}));
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 1, "{list}");
+        assert_eq!(tools[0]["name"], "explore");
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(f.ready()["languages"].as_array().unwrap().len(), 3);
+        let a = s.explore(json!({"query":"target.md#start","view":"users"}));
         assert!(
-            tools
-                .iter()
-                .all(|t| t["annotations"]["readOnlyHint"] == true)
+            a.contains("\nguide.md\n  -  2  exact  [ok](target.md#start)\n"),
+            "{a}"
         );
-        let status = s.ready();
-        assert_eq!(status["languages"].as_array().unwrap().len(), 3);
-        let a = s.call("explore", json!({"query":"target.md#start"}));
-        assert_eq!(a["items"][0]["kind"], "anchor", "{a}");
-        let r = s.call(
-            "relations",
-            json!({"target":"target.md#start","direction":"in"}),
+        let d = s.explore(json!({"query":"guide.md","view":"drift"}));
+        assert!(
+            d.contains("  file not found  [missing](absent.md)\n"),
+            "{d}"
         );
-        assert_eq!(r["edges"][0]["status"], "resolved", "{r}");
-        let d = s.call("drift", json!({}));
-        assert_eq!(d["items"][0]["reason"], "missing_file", "{d}");
-        let h = s.call(
-            "explore",
-            json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":500}),
+        let h = s.explore(json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":500}));
+        assert!(
+            h.starts_with("explore hello  graph ") && h.contains("    1  pub fn hello() {}\n"),
+            "{h}"
         );
-        assert_eq!(h["reached"], true);
-        assert_eq!(h["items"][0]["name"], "hello");
-        assert!(h["items"][0]["snippet"].is_string());
-        let err = s.rpc(
-            "tools/call",
-            json!({"name":"relations","arguments":{"target":"main.rs","depth":4}}),
-        );
-        assert_eq!(err["isError"], true);
+        s.refuses("explore", json!({"query":"hello","view":"all"}));
+        s.refuses("explore", json!({}));
+        s.refuses("relations", json!({"target":"main.rs"}));
     }
 }
 
@@ -270,44 +266,52 @@ fn only_code_and_documents_are_quoted() {
     for (path, text) in files {
         f.put(path, text);
     }
-    let mut s = Server::launch(&f, false);
-    s.ready();
+    assert_eq!(f.run("index")["index_state"], "ready");
+    // the first line repeats the query; nothing below it may repeat what a file holds
+    let below = |query: &str, view: &str| {
+        let (_, a) = f.explore(query, view);
+        a.split_once('\n').unwrap().1.to_owned()
+    };
     for (path, _) in files {
-        let a = s.call("explore", json!({"query": path}));
-        assert!(
-            a["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|i| i["path"] == path),
-            "{path}: {a}"
-        );
-        assert!(!a.to_string().contains("PLACEHOLDER"), "{path}: {a}");
+        let a = below(path, "");
+        assert!(a.contains(path), "{path}: {a}");
+        for view in ["", "users", "outline"] {
+            let a = below(path, view);
+            assert!(!a.contains("PLACEHOLDER"), "{path} {view}: {a}");
+        }
     }
-    for path in ["main.rs", "src.ts", "guide.md"] {
-        let a = s.call("explore", json!({"query": path}));
-        assert!(a["items"][0]["snippet"].is_string(), "{path}: {a}");
+    // names that the data files hold, as a key, a value or a definition
+    for query in ["TOKEN", "PLACEHOLDER", "token", "x"] {
+        for view in ["", "users", "impact"] {
+            let a = below(query, view);
+            assert!(!a.contains("PLACEHOLDER"), "{query} {view}: {a}");
+        }
+    }
+    assert_eq!(
+        below("TOKEN", ""),
+        "data files: 3 lines in 3 files, not quoted\n"
+    );
+    for (path, view, quoted) in [
+        ("main.rs", "outline", "pub fn hello() {}"),
+        ("src.ts", "", "export function helloDoc() {}"),
+        ("guide.md", "drift", "[missing](absent.md)"),
+    ] {
+        let a = below(path, view);
+        assert!(a.contains(quoted), "{path}: {a}");
     }
 }
 
 #[test]
-fn source_text_keeps_its_lines_and_tabs() {
+fn a_body_keeps_its_lines_and_shows_what_cannot_be_seen() {
     let f = Fixture::new();
     f.put(
         "main.rs",
         "pub fn hello() {\r\n\tlet _ = \"\u{202e}\";\r}\r\n",
     );
-    let mut s = Server::launch(&f, false);
-    s.ready();
-    let a = s.call("explore", json!({"query": "hello"}));
-    let item = a["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["path"] == "main.rs")
-        .unwrap();
-    assert_eq!(
-        item["snippet"], "pub fn hello() {\n\tlet _ = \"\\u{202E}\";\n}",
+    f.run("index");
+    let (_, a) = f.explore("hello", "");
+    assert!(
+        a.contains("    1  pub fn hello() {\n    2      let _ = \"\\u{202E}\";\n    3  }\n"),
         "{a}"
     );
 }
@@ -315,33 +319,27 @@ fn source_text_keeps_its_lines_and_tabs() {
 #[test]
 fn writer_handover() {
     let f = Fixture::new();
-    let mut w = Server::launch(&f, false);
-    let a = w.ready();
-    assert_eq!(a["writer"], "local");
+    let w = Server::launch(&f, false);
+    let a = f.ready();
     let mut follower = Server::launch(&f, false);
-    assert_eq!(follower.ready()["writer"], "reader");
+    follower.explore(json!({"query":"hello"}));
     let start = std::time::Instant::now();
     drop(w);
     f.put("saved.ts", "export function newlySaved() {}");
     loop {
-        let next = follower.call("status", json!({}));
-        assert_eq!(next["db_epoch"], a["db_epoch"]);
-        assert!(
-            start.elapsed() <= Duration::from_secs(3),
-            "lease takeover exceeded 3 seconds"
-        );
-        if next["writer"] == "local" {
+        // only a server that holds the lease indexes the file: 3 seconds to take it over, 2 to index
+        let answer = follower
+            .explore(json!({"query":"newlySaved","fresh_paths":["saved.ts"],"wait_ms":2000}));
+        if answer.contains("\nnewlySaved  function  saved.ts:1\n") {
             break;
         }
+        assert!(
+            start.elapsed() <= Duration::from_secs(5),
+            "no lease takeover: {answer}"
+        );
         thread::sleep(Duration::from_millis(25));
     }
-    let result = follower.call(
-        "explore",
-        json!({"query":"newlySaved","fresh_paths":["saved.ts"],"wait_ms":2000}),
-    );
-    assert_eq!(result["reached"], true, "{result}");
-    assert!(result["graph_version"].as_u64() > a["graph_version"].as_u64());
-    assert_eq!(result["items"][0]["name"], "newlySaved");
+    assert_eq!(f.run("status")["db_epoch"], a["db_epoch"]);
 }
 
 /// Every pass queues `.git/HEAD`, so that one that never finishes hashes every file at the next: the answer is not
@@ -389,77 +387,42 @@ fn holds(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
 }
 
 #[test]
-fn pagination_and_freshness() {
+fn freshness_and_limits() {
     let f = Fixture::new();
-    f.settings(r#"{"answers":{"explore_items":1,"rehash_files":1}}"#);
     let mut s = Server::launch(&f, false);
-    let v = s.ready();
-    let first = s.call("explore", json!({"query":"hello"}));
-    assert!(first["truncated"].as_bool().unwrap());
-    let cursor = &first["cursor"];
-    let second = s.call("explore", json!({"query":"hello","cursor":cursor}));
-    assert_ne!(second["items"][0]["key"], first["items"][0]["key"]);
-    let line = s.call(
-        "relations",
-        json!({"target":"guide.md:2","direction":"out"}),
-    );
-    assert_eq!(line["edges"].as_array().unwrap().len(), 1, "{line}");
-    assert_eq!(line["edges"][0]["from"]["span"]["start_line"], 2);
-    assert_eq!(line["unchecked"]["count"], 1);
+    f.ready();
     for args in [
-        json!({"query":"other","cursor":cursor}),
-        json!({"query":"hello","budget_tokens":1}),
         json!({"query":"abc","wait_ms":2001}),
         json!({"query":"abc","fresh_paths":vec!["x";17]}),
         json!({"query":"q".repeat(257)}),
-        json!({"query":"q","budget_tokens":16001}),
+        json!({"query":" "}),
+        json!({"query":"q","budget_tokens":100}),
+        json!({"query":"q","cursor":"1.0"}),
     ] {
-        let r = s.rpc("tools/call", json!({"name":"explore","arguments":args}));
-        assert_eq!(r["isError"], true, "{r}");
+        s.refuses("explore", args);
     }
     f.put("main.rs", "pub fn hello() { /* \u{202e} */ }");
-    let after=s.call("explore",json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":2000,"min_version":{"db_epoch":v["db_epoch"],"graph_version":v["graph_version"].as_u64().unwrap()+1}}));
-    assert_eq!(after["reached"], true, "{after}");
-    let snippet = after["items"][0]["snippet"].as_str().unwrap();
+    let after = s.explore(json!({"query":"hello","fresh_paths":["main.rs"],"wait_ms":2000}));
+    assert!(after.contains(", current\n"), "{after}");
     assert!(
-        snippet.contains("\\u{202E}") && !snippet.contains('\u{202e}'),
+        after.contains("\\u{202E}") && !after.contains('\u{202e}'),
         "{after}"
     );
-    let expired = s.rpc(
-        "tools/call",
-        json!({"name":"explore","arguments":{"query":"hello","cursor":cursor}}),
-    );
-    assert_eq!(expired["isError"], true);
 }
 
 #[test]
-fn escaped_keys_round_trip() {
+fn invisible_characters_of_a_path_are_shown_escaped() {
     let f = Fixture::new();
-    f.put(
-        "a\u{200b}b.md",
-        "# Name\n[missing](missing.md)\n\n<a id=\"literal\\u{200B}\"></a>\n",
-    );
+    f.put("a\u{200b}b.md", "# Name\n[missing](missing.md)\n");
     f.put("ref.md", "[other](a\u{200b}b.md#name)\n");
-    let mut s = Server::launch(&f, false);
-    s.ready();
-    let item = s.call("explore", json!({"query":"a\u{200b}b.md"}))["items"][0].clone();
-    assert_eq!(item["key"]["path"], "a\\u{200B}b.md");
-    let r = s.call("relations", json!({"target":item["key"],"direction":"out"}));
-    assert_eq!(r["target_resolution"]["status"], "resolved", "{r}");
-    assert_eq!(r["edges"][0]["reason"], "missing_file");
-    let link = s.call("relations", json!({"target":"ref.md","direction":"out"}));
-    let key = &link["edges"][0]["to"]["key"];
-    assert_eq!(key["path"], "a\\u{200B}b.md", "{link}");
-    let back = s.call("relations", json!({"target":key,"direction":"in"}));
-    assert_eq!(back["edges"][0]["from"]["path"], "ref.md");
-    let anchor = s.call("explore", json!({"query":"a\u{200b}b.md#literal\\u{200B}"}));
-    let literal = &anchor["items"][0]["key"];
-    assert_eq!(
-        literal["qualified_name"], "literal\\u{5C}u{200B}",
-        "{anchor}"
-    );
-    let back = s.call("relations", json!({"target":literal}));
-    assert_eq!(back["target_resolution"]["status"], "resolved");
+    f.run("index");
+    for (query, view) in [("a\u{200b}b.md", "drift"), ("a\u{200b}b.md#name", "users")] {
+        let (_, a) = f.explore(query, view);
+        assert!(
+            a.contains("\\u{200B}b.md") && !a.contains('\u{200b}'),
+            "{a}"
+        );
+    }
 }
 
 #[test]
@@ -531,8 +494,8 @@ fn full_rebuild_and_contention() {
     assert!(out.status.success(), "{out:?}");
     let rebuilt: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_ne!(first["db_epoch"], rebuilt["db_epoch"]);
-    let mut writer = Server::launch(&f, false);
-    let active = writer.ready();
+    let _writer = Server::launch(&f, false);
+    let active = f.ready();
     let busy = f.cmd("index").output().unwrap();
     assert_eq!(busy.status.code(), Some(3));
     let status: Value = serde_json::from_slice(&busy.stdout).unwrap();
@@ -540,7 +503,7 @@ fn full_rebuild_and_contention() {
 }
 
 #[test]
-fn unchecked_spans_and_settings_diagnostics() {
+fn settings_diagnostics_and_line_numbers() {
     let f = Fixture::new();
     for (setting, expected) in [
         (r#"{"answers":{"max_depth":-1}}"#, "max_depth"),
@@ -565,24 +528,20 @@ fn unchecked_spans_and_settings_diagnostics() {
             "{text}"
         );
     }
-    f.settings(r#"{"answers":{"rehash_bytes":1}}"#);
+    f.settings("{}");
+    assert_eq!(f.run("index")["ignored_settings"], json!([]));
+    // the `answers` group loads, changes nothing, and `status` says so
+    f.settings(r#"{"answers":{"default_tokens":1,"max_wait_ms":1}}"#);
     f.put("main.rs", "\r\n\rpub fn sample() {}\n");
-    let mut s = Server::launch(&f, false);
-    s.ready();
-    let page = s.call("explore", json!({"query":"sample"}));
-    assert_eq!(page["unchecked"]["count"], 1);
-    assert_eq!(page["items"][0]["span"]["start_line"], 3);
-    assert_eq!(page["items"][0]["span"]["end_line"], 3);
-    assert!(page["items"][0].get("snippet").is_none());
-    let page = s.call(
-        "relations",
-        json!({"target":"guide.md:2","direction":"out"}),
+    assert_eq!(f.run("index")["ignored_settings"], json!(["answers"]));
+    let (_, a) = f.explore("sample", "");
+    assert!(
+        a.contains("\nsample  fn  main.rs:3\n    3  pub fn sample() {}\n"),
+        "{a}"
     );
-    assert_eq!(page["edges"][0]["from"]["span"]["start_line"], 2);
 }
 
-/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §2): Python through the product binary, with the answers' `db_epoch` and
-/// `graph_version` (`Server::call` checks both on every answer).
+/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §2): Python through the product binary.
 #[test]
 fn python_tier1_through_the_product_binary() {
     let f = Fixture::new();
@@ -613,164 +572,107 @@ fn python_tier1_through_the_product_binary() {
         f.put(p, t);
     }
     let mut s = Server::launch(&f, false);
-    let v0 = s.ready();
-    let area = s.call("explore", json!({"query":"area","languages":["python"]}));
-    let methods: Vec<&Value> = area["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] == "method")
-        .collect();
-    let mut names: Vec<&str> = methods
-        .iter()
-        .map(|i| i["qualified_name"].as_str().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["Circle.area", "Shape.area"], "{area}");
-    for m in &methods {
-        assert_eq!(
-            (&m["in_counts"]["candidate"], &m["in_counts"]["resolved"]),
-            (&json!(2), &json!(0)),
-            "{m}"
-        );
-    }
-    let key = json!({"path":"app/shapes.py","kind":"class","qualified_name":"Circle","ordinal":0});
-    let r = s.call("relations", json!({"target":key,"direction":"in"}));
-    let edges = r["edges"].as_array().unwrap();
-    assert_eq!(edges.len(), 1, "{r}");
-    assert_eq!(edges[0]["from"]["path"], "app/main.py");
-    assert_eq!(
-        (
-            &edges[0]["status"],
-            &edges[0]["reason"],
-            &edges[0]["decider"]
-        ),
-        (&json!("candidate"), &json!("short_name"), &json!("py.name")),
-        "{r}"
-    );
-    let st = s.call("status", json!({}));
-    let py = st["languages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["language"] == "python")
-        .unwrap();
+    let status = f.ready();
+    let py = language(&status, "python");
     assert_eq!(
         (&py["kind"], &py["tier"], &py["files"]),
         (&json!("programming"), &json!(1), &json!(5)),
-        "{st}"
+        "{status}"
     );
-    let describe = json!({"path":"app/shapes.py","kind":"method","qualified_name":"Shape.describe","ordinal":0});
-    let twin = |s: &mut Server| {
-        let r = s.call("relations", json!({"target":describe,"direction":"out"}));
-        r["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["reason"] == "ambiguous_name" || e["reason"] == "short_name")
-            .cloned()
-            .unwrap_or(Value::Null)
-    };
-    let before = twin(&mut s);
-    assert_eq!(before["reason"], "ambiguous_name", "{before}");
-    // the deletion of the twin changes the answer at the next graph_version
-    fs::remove_file(f.0.join("한글/app/legacy.py")).unwrap();
-    let next = json!({"db_epoch":v0["db_epoch"],"graph_version":v0["graph_version"].as_u64().unwrap() + 1});
-    let after = s.call("relations", json!({"target":describe,"direction":"out","fresh_paths":["app/legacy.py"],"wait_ms":2000,"min_version":next}));
-    assert_eq!(after["reached"], true, "{after}");
-    assert!(after["graph_version"].as_u64().unwrap() > v0["graph_version"].as_u64().unwrap());
-    let e = after["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["reason"] == "short_name")
-        .unwrap();
+    let area = s.explore(json!({"query":"area"}));
+    for line in [
+        "\nShape.area  method  app/shapes.py:4\n",
+        "\nCircle.area  method  app/shapes.py:11\n",
+    ] {
+        assert!(area.contains(line), "{area}");
+    }
+    let users = s.explore(json!({"query":"area","view":"users"}));
+    assert!(
+        users.contains("\n0 definitions, 0 lines")
+            && users.contains("  possible, unknown receiver  app/main.py:5  c.area()\n"),
+        "{users}"
+    );
+    let class = s.explore(json!({"query":"Circle","view":"users"}));
+    assert!(
+        class.contains("  possible, not proven  app/main.py:4  c = Circle()\n"),
+        "{class}"
+    );
+    let describe = json!({"query":"Shape.describe","view":"uses"});
+    let before = s.explore(describe.clone());
     assert_eq!(
-        (&e["status"], &e["decider"]),
-        (&json!("candidate"), &json!("py.name")),
+        row_of(&before, "helper"),
+        "  helper  8  possible  ->?2  return helper(self.area())"
+    );
+    // the deletion of the twin changes the answer
+    let mut fresh = describe.clone();
+    fresh["wait_ms"] = json!(2000);
+    fresh["fresh_paths"] = json!(["app/legacy.py"]);
+    fs::remove_file(f.0.join("한글/app/legacy.py")).unwrap();
+    let after = s.explore(fresh.clone());
+    assert_eq!(
+        row_of(&after, "helper"),
+        "  helper  8  possible  ->app/shapes.py:14  return helper(self.area())",
         "{after}"
     );
-    let st = s.call("status", json!({}));
-    let py = st["languages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["language"] == "python")
-        .unwrap();
-    assert_eq!(py["files"], 4, "{st}");
+    assert_eq!(language(&f.run("status"), "python")["files"], 4);
     // the rename of §2, from the base tree (legacy.py restored): the helper site targets legacy only, the inner site keeps its short name
     f.put("app/legacy.py", python[1].1);
-    let shapes = python[0].1.replacen("def helper(x):", "def helper2(x):", 1);
-    f.put("app/shapes.py", &shapes);
-    let v1 = st["graph_version"].as_u64().unwrap();
-    let next = json!({"db_epoch":st["db_epoch"],"graph_version":v1 + 1});
-    let renamed = s.call("relations", json!({"target":describe,"direction":"out","fresh_paths":["app/legacy.py","app/shapes.py"],"wait_ms":2000,"min_version":next}));
-    assert_eq!(renamed["reached"], true, "{renamed}");
-    let helper: Vec<&Value> = renamed["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["from"]["name"] == "helper")
-        .collect();
-    assert_eq!(helper.len(), 1, "{renamed}");
+    f.put(
+        "app/shapes.py",
+        &python[0].1.replacen("def helper(x):", "def helper2(x):", 1),
+    );
+    fresh["fresh_paths"] = json!(["app/legacy.py", "app/shapes.py"]);
+    let renamed = s.explore(fresh);
     assert_eq!(
-        (
-            &helper[0]["status"],
-            &helper[0]["reason"],
-            &helper[0]["decider"]
-        ),
-        (&json!("candidate"), &json!("short_name"), &json!("py.name")),
+        row_of(&renamed, "helper"),
+        "  helper  8  possible  ->app/legacy.py:1  return helper(self.area())",
         "{renamed}"
     );
-    let targets: Vec<&Value> = helper[0]["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| &c["key"]["path"])
-        .collect();
-    assert_eq!(targets, [&json!("app/legacy.py")], "{renamed}");
-    let inner = s.call("relations", json!({"target":{"path":"app/shapes.py","kind":"function","qualified_name":"helper2","ordinal":0},"direction":"out"}));
-    assert!(
-        inner["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["status"] == "candidate"
-                && e["reason"] == "short_name"
-                && e["candidates"][0]["key"]["qualified_name"] == "helper2.inner"),
-        "{inner}"
-    );
-    // no Python edge is resolved: out of each Python file and into every name this fixture shows
-    for path in [
-        "app/shapes.py",
-        "app/main.py",
-        "app/legacy.py",
-        "app/그래프.py",
-        "app/broken.py",
-    ] {
-        let r = s.call("relations", json!({"target":path,"direction":"out"}));
-        for e in r["edges"].as_array().unwrap() {
-            assert_ne!(e["status"], "resolved", "{path}: {e}");
-        }
-    }
-    for q in ["area", "helper", "Circle", "run", "inner"] {
-        let r = s.call("explore", json!({"query":q,"languages":["python"]}));
-        for i in r["items"].as_array().unwrap() {
-            assert_eq!(i["in_counts"]["resolved"], json!(0), "{q}: {i}");
+    let inner = s.explore(json!({"query":"helper2","view":"uses"}));
+    assert!(row_of(&inner, "inner").contains("  possible  "), "{inner}");
+    nothing_is_proven(&f, &["area", "helper", "helper2", "Circle", "run", "inner"]);
+}
+
+/// The status of one language.
+fn language(status: &Value, name: &str) -> Value {
+    let mut all = status["languages"].as_array().unwrap().iter();
+    all.find(|l| l["language"] == name).unwrap().clone()
+}
+
+/// The row of a name in an answer.
+fn row_of<'a>(answer: &'a str, name: &str) -> &'a str {
+    let start = format!("  {name}  ");
+    answer
+        .lines()
+        .find(|l| l.starts_with(&start))
+        .expect(answer)
+}
+
+/// A Tier 1 language proves no link: no edge of the repository is resolved but the one of `guide.md`, and no answer
+/// about these names shows one.
+fn nothing_is_proven(f: &Fixture, names: &[&str]) {
+    let status = f.run("status");
+    assert_eq!(status["edge_counts"]["resolved"], 1, "{status}");
+    for query in names {
+        for view in ["", "users", "impact", "uses"] {
+            let (_, a) = f.explore(query, view);
+            assert!(
+                !a.contains("  exact") && !a.contains("  scoped"),
+                "{query} {view}: {a}"
+            );
         }
     }
 }
 
-/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §3): Go and Java through the product binary, with the answers' `db_epoch` and
-/// `graph_version` (`Server::call` checks both on every answer). Each fixture is installed whole, then queried and edited.
+/// Tier 1 (docs/changes/0002-multilang/tier1-adapter.md §3): Go and Java through the product binary. Each fixture is
+/// installed whole, then queried and edited.
 fn tier1_files_through_the_product_binary(
-    language: &str,
-    decider: &str,
+    name: &str,
     files: &[(&str, &str)],
     method: &str,
     methods: [&str; 2],
-    class: (&str, &str, &str, usize),
-    twin: (&str, &str, &str, &str),
+    class: (&str, [&str; 2]),
+    twin: (&str, &str),
 ) {
     let f = Fixture::new();
     for (p, _) in files {
@@ -782,121 +684,55 @@ fn tier1_files_through_the_product_binary(
         f.put(p, t);
     }
     let mut s = Server::launch(&f, false);
-    let v0 = s.ready();
-    let found = s.call("explore", json!({"query":method,"languages":[language]}));
-    let methods_found: Vec<&Value> = found["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|i| i["kind"] == "method")
-        .collect();
-    let mut names: Vec<&str> = methods_found
-        .iter()
-        .map(|i| i["qualified_name"].as_str().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, methods, "{found}");
-    for m in &methods_found {
-        assert_eq!(
-            (&m["in_counts"]["candidate"], &m["in_counts"]["resolved"]),
-            (&json!(2), &json!(0)),
-            "{m}"
-        );
-    }
-    let key = json!({"path":class.0,"kind":class.1,"qualified_name":class.2,"ordinal":0});
-    let r = s.call("relations", json!({"target":key,"direction":"in"}));
-    let edges = r["edges"].as_array().unwrap();
-    assert_eq!(edges.len(), class.3, "{r}");
-    for e in edges {
-        assert_eq!(
-            (&e["status"], &e["reason"], &e["decider"]),
-            (&json!("candidate"), &json!("short_name"), &json!(decider)),
-            "{r}"
-        );
-    }
-    let st = s.call("status", json!({}));
-    let row = st["languages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["language"] == language)
-        .unwrap();
+    let status = f.ready();
+    let row = language(&status, name);
     assert_eq!(
         (&row["kind"], &row["tier"], &row["files"]),
         (&json!("programming"), &json!(1), &json!(files.len())),
-        "{st}"
+        "{status}"
     );
-    // the deletion of the twin changes the answer at the next graph_version
-    let (twin_path, caller_path, caller_kind, caller_qn) = twin;
-    let caller =
-        json!({"path":caller_path,"kind":caller_kind,"qualified_name":caller_qn,"ordinal":0});
-    let helper_edge = |s: &mut Server, extra: Value| {
-        let mut args = json!({"target":caller,"direction":"out"});
-        args.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        let r = s.call("relations", args);
-        let e = r["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["from"]["name"] == "helper")
-            .cloned()
-            .unwrap_or(Value::Null);
-        (r, e)
+    let found = s.explore(json!({"query":method}));
+    for line in methods {
+        assert!(found.contains(&format!("\n{line}\n")), "{found}");
+    }
+    let users = s.explore(json!({"query":method,"view":"users"}));
+    assert!(users.contains("\n0 definitions, 0 lines"), "{users}");
+    let (class, places) = class;
+    let answer = s.explore(json!({"query":class,"view":"users"}));
+    for place in places {
+        assert!(
+            answer.contains(&format!("  possible, not proven  {place}  ")),
+            "{answer}"
+        );
+    }
+    // the number of targets of the `helper` row in what the caller uses
+    let targets = |answer: &str| {
+        let row = row_of(answer, "helper");
+        assert!(row.contains("  possible  "), "{row}");
+        let target = row.split("  ").find_map(|c| c.strip_prefix("->"));
+        target
+            .expect(row)
+            .strip_prefix('?')
+            .map_or(1, |n| n.parse::<usize>().unwrap())
     };
-    let (_, before) = helper_edge(&mut s, json!({}));
-    assert_eq!(before["status"], "candidate", "{before}");
-    let n_before = before["candidates"].as_array().unwrap().len();
-    assert!(n_before >= 2, "{before}");
+    let (twin_path, caller) = twin;
+    let mut uses = json!({"query":caller,"view":"uses"});
+    let before = targets(&s.explore(uses.clone()));
+    assert!(before >= 2, "{before}");
+    // the deletion of the twin changes the answer
     fs::remove_file(f.0.join("한글").join(twin_path)).unwrap();
-    let next = json!({"db_epoch":v0["db_epoch"],"graph_version":v0["graph_version"].as_u64().unwrap() + 1});
-    let (after, e) = helper_edge(
-        &mut s,
-        json!({"fresh_paths":[twin_path],"wait_ms":2000,"min_version":next}),
-    );
-    assert_eq!(after["reached"], true, "{after}");
-    assert!(after["graph_version"].as_u64().unwrap() > v0["graph_version"].as_u64().unwrap());
-    assert_eq!(
-        (&e["status"], &e["decider"]),
-        (&json!("candidate"), &json!(decider)),
-        "{after}"
-    );
-    assert!(
-        e["candidates"].as_array().unwrap().len() < n_before,
-        "{after}"
-    );
-    let st = s.call("status", json!({}));
-    let row = st["languages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|l| l["language"] == language)
-        .unwrap();
-    assert_eq!(row["files"], files.len() - 1, "{st}");
-    // no edge of the language is resolved: out of each of its files and into every name the fixture shows
-    for (p, _) in files {
-        if *p == twin_path {
-            continue;
-        }
-        let r = s.call("relations", json!({"target":p,"direction":"out"}));
-        for e in r["edges"].as_array().unwrap() {
-            assert_ne!(e["status"], "resolved", "{p}: {e}");
-        }
-    }
-    for q in ["area", "helper", "Circle", "run"] {
-        let r = s.call("explore", json!({"query":q,"languages":[language]}));
-        for i in r["items"].as_array().unwrap() {
-            assert_eq!(i["in_counts"]["resolved"], json!(0), "{q}: {i}");
-        }
-    }
+    uses["fresh_paths"] = json!([twin_path]);
+    uses["wait_ms"] = json!(2000);
+    let after = s.explore(uses);
+    assert!(targets(&after) < before, "{after}");
+    assert_eq!(language(&f.run("status"), name)["files"], files.len() - 1);
+    nothing_is_proven(&f, &[method, "helper", class, "run"]);
 }
 
 #[test]
 fn go_tier1_through_the_product_binary() {
     tier1_files_through_the_product_binary(
         "go",
-        "go.name",
         &[
             (
                 "app/shapes.go",
@@ -920,14 +756,12 @@ fn go_tier1_through_the_product_binary() {
             ),
         ],
         "Area",
-        ["Circle.Area", "Square.Area"],
-        ("app/shapes.go", "struct", "Circle", 2),
-        (
-            "app/legacy.go",
-            "app/shapes.go",
-            "method",
-            "Circle.Describe",
-        ),
+        [
+            "Circle.Area  method  app/shapes.go:17",
+            "Square.Area  method  app/shapes.go:21",
+        ],
+        ("Circle", ["app/shapes.go:17", "app/shapes.go:23"]),
+        ("app/legacy.go", "Circle.Describe"),
     );
 }
 
@@ -935,7 +769,6 @@ fn go_tier1_through_the_product_binary() {
 fn java_tier1_through_the_product_binary() {
     tier1_files_through_the_product_binary(
         "java",
-        "java.name",
         &[
             (
                 "app/Shape.java",
@@ -967,14 +800,12 @@ fn java_tier1_through_the_product_binary() {
             ),
         ],
         "area",
-        ["app.Circle.area", "app.Shape.area"],
-        ("app/Circle.java", "class", "app.Circle", 2),
-        (
-            "other/Legacy.java",
-            "app/Circle.java",
-            "method",
-            "app.Circle.describe",
-        ),
+        [
+            "Circle.area  method  app/Circle.java:4",
+            "Shape.area  method  app/Shape.java:4",
+        ],
+        ("Circle", ["app/Main.java:5", "app/Main.java:8"]),
+        ("other/Legacy.java", "app.Circle.describe"),
     );
 }
 
@@ -1508,7 +1339,7 @@ fn explore_with_a_view_answers_the_server_in_text() {
     let f = Fixture::new();
     f.files(&CHAIN);
     let mut server = Server::launch(&f, false);
-    server.ready();
+    f.ready();
     let reply = server.rpc(
         "tools/call",
         json!({"name":"explore","arguments":{"query":"target","view":"impact"}}),
@@ -2011,4 +1842,42 @@ fn explore_finds_definitions_by_the_words_of_their_names() {
             || answer.ends_with("nothing matches zebra crossing; try rg\n"),
         "{answer}"
     );
+}
+
+/// The links of documents are the uses of a heading and of a file, which no name search finds where the link names
+/// neither: `(#start)` in the same file.
+#[test]
+fn explore_gives_the_links_to_a_heading_and_to_a_file() {
+    let f = Fixture::new();
+    f.files(&[
+        ("docs/target.md", "# Start\n[here](#start)\n"),
+        (
+            "index.md",
+            "[ok](docs/target.md#start)\n[file](docs/target.md)\n",
+        ),
+        ("src/a.ts", "export function alone() {}\n"),
+    ]);
+    f.run("index");
+    for view in ["users", ""] {
+        let (exit, a) = f.explore("docs/target.md#start", view);
+        assert_eq!(exit, 0, "{a}");
+        assert!(
+            a.contains(
+                "links to docs/target.md#start:\ndocs/target.md\n  -  2  exact  [here](#start)\nindex.md\n  -  1  exact  [ok](docs/target.md#start)\n"
+            ),
+            "{view}: {a}"
+        );
+        assert!(!a.contains("[file]"), "{a}");
+    }
+    let (_, a) = f.explore("docs/target.md", "users");
+    for row in [
+        "  -  2  exact  [here](#start)\n",
+        "  -  1  exact  [ok](docs/target.md#start)\n",
+        "  -  2  exact  [file](docs/target.md)\n",
+    ] {
+        assert!(a.contains(row), "{a}");
+    }
+    // the path of a file is asked about as a file, although a module of its name is defined by it
+    let (_, a) = f.explore("src/a.ts", "");
+    assert!(a.starts_with("explore src/a.ts view=outline  "), "{a}");
 }

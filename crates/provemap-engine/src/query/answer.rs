@@ -5,6 +5,7 @@ mod cache;
 mod drift;
 mod free;
 mod lex;
+mod links;
 mod listing;
 mod outline;
 mod path;
@@ -110,12 +111,19 @@ pub fn answer(
     if let Some(view) = view.filter(|v| !matches!(v, View::Users | View::Impact)) {
         return views::answer(&mut files, &of(view), warnings);
     }
+    // a path is a path, although a definition can bear its name, as the module of a TypeScript file does
+    if view.is_none() && query.contains(['.', '/', '\\']) && views::file(c, query)?.is_some() {
+        return views::answer(&mut files, &of(View::Outline), warnings);
+    }
     let subject = subject::find(c, query)?;
     let header =
         |stale: bool| render::header(query, view, version, state(building, stale || waiting));
     if subject.defs.is_empty() {
         if view.is_none() && views::file(c, query)?.is_some() {
             return views::answer(&mut files, &of(View::Outline), warnings);
+        }
+        if let Some(reply) = links::answer(&mut files, query, header, warnings.clone(), budget)? {
+            return Ok(reply);
         }
         // a name no definition has is answered from the text, whichever view asks for its users
         if free::is_name(query)

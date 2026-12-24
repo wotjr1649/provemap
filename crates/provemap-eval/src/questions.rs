@@ -67,10 +67,12 @@ pub fn recorded_calls(dir: &Path, tree: &str) -> Result<(String, Vec<Call>)> {
         .with_context(|| format!("no question file for {tree}"))?;
     let list = corpora::load(Path::new("eval/corpora.toml"))?;
     refuse_held_out(std::slice::from_ref(&suite), &list)?;
+    // The questions that were recorded from what agents asked.
     let calls = suite
         .question
         .iter()
-        .filter_map(|q| q.today.clone())
+        .filter(|q| q.today.is_some())
+        .map(Question::call)
         .collect();
     Ok((suite.commit, calls))
 }
@@ -91,15 +93,6 @@ fn budget(q: &Question) -> usize {
 
 fn judge(q: &Question, tool: &str, text: &str, is_error: bool) -> Score {
     score::score(q, &score::read(tool, text, is_error, budget(q)))
-}
-
-fn not_asked(q: &Question, why: &str) -> Score {
-    Score {
-        verdict: Verdict::None,
-        found: 0,
-        wanted: score::wanted(q),
-        note: why.to_owned(),
-    }
 }
 
 /// The group whose questions the implementer does not see (spec.md): of its answers only numbers are told.
@@ -123,9 +116,7 @@ fn scored(
     detail: Option<&Path>,
     call: impl FnOnce(&Call) -> Result<(String, bool)>,
 ) -> Result<Score> {
-    let Some(c) = q.call() else {
-        return Ok(not_asked(q, "today has no such view"));
-    };
+    let c = q.call();
     match call(&c) {
         Ok((text, is_error)) => Ok(judge(q, &c.tool, &text, is_error)),
         Err(e) if q.group == UNSEEN => {

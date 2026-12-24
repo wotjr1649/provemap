@@ -3,7 +3,7 @@
 Local, Windows-first code and docs graph for AI coding agents. Every answer names the graph version it read;
 relations are resolved, candidate or unresolved, never guessed.
 
-> **Windows development build** — a CLI and an MCP server with four read-only tools, not released. Host acceptance is
+> **Windows development build** — a CLI and an MCP server with one read-only tool, not released. Host acceptance is
 > still open ([STATUS](docs/STATUS.md)). The redesign in [change 0003](docs/changes/0003-redesign/spec.md) is approved and
 > not yet built.
 
@@ -18,10 +18,17 @@ $exe = Resolve-Path .\target\release\provemap.exe
 & $exe serve --root 'D:\work\example'
 ```
 
-`serve` waits for an MCP client on stdin. Use `explore` for a symbol or a Markdown path with an anchor,
-`relations` for its incoming and outgoing edges, `drift` for broken document references and `status` for health.
-Without `--root` the commands find the nearest enclosing Git worktree. Index data stays under local application data.
-Use `index --full` to rebuild the selected graph with a new epoch. Existing cursors will expire.
+`serve` waits for an MCP client on stdin and offers one tool, `explore`, which answers in plain text. The same
+questions from the command line:
+
+```powershell
+& $exe explore 'parse_config' --view users --root 'D:\work\example'   # who uses it: links and the lines that name it
+& $exe explore 'parse_config' --root 'D:\work\example'                # the definition, its documents and users
+& $exe explore 'docs/design.md' --view drift --root 'D:\work\example' # references of a document that no longer hold
+```
+
+The other views are `impact`, `uses`, `path` (`A -> B`) and `outline`. `status` prints health as JSON. Without `--root` the commands find the nearest enclosing Git worktree. Index data stays under local application data.
+Use `index --full` to rebuild the selected graph with a new epoch.
 
 `host-config codex` prints two separate snippets for manual configuration. For a local Claude Code plugin,
 `pwsh -File scripts/stage-plugin.ps1` copies a release binary into the ignored plugin directory and refuses

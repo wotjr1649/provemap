@@ -119,7 +119,7 @@ pub(super) struct Edge {
     pub end: i64,
     pub kind: String,
     pub status: String,
-    reason: Option<String>,
+    pub reason: Option<String>,
     pub decider: String,
 }
 

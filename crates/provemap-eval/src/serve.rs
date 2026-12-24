@@ -103,6 +103,10 @@ pub struct Session {
     stdin: ChildStdin,
     lines: Receiver<std::io::Result<String>>,
     next: u64,
+    /// The binary, its tree and its state, for `status`, which only the command line answers.
+    bin: PathBuf,
+    root: PathBuf,
+    state: PathBuf,
 }
 
 impl Session {
@@ -130,6 +134,9 @@ impl Session {
             stdin,
             lines,
             next: 0,
+            bin: bin.to_owned(),
+            root: root.to_owned(),
+            state: state.to_owned(),
         };
         s.request(
             "initialize",
@@ -177,15 +184,23 @@ impl Session {
     pub fn ready(&mut self) -> Result<()> {
         let start = Instant::now();
         loop {
-            let (text, _) = self.call("status", &json!({}))?;
-            let s: Value = serde_json::from_str(&text).unwrap_or_default();
+            // Until the server has made the database the command fails and prints nothing.
+            let out = provemap(&self.bin, &self.state)
+                .args(["status", "--root"])
+                .arg(&self.root)
+                .output()?;
+            let s: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
             if s["index_state"] == "ready"
                 && s["discovery_pending"] == false
                 && s["pending"]["count"] == 0
             {
                 return Ok(());
             }
-            ensure!(start.elapsed() < READY, "not ready after {READY:?}: {text}");
+            ensure!(
+                self.child.try_wait()?.is_none(),
+                "provemap serve ended before it was ready"
+            );
+            ensure!(start.elapsed() < READY, "not ready after {READY:?}: {s}");
             std::thread::sleep(Duration::from_millis(250));
         }
     }

@@ -412,11 +412,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   for) and, while any differs from the index or the version is below
   `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers with `reached:
   true|false`.
-- **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
-  those whose content differs from the index plus the writer's `queue`, without the `.git/HEAD` entry of the attempt
-  itself: it names no changed file, and while it is queued `index_state` is `building`, so a running or unfinished check
-  is never answered as current. `unchecked` lists contributing files skipped
-  by the limits. A file the watcher has not reported is caught by the next periodic sweep.
+- **Freshness:** an answer compares the files it shows with the disk (§8). `pending` of `status` lists the writer's
+  `queue` and the failed inputs, without the `.git/HEAD` entry of the attempt itself: it names no changed file, and while
+  it is queued the state is `building`, so a running or unfinished check is never answered as current. A file the watcher has not reported is caught by the next periodic sweep.
 - **Identity check:** opening a database, the writer (under its lease, first of all) and a reader compare
   `meta.components` with the build's identity text over a read-only connection, before any write: before a pending reset
   marker is completed, before a read/write connection exists (its close would checkpoint the file's WAL into `graph.db`),
@@ -864,55 +862,46 @@ defaults. No settings reload occurs during the process.
 Run `provemap settings-schema` for the nested editor schema and per-field ranges. Defaults are the maxima.
 Numeric minima are 1 except for a 16 MiB worker stack, a 100 ms sweep interval, 4 KiB batch and WAL limits and
 160 hook characters. The loader also requires quick ≤ quiet ≤ maximum delay, ambient file count ≤ entry count,
-ambient file bytes ≤ total bytes and answer defaults ≤ their maxima. Storage reset and placement initialization
+ambient file bytes ≤ total bytes and answer defaults ≤ their maxima (the `answers` group is checked and, until step 3 removes it, used by nothing). Storage reset and placement initialization
 share a wait, separate from the answer wait. Zero remains a valid per-request wait.
 `graph` controls admission, detection, parsing and language proof limits. All active graph components feed
 directory selection and database identity checks. Schema 7 includes the Markdown candidate limit and stores each decoded line end and newline width as one little-endian word. `watch`, `workers`, `storage` and `answers`
 reuse the same graph. A returning lease holder marks startup in the store and hashes the tree even for a
 previously used configuration. Until a full sweep finishes, readers report building and structural tools
-report input_pending. A sweep also records its time and skipped inputs for the live envelope.
+answer `building`. A sweep also records its time and skipped inputs for `status`.
 `index --full` rebuilds only the selected graph. An incomplete index returns nonzero with its status.
 
 ### Query contract
 
-- rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. Four tools, all read-only: each carries
-  `readOnlyHint: true`, readers cannot write (§5), and the server has no write path.
-- **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
-  `graph_version`, `index_state` (`ready` or `building`), `reached` (when `fresh_paths` or `min_version` was given),
-  `pending` (`{count, files[]}`), `unchecked` (`{count, files[]}`), `skipped` (`{count, files[]}` with reasons:
-  size, binary, placeholder, `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
-  `db_epoch` and `graph_version`; a cursor from another version is rejected with an error).
-- Common optional inputs: `fresh_paths` (at most 16 paths), `min_version` (with `db_epoch`), `wait_ms` (0–2,000,
-  default 0), `cursor`.
-- **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
-  or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
-  heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
-  do for `relations`, and an import alias matches its definition by each of these forms (by `file:name` only an alias
-  bound in that file). Locals and parameters are not results. Ranking: every
-  match of the full name is one rank (exact qualified name or path, exact name, `Type::method` / `Type.method` ending,
-  `file:name`, an alias's definition), then prefix, then trigram. Within a rank: definitions before bindings (import,
-  use, export), then by role (code, documents, tests, then fixtures and generated files, then data), then, among the
-  matches of the full name, an exact qualified name or path before the others, then `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
-  start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
-  from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
-  Only code and documents are quoted (§10, "Not quoted").
-- **`relations`**: input `target` (symbol key, qualified name, name, `Type::method`, `Type.method`, `file:name`, any of
-  these followed by `()`, path, `path#anchor` or `path:line`), `direction`
-  (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
-  `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
-  ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
-- **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
-  (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), `tracked_files` when the git index could not be read (§3), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
-  skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
-  `resolved` rests on (§7), and `roles`: file counts by language and role.
+- rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. One tool, `explore`, read-only: it carries
+  `readOnlyHint: true` and `anthropic/alwaysLoad`, readers cannot write (§5), and the server has no write path. Its
+  description is two facts, and no order: `users` and `impact` already include the text search for the name, and an
+  answer says when it is complete.
+- **Input:** `query` (1–256 characters), optional `view` (`users`, `impact`, `uses`, `path`, `outline`, `drift`),
+  `fresh_paths` (at most 16 paths the caller just changed) and `wait_ms` (0–2,000, default 0: how long to wait for them).
+  Any other field is refused.
+- **Output:** plain text, one content block, in the form of §14. A tool error is a refusal or a fault: `invalid request`
+  or `graph unavailable`. A name that matches nothing, or several definitions, is an answer.
+- **CLI:** `provemap explore <query> [--view <view>] [--changed <paths>...]` prints the same text and exits with 0, with 3
+  when the name matches several definitions and with 4 when nothing matches. `provemap status` prints JSON and is no
+  tool: `db_epoch`, `graph_version`, `index_state`, `discovery_pending`, `rehash_owed`, `failed_inputs`, git `HEAD`, the
+  languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from
+  `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`,
+  JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), `files`,
+  `roles` (file counts by language and role), `tracked_files` when the git index could not be read (§3), edge counts by
+  status, parse errors, `pending` and `skipped` (`{count, files[]}`, the latter with reasons: size, binary, placeholder,
+  `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `writer`, component versions, the assumptions
+  `resolved` rests on (§7), and `ignored_settings`: `answers` when the settings file changes a value of that group,
+  which is read and checked and used by nothing until step 3 removes it.
 - Server instructions stay under 4,096 characters and state facts only.
 
-**Target forms.** A key, `path#anchor`, `path:line` and a path are matched first. A name is then matched against
-qualified names. A bare name (no `.`, `::` or `:`) is every definition of that name, exact qualified names first, then
-by role. A longer name is also matched as a `Type::method` / `Type.method` ending when nothing declares it as a
-qualified name. When nothing matches, it is read as `file:name`, where `file` is a path or its last parts. Several
-matches are listed as candidates, definitions first, and none is chosen.
+**Target forms.** A name is matched against qualified names. A bare name (no `.`, `::` or `:`) is every definition of
+that name, exact qualified names first, then by role. A longer name is also matched as a `Type::method` /
+`Type.method` ending when nothing declares it as a qualified name. When nothing matches, it is read as `file:name`,
+where `file` is a path or its last parts. `()` after a name is taken off. Several matches are listed, definitions
+first, and none is chosen; the definitions of the product's code come before those of tests and fixtures, and free
+items before members. `path#anchor`, and the path of a file that no definition is named by, are targets of the links of
+documents.
 
 An import, use or export binding stands for its definition: the proven target of the reference at the binding's own
 name (for `use a::b as c` the path's last segment, for `export default x` the one reference of the statement), and for
@@ -928,24 +917,13 @@ into another crate of the same workspace, which the Rust resolver leaves `extern
 all.
 
 **Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
-and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
-search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
-target or as the owner of a site. Asked **by position** all of them are there: the target is a file (its path or
-`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line` or its `@line` key, or a
-local's own key.
+and variables declared in a function or block are stored for the resolvers: they are no search results or target
+matches, and an edge that leads only to locals is left out.
 
-**Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
-list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source
-text cannot pass for a field of the answer. A plain-text answer must keep that property: mark each quoted line as
-quoted (for example by its line number) and keep names and paths escaped.
-
-The key object contains path, kind, qualified_name and ordinal. Explore includes incoming counts in
-`in_counts` alongside outgoing counts. Relations traverse breadth first and deduplicate sites. A line target uses the indexed line table for outgoing spans.
-Drift returns `items`. Internal page hashes and sizes stay inside the process. Cursors carry an offset and a
-digest of the project, engine, tool, request, answer settings, epoch and version. The final read transaction
-checks this digest. Reissue the same request with the cursor to continue. The server drops snippets first
-and then trailing items to meet the serialized budget. If the envelope or first item cannot fit, the tool
-returns an error. A reader never restores a stale snippet. Span line numbers come from the indexed snapshot, even for unchecked files. In returned key objects literal backslashes are encoded as `\u{5C}` before invisible characters are escaped. Pass the key object unchanged to `relations`.
+**Freshness of an answer.** Every file an answer quotes or takes a link from is compared with the disk by size and
+times, and by content when they differ: a changed file gives no stored link and is named in a warning. The text search
+reads every code and document file, from a cache of at most 128 MiB of decoded text in `serve`. Names, paths and source
+lines are escaped as in §10, and source follows a line number, so repository text cannot pass for a line of the answer.
 
 ## 9. Hooks
 
@@ -978,8 +956,7 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   source code and is quoted.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
-  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`; only the line breaks and tabs of a
-  snippet stay (§8). Escaping cannot neutralise
+  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
@@ -995,11 +972,9 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
 | Worker threads | min(logical cores − 1, 8), at least 1 |
 | Writer page cache | 32 MiB (SQLite `cache_size`) on the writer's connection, so a full build's pages mostly stay in memory until its commit; readers keep SQLite's default |
 | Read batch | a sweep or update extracts what it has read once that holds 64 MiB of file bytes, so it holds at most that plus one file's bytes; the extracted facts are kept until the commit |
-| Answer-time re-hash | at most 64 files and 32 MiB per answer; the rest go to `unchecked` |
-| Token estimate | characters ÷ 4, rounded up, over the text mirror |
-| `explore` and `relations` budget | default 4,000, maximum 16,000 estimated tokens; `truncated` is set when cut |
-| Page sizes | `explore` 20 items; `relations` and `drift` default 50, maximum 200 |
-| `relations` depth | at most 3 |
+| Answer | 4,000 characters with a view, 12,000 without (a token counted as four); what is cut is said (§14) |
+| Indirect users | walked to a depth of 3 |
+| Text an answer process keeps | 128 MiB of decoded text; past it a file is read for each answer |
 | `wait_ms` / `fresh_paths` | at most 2,000 ms / 16 paths |
 | Hook | at most 1,000 characters and 100 ms p95 |
 | `tsconfig` `extends` chain | at most 64 configs; a longer one is `parse_error` |
@@ -1105,7 +1080,7 @@ limits and trust boundaries remain.
   discovery_pending, retain the last graph, and hold **all** later update publication until a complete sweep with
   known admission succeeds. Retained resolved edges are proofs only for the prior snapshot, not current discovery.
   While that flag is set, fresh_paths reports reached=false and discovery_pending from its final graph/health read;
-  current structural MCP tools return input_pending and health rather than advertise retained relations as fresh.
+  `explore` answers `building` or `stale` and never `complete` rather than advertise retained relations as fresh.
   Generic library snapshot reads may inspect retained historical data but do not promise current-file freshness.
   A read-only fresh_paths call that directly observes unknown admission latches discovery_pending/reached=false for
   its response even if the writer flag is not yet set. It writes no database state; combine that observation with
@@ -1187,10 +1162,10 @@ limits and trust boundaries remain.
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
 
-## 14. The text form of an answer (change 0003, step 1c)
+## 14. The text form of an answer
 
-Step 1c introduces this form with its one tool `explore`. Until then the product prints the JSON of §8; what reads
-the form today is G1's scorer (`provemap-eval questions`). One line states one thing. A line at the left edge is the
+`explore` answers in this form (change 0003, step 1c), and G1's scorer (`provemap-eval questions`) reads it. One line
+states one thing. A line at the left edge is the
 header, a statement, the head of a section, the path of a file or a definition; a row is indented by exactly 2 spaces,
 a line of a definition's body by exactly 4. Every line ends with a newline. A line at the left edge is told apart by
 its first token: nothing follows it in a path line, two or more spaces follow it in a definition line, one space follows
@@ -1229,6 +1204,7 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
+         | "links to " target ":"                                       (files and rows follow)
 empty    = "no path from " name " to " name | "no drift in " path
 routes   = "route " I " of " N ", " H " hops:"  then files and rows
          | N " open ends, nearest first:"  then open rows
@@ -1287,7 +1263,10 @@ SEP      = two or more spaces
   lines, the bodies of the first three (30 lines each, 4,000 characters together, never of a data file), the
   definitions whose names start with it, the lines of documents that mention it, and the definitions that use it
   through a link, proven ones first, each with its level. It claims nothing complete: `users` and `impact` list every
-  line. The path of a file gets its outline. A name no
+  line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
+  does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
+  documents that link there, as rows under their files with the level of the link; where none does, the name is
+  answered from the text. A name no
   definition has (one token with a capital letter, a digit, `_`, `-` or `.`, and no path) is answered from the lines
   that contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. Any
   other query is matched word by word against the names of definitions, headings and, at half weight, file names; a

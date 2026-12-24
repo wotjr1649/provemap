@@ -53,7 +53,7 @@ linked uses. What `omitted` and a count per test file stand for is said below.
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
   line, or (views users, uses, impact, path) any fact or listed line is named without a link. `complete` means what
   spec.md says: every place is shown with its line.
-- **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
+- **none**: a refusal or `not_found` that says so.
 
 A stated total counts linked uses, so it is wrong when it is above the question's `total`, or below the number of
 places of the question (listed test lines included) that the answer itself shows as links inside the budget. Links to
@@ -125,7 +125,7 @@ fact = [
   a fact.
 - `file` and `wrong` are optional. A question with `total` lists under `wrong` the lines where another item of the same
   name is used as the asked item is (for a method, a call of that name), so that a link from them could be taken for
-  it. `today` names the call today's tools get; without it the view decides.
+  it. `today` records the call the tools before step 1c got; it is not asked, but marks a question whose call `cost` repeats.
 - A use is written once: no path stands twice under `file` and no line twice in `lines`, no fact or `wrong` place is a
   listed line (both may lie elsewhere in such a file), and no two facts or `wrong` places give one name on one line (a
   bare path is every line of its file), except facts of two routes or with two different `to` targets.
