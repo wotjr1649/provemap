@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::suite::{Fact, Need, Question};
+use super::suite::{Fact, FileUses, Need, Question};
 
 /// A token is four characters (spec, "Budget").
 pub const VIEW_CHARS: usize = 1_000 * 4;
@@ -46,6 +46,8 @@ pub struct Claim {
     pub site: bool,
     /// What the row shows besides its path.
     pub text: String,
+    /// A line that only names what is asked about, in a comment, a string or a document.
+    pub mention: bool,
 }
 
 /// What an answer says, as far as the budget reaches.
@@ -57,10 +59,16 @@ pub struct Answer {
     pub warned: Vec<String>,
     /// The number of places the answer says, within the budget, that it left out.
     pub omitted: Option<u64>,
+    /// The other lines it left out beside them, in the text form.
+    pub other: u64,
     /// The answer says anywhere that something was cut.
     pub cut: bool,
     pub complete: bool,
     pub total: Option<u64>,
+    /// The uses in a test file the answer gives as a count, without their numbers: per file, and whether `scoped`.
+    pub counted: BTreeMap<(String, bool), u64>,
+    /// The answer itself says that something is open: a warning, an open place or `NOT complete`. Text form only.
+    pub open: bool,
 }
 
 #[derive(Debug)]
@@ -71,7 +79,7 @@ pub struct Score {
     pub note: String,
 }
 
-fn noisy(kind: &str, path: &str) -> bool {
+pub(super) fn noisy(kind: &str, path: &str) -> bool {
     matches!(kind, "import" | "use" | "local" | "parameter")
         || path.split('/').any(|p| p == "tests" || p == "__tests__")
         || path
@@ -108,6 +116,7 @@ fn claim(v: &Value, link: bool) -> Option<Claim> {
         to: None,
         site: false,
         text,
+        mention: false,
     })
 }
 
@@ -175,8 +184,12 @@ fn stated(text: &str, key: &str, limit: usize) -> Option<Value> {
     (end <= limit).then(|| serde_json::from_str(&text[at..end]).ok())?
 }
 
-/// Reads an answer of today's tools (compact JSON). Only what ends within `budget` characters counts.
+/// Reads an answer: the plain-text form when it opens with `explore `, else today's compact JSON. Only what ends within
+/// `budget` characters counts.
 pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
+    if !is_error && text.starts_with("explore ") {
+        return super::text::read_text(text, budget);
+    }
     let mut a = Answer::default();
     let body: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let rows = if tool == "relations" {
@@ -321,7 +334,20 @@ struct Met<'a> {
     unlinked: bool,
 }
 
-fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
+/// Only these views list uses, which `complete` says are all linked or accounted for.
+fn linking(q: &Question) -> bool {
+    matches!(
+        q.view.as_deref(),
+        Some("users" | "uses" | "impact" | "path")
+    )
+}
+
+/// Whether `c` can show a use: in a view that lists uses, a line that only names it does not.
+fn may_use(q: &Question, c: &Claim) -> bool {
+    !(c.mention && linking(q))
+}
+
+fn met<'a>(q: &Question, facts: &[&'a Fact], a: &Answer) -> Met<'a> {
     let mut m = Met {
         wanted: facts.len(),
         found: 0,
@@ -330,7 +356,7 @@ fn met<'a>(facts: &[&'a Fact], a: &Answer) -> Met<'a> {
         unlinked: false,
     };
     for f in facts {
-        let hit = a.claims.iter().position(|c| matches(c, f));
+        let hit = a.claims.iter().position(|c| may_use(q, c) && matches(c, f));
         let Some(first) = hit else {
             m.missing.extend(f.at.first().map(|at| place(at).0));
             continue;
@@ -361,9 +387,37 @@ pub fn score(q: &Question, a: &Answer) -> Score {
     };
     routes(q)
         .iter()
-        .map(|facts| judge(q, a, met(facts, a)))
+        .map(|facts| judge(q, a, met(q, facts, a)))
         .min_by_key(|s| (rank(s.verdict), Reverse(s.found)))
         .expect("routes is never empty")
+}
+
+/// How many of a test file's listed lines the stated counts stand for. They count only when they can be true: with
+/// the lines of the file the answer shows, they do not exceed the lines of the file the question knows, as uses or
+/// under `wrong`.
+fn counted(q: &Question, a: &Answer, file: &FileUses) -> u64 {
+    let said = a
+        .counted
+        .iter()
+        .filter(|((path, _), _)| *path == file.path)
+        .fold(0u64, |sum, (_, &n)| sum.saturating_add(n));
+    let here = |at: &String| {
+        let (path, line) = place(at);
+        line.filter(|_| path == file.path)
+    };
+    let known: BTreeSet<u64> = q
+        .fact
+        .iter()
+        .flat_map(|f| &f.at)
+        .chain(q.wrong.iter().flat_map(|w| &w.at))
+        .filter_map(here)
+        .chain(file.lines.iter().copied())
+        .collect();
+    let shown = shown_places(a, |c| c.path == file.path && known.contains(&c.line));
+    if said.saturating_add(shown) > known.len() as u64 {
+        return 0;
+    }
+    said
 }
 
 /// The score of an answer against one fact set, of which it has `met`.
@@ -394,18 +448,23 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         // The listed lines of the file the answer shows, and whether each is a link. No other line counts for one.
         let mut lines = BTreeMap::new();
         for c in &a.claims {
-            if c.path == file.path && c.name == symbol && file.lines.contains(&c.line) {
+            if may_use(q, c)
+                && c.path == file.path
+                && c.name == symbol
+                && file.lines.contains(&c.line)
+            {
                 *lines.entry(c.line).or_insert(false) |= c.link;
             }
         }
         let uses = file.lines.len() as u64;
         test_lines += lines.len() as u64;
         test_links += lines.values().filter(|link| **link).count() as u64;
-        if lines.len() as u64 == uses {
+        let met = (lines.len() as u64).saturating_add(counted(q, a, file));
+        if met >= uses {
             found += 1;
         } else {
             missing.push(&file.path);
-            places += uses - lines.len() as u64;
+            places += uses - met;
         }
     }
     let mut violations = Vec::new();
@@ -428,16 +487,17 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     {
         violations.push(format!("says {said} in total, not {linked} to {uses}"));
     }
-    // Only these views list uses, which `complete` says are all linked or accounted for.
-    let linking = matches!(
-        q.view.as_deref(),
-        Some("users" | "uses" | "impact" | "path")
-    );
     let listed_only = short.contains("listed, not linked");
     let unlined = a.claims.iter().any(|c| c.site && c.line == 0);
     // A line of a test file is a use as a fact is.
     let unlinked = unlinked || test_links < test_lines;
-    if a.complete && (!missing.is_empty() || a.cut || unlined || listed_only || linking && unlinked)
+    if a.complete
+        && (!missing.is_empty()
+            || a.cut
+            || a.open
+            || unlined
+            || listed_only
+            || linking(q) && unlinked)
     {
         violations.push("says complete".into());
     }
@@ -466,7 +526,12 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
                 .is_some_and(|sum| sum <= uses + traps as u64)
         })
     };
-    if a.omitted.is_some_and(|n| n >= places && can_be_true(n)) {
+    // Only the uses left out excuse a missing use; a view that does not list uses may miss any line, so both numbers count.
+    let other = if linking(q) { 0 } else { a.other };
+    if a.omitted
+        .map(|n| n.saturating_add(other))
+        .is_some_and(|n| n >= places && can_be_true(n))
+    {
         return done(Verdict::Partial, found, "says how many it left out".into());
     }
     if missing.iter().all(|p| warned(a, p)) {

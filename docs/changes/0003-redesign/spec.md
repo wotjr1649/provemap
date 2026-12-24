@@ -84,10 +84,14 @@ Today's states map as follows. Document reasons stay as they are, because `drift
    them is a separate, measured step: the TypeScript and Rust resolvers read stored locals for receiver types, and
    constructor parameter properties are members.
 
-TypeScript and Rust keep their present resolvers, mapped to levels, with one new rule each:
+TypeScript and Rust keep their present resolvers, mapped to levels, with these new rules:
 
 - **Rust:** a method call whose receiver type the rules know looks up that type's methods, as field access does. Today
   every method call is matched by name only (`rust/resolve.rs`, `member`).
+- **Rust, packages of this repository:** a path that starts with the name of a dependency leads into that package's
+  library when `Cargo.toml` gives the dependency by `path`, or inherits it from a workspace that does. A doubt that a
+  macro may define the name does not stop this lookup; the link carries the note of the table above. In a module that
+  several crates of a package declare, a reference is a link when every one of them reaches the same target.
 - **TypeScript:** an import by package name is followed when exactly one indexed `package.json` has that `name` and the
   repository declares it as its own package: the root's `workspaces` covers it, or the importer depends on it by
   `workspace:`, `file:` or `link:` (two more fields to store from `package.json`: no text, as today). It leads to the file `exports`, `types` or `main` gives. If the declaration is
@@ -113,7 +117,9 @@ were not measured.
 
 ### Discovery
 
-Inside a git work tree, ignore what git ignores, plus `.git` and `node_modules`. Elsewhere, skip a build directory only
+Inside a git work tree, ignore what git ignores, plus `.git` and `node_modules`. Git does not ignore a file it tracks,
+so the git index is read for that. In a linked worktree it lies outside the root: that one file is read there, read-only
+and bounded in size. If it cannot be read, `status` says so and no answer says `complete`. Elsewhere, skip a build directory only
 with evidence, such as `target` beside `Cargo.toml` or `obj` beside a project file.
 
 **File-system links are not supported.** A symbolic link, junction or other reparse point is skipped and counted in
@@ -185,10 +191,11 @@ could change that answer.
   its signature and first lines, with the lines to read next. A cut answer says what was cut and how to get it.
 - **Many places:** when the list of a `users`, `impact` or text answer does not fit the budget, detail is dropped
   before places, only as much as needed, and the answer says what was dropped. The order: (1) source lines, from the
-  end of the list; (2) the lines of tests, which become a count per test file and level; (3) the names of the
-  definitions around the places, from the end; (4) places: lines that name it only in a comment, string or document
-  first, then `possible` ones, indirect users from the farthest, test files, other unlinked lines (counted per
-  directory) and direct users, each time with the number left out. A place still listed keeps its file, line number
+  end of the list; (2) the names of the definitions around the places, from the end; (3) indirect users, from the
+  farthest; (4) lines that name it only in a comment, string or document; (5) the lines of tests, which become a count
+  per test file and level; (6) other places: `possible` ones first, then test files, other unlinked lines (counted per
+  directory) and direct users. From (3) on the number left out is given each time. So the lines that use a changed
+  definition directly, those of tests included, outlast its indirect users. A place still listed keeps its file, line number
   and level, so links, `possible` targets and text matches are never mixed. The longest recorded question has 93
   direct users in 86 definitions and 101 lines in 36 test files: about 5,300 characters with every name, 2,800 with
   none (estimates). `uses` drops only source lines, and then places from the end, with their number; the names of what
@@ -249,17 +256,19 @@ JavaScript, Python, Go and Java keep their present by-name facts until their tur
 
 | Gate | Test | Pass | Today |
 |---|---|---|---|
-| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 25 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. Of the added questions, and of at least 10 *unseen* ones (below): 60% correct after step 1, 85% after step 2 (*initial*, each group) | 3 correct, 6 wrong |
+| G1 Questions | The 31 valid recorded questions plus at least 12 for Q4, Q5 and Q8 (Q7 in step 5), expected facts checked by hand, scored inside the answer budget | Each question is assigned to the step whose rules must answer it, and passes from then on: 22 of the 31 from step 1, 30 from step 2. No unexcused wrong answer and no wrong `complete`. Of the added questions, and of at least 10 *unseen* ones (below): 60% correct after step 1, 85% after step 2 (*initial*, each group) | 3 correct, 6 wrong |
 | G2 Agent comparison | At least 12 tasks, half of them flow or impact, 3 runs each: `rg` only, provemap (in the first run in two forms, below), and one existing graph tool. Correctness scored without knowing the arm | Below | Never measured |
 | G3 Precision | Goldens per language and level, references that leave their definition scope reported apart. Also reported: the share of code files with a link from another file | The floors above, `exact` with a Wilson lower bound of 0.98; TypeScript and Rust recall not below today's; one held-out run at the end | `resolved` 1.000 on development corpora; the Python trial above |
 | G4 Equality | One seeded lane over all languages, one test per invalidation rule, the corpus differentials | Incremental equals full | Holds |
-| G5 Cost | CodeGraph tree and this repository, development machine | Until step 4: not worse than today. From step 4, *initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured. In the profile, on a busier machine: 69–191 s, and 1–91 s for an edit |
+| G5 Cost | CodeGraph tree and this repository, development machine | Until step 4: not worse than today, except answers: p95 500 ms from step 1, because an answer then reads the files to say what it leaves open; today's version is still measured beside it. From step 4, *initial:* full build 45 s and 20 s; edit to answer p95 2 s; answer p95 500 ms; database at most 8 times the source in linked languages (JSON excluded); peak memory measured in step 1, then limited | 85–98 s and 25–52 s; 17–65 s and about 1 s; not measured; 15 and about 20 times; not measured. In the profile, on a busier machine: 69–191 s, and 1–91 s for an edit |
 
 The safety tests (path confinement, read-only surface, no network) stay as they are.
 
 **G1's assignment** was made from the rules, not from a run. Step 2: four on Graphify that need Python links (users,
-uses and impact) and one on this repository that needs a Rust method's receiver. Not expected: "how are duplicate nodes
-merged", whose code says `dedupe`. A question moves to a later step only with the owner's approval.
+uses and impact) and one on this repository that needs a Rust method's receiver. With the owner's approval of
+2026-12-24 three more on this repository (P2, P4, P5) moved from step 1 to step 2: they need links into another package
+of the workspace or past a macro. Until then their answers list those lines as open. Not expected: "how are duplicate
+nodes merged", whose code says `dedupe`. A question moves to a later step only with the owner's approval.
 
 **G3's judge for Python** is a blind sample: links and call sites drawn at random, each target found by a judge who does
 not see provemap's answer; disagreements are settled by hand against the source. 189 links without an error give the

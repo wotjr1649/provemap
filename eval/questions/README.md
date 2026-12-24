@@ -15,7 +15,7 @@ indexed and asked; nothing of it is built or run, and a tree that `eval/corpora.
 `--step` the run prints a table and `BASELINE (not a pass)`. `--record <file>` writes the verdicts with the commits, the
 binary's hash, the tool versions and the digest of each question file.
 
-With `--step N` it judges only the whole suite (31 recorded questions of which 25 are due at step 1 and 30 at step 2, at
+With `--step N` it judges only the whole suite (31 recorded questions of which 22 are due at step 1 and 30 at step 2, at
 least 12 added, at least 10 unseen, a `--repo` for every tree) and otherwise fails, naming what is absent. It then fails
 unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of the
 `added` and of the `unseen` questions are correct. The run prints the provenance and the question digests with
@@ -34,17 +34,20 @@ Only what ends inside the answer budget counts, rows and statements alike: 4,000
 A **use** is a line of code that uses the item or items the question asks about, by the name or through an import alias
 (the alias stands for its definition): not an import (a binding from a dynamic `import()` is one), definition, comment,
 string, document or `data` line, and a line with two uses is one. A line that takes the value is a use; a use of a
-variable or parameter that holds it is not. `total`, the `lines` under `file`, `omitted` and a count per file all count
-uses; a stated total counts linked uses.
+variable or parameter that holds it is not. `total` and the `lines` under `file` count uses; a stated total counts
+linked uses. What `omitted` and a count per test file stand for is said below.
 
 - **correct**: every fact is there, those with `need = "link"` as a link to their `to`, and nothing is wrong.
 - **partial**: something is missing or only listed, and the answer says where: it lists the place without a link, a
   warning names the missing file, or it says in `omitted` how many places it left out, at least as many as are missing.
   A bare `truncated` excuses nothing, with or without a `total`.
-  `omitted` is one number: the uses that were left out or only counted, `possible` ones and test lines given as a count
-  per file included; no indirect users. For a question without `total` it counts the places the question asks for. It
-  counts only when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any
-  depth) plus `omitted` do not exceed the question's `total` plus its `wrong` places.
+  `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are or may be uses: the
+  levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment, string, document and
+  import lines, and matches the answer shows to be another definition. In a question of the view `users`, `uses`,
+  `impact` or `path`, with or without `total`, only U excuses a missing use; in the other views U and O count together.
+  Indirect users left out have their own line, and the lines of `data` files are only counted in theirs. The count counts
+  only when it can be true: the places the answer shows of the question and under `wrong` (in any status, at any depth)
+  plus it do not exceed the question's `total` plus its `wrong` places.
 - **wrong**: a fact is missing with no such sign (an empty answer included), a place under `wrong` is shown as a link, a
   link from a fact's line leads to another target, the stated total is wrong, or the answer says `complete` although a
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
@@ -56,9 +59,31 @@ A stated total counts linked uses, so it is wrong when it is above the question'
 places of the question (listed test lines included) that the answer itself shows as links inside the budget. Links to
 other places, such as indirect users, are not counted.
 
-The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
-is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
-cannot say `complete`.
+### The two forms of an answer
+
+An answer whose first line starts with `explore ` is read by the text form of step 1c (docs/architecture.md, "The text
+form of an answer"), and only the lines that end inside the budget with their newline count. Any other answer is read
+as today's compact JSON. The rules above are the same for both. In the text form:
+
+- A link is a row under a file path whose level is `exact`, `scoped` or `import`, with or without a reason after it;
+  `import, not proven` is none. A row of the open list, of the comments, strings and documents, or of a list of
+  definitions, `also named` among them, is a listed place.
+- In a question of the view `users`, `uses`, `impact` or `path`, a row of the comments, strings and documents meets no
+  fact and no line of a test file: the answer says it is no use.
+- A fact's `symbol` is the name the place uses: the definition asked about or an alias a note names, the name used in a
+  `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
+  indirect row. A row that numbers a subject (`exact:2`) takes only the aliases whose note names that subject as its
+  line writes it, and two subjects written the same share them; a row without a number takes every alias its file binds.
+- A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
+  lines, so it can complete the file's entry. Counts under other levels stand for no line of the file. A file has one count for a level; a
+  repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
+  shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
+- `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
+  row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
+  A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
+  scorer does not know included, does.
+- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or `not read:`.
+- A last line without its newline is torn and does not count.
 
 ## Writing a question
 
