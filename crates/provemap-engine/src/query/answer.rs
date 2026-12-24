@@ -1,10 +1,15 @@
 //! The plain-text answers of `explore` (architecture §14; change 0003, step 1c). It reads the graph inside the caller's
 //! read transaction and the files the answer shows from disk. Nothing is stored.
 
+mod cache;
+mod lex;
 mod places;
 mod render;
 mod source;
 mod subject;
+mod text;
+
+pub use cache::Cache;
 
 use super::*;
 
@@ -41,8 +46,15 @@ pub struct Reply {
 /// Characters of an answer with a view: 1,000 tokens (spec 0003, "Budget").
 const BUDGET: usize = 4000;
 
-/// Answers `view` of `query` from the graph in `c`'s read transaction and the files of `root`.
-pub fn answer(c: &Connection, root: &Root, query: &str, view: View) -> Result<Reply> {
+/// Answers `view` of `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read
+/// in `cache`.
+pub fn answer(
+    c: &Connection,
+    root: &Root,
+    cache: &Cache,
+    query: &str,
+    view: View,
+) -> Result<Reply> {
     let (_, version) = store::read_version(c)?;
     if version == 0 {
         return Err(invalid("the graph is not built yet"));
@@ -59,7 +71,7 @@ pub fn answer(c: &Connection, root: &Root, query: &str, view: View) -> Result<Re
         .chain(&done.retryable_parses)
         .map(String::as_str)
         .collect();
-    let mut files = source::Files::new(c, root);
+    let mut files = source::Files::new(c, root, cache);
     let subject = subject::find(c, query)?;
     if subject.defs.is_empty() {
         let state = state(building, !behind.is_empty() || done.rehash_owed.is_some());
@@ -75,26 +87,41 @@ pub fn answer(c: &Connection, root: &Root, query: &str, view: View) -> Result<Re
         ..places::Places::default()
     };
     for path in &behind {
-        found.warnings.insert(format!(
-            "changed since indexed: {}",
-            render::path_token(path)
-        ));
+        found.warnings.changed(path);
     }
-    places::linked(c, &mut files, &subject, &mut found)?;
-    if view == View::Impact {
-        places::indirect(c, &mut files, &subject, &mut found)?;
-    }
+    let bound = subject::bindings(&files, &subject)?;
+    let targets: Vec<(Key, usize)> = subject
+        .targets()
+        .into_iter()
+        .map(|(key, of)| (key.clone(), of))
+        .chain(bound.iter().map(|b| (b.key.clone(), b.of)))
+        .collect();
+    places::linked(c, &mut files, &targets, &mut found)?;
+    let lone = match view {
+        View::Impact => places::indirect(c, &mut files, &targets, &mut found)?,
+        View::Users => vec![],
+    };
+    let names: BTreeSet<String> = subject
+        .defs
+        .iter()
+        .map(|d| d.name.clone())
+        .chain(bound.iter().map(|b| b.name.clone()))
+        .collect();
+    let known: HashSet<Key> = targets.into_iter().map(|t| t.0).collect();
+    text::search(&mut files, &names, &known, &mut found)?;
+    text::ends(&files, lone, &mut found)?;
     let mut head = vec![];
     for def in &subject.defs {
         head.push(subject::line(&mut files, def, &mut found.warnings)?);
     }
     head.extend(subject::notes(&mut files, &subject, &mut found.warnings)?);
-    let stale = !found.warnings.is_empty() || done.rehash_owed.is_some();
-    // Until the text search joins the links, an answer cannot know that nothing is left out.
-    found.unsure = true;
+    head.extend(bound.into_iter().filter_map(|b| b.note));
+    let stale = found.warnings.stale || done.rehash_owed.is_some();
+    let state = state(building, stale);
+    found.unsure = state != "current";
     let head = format!(
         "{}{}\n",
-        render::header(query, view, version, state(building, stale)),
+        render::header(query, view, version, state),
         head.join("\n")
     );
     Ok(Reply {

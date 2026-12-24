@@ -1,14 +1,15 @@
 //! What a query names (spec 0003, "Any reasonable target works"): a definition, or several. A proven import stands for
 //! its definition; one that is not proven is never a match beside a definition.
 
-use super::source::Files;
+use super::places;
+use super::source::{Files, Warnings};
 use super::*;
 use crate::role;
 
 pub(super) struct Def {
     pub key: Key,
     pub name: String,
-    name_start: i64,
+    pub name_start: i64,
     role: String,
     /// The `impl` blocks of a type: no definitions of their own, but a link may lead to one.
     impls: Vec<Key>,
@@ -81,6 +82,82 @@ pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
     Ok(subject)
 }
 
+/// A proven import, use or export that stands for a definition asked about: its uses are the definition's.
+pub(super) struct Bound {
+    pub key: Key,
+    /// The index of the definition it stands for.
+    pub of: usize,
+    pub name: String,
+    /// The note that says so, when it binds another name.
+    pub note: Option<String>,
+}
+
+/// The proven bindings of the definitions, followed to a fixed point: a re-export of a renaming renames again.
+pub(super) fn bindings(files: &Files, subject: &Subject) -> Result<Vec<Bound>> {
+    let c = files.c;
+    let mut known: HashMap<Key, usize> = subject
+        .targets()
+        .into_iter()
+        .map(|(key, of)| (key.clone(), of))
+        .collect();
+    let mut frontier: Vec<Key> = known.keys().cloned().collect();
+    let mut bound = vec![];
+    while !frontier.is_empty() {
+        let keys: Vec<&Key> = frontier.iter().collect();
+        let paths: BTreeSet<String> = places::edges_to(c, &keys)?
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        if paths.is_empty() {
+            break;
+        }
+        let (stands, _) = alias_definitions(
+            c,
+            "s.path IN (SELECT value FROM json_each(?1))",
+            &[json!(paths).to_string()],
+        )?;
+        let mut new: Vec<(Key, usize)> = stands
+            .into_iter()
+            .filter(|(binding, _)| !known.contains_key(binding))
+            .filter_map(|(binding, to)| Some((binding, *known.get(&to)?)))
+            .collect();
+        new.sort();
+        frontier = vec![];
+        for (key, of) in new {
+            known.insert(key.clone(), of);
+            frontier.push(key.clone());
+            let Some(def) = def_of(c, &key)? else {
+                continue;
+            };
+            // `default` is no name to search for, and a binding of the same name says nothing new.
+            let renames = def.name != subject.defs[of].name && def.name != "default";
+            let note = if renames {
+                Some(format!(
+                    "{} is an alias of {} ({}:{})",
+                    render::name_token(&def.name),
+                    render::name_token(&display(&subject.defs[of].key)),
+                    render::path_token(&key.path),
+                    files.stored_line(&key.path, def.name_start)?
+                ))
+            } else {
+                None
+            };
+            let name = if def.name == "default" {
+                subject.defs[of].name.clone()
+            } else {
+                def.name
+            };
+            bound.push(Bound {
+                key,
+                of,
+                name,
+                note,
+            });
+        }
+    }
+    Ok(bound)
+}
+
 pub(super) fn def_of(c: &Connection, key: &Key) -> Result<Option<Def>> {
     Ok(c.prepare_cached(
         "SELECT s.name, s.name_start, f.role FROM symbols AS s JOIN files AS f ON f.path = s.path
@@ -128,13 +205,13 @@ pub(super) fn display(key: &Key) -> String {
 
 impl Def {
     /// The line the graph has the definition at. A file that changed since is named by a warning.
-    pub fn line(&self, files: &mut Files, warnings: &mut BTreeSet<String>) -> Result<usize> {
+    pub fn line(&self, files: &mut Files, warnings: &mut Warnings) -> Result<usize> {
         files.check(&self.key.path, warnings)?;
         files.stored_line(&self.key.path, self.name_start)
     }
 }
 
-fn place(files: &mut Files, def: &Def, warnings: &mut BTreeSet<String>) -> Result<String> {
+fn place(files: &mut Files, def: &Def, warnings: &mut Warnings) -> Result<String> {
     Ok(format!(
         "{}:{}",
         render::path_token(&def.key.path),
@@ -143,11 +220,7 @@ fn place(files: &mut Files, def: &Def, warnings: &mut BTreeSet<String>) -> Resul
 }
 
 /// `name  kind  path:line`
-pub(super) fn line(
-    files: &mut Files,
-    def: &Def,
-    warnings: &mut BTreeSet<String>,
-) -> Result<String> {
+pub(super) fn line(files: &mut Files, def: &Def, warnings: &mut Warnings) -> Result<String> {
     Ok(format!(
         "{}  {}  {}",
         render::name_token(&display(&def.key)),
@@ -160,7 +233,7 @@ pub(super) fn line(
 pub(super) fn notes(
     files: &mut Files,
     subject: &Subject,
-    warnings: &mut BTreeSet<String>,
+    warnings: &mut Warnings,
 ) -> Result<Vec<String>> {
     let mut notes = vec![];
     if !subject.also.is_empty() {

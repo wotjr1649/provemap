@@ -150,6 +150,8 @@ struct Project {
     placement: Placement,
     id: String,
     writer: Arc<AtomicBool>,
+    /// Text the answers of this process have read.
+    cache: Arc<provemap_engine::query::answer::Cache>,
 }
 impl Project {
     fn open(dir: Option<PathBuf>, hook: bool, in_repository: bool) -> Result<Self> {
@@ -203,6 +205,7 @@ impl Project {
             placement,
             id,
             writer: Arc::default(),
+            cache: Arc::default(),
         })
     }
     fn reader(&self) -> store::Result<Reader> {
@@ -341,7 +344,12 @@ fn run() -> Result<u8> {
                 View::Users => Answer::Users,
                 View::Impact => Answer::Impact,
             };
-            let reply = answer::explore(&project, &query, view, &changed)?;
+            let wait = if changed.is_empty() {
+                0
+            } else {
+                settings::get().answers.max_wait_ms
+            };
+            let reply = answer::explore(&project, &query, view, &changed, wait)?;
             print!("{}", reply.text);
             return Ok(match reply.outcome {
                 Outcome::Answered => 0,

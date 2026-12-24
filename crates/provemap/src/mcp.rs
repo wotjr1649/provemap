@@ -34,7 +34,7 @@ macro_rules! request{
  }
  }
 }
-request!(Explore{query:String,languages:Option<Vec<String>>,budget_tokens:Option<usize>});
+request!(Explore{query:String,view:Option<String>,languages:Option<Vec<String>>,budget_tokens:Option<usize>});
 request!(Relations{target:Target,direction:Option<String>,kinds:Option<Vec<String>>,status:Option<Vec<String>>,depth:Option<usize>,limit:Option<usize>,budget_tokens:Option<usize>});
 request!(Drift{paths:Option<Vec<String>>,reasons:Option<Vec<String>>,limit:Option<usize>});
 request!(Status {});
@@ -129,21 +129,34 @@ impl ServerHandler for Project {
     ) -> Result<CallToolResponse, ErrorData> {
         let project = self.clone();
         let args = Value::Object(req.arguments.unwrap_or_default());
+        if req.name == "explore" && args.get("view").is_some() {
+            let text = tokio::task::spawn_blocking(move || answer::explore_view(&project, &args))
+                .await
+                .map_err(|_| ErrorData::internal_error("worker failed", None))?;
+            return Ok(match text {
+                Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+                Err(err) => failed(&err),
+            }
+            .into());
+        }
         let result = tokio::task::spawn_blocking(move || answer::run(&project, &req.name, args))
             .await
             .map_err(|_| ErrorData::internal_error("worker failed", None))?;
         Ok(match result {
             Ok(v) => CallToolResult::structured(v),
-            Err(err) => CallToolResult::error(vec![ContentBlock::text(
-                if err.is::<provemap_engine::store::StoreError>() {
-                    "graph unavailable"
-                } else {
-                    "invalid request, cursor or answer budget"
-                },
-            )]),
+            Err(err) => failed(&err),
         }
         .into())
     }
+}
+fn failed(err: &anyhow::Error) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(
+        if err.is::<provemap_engine::store::StoreError>() {
+            "graph unavailable"
+        } else {
+            "invalid request, cursor or answer budget"
+        },
+    )])
 }
 pub async fn serve(project: Project) -> anyhow::Result<()> {
     let service = ServiceExt::serve(project, rmcp::transport::stdio()).await?;

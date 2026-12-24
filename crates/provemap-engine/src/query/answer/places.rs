@@ -1,8 +1,8 @@
 //! The places of an answer about definitions: the lines that use them, by the stored links, and the users of those
 //! users. A file that changed since it was indexed gives no stored link.
 
-use super::source::{Doc, Files};
-use super::subject::{self, Subject};
+use super::source::{Doc, Files, Warnings};
+use super::subject;
 use super::*;
 use crate::role;
 
@@ -53,7 +53,13 @@ pub(super) struct Places {
     /// Lines that only name what is asked about: what they are, by line.
     pub mentions: BTreeMap<LineAt, &'static str>,
     pub indirect: Vec<Indirect>,
-    pub warnings: BTreeSet<String>,
+    /// Functions on the way of the walk with no linked user, and no line that names them but definitions.
+    pub no_user: Vec<String>,
+    /// Functions on the way with no linked user that other lines name.
+    pub open_ends: BTreeSet<String>,
+    /// Matches in data files, which are counted and never quoted: lines and files.
+    pub data: (usize, usize),
+    pub warnings: Warnings,
     /// The answer cannot know that nothing is left out.
     pub unsure: bool,
     /// The answer is about several definitions, so a row says which one it uses.
@@ -86,7 +92,6 @@ fn level_of(decider: &str) -> &'static str {
 pub(super) fn why(reason: Option<&str>) -> &'static str {
     match reason {
         Some("receiver_unknown") => "unknown receiver",
-        Some("cfg_unknown") => "import not proven",
         Some("external" | "outside_root") => "external",
         Some("no_such_target" | "missing_file") => "target not found",
         Some("macro_unexpanded") => "a macro may define it",
@@ -97,11 +102,11 @@ pub(super) fn why(reason: Option<&str>) -> &'static str {
     }
 }
 
-/// An edge to one of the definitions asked about.
-struct Edge {
-    /// The index of that definition.
+/// An edge to one of the keys asked about.
+pub(super) struct Edge {
+    /// The index of that key.
     to: usize,
-    path: String,
+    pub path: String,
     start: i64,
     end: i64,
     kind: String,
@@ -111,7 +116,7 @@ struct Edge {
 }
 
 /// The edges whose targets include one of `keys`, with one statement for all of them.
-fn edges_to(c: &Connection, keys: &[&Key]) -> Result<Vec<Edge>> {
+pub(super) fn edges_to(c: &Connection, keys: &[&Key]) -> Result<Vec<Edge>> {
     let mut statement = c.prepare_cached(
         "SELECT j.key, e.site_path, e.site_start, e.site_end, e.kind, e.status, e.reason, e.decider
          FROM json_each(?1) AS j
@@ -155,14 +160,16 @@ fn offset(n: i64) -> usize {
     usize::try_from(n).unwrap_or_default()
 }
 
-/// The lines that use the definitions asked about, by the graph's links.
+/// The lines that use the definitions asked about, by the graph's links. `targets` are the keys whose edges are uses
+/// of them, each with the index of its definition.
 pub(super) fn linked(
     c: &Connection,
     files: &mut Files,
-    subject: &Subject,
+    targets: &[(Key, usize)],
     found: &mut Places,
 ) -> Result<()> {
-    let (keys, of): (Vec<&Key>, Vec<usize>) = subject.targets().into_iter().unzip();
+    let keys: Vec<&Key> = targets.iter().map(|t| &t.0).collect();
+    let of: Vec<usize> = targets.iter().map(|t| t.1).collect();
     let mut owners = Owners::default();
     for mut edge in edges_to(c, &keys)? {
         let Some(doc) = files.check(&edge.path, &mut found.warnings)? else {
@@ -227,33 +234,38 @@ fn add(
     Ok(())
 }
 
-/// The definitions that use a user of what is asked about, by proven links.
+/// The definitions that use a user of what is asked about, by proven links. Gives the functions on the way whose
+/// users were looked for and not found, tests aside.
 pub(super) fn indirect(
     c: &Connection,
     files: &mut Files,
-    subject: &Subject,
+    targets: &[(Key, usize)],
     found: &mut Places,
-) -> Result<()> {
-    let asked: Vec<&Key> = subject.targets().into_iter().map(|t| t.0).collect();
+) -> Result<Vec<Key>> {
+    let asked: Vec<&Key> = targets.iter().map(|t| &t.0).collect();
     let mut seen: HashSet<Key> = asked.iter().map(|&key| key.clone()).collect();
     let mut owners = Owners::default();
     let mut frontier = vec![];
     for edge in edges_to(c, &asked)? {
         if edge.status == "resolved"
             && edge.kind != "imports"
-            && files.check(&edge.path, &mut found.warnings)?.is_some()
+            && let Some(doc) = files.check(&edge.path, &mut found.warnings)?
             && let Some(key) = owner(c, &mut owners, &edge)?
             && seen.insert(key.clone())
+            && !doc.in_test(offset(edge.start))
         {
             frontier.push(key);
         }
     }
+    let mut lone = vec![];
     for hop in 2..=DEPTH {
         let mut next = vec![];
+        let mut used = vec![false; frontier.len()];
         for edge in edges_to(c, &frontier.iter().collect::<Vec<_>>())? {
             if edge.status != "resolved" || edge.kind == "imports" {
                 continue;
             }
+            used[edge.to] = true;
             let Some(doc) = files.check(&edge.path, &mut found.warnings)? else {
                 continue;
             };
@@ -275,12 +287,22 @@ pub(super) fn indirect(
                 via: subject::display(&frontier[edge.to]),
                 hop,
             });
-            next.push(key);
+            // What a test reaches is not looked further.
+            if !doc.in_test(offset(edge.start)) {
+                next.push(key);
+            }
         }
+        lone.extend(
+            frontier
+                .into_iter()
+                .zip(used)
+                .filter(|(_, used)| !used)
+                .map(|(key, _)| key),
+        );
         frontier = next;
         if frontier.is_empty() {
             break;
         }
     }
-    Ok(())
+    Ok(lone)
 }

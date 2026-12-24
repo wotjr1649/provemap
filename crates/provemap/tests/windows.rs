@@ -1003,7 +1003,7 @@ fn explore_lists_the_linked_uses_and_their_users() {
         "  -  1  import",
         "2 definitions, 2 lines, 1 of them in tests",
         // the links alone never say that nothing is left out
-        "NOT complete, places left out",
+        "complete by name",
     ] {
         assert!(lines.contains(&line), "{line}: {users}");
     }
@@ -1042,4 +1042,182 @@ fn explore_gives_no_stored_link_of_a_file_that_changed() {
         "{users}"
     );
     assert!(!users.contains("exact"), "{users}");
+}
+
+/// Each way a name is used that the links alone would miss, one name per way.
+const WAYS: [(&str, &str); 9] = [
+    (
+        "ts/m.ts",
+        "export function aliased() {}\nexport function lazy() {}\nexport function twice() {}\nexport function outside() {}\nexport function clean() {}\nexport function chained() {}\nexport function broken_use() {}\nexport function many() {}\nexport function by_c() {}\n",
+    ),
+    (
+        "ts/barrel.ts",
+        "export { chained as again } from \"./m\";\n",
+    ),
+    (
+        "ts/alias.ts",
+        "import { aliased as other } from \"./m\";\nimport { again } from \"./barrel\";\nexport function renamed() {\n    other();\n    again();\n}\n",
+    ),
+    (
+        "ts/dyn.ts",
+        "export async function load() {\n    const { lazy } = await import(\"./m\");\n    lazy();\n}\n",
+    ),
+    (
+        "ts/two.ts",
+        "import { twice, clean } from \"./m\";\nexport function both() {\n    twice(); twice();\n}\nexport function mixed(x: any) {\n    twice(); x.twice();\n}\n// clean() is only named here\nexport const text = \"clean\";\nexport function use() {\n    clean();\n}\n",
+    ),
+    (
+        "ts/ext.ts",
+        "import { outside } from \"a-package\";\noutside();\n",
+    ),
+    ("ts/bad.ts", "export function half( {\n    broken_use();\n"),
+    ("tool.c", "int main(void) { by_c(); }\n"),
+    ("data.json", "{\"clean\": 1}\n"),
+];
+
+#[test]
+fn explore_says_complete_only_when_every_line_is_accounted_for() {
+    let f = Fixture::new();
+    f.files(&WAYS);
+    f.run("index");
+    let users = |name: &str| f.explore(name, "users").1;
+    let open = |answer: &str| answer.contains("\nNOT complete, ");
+
+    // a comment, a string and a data file only name it
+    let clean = users("clean");
+    assert!(clean.contains("\ncomplete by name\n"), "{clean}");
+    assert!(clean.contains("\n  use  11  exact  clean();\n"), "{clean}");
+    assert!(
+        clean.contains("\n  comment  ts/two.ts:8\n  string  ts/two.ts:9\n"),
+        "{clean}"
+    );
+    assert!(
+        clean.ends_with("\ndata files: 1 line in 1 file, not quoted\n"),
+        "{clean}"
+    );
+
+    // proven renamings are uses, and a note says what they stand for
+    let aliased = users("aliased");
+    assert!(
+        aliased.contains("\nother is an alias of aliased (ts/alias.ts:1)\n"),
+        "{aliased}"
+    );
+    assert!(
+        aliased.contains("\n  renamed  4  exact  other();\n"),
+        "{aliased}"
+    );
+    let chained = users("chained");
+    assert!(
+        chained.contains("\n  renamed  5  exact  again();\n"),
+        "{chained}"
+    );
+
+    // a name taken out of a dynamic import is a local, and may be what is asked about
+    let lazy = users("lazy");
+    assert!(
+        open(&lazy) && lazy.contains("text, bound by import()  ts/dyn.ts:3  lazy();"),
+        "{lazy}"
+    );
+
+    // a line with two uses is one line; an unproven one of them is open
+    let twice = users("twice");
+    let lines: Vec<_> = twice.lines().collect();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("  both  3  "))
+            .count(),
+        1,
+        "{twice}"
+    );
+    assert!(
+        twice
+            .contains("\n2 definitions, 2 lines, 0 of them in tests\nNOT complete, 1 line open:\n"),
+        "{twice}"
+    );
+    assert!(
+        twice.contains("ts/two.ts:6  twice(); x.twice();"),
+        "{twice}"
+    );
+
+    // an external import proves no other definition; unparsed and unindexed text stays open
+    for (name, open_line) in [
+        ("outside", "ts/ext.ts:2  outside();"),
+        ("broken_use", "ts/bad.ts:2  broken_use();"),
+    ] {
+        let answer = users(name);
+        assert!(open(&answer) && answer.contains(open_line), "{answer}");
+    }
+    let by_c = users("by_c");
+    assert!(
+        open(&by_c) && by_c.contains("\nnot read: tool.c (language not indexed)\n"),
+        "{by_c}"
+    );
+    assert!(!by_c.contains("int main"), "{by_c}");
+
+    // without source lines every place is still shown; once one is left out the answer is not complete
+    for (count, complete) in [(300, true), (1500, false)] {
+        let calls = "    many();\n".repeat(count);
+        let text =
+            format!("import {{ many }} from \"./m\";\nexport function often() {{\n{calls}}}\n");
+        f.files(&[("ts/many.ts", &text)]);
+        f.run("index");
+        let many = users("many");
+        assert!(many.chars().count() <= 4000, "{}", many.chars().count());
+        assert!(
+            many.contains(&format!(
+                "\n1 definition, {count} lines, 0 of them in tests\n"
+            )),
+            "{many}"
+        );
+        assert!(many.contains("\ncut: dropped source lines"), "{many}");
+        assert_eq!(many.contains("complete by name"), complete, "{many}");
+        assert_eq!(
+            many.contains(&format!(",{}  exact\n", count + 2)),
+            complete,
+            "{many}"
+        );
+    }
+
+    // what is new since the index is searched, and the answer says it is not current
+    f.files(&[("ts/new.ts", "import { clean } from \"./m\";\nclean();\n")]);
+    let clean = users("clean");
+    assert!(
+        clean.lines().next().unwrap().ends_with(", stale"),
+        "{clean}"
+    );
+    assert!(
+        open(&clean) && clean.contains("text, changed since indexed  ts/new.ts:2  clean();"),
+        "{clean}"
+    );
+    assert!(
+        clean.contains("\nchanged since indexed: ts/new.ts\n"),
+        "{clean}"
+    );
+    // a file that cannot be read may hold a use
+    fs::write(f.0.join("한글").join("ts/latin.ts"), b"// caf\xe9\n").unwrap();
+    let aliased = users("aliased");
+    assert!(
+        open(&aliased) && aliased.contains("\nnot read: ts/latin.ts (unsupported_encoding)\n"),
+        "{aliased}"
+    );
+}
+
+#[test]
+fn explore_with_a_view_answers_the_server_in_text() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    let mut server = Server::launch(&f, false);
+    server.ready();
+    let reply = server.rpc(
+        "tools/call",
+        json!({"name":"explore","arguments":{"query":"target","view":"impact"}}),
+    );
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(
+        reply["isError"] != true && text.starts_with("explore target view=impact  graph "),
+        "{reply}"
+    );
+    assert!(text.contains("\n  outer  3  exact  via middle\n"), "{text}");
+    assert!(reply["structuredContent"].is_null(), "{reply}");
 }

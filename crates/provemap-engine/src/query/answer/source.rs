@@ -1,39 +1,48 @@
-//! The files an answer shows, read from disk once each: what they hold, whether they still match the graph, and their
-//! lines as the store counts them.
+//! The files an answer reads, each once per answer: what they hold, whether they still match the graph, and their lines
+//! as the store counts them.
 
+use super::cache::{Cache, Entry};
+use super::lex::{Lex, lex};
 use super::*;
-use crate::index::{Decoded, decode, hash};
+use crate::index::Extractor;
 use crate::role;
-use std::rc::Rc;
+use rayon::prelude::*;
+use std::sync::Arc;
 
-/// What the graph says about a file.
+/// What the graph says about a file, or what its path and text say when the graph does not hold it.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Info {
     pub hash: Option<String>,
     pub role: String,
+    pub language: String,
     /// The byte ranges of test code inside the file.
     tests: Vec<(usize, usize)>,
 }
 
 #[derive(Debug)]
 pub(super) struct Doc {
+    pub path: String,
     pub info: Info,
-    pub text: String,
-    starts: Vec<usize>,
+    pub entry: Arc<Entry>,
     /// The file is not the one the graph was built from: none of its stored links and offsets holds.
     pub changed: bool,
 }
 
 impl Doc {
+    pub fn text(&self) -> &str {
+        &self.entry.text
+    }
+
     /// The one-based line of a byte offset.
     pub fn line(&self, offset: usize) -> usize {
-        self.starts.partition_point(|&start| start <= offset)
+        self.entry.starts.partition_point(|&start| start <= offset)
     }
 
     pub fn line_text(&self, line: usize) -> &str {
-        let start = self.starts.get(line.wrapping_sub(1)).copied();
-        let end = self.starts.get(line).copied().unwrap_or(self.text.len());
-        start.map_or("", |start| self.text[start..end].trim())
+        let start = self.entry.starts.get(line.wrapping_sub(1)).copied();
+        let end = self.entry.starts.get(line).copied();
+        let end = end.unwrap_or(self.entry.text.len());
+        start.map_or("", |start| self.entry.text[start..end].trim())
     }
 
     /// Whether the byte offset is in test code: a test file, or a test module of a file of code.
@@ -48,47 +57,125 @@ impl Doc {
     }
 }
 
-/// The starts of the lines: CRLF, LF and a lone CR each end one (architecture §5).
-fn line_starts(text: &str) -> Vec<usize> {
-    let bytes = text.as_bytes();
-    let mut starts = vec![0];
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'\n' || b == b'\r' && bytes.get(i + 1) != Some(&b'\n') {
-            starts.push(i + 1);
-        }
+pub(super) type Read = std::result::Result<Arc<Doc>, &'static str>;
+
+/// The lines that name what an answer could not take from the graph or the disk. Any of them forbids `complete`.
+#[derive(Debug, Default)]
+pub(super) struct Warnings {
+    pub lines: BTreeSet<String>,
+    /// A file the answer shows, or would, no longer matches the graph.
+    pub stale: bool,
+}
+
+impl Warnings {
+    pub fn changed(&mut self, path: &str) {
+        self.lines.insert(format!(
+            "changed since indexed: {}",
+            render::path_token(path)
+        ));
+        self.stale = true;
     }
-    starts
+
+    pub fn unread(&mut self, path: &str, why: &str) {
+        self.lines
+            .insert(format!("not read: {} ({why})", render::path_token(path)));
+        self.stale |= why == "missing";
+    }
 }
 
 pub(super) struct Files<'a> {
-    c: &'a Connection,
-    root: &'a Root,
-    read: HashMap<String, std::result::Result<Rc<Doc>, &'static str>>,
+    pub c: &'a Connection,
+    pub root: &'a Root,
+    cache: &'a Cache,
+    read: HashMap<String, Read>,
 }
 
 impl<'a> Files<'a> {
-    pub fn new(c: &'a Connection, root: &'a Root) -> Self {
+    pub fn new(c: &'a Connection, root: &'a Root, cache: &'a Cache) -> Self {
         Files {
             c,
             root,
+            cache,
             read: HashMap::new(),
         }
     }
 
-    pub fn info(&self, path: &str) -> Result<Info> {
-        Ok(self
+    /// Every file the graph holds.
+    pub fn stored(&self) -> Result<BTreeMap<String, Info>> {
+        let mut statement = self
             .c
-            .prepare_cached("SELECT hash, role, test_spans FROM files WHERE path = ?1")?
-            .query_row([path], |r| {
-                let spans: String = r.get(2)?;
-                Ok(Info {
-                    hash: Some(r.get(0)?),
-                    role: r.get(1)?,
-                    tests: serde_json::from_str::<Vec<(usize, usize)>>(&spans).unwrap_or_default(),
-                })
+            .prepare_cached("SELECT path, hash, role, language, test_spans FROM files")?;
+        let rows = statement
+            .query_map([], |r| {
+                let spans: String = r.get(4)?;
+                let info = Info {
+                    hash: Some(r.get(1)?),
+                    role: r.get(2)?,
+                    language: r.get(3)?,
+                    tests: serde_json::from_str(&spans).unwrap_or_default(),
+                };
+                Ok((r.get(0)?, info))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Reads the files not read yet, side by side. A path the graph does not hold has no `Info`; `large` reads past
+    /// the indexing size cap.
+    pub fn load_all(&mut self, paths: Vec<(String, Option<Info>, bool)>) {
+        let (root, cache) = (self.root, self.cache);
+        let wanted: Vec<_> = paths
+            .into_iter()
+            .filter(|(path, ..)| !self.read.contains_key(path))
+            .collect();
+        let read: Vec<(String, Read)> = wanted
+            .into_par_iter()
+            .map(|(path, info, large)| {
+                let read = cache.load(root, &path, large).map(|entry| {
+                    let info = info.unwrap_or_else(|| unstored(&path, &entry.text));
+                    Arc::new(Doc {
+                        path: path.clone(),
+                        changed: info.hash.as_deref() != Some(entry.hash.as_str()),
+                        info,
+                        entry,
+                    })
+                });
+                (path, read)
             })
-            .optional()?
-            .unwrap_or_default())
+            .collect();
+        self.read.extend(read);
+    }
+
+    /// The file as it is now, or why it cannot be read.
+    pub fn load(&mut self, path: &str) -> Result<Read> {
+        if !self.read.contains_key(path) {
+            let info = self
+                .c
+                .prepare_cached(
+                    "SELECT hash, role, language, test_spans FROM files WHERE path = ?1",
+                )?
+                .query_row([path], |r| {
+                    let spans: String = r.get(3)?;
+                    Ok(Info {
+                        hash: Some(r.get(0)?),
+                        role: r.get(1)?,
+                        language: r.get(2)?,
+                        tests: serde_json::from_str(&spans).unwrap_or_default(),
+                    })
+                })
+                .optional()?;
+            self.load_all(vec![(path.to_owned(), info, false)]);
+        }
+        Ok(self.read[path].clone())
+    }
+
+    /// The parts of a file that are not plain code.
+    pub fn lex<'d>(&self, doc: &'d Doc) -> &'d Lex {
+        doc.entry.lex.get_or_init(|| {
+            let lex = lex(&doc.info.language, doc.text());
+            self.cache.grew(lex.size());
+            lex
+        })
     }
 
     /// The line the graph has a byte offset of the file at.
@@ -103,48 +190,41 @@ impl<'a> Files<'a> {
     }
 
     /// The file when its stored facts still hold; a warning names it when they do not.
-    pub fn check(
-        &mut self,
-        path: &str,
-        warnings: &mut BTreeSet<String>,
-    ) -> Result<Option<Rc<Doc>>> {
+    pub fn check(&mut self, path: &str, warnings: &mut Warnings) -> Result<Option<Arc<Doc>>> {
         Ok(match self.load(path)? {
             Ok(doc) if !doc.changed => Some(doc),
             Ok(_) => {
-                warnings.insert(format!(
-                    "changed since indexed: {}",
-                    render::path_token(path)
-                ));
+                warnings.changed(path);
                 None
             }
+            // A link from a file that is gone says nothing now.
             Err(why) => {
-                warnings.insert(format!("not read: {} ({why})", render::path_token(path)));
+                warnings.unread(path, why);
                 None
             }
         })
     }
 
-    /// The file as it is now, or why it cannot be read.
-    pub fn load(&mut self, path: &str) -> Result<std::result::Result<Rc<Doc>, &'static str>> {
-        if let Some(read) = self.read.get(path) {
-            return Ok(read.clone());
-        }
-        let info = self.info(path)?;
-        let max = crate::settings::get().graph.inputs.max_file_bytes;
-        let read = match self.root.read_up_to(path, max) {
-            Err(crate::confine::ReadError::Refused(refusal)) => Err(refusal.as_str()),
-            Err(crate::confine::ReadError::Io(_)) => Err("unreadable"),
-            Ok(file) => match decode(&file.bytes) {
-                Decoded::Unsupported => Err("unsupported_encoding"),
-                Decoded::Text { text, .. } => Ok(Rc::new(Doc {
-                    changed: info.hash.as_deref() != Some(hash(&file.bytes).as_str()),
-                    starts: line_starts(&text),
-                    info,
-                    text,
-                })),
-            },
-        };
-        self.read.insert(path.to_owned(), read.clone());
-        Ok(read)
+    /// The files read.
+    pub fn docs(&self) -> impl Iterator<Item = &Arc<Doc>> {
+        self.read.values().filter_map(|read| read.as_ref().ok())
+    }
+
+    /// Forgets the kept text of files that are gone.
+    pub fn retain(&self, paths: &HashSet<&str>) {
+        self.cache.retain(paths);
+    }
+}
+
+/// What the graph would say of a file it does not hold.
+fn unstored(path: &str, text: &str) -> Info {
+    let language = crate::markdown::mixed().language(path);
+    Info {
+        hash: None,
+        role: role::role(path, language, text).to_owned(),
+        language: language
+            .map_or_else(|| crate::detect::detect(path, text), |l| l)
+            .to_owned(),
+        tests: vec![],
     }
 }

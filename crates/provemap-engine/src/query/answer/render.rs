@@ -8,6 +8,9 @@ use std::fmt::Write as _;
 
 /// Characters of a source line an answer quotes before it cuts it.
 const SOURCE_CHARS: usize = 200;
+/// Functions with no user that an impact answer names before it counts the rest, and open ends likewise.
+const NO_USER_SHOWN: usize = 8;
+const ENDS_SHOWN: usize = 12;
 
 /// A name or a path as one token: bare, or a JSON string.
 fn token(s: &str, quote_colon: bool) -> String {
@@ -71,6 +74,8 @@ struct Cut {
     names: usize,
     /// Indirect users left out, the farthest first.
     indirect: usize,
+    /// 1: the functions on the way with no linked user are left out.
+    walk: usize,
     /// 1: the lines that only name it, and the lines that only import it, are left out.
     mentions: usize,
     /// 1: the lines of tests become a count per file and level.
@@ -194,15 +199,16 @@ impl Rendered<'_> {
         let found = self.found;
         let cut = &self.cut;
         let test_lines = found.uses.values().any(|u| u.test) || found.open.values().any(|o| o.test);
-        let left_out = cut.indirect + cut.possible + cut.test_files + cut.unlinked + cut.direct > 0
-            || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
-            || cut.tests > 0 && test_lines;
+        let left_out =
+            cut.indirect + cut.walk + cut.possible + cut.test_files + cut.unlinked + cut.direct > 0
+                || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
+                || cut.tests > 0 && test_lines;
         if !found.open.is_empty() {
             self.line(format!(
                 "NOT complete, {} open:",
                 plural(found.open.len(), "line")
             ));
-        } else if found.unsure || !found.warnings.is_empty() || left_out {
+        } else if found.unsure || !found.warnings.lines.is_empty() || left_out {
             self.line("NOT complete, places left out");
         } else if found.uses.is_empty() {
             self.line("no users");
@@ -297,9 +303,6 @@ impl Rendered<'_> {
 
     fn indirect(&mut self) {
         let all = &self.found.indirect;
-        if all.is_empty() {
-            return;
-        }
         let mut kept: Vec<_> = all.iter().collect();
         kept.sort_by_key(|u| (u.hop, u.rank, &u.path, u.line));
         kept.truncate(all.len() - self.cut.indirect);
@@ -327,6 +330,36 @@ impl Rendered<'_> {
                 self.cut.indirect
             ));
         }
+        if self.cut.walk == 0 {
+            self.walk_lists();
+        }
+    }
+
+    fn walk_lists(&mut self) {
+        let found = self.found;
+        let users = &found.no_user;
+        if !users.is_empty() {
+            self.line(format!("no user ({}):", users.len()));
+            for row in users.iter().take(NO_USER_SHOWN) {
+                self.line(format!("  {row}"));
+            }
+            if users.len() > NO_USER_SHOWN {
+                self.line(format!("  {} more", users.len() - NO_USER_SHOWN));
+            }
+        }
+        let ends = &found.open_ends;
+        if !ends.is_empty() {
+            let shown: Vec<&str> = ends.iter().take(ENDS_SHOWN).map(String::as_str).collect();
+            let more = match ends.len() - shown.len() {
+                0 => String::new(),
+                n => format!(", {n} more"),
+            };
+            self.line(format!(
+                "no linked user, named on other lines: {}: {}{more}",
+                ends.len(),
+                shown.join(", ")
+            ));
+        }
     }
 
     fn tail(&mut self) {
@@ -347,8 +380,16 @@ impl Rendered<'_> {
                 ));
             }
         }
-        for warning in &found.warnings {
+        for warning in &found.warnings.lines {
             self.line(warning);
+        }
+        let (lines, files) = found.data;
+        if lines > 0 {
+            self.line(format!(
+                "data files: {} in {}, not quoted",
+                plural(lines, "line"),
+                plural(files, "file")
+            ));
         }
     }
 
@@ -357,6 +398,7 @@ impl Rendered<'_> {
             (self.cut.source, "source lines"),
             (self.cut.names, "definition names"),
             (self.cut.indirect, "indirect users"),
+            (self.cut.walk, "the functions with no linked user"),
             (
                 self.cut.mentions,
                 "comment, string, document and import lines",
@@ -435,10 +477,13 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
     )
     .collect();
     type Step = (fn(&mut Cut) -> &mut usize, usize);
-    let steps: [Step; 9] = [
+    let walk = usize::from(!found.no_user.is_empty() || !found.open_ends.is_empty());
+    let steps: [Step; 10] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),
         (|c| &mut c.names, found.uses.len()),
         (|c| &mut c.indirect, found.indirect.len()),
+        // The lists of the walk go with the indirect users they are about.
+        (|c| &mut c.walk, walk),
         (|c| &mut c.mentions, 1),
         (|c| &mut c.tests, 1),
         (|c| &mut c.possible, possible),

@@ -89,32 +89,53 @@ fn count<T: serde::Serialize>(files: &[T]) -> Value {
     json!({"count":files.len(),"files":files})
 }
 
-/// The plain-text answer of `explore`. `changed` names files just edited, which the answer waits for a little.
+/// The plain-text answer of `explore`. `changed` names files just edited, which the answer waits for up to
+/// `wait_ms`.
 pub fn explore(
     project: &Project,
     text: &str,
     view: query::answer::View,
     changed: &[String],
+    wait_ms: u64,
 ) -> Result<query::answer::Reply> {
+    let cfg = &settings::get().answers;
     ensure!(
         !text.trim().is_empty() && text.chars().count() <= 256,
         "query length"
     );
-    let wait = if changed.is_empty() {
-        0
-    } else {
-        settings::get().answers.max_wait_ms
-    };
+    ensure!(
+        changed.len() <= cfg.max_fresh_paths && wait_ms <= cfg.max_wait_ms,
+        "invalid limit"
+    );
     let mut reader = project.reader()?;
     let (answer, _) = read_fresh(
         &mut reader,
         &project.root,
         changed,
         None,
-        Duration::from_millis(wait),
-        |c| query::answer::answer(c, &project.root, text, view),
+        Duration::from_millis(wait_ms),
+        |c| query::answer::answer(c, &project.root, &project.cache, text, view),
     )?;
     Ok(answer.value)
+}
+
+/// An `explore` call that names a view, which the plain-text form answers.
+pub fn explore_view(project: &Project, args: &Value) -> Result<String> {
+    mcp::validate("explore", args)?;
+    let view = match args["view"].as_str() {
+        Some("users") => query::answer::View::Users,
+        Some("impact") => query::answer::View::Impact,
+        _ => anyhow::bail!("unknown view"),
+    };
+    let changed: Vec<String> = args
+        .get("fresh_paths")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default();
+    let text = args["query"].as_str().unwrap_or_default();
+    let wait = args["wait_ms"].as_u64().unwrap_or(0);
+    Ok(explore(project, text, view, &changed, wait)?.text)
 }
 
 pub fn run(project: &Project, tool: &str, mut args: Value) -> Result<Value> {
