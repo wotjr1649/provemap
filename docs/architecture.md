@@ -921,7 +921,9 @@ and variables declared in a function or block are stored for the resolvers: they
 matches, and an edge that leads only to locals is left out.
 
 **Freshness of an answer.** Every file an answer quotes or takes a link from is compared with the disk by size and
-times, and by content when they differ: a changed file gives no stored link and is named in a warning. The text search
+times, and by content when they differ: a changed file gives no stored link and is named in a warning. A path of
+`fresh_paths` that the graph does not hold as it is when the wait ends is named the same way, and the answer is
+`stale`, although no queue names it. The text search
 reads every code and document file, from a cache of at most 128 MiB of decoded text in `serve`. Names, paths and source
 lines are escaped as in §10, and source follows a line number, so repository text cannot pass for a line of the answer.
 

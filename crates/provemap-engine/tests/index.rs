@@ -6,7 +6,7 @@ mod git_support;
 use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
 use git_support::git;
 use provemap_engine::confine::Root;
-use provemap_engine::fresh::read_fresh;
+use provemap_engine::fresh::{Freshness, read_fresh};
 use provemap_engine::query::answer::{self, Cache, View};
 use provemap_engine::store::{self, Reader};
 use std::path::Path;
@@ -854,7 +854,7 @@ fn an_answer_during_a_pass_is_building_and_names_no_git_head() {
     let mut reader = Reader::open(&data).unwrap();
     let mut asked = |query: &str, view| {
         let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
-            answer::answer(c, &root, &cache, query, view)
+            answer::answer(c, &root, &cache, query, view, &Freshness::default())
         })
         .unwrap();
         answer.value.text
@@ -895,7 +895,14 @@ fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
     let cache = Cache::default();
     let mut reader = Reader::open(&data).unwrap();
     let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
-        answer::answer(c, &root, &cache, "target", View::Users)
+        answer::answer(
+            c,
+            &root,
+            &cache,
+            "target",
+            View::Users,
+            &Freshness::default(),
+        )
     })
     .unwrap();
     let text = answer.value.text;

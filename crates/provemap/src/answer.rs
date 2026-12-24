@@ -2,7 +2,7 @@ use crate::{Project, mcp};
 use anyhow::{Result, ensure};
 use provemap_engine::{
     display_text,
-    fresh::{MAX_FRESH_PATHS, MAX_WAIT_MS, read_fresh},
+    fresh::{MAX_FRESH_PATHS, MAX_WAIT_MS, read_fresh, read_fresh_with},
     query, settings, store,
 };
 use serde_json::{Value, json};
@@ -29,13 +29,13 @@ pub fn explore(
         "invalid limit"
     );
     let mut reader = project.reader()?;
-    let (answer, _) = read_fresh(
+    let (answer, _) = read_fresh_with(
         &mut reader,
         &project.root,
         changed,
         None,
         Duration::from_millis(wait_ms),
-        |c| query::answer::answer(c, &project.root, &project.cache, text, view),
+        |c, seen| query::answer::answer(c, &project.root, &project.cache, text, view, seen),
     )?;
     Ok(answer.value)
 }

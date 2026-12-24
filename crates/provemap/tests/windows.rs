@@ -1881,3 +1881,30 @@ fn explore_gives_the_links_to_a_heading_and_to_a_file() {
     let (_, a) = f.explore("src/a.ts", "");
     assert!(a.starts_with("explore src/a.ts view=outline  "), "{a}");
 }
+
+/// A file the caller says it changed, which nothing has indexed yet, is behind the graph although no queue names it:
+/// the answer says so and claims nothing complete.
+#[test]
+fn explore_says_a_changed_file_it_waited_for_in_vain_is_behind() {
+    let f = Fixture::new();
+    let caller = "import { target } from './a';\nexport const x = target();\n";
+    f.files(&[
+        ("src/a.ts", "export function target() {}\n"),
+        ("src/b.ts", caller),
+    ]);
+    f.run("index");
+    // no server runs, so nothing indexes the new file while the command waits for it
+    f.files(&[("src/c.ts", caller)]);
+    for view in [&["--view", "users"][..], &[]] {
+        let out = f
+            .cmd("explore")
+            .args(["target", "--changed", "src/c.ts"])
+            .args(view)
+            .output()
+            .unwrap();
+        let a = String::from_utf8(out.stdout).unwrap();
+        assert!(a.lines().next().unwrap().ends_with("graph 1, stale"), "{a}");
+        assert!(a.contains("changed since indexed: src/c.ts\n"), "{a}");
+        assert!(!a.contains("complete by name"), "{a}");
+    }
+}

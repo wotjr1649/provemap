@@ -21,6 +21,7 @@ mod words;
 pub use cache::Cache;
 
 use super::*;
+use crate::fresh::Freshness;
 
 /// What an answer lists. Without one, the query says what is meant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +73,7 @@ pub fn answer(
     cache: &Cache,
     query: &str,
     view: impl Into<Option<View>>,
+    seen: &Freshness,
 ) -> Result<Reply> {
     let asked_view: Option<View> = view.into();
     let budget = if asked_view.is_some() { BUDGET } else { WIDE };
@@ -85,6 +87,7 @@ pub fn answer(
     let done = store::completion(c)?;
     // A pass that has not finished has its stand-in in the queue (`queued_files` leaves it out of the files).
     let building = store::meta(c, "startup")?.as_deref() == Some("1")
+        || seen.discovery_pending
         || done.discovery_pending
         || !done.full_sweep_seen
         || done.queued.iter().any(|path| path == store::HEAD_PATH);
@@ -92,6 +95,8 @@ pub fn answer(
         .queued_files()
         .chain(done.failed_inputs.keys())
         .chain(&done.retryable_parses)
+        // what the caller says it changed and the graph does not hold yet, which no queue need name
+        .chain(&seen.pending)
         .map(String::as_str)
         .collect();
     let mut files = source::Files::new(c, root, cache);

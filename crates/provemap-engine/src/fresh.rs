@@ -82,6 +82,19 @@ pub fn read_fresh<T>(
     wait: Duration,
     query: impl FnOnce(&Connection) -> store::Result<T>,
 ) -> store::Result<(Answer<T>, Freshness)> {
+    read_fresh_with(reader, root, paths, min, wait, |c, _| query(c))
+}
+
+/// Like [read_fresh], for a query that says in its answer what the graph is behind: it is told what was found of the
+/// paths in the snapshot it reads.
+pub fn read_fresh_with<T>(
+    reader: &mut Reader,
+    root: &Root,
+    paths: &[String],
+    min: Option<&MinVersion>,
+    wait: Duration,
+    query: impl FnOnce(&Connection, &Freshness) -> store::Result<T>,
+) -> store::Result<(Answer<T>, Freshness)> {
     let deadline = Instant::now() + wait.min(Duration::from_millis(MAX_WAIT_MS));
     if paths.len() > MAX_FRESH_PATHS {
         return Err(StoreError::Invalid(format!(
@@ -144,11 +157,20 @@ pub fn read_fresh<T>(
             crate::settings::poll().min(deadline.saturating_duration_since(Instant::now())),
         );
     }
-    let answer = reader.read(|conn| Ok((state(conn)?, query(conn)?)))?;
-    let ((pending, completion), value) = answer.value;
-    let discovery_pending = discovery_observed || completion.discovery_pending;
-    let reached = !discovery_pending
-        && pending.is_empty()
+    let answer = reader.read(|conn| {
+        let (pending, completion) = state(conn)?;
+        let freshness = Freshness {
+            pending,
+            skipped,
+            discovery_pending: discovery_observed || completion.discovery_pending,
+            completion,
+        };
+        let value = query(conn, &freshness)?;
+        Ok((freshness, value))
+    })?;
+    let (freshness, value) = answer.value;
+    let reached = !freshness.discovery_pending
+        && freshness.pending.is_empty()
         && min_reached(&answer.db_epoch, answer.graph_version);
     Ok((
         Answer {
@@ -157,11 +179,6 @@ pub fn read_fresh<T>(
             reached: Some(reached),
             value,
         },
-        Freshness {
-            pending,
-            skipped,
-            completion,
-            discovery_pending,
-        },
+        freshness,
     ))
 }
