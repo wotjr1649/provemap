@@ -321,7 +321,10 @@ test fails, the rule is widened, never the test.
   one sweep reads a tree faster than it updates that many paths. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
-  every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
+  every sweep. The root or a directory above it renamed or deleted sweeps too. A modification of one of them asks
+  for nothing: it only says that an entry inside changed (Windows says so for every file created beside the
+  repository), and an entry that matters has an event of its own.
+  Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
   the 10 s sweep period; while a recursive watch on one cannot be set, every sweep reads them again, so a change inside
   one is stale for at most 10 s.
 - Watch reconciliation checks the backend's live registration and the underlying directory identity, so a
@@ -345,7 +348,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 | Table | Holds |
 |---|---|
 | `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared; why the git index could not be read, if it could not) |
-| `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
+| `queue` | the writer's pending paths (unversioned; updated without bumping the version). Every attempt also queues `.git/HEAD`, so that one that never finishes leaves it there and the next hashes every file |
 | `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends, role, `cfg(test)` spans |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
 | `sites` | reference sites with looked-up name, qualifier, site kind, language and conditional silence flag |
@@ -404,7 +407,9 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers with `reached:
   true|false`.
 - **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
-  those whose content differs from the index plus the writer's `queue`; `unchecked` lists contributing files skipped
+  those whose content differs from the index plus the writer's `queue`, without the `.git/HEAD` entry of the attempt
+  itself: it names no changed file, and while it is queued `index_state` is `building`, so a running or unfinished check
+  is never answered as current. `unchecked` lists contributing files skipped
   by the limits. A file the watcher has not reported is caught by the next periodic sweep.
 - **Identity check:** opening a database, the writer (under its lease, first of all) and a reader compare
   `meta.components` with the build's identity text over a read-only connection, before any write: before a pending reset
