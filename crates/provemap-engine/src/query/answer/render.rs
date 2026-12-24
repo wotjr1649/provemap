@@ -32,7 +32,7 @@ pub(super) fn path_token(path: &str) -> String {
 
 pub(super) fn query_token(query: &str) -> String {
     let shown = crate::display_text(query);
-    if shown != query || query.starts_with('"') || query.contains('=') || query.contains("  ") {
+    if shown != query || query.contains(['"', '=']) || query.contains("  ") {
         json!(shown).to_string()
     } else {
         shown
@@ -90,6 +90,11 @@ struct Cut {
     direct: usize,
 }
 
+/// The levels of a proven use: the only ones counted and omitted as uses.
+fn is_use(level: &str) -> bool {
+    matches!(level, "exact" | "scoped")
+}
+
 /// Counts per level, then per file or directory.
 type Counted = BTreeMap<&'static str, BTreeMap<String, usize>>;
 
@@ -110,7 +115,17 @@ impl Rendered<'_> {
         self.out.push('\n');
     }
 
+    fn omit(&mut self, level: &str, n: usize) {
+        if is_use(level) {
+            self.omitted.0 += n;
+        } else {
+            self.omitted.1 += n;
+        }
+    }
+
+    /// A test line given as a count is one not listed with its number, so it is omitted too.
     fn count_test(&mut self, level: &'static str, path: &str) {
+        self.omit(level, 1);
         let files = self.tests.entry(level).or_default();
         *files.entry(path.to_owned()).or_default() += 1;
     }
@@ -237,9 +252,10 @@ impl Rendered<'_> {
             if self.cut.tests > 0 && open.test {
                 self.count_test(open.level, &at.1);
             } else if dropped {
-                self.omitted.0 += 1;
+                self.omit(open.level, 1);
             } else if !is_possible && seen_unlinked > unlinked - self.cut.unlinked {
                 let directory = at.1.rsplit_once('/').map_or(".", |d| d.0);
+                self.omitted.1 += 1;
                 let files = self.others.entry(open.level).or_default();
                 *files.entry(directory.to_owned()).or_default() += 1;
             } else {
@@ -287,9 +303,8 @@ impl Rendered<'_> {
             for (level, places) in groups {
                 let mut rows = vec![];
                 for (path, &n) in places {
-                    if head == "test lines" && hidden.contains(path) {
-                        self.omitted.0 += n;
-                    } else {
+                    // already among the omitted, as every counted line is
+                    if head != "test lines" || !hidden.contains(path) {
                         rows.push(format!("  {}  {}", path_token(path), plural(n, "line")));
                     }
                 }
@@ -326,8 +341,8 @@ impl Rendered<'_> {
         }
         if self.cut.indirect > 0 {
             self.line(format!(
-                "{} more indirect users not listed",
-                self.cut.indirect
+                "{} not listed",
+                plural(self.cut.indirect, "more indirect user")
             ));
         }
         if self.cut.walk == 0 {

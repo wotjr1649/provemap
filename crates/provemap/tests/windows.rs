@@ -1026,6 +1026,11 @@ fn explore_lists_the_linked_uses_and_their_users() {
         nothing.ends_with("nothing matches absent; try rg\n"),
         "{nothing}"
     );
+    let (_, quoted) = f.explore("a\"b", "users");
+    assert!(
+        quoted.starts_with("explore \"a\\\"b\" view=users  graph "),
+        "{quoted}"
+    );
 }
 
 #[test]
@@ -1178,6 +1183,24 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
             "{many}"
         );
     }
+
+    // test lines given as a count are among the omitted
+    let calls = "    many();\n".repeat(1500);
+    let text = format!("import {{ many }} from \"../m\";\nexport function often() {{\n{calls}}}\n");
+    f.files(&[
+        ("ts/many.ts", "export const none = 1;\n"),
+        ("ts/tests/many.test.ts", &text),
+    ]);
+    f.run("index");
+    let many = users("many");
+    assert!(
+        many.contains("\ntest lines, exact:\n  ts/tests/many.test.ts  1500 lines\n"),
+        "{many}"
+    );
+    assert!(
+        many.contains("\nomitted 1500 uses, ") && !many.contains("complete by name"),
+        "{many}"
+    );
 
     // what is new since the index is searched, and the answer says it is not current
     f.files(&[("ts/new.ts", "import { clean } from \"./m\";\nclean();\n")]);
