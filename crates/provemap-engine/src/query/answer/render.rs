@@ -605,6 +605,24 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
         (|c| &mut c.direct, found.uses.len()),
     ];
     for (field, most) in steps {
+        // Counting can lengthen an answer (a file only counted brings its note back), so a short ladder is tried
+        // level by level, and the steps after it build on its shortest level.
+        if most <= IN_TURN.len() {
+            let mut shortest = (usize::MAX, most);
+            for level in 1..=most {
+                *field(&mut cut) = level;
+                let text = render(head, found, view, cut);
+                let length = text.chars().count();
+                if length <= budget {
+                    return text;
+                }
+                if length < shortest.0 {
+                    shortest = (length, level);
+                }
+            }
+            *field(&mut cut) = shortest.1;
+            continue;
+        }
         *field(&mut cut) = most;
         if fits(cut).is_some() {
             let (mut low, mut high) = (0, most);

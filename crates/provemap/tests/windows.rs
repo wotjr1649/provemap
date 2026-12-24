@@ -1226,6 +1226,33 @@ fn explore_says_complete_only_when_every_line_is_accounted_for() {
     );
 }
 
+/// Counting the lines of tests can lengthen an answer, since a file that is only counted brings its note back. The step
+/// that lists them by number is then the one that fits, and nothing after it is cut.
+#[test]
+fn explore_keeps_the_numbers_of_test_lines_where_counting_them_is_longer() {
+    let f = Fixture::new();
+    let callers: String = (0..680)
+        .map(|i| format!("export function c{i}() {{\n  target();\n}}\n"))
+        .collect();
+    let code = format!("export function target() {{}}\n{callers}");
+    let tests: Vec<String> = (0..5)
+        .map(|i| {
+            format!("__tests__/the-lines-of-this-file-are-listed-by-number-while-that-is-the-shorter-form-{i}.test.ts")
+        })
+        .collect();
+    let test = "import { target } from \"../gone\";\ntarget();\n";
+    let mut files = vec![("src/lib.ts", code.as_str())];
+    files.extend(tests.iter().map(|path| (path.as_str(), test)));
+    f.files(&files);
+    f.run("index");
+    let answer = f.explore("target", "users").1;
+    assert!(answer.contains("\ntest lines, text:\n"), "{answer}");
+    assert!(
+        answer.contains("\ncut: dropped source lines, definition names, other lines; "),
+        "{answer}"
+    );
+}
+
 #[test]
 fn explore_names_the_stages_of_a_cut_shortly() {
     let f = Fixture::new();
