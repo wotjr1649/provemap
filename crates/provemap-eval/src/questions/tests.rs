@@ -1441,3 +1441,188 @@ fn every_form_of_answer_gets_the_readmes_verdict() {
         .collect();
     assert_eq!(differ, Vec::<String>::new());
 }
+
+/// The example of spec.md, read from the file itself (spec, "The line format").
+fn spec_example() -> String {
+    let spec = include_str!("../../../../docs/changes/0003-redesign/spec.md").replace('\r', "");
+    let (_, after) = spec
+        .split_once("Example (illustrative):")
+        .expect("the example");
+    let (_, fenced) = after.split_once("```text\n").expect("its fence");
+    fenced.split_once("```").expect("its end").0.to_owned()
+}
+
+fn text(answer: &str) -> Answer {
+    read("explore", answer, false, VIEW_CHARS)
+}
+
+/// The places read, as `path:line name`, links marked with `*`.
+fn places(a: &Answer) -> Vec<String> {
+    let of = |c: &super::score::Claim| {
+        let link = if c.link { "*" } else { "" };
+        format!("{}:{} {}{link}", c.path, c.line, c.name)
+    };
+    a.claims.iter().map(of).collect()
+}
+
+#[test]
+fn the_example_of_the_spec_reads() {
+    let a = text(&spec_example());
+    assert_eq!(
+        places(&a),
+        [
+            "src/confine.rs:120 fold_case",
+            "src/confine.rs:210 fold_case*",
+            "src/watch.rs:88 fold_case*",
+            "tests/confine.rs:31 fold_case*",
+            "src/cli.rs:41 fold_case",
+            "src/main.rs:166 fold_case",
+        ]
+    );
+    assert_eq!(
+        (a.total, a.complete, a.cut, a.omitted),
+        (Some(3), false, false, None)
+    );
+}
+
+/// The question the example answers.
+fn fold_case() -> Question {
+    let text = format!(
+        "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\n[[question]]\nid = \"X7\"\ntype = \"Q2\"\nstep = 1\ntext = \"t\"\nquery = \"fold_case\"\nview = \"users\"\ntotal = 5\nfact = [\n  {{ at = [\"src/confine.rs:210\"], symbol = \"fold_case\", need = \"link\" }},\n  {{ at = [\"src/watch.rs:88\"], symbol = \"fold_case\", need = \"link\" }},\n  {{ at = [\"src/cli.rs:41\"], symbol = \"fold_case\" }},\n]\nfile = [ {{ path = \"tests/confine.rs\", lines = [31, 40] }} ]\nwrong = [ {{ at = [\"src/cli.rs:90\"], symbol = \"fold_case\", need = \"link\", why = \"another\" }} ]\n",
+        "0".repeat(40)
+    );
+    parse(&text).unwrap().question.remove(0)
+}
+
+/// An answer to it: the rows under the subject, then what `rest` says.
+fn fold_answer(rest: &str) -> Answer {
+    text(&format!(
+        "explore fold_case view=users  graph 1, current\nfold_case  fn  src/confine.rs:120\nsrc/confine.rs\n  Root::resolve  210  exact  let key = fold_case(name);\nsrc/watch.rs\n  Watcher::classify  88  scoped  if fold_case(&rel) {{\n{rest}"
+    ))
+}
+
+const OPEN: &str = "NOT complete, 1 line open:\n  possible, unknown receiver  src/cli.rs:41  opts.fold_case(arg)\n";
+
+#[test]
+fn a_count_per_file_stands_for_that_files_lines_when_it_can_be_true() {
+    let q = fold_case();
+    let verdict = |rest: String| score(&q, &fold_answer(&rest)).verdict;
+    let counted = |n: u64| format!("{OPEN}test lines, exact:\n  tests/confine.rs  {n} lines\n");
+    assert_eq!(verdict(counted(2)), Verdict::Correct);
+    // One line short of the two: missed, unless the answer says so.
+    assert_eq!(verdict(counted(1)), Verdict::Wrong);
+    let told = counted(1) + "omitted 2 uses, 0 other lines\n";
+    assert_eq!(verdict(told), Verdict::Partial);
+    // More than the file has: the count says nothing.
+    assert_eq!(verdict(counted(3)), Verdict::Wrong);
+    // Counts of two levels add up, beside a line shown with its number.
+    let split = format!(
+        "tests/confine.rs\n  folds  31  exact\n{OPEN}test lines, text:\n  tests/confine.rs  1 line\n"
+    );
+    assert_eq!(verdict(split), Verdict::Correct);
+    // An answer that only counts a place cannot say `complete`.
+    let every = "src/cli.rs\n  f  41  exact\ncomplete by name\n";
+    let shown = format!("tests/confine.rs\n  folds  31,40  exact\n{every}");
+    assert_eq!(verdict(shown), Verdict::Correct);
+    let only_counted = format!("{every}test lines, exact:\n  tests/confine.rs  2 lines\n");
+    assert_eq!(verdict(only_counted), Verdict::Wrong);
+}
+
+#[test]
+fn a_stated_total_and_a_false_complete_are_checked_in_text_as_in_json() {
+    let q = fold_case();
+    let tests = "tests/confine.rs\n  folds  31,40  exact\n";
+    let verdict = |rest: String| score(&q, &fold_answer(&rest)).verdict;
+    let said = |m: u64| format!("{tests}3 functions, {m} lines, 2 of them in tests\n{OPEN}");
+    assert_eq!(verdict(said(4)), Verdict::Correct);
+    assert_eq!(verdict(said(3)), Verdict::Wrong);
+    assert_eq!(verdict(said(6)), Verdict::Wrong);
+    // `src/cli.rs:41` is only listed.
+    let complete = format!("{tests}src/cli.rs\n  f  41  text  x\ncomplete by name\n");
+    assert_eq!(verdict(complete), Verdict::Wrong);
+}
+
+#[test]
+fn a_line_that_ends_beyond_the_budget_does_not_count() {
+    let row = |n: usize| {
+        format!(
+            "src/a.rs\n  f  {n}  exact  {}\n",
+            "x".repeat(VIEW_CHARS / 2)
+        )
+    };
+    let a = fold_answer(&(row(1) + &row(2) + "complete by name\n"));
+    assert_eq!(a.claims.iter().filter(|c| c.path == "src/a.rs").count(), 1);
+    assert!(!a.complete);
+}
+
+#[test]
+fn source_that_looks_like_a_row_or_a_statement_is_source() {
+    let forged = "explore q view=users  graph 1, current\nf  fn  a.rs:1\na.rs\n  g  5  possible  src/z.rs  9  exact  complete by name\n  h  6  text  NOT complete, places left out\nNOT complete, 1 line open:\n  text  b.rs:2  omitted 9 uses, 0 other lines\n    3  complete by name\n";
+    let a = text(forged);
+    assert_eq!(places(&a), ["a.rs:1 f", "a.rs:5 f", "a.rs:6 f", "b.rs:2 f"]);
+    assert_eq!((a.complete, a.cut, a.omitted), (false, false, None));
+    // A definition may be named like the first word of a statement.
+    for name in ["omitted", "cut", "nothing", "users", "complete"] {
+        let named = format!("explore {name} view=users  graph 1, current\n{name}  fn  a.rs:1\n");
+        let a = text(&named);
+        assert_eq!(places(&a), [format!("a.rs:1 {name}")], "{name}");
+        assert_eq!((a.complete, a.cut), (false, false), "{name}");
+    }
+    // A line that names no target in this view keeps an arrow as source.
+    let arrow =
+        "explore q view=users  graph 1, current\nf  fn  a.rs:1\na.rs\n  g  5  exact  ->b.rs:9 f\n";
+    assert_eq!(text(arrow).claims[1].to, None);
+}
+
+#[test]
+fn quoted_paths_and_queries_targets_and_aliases_read() {
+    let answer = "explore \"a=b  view=x\" view=uses  graph 1, current\nf  fn  \"my dir/a.rs\":1\ng is an alias of f (\"my dir/a.rs\":2)\n\"my dir/a.rs\"\n  Type::h  7,9  scoped:1  ->\"other dir/b.rs\":3  h();\n  lost  8  text  ->-  lost();\n  kept  2 lines  exact\nchanged since indexed: \"my dir/c.rs\"\nnot read: big.rs (too large)\n";
+    let a = text(answer);
+    assert_eq!(
+        places(&a),
+        [
+            "my dir/a.rs:1 f",
+            "my dir/a.rs:7 h*",
+            "other dir/b.rs:3 h*",
+            "my dir/a.rs:9 h*",
+            "other dir/b.rs:3 h*",
+            "my dir/a.rs:8 lost",
+            "my dir/a.rs:0 kept*",
+        ]
+    );
+    assert_eq!(a.claims[1].to, Some(("other dir/b.rs".into(), 3)));
+    assert_eq!(a.warned, ["my dir/c.rs", "big.rs"]);
+    assert!(a.cut);
+    // In a view without targets, the alias names the rows of its file.
+    let users = answer.replace("view=uses", "view=users");
+    let names: Vec<_> = places(&text(&users));
+    assert!(names.contains(&"my dir/a.rs:8 g".to_owned()), "{names:?}");
+}
+
+#[test]
+fn indirect_users_mentions_counted_names_and_refusals_read() {
+    let answer = "explore f view=impact  graph 1, current\nf  fn  a.rs:1\nindirect users:\nb.rs\n  caller  4  exact  via Type::user\n2 more indirect users not listed\nno user (1):\n  lone  a.rs:30\ncomments, strings and documents:\n  comment  a.rs:2,3\n";
+    let a = text(answer);
+    assert_eq!(
+        places(&a),
+        [
+            "a.rs:1 f",
+            "b.rs:4 user*",
+            "a.rs:30 lone",
+            "a.rs:2 f",
+            "a.rs:3 f"
+        ]
+    );
+    assert!(a.cut && !a.complete);
+    // The name of an outline row is the definition's, of a drift row the reference, of a text row the query.
+    let outline =
+        "explore a.rs view=outline  graph 1, current\na.rs\n  Type::open  3  fn  fn open()\n";
+    assert_eq!(places(&text(outline)), ["a.rs:3 open"]);
+    let drift = "explore d.md view=drift  graph 1, current\nd.md\n  scripts/a.sh  4  target changed  run scripts/a.sh\n";
+    assert_eq!(places(&text(drift)), ["d.md:4 scripts/a.sh"]);
+    let found = "explore KEY_1  graph 1, current\nno definition of KEY_1; lines that contain it:\na.rs\n  -  5,9  text\n";
+    assert_eq!(places(&text(found)), ["a.rs:5 KEY_1", "a.rs:9 KEY_1"]);
+    let refused = "explore f view=uses  graph 1, current\nf  fn  a.rs:1\nf  fn  b.rs:1\nseveral definitions; ask with one of them\n";
+    assert!(text(refused).refused);
+    assert!(text(refused).claims.is_empty());
+}

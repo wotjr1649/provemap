@@ -2,6 +2,7 @@
 
 mod score;
 mod suite;
+mod text;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;

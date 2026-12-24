@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::suite::{Fact, Need, Question};
+use super::suite::{Fact, FileUses, Need, Question};
 
 /// A token is four characters (spec, "Budget").
 pub const VIEW_CHARS: usize = 1_000 * 4;
@@ -61,6 +61,8 @@ pub struct Answer {
     pub cut: bool,
     pub complete: bool,
     pub total: Option<u64>,
+    /// The lines of a test file the answer gives as a count, without their numbers.
+    pub counted: BTreeMap<String, u64>,
 }
 
 #[derive(Debug)]
@@ -71,7 +73,7 @@ pub struct Score {
     pub note: String,
 }
 
-fn noisy(kind: &str, path: &str) -> bool {
+pub(super) fn noisy(kind: &str, path: &str) -> bool {
     matches!(kind, "import" | "use" | "local" | "parameter")
         || path.split('/').any(|p| p == "tests" || p == "__tests__")
         || path
@@ -175,8 +177,12 @@ fn stated(text: &str, key: &str, limit: usize) -> Option<Value> {
     (end <= limit).then(|| serde_json::from_str(&text[at..end]).ok())?
 }
 
-/// Reads an answer of today's tools (compact JSON). Only what ends within `budget` characters counts.
+/// Reads an answer: the plain-text form when it opens with `explore `, else today's compact JSON. Only what ends within
+/// `budget` characters counts.
 pub fn read(tool: &str, text: &str, is_error: bool, budget: usize) -> Answer {
+    if !is_error && text.starts_with("explore ") {
+        return super::text::read_text(text, budget);
+    }
     let mut a = Answer::default();
     let body: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let rows = if tool == "relations" {
@@ -366,6 +372,33 @@ pub fn score(q: &Question, a: &Answer) -> Score {
         .expect("routes is never empty")
 }
 
+/// How many of a test file's listed lines a stated count stands for, beside the `shown` ones. A count counts only when
+/// it can be true: with the lines of the file the answer shows, it does not exceed the lines of the file the question
+/// knows, as uses or under `wrong`.
+fn counted(q: &Question, a: &Answer, file: &FileUses, shown: u64) -> u64 {
+    let Some(&said) = a.counted.get(&file.path) else {
+        return 0;
+    };
+    let here = |at: &String| {
+        let (path, line) = place(at);
+        line.filter(|n| path == file.path && !file.lines.contains(n))
+    };
+    let others: BTreeSet<u64> = q
+        .fact
+        .iter()
+        .flat_map(|f| &f.at)
+        .chain(q.wrong.iter().flat_map(|w| &w.at))
+        .filter_map(here)
+        .collect();
+    let others_shown = shown_places(a, |c| c.path == file.path && others.contains(&c.line));
+    let uses = file.lines.len() as u64;
+    let known = uses + others.len() as u64;
+    if said.saturating_add(shown + others_shown) > known {
+        return 0;
+    }
+    said.min(uses - shown)
+}
+
 /// The score of an answer against one fact set, of which it has `met`.
 fn judge(q: &Question, a: &Answer, met: Met) -> Score {
     let Met {
@@ -401,11 +434,12 @@ fn judge(q: &Question, a: &Answer, met: Met) -> Score {
         let uses = file.lines.len() as u64;
         test_lines += lines.len() as u64;
         test_links += lines.values().filter(|link| **link).count() as u64;
-        if lines.len() as u64 == uses {
+        let met = lines.len() as u64 + counted(q, a, file, lines.len() as u64);
+        if met >= uses {
             found += 1;
         } else {
             missing.push(&file.path);
-            places += uses - lines.len() as u64;
+            places += uses - met;
         }
     }
     let mut violations = Vec::new();

@@ -56,9 +56,23 @@ A stated total counts linked uses, so it is wrong when it is above the question'
 places of the question (listed test lines included) that the answer itself shows as links inside the budget. Links to
 other places, such as indirect users, are not counted.
 
-The scorer reads today's JSON answers. The reader for the plain-text form of step 1 comes with that form, in step 1c, and
-is reviewed as a gate; the `file` counts are then read from the stated count, and an answer that only counts a place
-cannot say `complete`.
+### The two forms of an answer
+
+An answer whose first line starts with `explore ` is read by the text form of step 1c (docs/architecture.md, "The text
+form of an answer"), and only the lines that end inside the budget count. Any other answer is read as today's compact
+JSON. The rules above are the same for both. In the text form:
+
+- A link is a row under a file path whose level is `exact`, `scoped` or `import`. A row of the open list, of the
+  comments, strings and documents, or of a list of definitions is a listed place.
+- A fact's `symbol` is the name the place uses: the definition asked about or an alias a note names, the name used in a
+  `uses` or `path` row, the definition in an `outline` row, the reference in a `drift` row, the name after `via` in an
+  indirect row.
+- A count per test file (`N lines` under `test lines, <level>:`) stands for that many of the file's listed lines, so it
+  can complete the file's entry. It counts only when it can be true: with the lines of the file the answer shows, it is
+  no more than the lines of the file the question knows (listed, facts and `wrong`). An answer that only counts a
+  place cannot say `complete`.
+- `omitted` is the number in `omitted N uses, ...`, the stated total the `M lines` of the summary, and a warning is
+  `changed since indexed:` or `not read:`.
 
 ## Writing a question
 
