@@ -461,15 +461,16 @@ fn explore(
         );
         hits.push(sym(1, cond));
     }
-    // an import alias stands for its definition
+    // an import alias stands for its definition, by every form of the text that `relations` reads a binding by
+    let (cond, named) = alias_condition(called);
     let aliased: bool = c
         .prepare_cached(&format!(
-            "SELECT EXISTS (SELECT 1 FROM symbols AS s WHERE s.name = ?1 AND {})",
+            "SELECT EXISTS (SELECT 1 FROM symbols AS s WHERE ({cond}) AND {})",
             may_alias_sql("s")
         ))?
-        .query_row([called], |r| r.get(0))?;
+        .query_row(params_from_iter(&named), |r| r.get(0))?;
     let aliases = if aliased {
-        alias_definitions(c, "name = ?1", &[called.to_owned()])?.0
+        alias_definitions(c, &cond, &named)?.0
     } else {
         HashMap::new()
     };
@@ -610,6 +611,29 @@ fn explore(
     let mut body = Map::new();
     body.insert("items".into(), Value::Array(items));
     Ok((body, more))
+}
+
+/// The condition on `symbols`, and its parameters, that a row is named `called`: as a name, and for a text with a
+/// separator also as a qualified name, a `Type::method` / `Type.method` ending and `file:name`. Each term is read by the
+/// index of the name or of the qualified name.
+fn alias_condition(called: &str) -> (String, Vec<String>) {
+    let mut cond = "name = ?1".to_owned();
+    let mut p = vec![called.to_owned()];
+    if called.contains(['.', ':']) {
+        let (name, dotted) = spoken(called);
+        cond += &format!(" OR qualified_name = ?1 OR ({})", spoken_sql("?2", "?3"));
+        p.extend([name, dotted]);
+    }
+    if let Some((file, rest)) = file_form(called) {
+        let (name, dotted) = spoken(rest);
+        cond += &format!(
+            " OR ({} AND {})",
+            spoken_sql("?4", "?5"),
+            file_sql("path", "?6")
+        );
+        p.extend([name, dotted, fold_case(&file.replace('\\', "/"))]);
+    }
+    (cond, p)
 }
 
 /// The outgoing edges of `key` by status: for a file all its sites, for a definition the sites it owns (the innermost definition).
@@ -1375,12 +1399,11 @@ fn relations(
         .get("line_span")
         .and_then(|v| Some((v.get("start_byte")?.as_i64()?, v.get("end_byte")?.as_i64()?)));
     let (resolution, root) = resolve_target(c, args)?;
-    // a file, a line of it, or the key of a local: the place itself is asked about
-    let by_position = resolution["how"] == "line"
-        || match &root {
-            Some(key) => key.kind == "@file" || is_local(c, key)?,
-            None => false,
-        };
+    // a file, a line of it, or the key of either or of a local: the place itself is asked about
+    let by_position = match &root {
+        Some(key) => matches!(key.kind.as_str(), "@file" | "@line") || is_local(c, key)?,
+        None => false,
+    };
     filter.locals = by_position;
     collect_paths(&resolution, paths);
     let mut body = Map::new();
@@ -1745,6 +1768,14 @@ fn status(c: &Connection) -> Result<Map<String, Value>> {
         counts_json(counts[0], counts[1], Some(counts[2])),
     );
     body.insert("parse_status".into(), json!(parse_status));
+    if let Some(why) = store::tracked_unknown(c)? {
+        body.insert(
+            "tracked_files".into(),
+            json!(format!(
+                "tracked files that an ignore rule matches may be missing: {why}"
+            )),
+        );
+    }
     body.insert("head".into(), json!(meta("head")?));
     body.insert("components".into(), json!(meta("components")?));
     Ok(body)

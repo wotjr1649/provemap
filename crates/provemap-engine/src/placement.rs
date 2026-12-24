@@ -8,7 +8,7 @@
 //! pinned (see [`crate::pin`]). A sharing violation anywhere means a creator holds a new directory exclusively: the whole
 //! attempt is repeated until one deadline, then it refuses with `init_incomplete`.
 
-use crate::confine::Root;
+use crate::confine::{ReadError, Refusal, Root};
 #[cfg(windows)]
 use crate::confine::{attribute_refusal, local_components, probe_attributes};
 use crate::data_dir::{Admitted, Hooks, Placement, PlacementError, Reason};
@@ -17,8 +17,9 @@ use crate::data_dir::{
     ENGINE_FILES, IGNORE_BYTES, IGNORE_FILE, Kind, OWNER_RECORD, Point, data_dir, overlaps,
     owner_record, repo_id,
 };
+use crate::git_index::MAX_INDEX_BYTES;
 #[cfg(windows)]
-use crate::git_index::{MAX_INDEX_BYTES, first_component_tracked};
+use crate::git_index::first_component_tracked;
 #[cfg(windows)]
 use crate::pin::{CreateError, Pin, PinError};
 #[cfg(windows)]
@@ -637,37 +638,55 @@ fn index_unknown(message: String) -> Step {
     ))
 }
 
-/// The bytes of the repository's index: `.git/index` through the confined reader, or, for a `.git` file naming a
-/// git directory (a linked worktree, a submodule), the file `index` of that directory, read under architecture §3's
-/// narrow exception after the same checks as the data path (form, top-down probe, pin, probe again).
+/// The index for the data directory's creation: one that is absent is unknown here.
 #[cfg(windows)]
 fn read_index(root: &Root, hooks: &Hooks<'_>) -> Result<Vec<u8>, Step> {
-    let read = |r: &Root, rel: &str, max: u64| {
-        r.read_up_to(rel, max)
-            .map(|f| f.bytes)
-            .map_err(|e| index_unknown(format!("{rel}: {e}")))
-    };
+    repository_index(root, hooks)
+        .map_err(index_unknown)?
+        .ok_or_else(|| index_unknown("the index is missing".into()))
+}
+
+/// The bytes of the repository's index, `None` when there is none: `.git/index` through the confined reader, or, for a
+/// `.git` file naming a git directory (a linked worktree, a submodule), the file `index` of that directory. This is the
+/// only way to it (architecture §3's narrow exception), shared by discovery and the data directory's creation.
+pub(crate) fn repository_index(root: &Root, hooks: &Hooks<'_>) -> Result<Option<Vec<u8>>, String> {
     match root.is_dir(".git") {
-        Ok(true) => return read(root, ".git/index", MAX_INDEX_BYTES),
+        Ok(true) => return read_file(root, ".git/index", MAX_INDEX_BYTES),
         Ok(false) => {}
-        Err(e) => return Err(index_unknown(format!(".git: {e}"))),
+        Err(e) => return Err(format!(".git: {e}")),
     }
-    let file = read(root, ".git", 4096)?;
-    let target = gitdir_path(root.path(), &file).map_err(index_unknown)?;
+    let file = read_file(root, ".git", 4096)?.ok_or(".git: missing")?;
+    linked_index(root, &file, hooks)
+}
+
+fn read_file(root: &Root, rel: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    match root.read_up_to(rel, max) {
+        Ok(f) => Ok(Some(f.bytes)),
+        Err(ReadError::Refused(Refusal::Missing)) => Ok(None),
+        Err(e) => Err(format!("{rel}: {e}")),
+    }
+}
+
+/// The file `index` of the git directory the `.git` file names, after the same checks as a data path (form, top-down
+/// probe, pin, probe again).
+#[cfg(windows)]
+fn linked_index(root: &Root, file: &[u8], hooks: &Hooks<'_>) -> Result<Option<Vec<u8>>, String> {
+    let target = gitdir_path(root.path(), file)?;
     let located = match locate(&target, false, hooks) {
         Ok(l) => l,
-        Err(Step::Fail(e)) => return Err(index_unknown(e.to_string())),
-        Err(Step::Busy) => {
-            return Err(index_unknown(
-                "the git directory is held by another process".into(),
-            ));
-        }
+        Err(Step::Fail(e)) => return Err(e.to_string()),
+        Err(Step::Busy) => return Err("the git directory is held by another process".into()),
     };
     if !located.complete() {
-        return Err(index_unknown("the git directory does not exist".into()));
+        return Err("the git directory does not exist".into());
     }
-    let gitdir = Root::new(located.pin.path()).map_err(|e| index_unknown(e.to_string()))?;
-    read(&gitdir, "index", MAX_INDEX_BYTES)
+    let gitdir = Root::new(located.pin.path()).map_err(|e| e.to_string())?;
+    read_file(&gitdir, "index", MAX_INDEX_BYTES)
+}
+
+#[cfg(not(windows))]
+fn linked_index(_: &Root, _: &[u8], _: &Hooks<'_>) -> Result<Option<Vec<u8>>, String> {
+    Err("the index of a linked worktree or submodule is read on Windows only".into())
 }
 
 /// The git directory a `.git` file names, read as git's `read_gitfile_gently` does (git v2.55.0, setup.c): the exact prefix

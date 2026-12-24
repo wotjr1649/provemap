@@ -241,7 +241,7 @@ struct Attrs<'t> {
     /// The first and last node of the first proc-macro attribute's path: it may expand to any items.
     proc_attr: Option<(Node<'t>, Node<'t>)>,
     path: Option<String>,
-    /// `#[cfg(test)]`, or an `all(...)` that lists `test`.
+    /// Only a build with tests has it: `#[cfg(test)]`, or an `all(...)` that lists `test`, written outside `cfg_attr`.
     test: bool,
 }
 
@@ -1001,7 +1001,9 @@ impl<'a> Ex<'a> {
         let inner = rest.get(1..rest.len().saturating_sub(1)).unwrap_or(&[]);
         match path {
             ["cfg"] => {
-                a.test |= only_in_tests(inner);
+                // in a `cfg_attr` it applies only where that condition holds, and a condition read as holding here is
+                // one of the test configuration, not of every build
+                a.test |= depth == 0 && only_in_tests(inner);
                 if eval_cfg(inner, depth).0 != Some(true) {
                     a.cfg.push(format!("cfg{}", rest.concat()));
                 }

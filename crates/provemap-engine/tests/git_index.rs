@@ -5,7 +5,7 @@ mod git_support;
 
 use git_support::*;
 use provemap_engine::git_index::{
-    MAX_INDEX_BYTES, first_component_is_data, first_component_tracked, header, sha1,
+    MAX_INDEX_BYTES, first_component_is_data, first_component_tracked, header, sha1, tracked_files,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -127,6 +127,31 @@ fn c5_real_v2_v3_and_v4_indexes_are_parsed_and_a_tracked_entry_is_found() {
             );
         }
     }
+}
+
+/// The list discovery asks for is `git ls-files` without submodule entries, and a small version 4 index cannot make it
+/// hold names far past its own size.
+#[test]
+fn tracked_files_are_what_git_lists_and_their_names_are_bounded() {
+    let dir = temp("tracked_files");
+    repo(&dir, &[("a.txt", "a"), ("src/b.txt", "b")]);
+    let cached = "160000,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,sub";
+    git(&dir, &["update-index", "--add", "--cacheinfo", cached]);
+    for version in ["2", "4"] {
+        git(&dir, &["update-index", "--index-version", version]);
+        let bytes = std::fs::read(dir.join(".git/index")).unwrap();
+        assert_eq!(
+            tracked_files(&bytes).unwrap(),
+            [&b"a.txt"[..], b"src/b.txt"],
+            "version {version}"
+        );
+    }
+    let edits: Vec<(usize, Vec<u8>)> = (10..80).map(|i| (2, format!("{i}").into_bytes())).collect();
+    let mut first = vec![b'a'; 1 << 20];
+    first.extend(b"09");
+    let sealed = v4_edits(&first, &edits);
+    assert!(first_component_tracked(&sealed).is_ok());
+    assert!(tracked_files(&sealed).is_err());
 }
 
 // ---- C6: limits ----
@@ -798,6 +823,31 @@ fn c11_the_extensions_git_writes_are_skipped_or_refused_as_designed() {
     git(&sha256, &["add", "-A"]);
     let bytes = std::fs::read(sha256.join(".git/index")).unwrap();
     unknown(&bytes, "sha256 repository");
+    // without a checksum the wrong object format still shows in the entries
+    let sha256 = temp("c11_sha256_unsummed");
+    git(&sha256, &["init", "-q", "--object-format=sha256"]);
+    std::fs::write(sha256.join("a.txt"), "a").unwrap();
+    git(&sha256, &["-c", "index.skipHash=true", "add", "-A"]);
+    let bytes = std::fs::read(sha256.join(".git/index")).unwrap();
+    assert_eq!(bytes[bytes.len() - 20..], [0; 20]);
+    assert!(tracked_files(&bytes).is_err(), "sha256 without a checksum");
+}
+
+/// git writes no checksum under `index.skipHash`, which `feature.manyFiles` turns on: discovery reads such an index as
+/// git does. Creating the data directory still refuses it (spec 0002 B10(b)), and both refuse a wrong checksum.
+#[test]
+fn an_index_without_a_checksum_is_read_for_tracked_files_only() {
+    let dir = temp("skip_hash");
+    git(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(&dir, &["-c", "feature.manyFiles=true", "add", "-A"]);
+    let bytes = std::fs::read(dir.join(".git/index")).unwrap();
+    assert_eq!(bytes[bytes.len() - 20..], [0; 20], "git wrote no checksum");
+    assert_eq!(tracked_files(&bytes).unwrap(), [b"a.txt".to_vec()]);
+    unknown(&bytes, "no checksum, for the data directory");
+    let mut wrong = bytes;
+    *wrong.last_mut().unwrap() = 1;
+    assert!(tracked_files(&wrong).is_err(), "a wrong checksum");
 }
 
 // ---- C22: linear work and bounded memory ----

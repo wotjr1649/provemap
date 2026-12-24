@@ -94,7 +94,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     (name bytes, then stage) checked, optional extensions (signature starting with `A`–`Z`) skipped, any other
     extension (split index `link`, sparse index `sdir`) unknown. Its work is linear in the file: a name is rebuilt in one
     buffer and facts about its components sit on stacks that a cut truncates. The SHA-1 is written in safe Rust, with no
-    dependency, and only checks git's own checksum.
+    dependency, and only checks git's own checksum. Discovery (§3) also takes an all-zero trailer, which git writes
+    under `index.skipHash` and `feature.manyFiles`, as git does; creating `.provemap` refuses it.
 - **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
@@ -122,6 +123,23 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
    cap, binary files (a NUL byte in the first 8 KiB), and cloud placeholders (decided from the enumeration attributes
    `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS` and `OFFLINE` before any open, so nothing is downloaded). An edit to a
    `.gitignore` triggers a full sweep.
+   - Tracked files: git ignores nothing it tracks, so in a work tree a file that the index holds (any stage; a symbolic link's entry too,
+     which may be checked out as a plain file; not a submodule's) is admitted although an ignore rule matches it. An
+     ignored directory is entered only when the index holds a file below it, and there only tracked files and the
+     directories that hold them are admitted; the built-in names, nested repositories and the refusals of §10 stay out
+     whatever the index says. A path of the index is only compared with a path the walk or a caller already has (in any
+     case on Windows); none of them is ever opened because the index names it. The index is read through the confined
+     reader (`.git/index`, or for a `.git` file the file `index` of its git directory, below), at most once per walk and
+     only when a rule ignores something, with `git_index`'s checks and limits (§2); all tracked names together are at most
+     64 MiB. A missing index tracks nothing. One that cannot be read or parsed (split or sparse index, SHA-256
+     repository, over 64 MiB, a link or placeholder on its path, a transient read error; on other
+     systems than Windows, the index behind a `.git` file) tracks nothing either: the rules alone admit, nothing fails,
+     and the sweep records why (`walk_inputs` `tracked_unknown`, `store::tracked_unknown`), which `status` reports as
+     `tracked_files`; no answer may then call itself complete. The index is an input without events of its own
+     (`git add -f`, `git rm --cached`, a checkout): the periodic sweep reads it, so the graph follows within one sweep
+     period (10 s, §4), and an update by path already applies it to the paths it names. An index that changes without
+     changing which ignored files are tracked changes nothing in the graph. While the index of a linked worktree is
+     read, its git directory is held without delete sharing, so `git worktree remove` can fail for that moment.
    - Languages: a file's language is the partition that owns it (`.rs` and `Cargo.toml` `rust`; `.ts`, `.mts`, `.cts`, `.tsx`, the
      JSON files of the TypeScript rules and `.gitignore` `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` `javascript`, Tier 1 (§7)); every other file gets the language the detector
      (`src/detect.rs`) decides from its path and the first 4 KiB of its decoded text: an exact file name, then a shebang, then the
@@ -147,7 +165,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      pattern or header in the leading comments, then `document`, then a test directory or file-name pattern, else
      `code`. The spans of Rust `#[cfg(test)]` items (a module, or a whole file by inner attribute) are stored with the
      file, and a definition inside one has the role `test`; an out-of-line `#[cfg(test)] mod x;` marks only the
-     declaration. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
+     declaration. A `cfg(test)` listed in a `cfg_attr` marks nothing: the item is there in a build without tests
+     whenever that condition fails. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
      nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
    Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
@@ -175,7 +194,9 @@ specifiers in imports and `tsconfig` `paths`/`extends`/`baseUrl` are rejected as
 is git metadata: a worktree's `gitdir:` target and its `commondir` may lie outside the root, so after resolving a relative
 value against the directory of the `.git` file and checking that they are local absolute paths (not UNC or device paths, not reparse points) provemap reads only their `HEAD` and
 `commondir` files, and, in in-repository mode when the data directory is created (§2), the file `index` of that
-git directory (size-capped at 64 MiB, parsed by `git_index`, and only through a `.git` file in the root). The other exception is read-only and serves §7's ambient modules (owner's decision, 2026-12-06):
+git directory (size-capped at 64 MiB, parsed by `git_index`, and only through a `.git` file in the root). Discovery
+reads that same file, by the same code, to learn what a linked worktree or submodule tracks (step 1; owner's decision,
+2026-12-24). The other exception is read-only and serves §7's ambient modules (owner's decision, 2026-12-06):
 for each ancestor directory of the root, provemap looks at the directory entry of `<ancestor>/node_modules`; when it
 is a directory and not a reparse point or placeholder, that directory is opened as a confined root of its own (local
 absolute paths only, the §10 checks applied inside it) and scanned exactly like a `node_modules` inside the root
@@ -277,7 +298,9 @@ test fails, the rule is widened, never the test.
 
 ## 4. Change detection
 
-- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
+- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only. An event that
+  reports a read is dropped (inotify reports every open, the indexer's own included, and a sweep opens the root, so
+  acting on one would sweep without end); a close after writing is kept. An event for the
   data directory `.provemap` (any spelling, any depth, §3) is dropped first, so the engine's own writes into it never start
   an update (the recursive watch still receives them; dropping them is the whole cost), and events for
   ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
@@ -285,10 +308,17 @@ test fails, the rule is widened, never the test.
   an ignored TypeScript file or an ignored directory created, deleted or renamed:
   such an event, an overflow, or an update that names a link that matters, an entry the last sweep recorded or a
   TypeScript or JavaScript file it skips (too large, say), makes the next commit a sweep that reads the packages and other unread entries again (§7).
-- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher schedules
-  a package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
+- On a removal hint for an ordinary indexed file or a directory with indexed descendants, the watcher asks for a
+  package refresh and stat sweep after debounce. It checks the stored path before any probe of the disappearing
   entry. A busy lookup schedules the same conservative sweep. Only successful discovery can establish absence.
   Other hints, excluded paths, aliases and rule paths retain their classification.
+- A save through a rename reports its target as removed, so the hint for an indexed **file** is decided when the
+  pending work is taken, not when it arrives. If an ordinary file is then there under exactly that name, read through
+  the root like any path, it is a path update under the same rules as any other. Anything else (not there, a
+  directory, a link, a refused or unreadable entry, another spelling of the name) keeps the sweep and package refresh:
+  one not back at the 50 ms wait holds the pending work until the 300 ms wait, unless a later event brings a new
+  decision. More than 8 removed files (the few paths of the quick wait) keep the sweep and package refresh as well:
+  one sweep reads a tree faster than it updates that many paths. The hint itself never removes a file from the graph.
 - Ancestors (§3): each ancestor directory of the root is watched non-recursively, so a `node_modules` appearing or
   going there sweeps, and each existing ancestor `node_modules` is watched recursively; the set is re-synced before
   every sweep. Every sweep also looks for ancestor `node_modules`, so one whose appearance was missed is read within
@@ -300,9 +330,11 @@ test fails, the rule is widened, never the test.
   discovery until a later safe attempt. Lost root coverage retains a full-hash obligation through BUSY; missing
   ancestor notification coverage retains the package-rescan fallback above.
 - Debounce (D-031): commit 50 ms after the last event while at most 8 paths are pending and no sweep or `HEAD` change
-  is; otherwise 300 ms after it; and at most 1,000 ms after the first pending event.
+  is (nor a removed file found to be gone); otherwise 300 ms after it; and at most 1,000 ms after the first pending
+  event.
 - A full stat sweep runs at startup, every 10 s, on watcher overflow (`ERROR_NOTIFY_ENUM_DIR`) and when git `HEAD`
-  changes. The periodic sweep bounds staleness when the watcher misses an event.
+  changes. The periodic sweep bounds staleness when the watcher misses an event. A write of the git index is not an
+  event of its own (a linked worktree's index is outside the root), so what git tracks (§3) follows at the next sweep.
 - `HEAD` is read from `.git/HEAD` (following a `gitdir:` file for worktrees under the git-metadata exception of §3)
   and stored with each version.
 
@@ -312,7 +344,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
 
 | Table | Holds |
 |---|---|
-| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared) |
+| `meta` | `db_epoch`, `graph_version`, commit time, `components` (the identity text of §2: schema, extractor and resolver versions and the effective graph limits), git `HEAD`, the partitions that built the graph (`partitions`: a JSON object from the member names of the indexer's dispatch, or the one extractor's, to their tiers, sorted by name, for example `{"rust":2,"typescript":2}`), the walk's own resolution inputs (`walk_inputs`, per partition: skipped paths and directories resolution may probe, nested repositories, the ambient module names of each unread entry, by root-relative path, an ancestor's `node_modules` as `../node_modules`, `../../node_modules` and so on; one `.git/info/exclude` text, shared; why the git index could not be read, if it could not) |
 | `queue` | the writer's pending paths (unversioned; updated without bumping the version) |
 | `files` | path, language (never null: the partition that owns the file, else the language the detector decides, else `unknown`), encoding, size, mtime, BLAKE3, parse status, error ranges, folded path, physical line count and packed line ends, role, `cfg(test)` spans |
 | `symbols` | symbol key, name span, item span, signature, visibility, attributes, language |
@@ -358,7 +390,7 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   file whose read fails keeps its row and label; a new unreadable file has no row); a `building` graph is reported as such with
   the rows committed so far. Files skipped by discovery have no row. The function writes nothing and changes no stored byte or
   engine identity component.
-- **`walk_inputs` layout:** `{"skipped": {partition: [paths]}, "packages": {directory: {partition: names|null}}, "exclude": text}`. A partition's `skipped` holds the paths its own `walk_input` says it may probe, plus the linked, placeholder and nested-repository entries (every partition probes those). A partition reads its own part through one projection, `store::walk_inputs_for(conn, partition)`, which returns the single-extractor shape (`skipped` as an array, `packages` by directory with that partition's value, `exclude`), so a language's resolution does not depend on whether it runs alone or beside another. A change in one partition's part, or of `exclude`, is a new-inputs event for that partition (§3: `exclude` for every partition).
+- **`walk_inputs` layout:** `{"skipped": {partition: [paths]}, "packages": {directory: {partition: names|null}}, "exclude": text, "tracked_unknown": text}` (`tracked_unknown` only while the last sweep could not read the git index, §3; no language reads it and it re-resolves nothing). A partition's `skipped` holds the paths its own `walk_input` says it may probe, plus the linked, placeholder and nested-repository entries (every partition probes those). A partition reads its own part through one projection, `store::walk_inputs_for(conn, partition)`, which returns the single-extractor shape (`skipped` as an array, `packages` by directory with that partition's value, `exclude`), so a language's resolution does not depend on whether it runs alone or beside another. A change in one partition's part, or of `exclude`, is a new-inputs event for that partition (§3: `exclude` for every partition).
 - **Write protocol:** `BEGIN IMMEDIATE` → replace facts of changed files → re-resolve the invalidated sites →
   `graph_version = graph_version + 1` → `COMMIT`. A failed transaction leaves the previous version intact.
 - **Read protocol:** readers open the database read-only (`mode=ro`, `query_only`). Every MCP call runs `BEGIN` →
@@ -492,7 +524,10 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
     `std`, `core`, `alloc`, the prelude and dependencies are `unresolved` with `external`.
   - `Cargo.toml` is indexed as language `cargo` and yields `package` (crate name with `-` as `_`, edition),
     `dependency` and `workspace` (`[workspace.package]` edition) symbols; a file's crate name and edition come from the
-    nearest one, an inherited edition from the nearest workspace. Without a readable edition, use paths and
+    nearest one, an inherited edition from the nearest workspace. A dependency is named by the segment after its table
+    (`dependencies`, `dev-dependencies`, `build-dependencies`, at the top, under `workspace` or `target.<platform>`),
+    whether a header or a dotted or quoted key writes it: `x.workspace = true` and `x.path = "…"` are dependency `x`.
+    Without a readable edition, use paths and
     leading-`::` paths are resolved under both the 2015 and 2018 rules and are `resolved` only when the two agree. Crate
     roots are `src/lib.rs`, `src/main.rs`, `src/bin/*` and the files of `tests`, `examples` and `benches`; module
     paths follow the file layout and `mod` declarations, and a file module's `mod` symbol records the files it may
@@ -642,7 +677,8 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   nothing indexed, the walk skipped it (size, binary content, cloud state, links) or did not enter it as a directory
   (a link, a cloud placeholder or a nested repository; such a path is a file and a directory to `oxc_resolver`), or
   the walk's ignore rules hide it: the deepest indexed `.gitignore` rule that matches it as a file or a directory ignores it (one whose text is not
-  held matches everything), else `.git/info/exclude` does (one not read or past 64 KiB matches everything); rules
+  held matches everything), else `.git/info/exclude` does (one not read or past 64 KiB matches everything), or it lies
+  below a directory those rules ignore (walked for its tracked files only, §3); rules
   match in any case on Windows, where a path tsc spells in one case may be on disk in another; then every specifier of the file is
   `cfg_unknown`. A file whose governing config tsc's choice leaves open
   keeps the answer of a relative specifier only when no such config may exist above it, every indexed config reads
@@ -840,7 +876,8 @@ report input_pending. A sweep also records its time and skipped inputs for the l
 - **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
   or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
   heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
-  do for `relations`, and an import alias matches its definition. Locals and parameters are not results. Ranking: every
+  do for `relations`, and an import alias matches its definition by each of these forms (by `file:name` only an alias
+  bound in that file). Locals and parameters are not results. Ranking: every
   match of the full name is one rank (exact qualified name or path, exact name, `Type::method` / `Type.method` ending,
   `file:name`, an alias's definition), then prefix, then trigram. Within a rank: definitions before bindings (import,
   use, export), then by role (code, documents, tests, then fixtures and generated files, then data), then, among the
@@ -855,7 +892,7 @@ report input_pending. A sweep also records its time and skipped inputs for the l
   ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
 - **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
   (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
+- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), `tracked_files` when the git index could not be read (§3), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
   skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
   `resolved` rests on (§7), and `roles`: file counts by language and role.
 - Server instructions stay under 4,096 characters and state facts only.
@@ -883,7 +920,8 @@ all.
 and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
 search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
 target or as the owner of a site. Asked **by position** all of them are there: the target is a file (its path or
-`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line`, or a local's own key.
+`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line` or its `@line` key, or a
+local's own key.
 
 **Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
 list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source

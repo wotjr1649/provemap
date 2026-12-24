@@ -4,8 +4,10 @@
 //! updates that equal a full build after an import, a barrel or a `tsconfig` changes.
 
 mod common;
+mod git_support;
 
 use common::{dump, indexer_with, put, tmp, ts_full_dump, ts_indexer};
+use git_support::git;
 use provemap_engine::index::{Dispatch, Indexer};
 use provemap_engine::store::{Reader, completion};
 use provemap_engine::tier1::javascript;
@@ -155,6 +157,31 @@ function later() {
     g.resolves(("a.ts", "+ ^later()"), ("a.ts", "function ^later"));
     g.resolves(("a.ts", "r2 = ^top"), ("a.ts", "const ^top = 2"));
     g.resolves(("a.ts", "return ^hoisted"), ("a.ts", "var ^hoisted"));
+}
+
+/// An ignored directory that git tracks a file in is walked for that file only: what else is in it may still exist for
+/// tsc, so an import that another file there could answer first is not proven.
+#[test]
+fn an_untracked_file_beside_a_tracked_one_in_an_ignored_directory_may_exist() {
+    let base = tmp("ts_tracked_shadow");
+    let (root, data) = (base.join("root"), base.join("data"));
+    for (rel, text) in [
+        (".gitignore", "gen/\n"),
+        (
+            "src/a.ts",
+            "import { f } from \"../gen/mod\";\nexport const x = f();\n",
+        ),
+        ("gen/mod.tsx", "export function f() {}\n"),
+        ("gen/mod.ts", "export function f() {}\n"),
+    ] {
+        put(&root, rel, text);
+    }
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", ".gitignore", "src/a.ts"]);
+    git(&root, &["add", "-f", "gen/mod.tsx"]);
+    ts_indexer(&root, &data).sweep().unwrap();
+    let g = Graph { root, data };
+    g.not_resolved(("src/a.ts", "const x = ^f()"));
 }
 
 #[test]

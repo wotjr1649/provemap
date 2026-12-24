@@ -1,5 +1,6 @@
-//! Reader of git's index file, for one question: is any tracked path's first component the data directory
-//! `.provemap`? (docs/architecture.md §2, §3; spec B10(b).) Safe Rust, no dependency; the checksum is a hand-written SHA-1.
+//! Reader of git's index file, for two questions: is any tracked path's first component the data directory
+//! `.provemap` (docs/architecture.md §2; spec B10(b)), and which files does git track (§3: an ignore rule does not
+//! hide them)? Safe Rust, no dependency; the checksum is a hand-written SHA-1.
 //!
 //! The reader does not trust the file: the order is size and header, then the trailing SHA-1, then the grammar of every
 //! entry and extension. Anything it cannot prove well formed is an error ("unknown"), never "absent". Work is linear in
@@ -273,9 +274,39 @@ fn varint(b: &[u8]) -> Option<(u64, usize)> {
 /// Parses the whole index and answers whether the first component of any tracked path is the data directory.
 /// `Err` means the index could not be proved well formed, which is not an answer.
 pub fn first_component_tracked(bytes: &[u8]) -> Result<bool, IndexError> {
+    parse(bytes, false, |_, _| Ok(()))
+}
+
+/// The names of the tracked files (symbolic links too, which a checkout may hold as plain files; a submodule's entry
+/// is none). All names together are bounded by the index's own size limit: version 4 writes a name as an edit of the
+/// one before, so the names of a small file can be far longer than it. An all-zero checksum, which git writes under
+/// `index.skipHash`, is accepted as git accepts it.
+pub fn tracked_files(bytes: &[u8]) -> Result<Vec<Vec<u8>>, IndexError> {
+    let (mut names, mut total) = (Vec::new(), 0u64);
+    parse(bytes, true, |name, mode| {
+        if mode >> 12 != 0b1110 {
+            total += name.len() as u64;
+            if total > MAX_INDEX_BYTES {
+                return bad("its paths are longer than 64 MiB together");
+            }
+            names.push(name.to_vec());
+        }
+        Ok(())
+    })?;
+    Ok(names)
+}
+
+/// Checks the whole index, calling `entry` with each path and mode: what it collects stands only if this returns `Ok`,
+/// whose value is [first_component_tracked]'s answer.
+fn parse(
+    bytes: &[u8],
+    unsummed: bool,
+    mut entry: impl FnMut(&[u8], u32) -> Result<(), IndexError>,
+) -> Result<bool, IndexError> {
     let (version, count) = header(bytes)?;
     let end = bytes.len() - 20;
-    if sha1(&bytes[..end]) != bytes[end..] {
+    // creating the data directory needs the checksum (spec 0002 B10(b)); discovery reads what git reads
+    if !(unsummed && bytes[end..] == [0; 20]) && sha1(&bytes[..end]) != bytes[end..] {
         return bad("checksum does not match");
     }
     let mut cur = 12usize;
@@ -382,6 +413,7 @@ pub fn first_component_tracked(bytes: &[u8]) -> Result<bool, IndexError> {
             found |= verdict.data && start == 0;
             start = stop + 1;
         }
+        entry(&name.bytes, mode)?;
         cur += used;
     }
     while cur < end {

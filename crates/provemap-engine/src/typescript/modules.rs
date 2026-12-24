@@ -10,7 +10,6 @@
 use crate::confine::check_component;
 use crate::index::Foreign;
 use crate::model::Reason;
-use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
@@ -224,7 +223,8 @@ impl IndexFs {
     /// Whether a path the index does not hold may still exist for tsc: under a built-in ignored name, in a directory
     /// with nothing indexed (absent, ignored, skipped or another repository), skipped by the walk, or ignored as the
     /// walk decides: by the deepest indexed `.gitignore` rule that matches it (one whose text is not held matches
-    /// anything), else by `.git/info/exclude` (one not read matches anything), as a file or a directory.
+    /// anything), else by `.git/info/exclude` (one not read matches anything), as a file or a directory, or it lies below
+    /// a directory those rules ignore.
     pub fn may_exist(&self, path: &str) -> bool {
         if self.is_foreign(path) {
             return true;
@@ -243,13 +243,32 @@ impl IndexFs {
         {
             return true;
         }
+        // a directory the rules ignore is walked only for the files git tracks in it: what else is in it may exist
+        let mut above = dir;
+        while !above.is_empty() {
+            if self.rules_ignore(above, &[true]) {
+                return true;
+            }
+            above = dir_of(above);
+        }
+        self.rules_ignore(path, &[false, true])
+    }
+
+    /// Whether the walk's rules ignore a path, matched as a file (`false`), a directory (`true`) or either: the deepest
+    /// `.gitignore` that matches decides, else `.git/info/exclude`; rules not held ignore everything.
+    fn rules_ignore(&self, path: &str, as_dir: &[bool]) -> bool {
         let at = abs(path);
-        let hit = |g: &Gitignore| match (g.matched(&at, false), g.matched(&at, true)) {
-            (Match::Ignore(_), _) | (_, Match::Ignore(_)) => Some(true),
-            (Match::Whitelist(_), _) | (_, Match::Whitelist(_)) => Some(false),
-            _ => None,
+        let hit = |g: &Gitignore| {
+            let matched = |as_dir: &bool| g.matched(&at, *as_dir);
+            if as_dir.iter().map(matched).any(|m| m.is_ignore()) {
+                Some(true)
+            } else if as_dir.iter().map(matched).any(|m| m.is_whitelist()) {
+                Some(false)
+            } else {
+                None
+            }
         };
-        let mut d = dir;
+        let mut d = dir_of(path);
         loop {
             match self.walk.ignores.get(&fold(d)) {
                 Some(None) => return true,
