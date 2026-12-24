@@ -198,9 +198,11 @@ pub fn classify(root: &Root, rules: &mut Rules<'_>, path: &Path, modified: bool)
     }
 }
 
-/// An event outside the root, from the watches on its ancestors (§4): under an ancestor's `node_modules`, or the
-/// directory itself appearing or going, reads the packages again; another entry of an ancestor, or a modification of
-/// the root directory, is nothing; the root itself renamed or deleted, or any other path, sweeps.
+/// An event outside the root, from the watches on its ancestors (§4): an ancestor's `node_modules`, or anything under
+/// it, reads the packages again; the root or a directory above it renamed or deleted, or any other path, sweeps;
+/// another entry of an ancestor is nothing. So is a modification of the root or of a directory above it: it only says
+/// that an entry inside changed (Windows says so for every file created beside the repository), and an entry that
+/// matters, `node_modules` or the next directory down to the root, has an event of its own.
 fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
     if path == root {
         return (!modified).then_some(Signal::Sweep);
@@ -218,7 +220,7 @@ fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
             Some(next) if package_cache(&next) => None,
             _ => Some(Signal::Packages),
         },
-        _ if root.starts_with(path) => Some(Signal::Sweep),
+        _ if root.starts_with(path) => (!modified).then_some(Signal::Sweep),
         _ => None,
     }
 }

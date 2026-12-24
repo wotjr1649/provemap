@@ -131,6 +131,76 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
     );
 }
 
+/// Windows reports a directory as modified when an entry in it changes: a file created beside the root would otherwise
+/// sweep the repository.
+#[test]
+fn a_modification_of_the_root_or_above_it_asks_for_nothing() {
+    let root = tmp("watch_classify_above").join("parent/root");
+    put(&root, "a.toy", "def a\n");
+    let r = Root::new(&root).unwrap();
+    let mut rules = Rules::new(&r);
+    let mut c = |path: &Path, modified| classify(&r, &mut rules, path, modified);
+    let parent = r.path().parent().unwrap();
+    for directory in [r.path(), parent, parent.parent().unwrap()] {
+        assert_eq!(c(directory, true), None, "{directory:?}");
+        // the directory itself renamed or removed
+        assert_eq!(c(directory, false), Some(Signal::Sweep), "{directory:?}");
+    }
+    // an entry that matters has an event of its own
+    assert_eq!(c(&parent.join("beside.toy"), false), None);
+    for modified in [false, true] {
+        let packages = c(&parent.join("node_modules"), modified);
+        assert_eq!(packages, Some(Signal::Packages), "modified {modified}");
+    }
+}
+
+/// Real events, with watches above the root as the watcher sets them: what happens beside the root sweeps nothing.
+#[test]
+fn a_change_beside_the_root_starts_no_sweep() {
+    use notify::{Event, RecursiveMode, Watcher};
+    let base = tmp("watch_beside");
+    let (parent, data) = (base.join("parent"), base.join("data"));
+    let root = parent.join("root");
+    put(&root, "a.toy", "def a\n");
+    put(&root, "canary.toy", "def old\n");
+    let (send, events) = std::sync::mpsc::channel();
+    // the canary's events are dropped: only a sweep can bring its change in
+    let mut watcher = notify::recommended_watcher(move |e: notify::Result<Event>| {
+        let canary = |p: &std::path::PathBuf| p.ends_with("canary.toy");
+        if !e.as_ref().is_ok_and(|e| e.paths.iter().any(canary)) {
+            let _ = send.send(e);
+        }
+    })
+    .unwrap();
+    watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+    for above in [&parent, &base] {
+        watcher.watch(above, RecursiveMode::NonRecursive).unwrap();
+    }
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (r2, d2) = (root.clone(), data.clone());
+    let (stop, h) = spawn(move |stop| run(&mut indexer(&r2, &d2), &events, &timing, stop));
+    wait_built(&data);
+    put(&root, "canary.toy", "def changed\n");
+    put(&parent, "beside.txt", "x");
+    put(&parent, "other/x.txt", "x");
+    std::fs::rename(parent.join("beside.txt"), parent.join("renamed.txt")).unwrap();
+    std::fs::remove_file(parent.join("renamed.txt")).unwrap();
+    // longer than the longest a change waits for its commit
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!is_stored(&root, &data, "canary.toy"), "a sweep ran");
+    put(&root, "b.toy", "def b\n");
+    await_stored(&root, &data, "b.toy");
+    assert!(!is_stored(&root, &data, "canary.toy"), "a sweep ran");
+    // what does sweep shows the canary: packages above the root
+    put(&parent, "node_modules/lib/index.js", "");
+    await_stored(&root, &data, "canary.toy");
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
 type Change = fn(&Path);
 
 /// Whether the graph holds the content that `rel` has on disk now; no row and no file match each other.
@@ -667,35 +737,37 @@ fn the_watcher_reads_ancestor_packages() {
     };
     let (r2, d2) = (root.clone(), data.clone());
     let (stop, h) = spawn(move |stop| watch(&mut ts_indexer(&r2, &d2), &timing, stop));
-    wait_built(&data);
-    let proven = dump(&data);
+    // the graph is read only through a wait: a pass may be running at any moment
+    let proven = ts_full_dump(&root, &base.join("full"));
+    wait_for(&data, &proven, Duration::from_secs(20));
+    // the full build the watcher's graph became equal to
     let step = |what: &str, f: &dyn Fn()| {
         f();
         let want = ts_full_dump(&root, &base.join("full"));
         let took = wait_for(&data, &want, Duration::from_secs(10));
         eprintln!("{what}: {took:?}");
+        want
     };
     let decl = "node_modules/lib/index.d.ts";
-    step("ancestor node_modules created", &|| {
+    let graph = step("ancestor node_modules created", &|| {
         put(&parent, decl, "declare module 'x';\n")
     });
     assert_ne!(
-        dump(&data),
-        proven,
+        graph, proven,
         "a colliding declaration above the root counts"
     );
-    step("its package becomes a module file", &|| {
+    let graph = step("its package becomes a module file", &|| {
         put(&parent, decl, "export {};\ndeclare module 'x' {}\n")
     });
-    assert_eq!(dump(&data), proven);
-    step("declared again", &|| {
+    assert_eq!(graph, proven);
+    let graph = step("declared again", &|| {
         put(&parent, decl, "declare module 'x';\n")
     });
-    assert_ne!(dump(&data), proven);
-    step("ancestor node_modules deleted", &|| {
+    assert_ne!(graph, proven);
+    let graph = step("ancestor node_modules deleted", &|| {
         std::fs::remove_dir_all(parent.join("node_modules")).unwrap()
     });
-    assert_eq!(dump(&data), proven);
+    assert_eq!(graph, proven);
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
 }
