@@ -276,7 +276,7 @@ impl<'a> Rules<'a> {
     /// The rules for one entry whose parent is admitted: the decision, whether it is a nested repository, and whether
     /// an ignore rule matches it, so that below it only what git tracks is admitted. `in_ignored`: a rule matches a
     /// directory above it.
-    fn entry(
+    pub(crate) fn entry(
         &mut self,
         rel: &str,
         name: &str,
