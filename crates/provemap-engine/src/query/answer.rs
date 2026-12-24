@@ -130,19 +130,27 @@ pub fn answer(
         if let Some(reply) = links::answer(&mut files, query, header, warnings.clone(), budget)? {
             return Ok(reply);
         }
-        // a name no definition has is answered from the text, whichever view asks for its users
-        if free::is_name(query)
+        // A name no definition has, or a path, is answered from the text, whichever view asks for its users.
+        let path = views::file(c, query)?.or_else(|| views::on_disk(&files, query));
+        let slashed = !query.contains(char::is_whitespace) && query.contains(['/', '\\']);
+        if (path.is_some() || free::is_name(query) || slashed)
             && let Some(reply) = free::text(&mut files, query, header, warnings.clone(), budget)?
         {
             return Ok(reply);
         }
         if view.is_none()
-            && let Some(reply) = words::answer(&mut files, query, header, warnings, budget)?
+            && path.is_none()
+            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), budget)?
         {
             return Ok(reply);
         }
-        let mut text = header(false);
-        text += &format!("nothing matches {}; try rg\n", render::query_token(query));
+        let mut warnings = warnings;
+        let line = views::nothing(&mut files, query, &mut warnings)?;
+        let mut text = header(warnings.stale) + &line;
+        for line in render::warning_lines(&warnings, |_| false, false) {
+            text += &line;
+            text.push('\n');
+        }
         return Ok(Reply {
             text,
             outcome: Outcome::Nothing,

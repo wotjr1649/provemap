@@ -125,6 +125,11 @@ pub(super) fn within(c: &Connection, key: &Key) -> Result<Vec<EdgeRow>> {
 
 /// `path:line` of a target; a file is its first line.
 pub(super) fn place(files: &mut Files, key: &Key, warnings: &mut Warnings) -> Result<String> {
+    if key.kind == "@anchor"
+        && let Some(&(start, _)) = anchor_spans(files.c, &key.path, &key.qualified_name)?.first()
+    {
+        return files.place(&key.path, start, warnings);
+    }
     Ok(match super::subject::def_of(files.c, key)? {
         Some(def) => files.place(&key.path, def.name_start, warnings)?,
         None => format!("{}:1", render::path_token(&key.path)),

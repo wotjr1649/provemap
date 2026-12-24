@@ -1206,9 +1206,14 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
+         | "lines that name " path ":"                                  (files and rows follow)
+         | "no indexed definition of " name "; " ...                  (a line is in a file that is not indexed)
          | "links to " target ":"                                       (files and rows follow)
 empty    = "no path from " name " to " name | "no drift in " path
          | "not answered for " path {", " path}                       (alone or under the rows)
+         | "no definition of " name                                     (in a view other than users and impact)
+         | "no line names " path ", and no link leads to it"
+         | "not indexed (" why "): " path                               (also above the lines that name the path)
 routes   = "route " I " of " N ", " H " hops:"  then files and rows
          | N " open ends, nearest first:"  then open rows
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
@@ -1264,7 +1269,7 @@ SEP      = two or more spaces
   export, which a chain still runs through; and a definition whose file changed (`text, changed since indexed  PATH`,
   no line). `outline` lists the
   definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
-  document.
+  document. `uses` of a document, or of `PATH:N`, lists the links written there.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
@@ -1274,10 +1279,11 @@ SEP      = two or more spaces
   through a link, proven ones first, each with its level. It claims nothing complete: `users` and `impact` list every
   line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
   does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
-  documents that link there, as rows under their files with the level of the link; where none does, the name is
-  answered from the text. A name no
-  definition has (one token with a capital letter, a digit, `_`, `-` or `.`, and no path) is answered from the lines
-  that contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. Any
+  documents that link there, as rows under their files with the level of the link; where none does, the path is
+  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. A name
+  no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered from the lines that
+  contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. `nothing
+  matches` is said only where neither the graph, the text nor the disk has what is asked. Any
   other query is matched word by word against the names of definitions, headings and, at half weight, file names; a
   heading is listed with the kind `heading`. Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then

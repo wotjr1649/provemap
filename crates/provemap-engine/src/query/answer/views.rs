@@ -1,10 +1,14 @@
 //! The views that list other things than users: `uses`, `path`, `outline` and `drift`.
 
 use super::listing::{Listing, Row};
+use super::places::Places;
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
+use super::text;
 use super::*;
+use crate::discover::{Admission, Rules};
 use std::fmt::Write as _;
+use std::path::{Component, Path};
 
 /// What an answer is about to say before its rows are known.
 pub(super) struct Asked<'a> {
@@ -46,9 +50,9 @@ impl Answer<'_> {
         Reply { text, outcome }
     }
 
-    fn nothing(&self, query: &str) -> Reply {
-        let line = format!("nothing matches {}; try rg\n", render::query_token(query));
-        self.says(&line, Outcome::Nothing)
+    fn nothing(&mut self, files: &mut Files, query: &str) -> Result<Reply> {
+        let line = nothing(files, query, &mut self.warnings)?;
+        Ok(self.says(&line, Outcome::Nothing))
     }
 
     /// The rows under `lines`, with `summary` and the warnings below them.
@@ -97,9 +101,13 @@ pub(super) fn answer(files: &mut Files, asked: &Asked, warnings: Warnings) -> Re
 }
 
 fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
-    let subject = subject::find(files.c, answer.asked.query)?;
+    let query = answer.asked.query;
+    let subject = subject::find(files.c, query)?;
     if subject.defs.is_empty() {
-        return Ok(answer.nothing(answer.asked.query));
+        return match links_of(files, answer)? {
+            Some(reply) => Ok(reply),
+            None => answer.nothing(files, query),
+        };
     }
     let lines = answer.about(files, &subject)?;
     let rows = super::uses::rows(files, &subject, &mut answer.warnings)?;
@@ -118,6 +126,106 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     Ok(Reply {
         text: answer.listing(&lines, &rows, &summary, true),
         outcome: several(&subject.defs),
+    })
+}
+
+/// `uses` of a document, or of one of its lines: the links written there.
+fn links_of(files: &mut Files, answer: &mut Answer) -> Result<Option<Reply>> {
+    let query = answer.asked.query;
+    let (mut path, mut line) = (file(files.c, query)?, None);
+    if path.is_none()
+        && let Some((of, at)) = query.rsplit_once(':')
+        && let Ok(at) = at.parse::<usize>()
+    {
+        (path, line) = (file(files.c, of)?, Some(at));
+    }
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let Some(doc) = files.check(&path, &mut answer.warnings)? else {
+        let lines = not_answered(BTreeSet::from([render::path_token(&path)]));
+        return Ok(Some(answer.says(&lines, Outcome::Answered)));
+    };
+    if doc.info.role != crate::role::DOCUMENT {
+        return Ok(None);
+    }
+    let (mut rows, _) = super::drift::rows(files, &path, false, &mut answer.warnings)?;
+    rows.retain(|row| line.is_none_or(|line| row.lines.contains(&line)));
+    let names: BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    let summary = format!("{} used\n", render::plural(names.len(), "name"));
+    let lines = if rows.is_empty() {
+        vec![render::path_token(&path)]
+    } else {
+        vec![]
+    };
+    Ok(Some(Reply {
+        text: answer.listing(&lines, &rows, &summary, true),
+        outcome: Outcome::Answered,
+    }))
+}
+
+/// A path of the root as `query` writes it, where a file is there.
+pub(super) fn on_disk(files: &Files, query: &str) -> Option<String> {
+    let asked = query.trim().replace('\\', "/");
+    let path = asked.strip_prefix("./").unwrap_or(&asked);
+    let inside = Path::new(path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    (inside && !path.is_empty() && files.root.path().join(path).is_file()).then(|| path.to_owned())
+}
+
+/// The line that says a file `query` names is there and why the graph does not hold it.
+pub(super) fn not_indexed(files: &Files, query: &str) -> Result<Option<String>> {
+    if file(files.c, query)?.is_some() {
+        return Ok(None);
+    }
+    let Some(path) = on_disk(files, query) else {
+        return Ok(None);
+    };
+    let skipped = store::meta(files.c, "skipped")?;
+    let skipped: Vec<(String, String)> = serde_json::from_str(skipped.as_deref().unwrap_or("[]"))
+        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    let why = match skipped.into_iter().find(|s| s.0 == path) {
+        Some((_, why)) => why,
+        None => match Rules::new(files.root).admit(&path) {
+            Admission::Admitted => "new since indexed".to_owned(),
+            Admission::Ignored => "ignored".to_owned(),
+            Admission::Skipped(why) => why.as_str().to_owned(),
+            Admission::Unavailable => "unavailable".to_owned(),
+        },
+    };
+    let path = render::path_token(&path);
+    Ok(Some(format!("not indexed ({why}): {path}\n")))
+}
+
+/// What there is to say of a query that no definition, link, word or line answers. It is the one place that says nothing
+/// matches, and says so only where neither the graph, the text nor the disk has it.
+pub(super) fn nothing(files: &mut Files, query: &str, warnings: &mut Warnings) -> Result<String> {
+    if let Some(line) = not_indexed(files, query)? {
+        return Ok(line);
+    }
+    if let Some(path) = file(files.c, query)? {
+        let path = render::path_token(&path);
+        return Ok(format!("no line names {path}, and no link leads to it\n"));
+    }
+    let name = query.trim();
+    let name = name.strip_suffix("()").unwrap_or(name);
+    let mut held = false;
+    if !name.is_empty() {
+        for doc in text::load(files, &mut Places::default())? {
+            if text::occurrences(doc.text(), name).next().is_some() {
+                held = true;
+                // the graph may not have what the file defines now
+                if doc.changed {
+                    warnings.changed(&doc.path);
+                }
+            }
+        }
+    }
+    Ok(if held {
+        format!("no definition of {}\n", render::name_token(name))
+    } else {
+        format!("nothing matches {}; try rg\n", render::query_token(query))
     })
 }
 
@@ -149,7 +257,7 @@ pub(super) fn file(c: &Connection, query: &str) -> Result<Option<String>> {
 fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
     let Some(path) = &file(files.c, query)? else {
-        return Ok(answer.nothing(query));
+        return answer.nothing(files, query);
     };
     // The graph says nothing sure about what is in a file that changed.
     if files.check(path, &mut answer.warnings)?.is_none() {
@@ -161,7 +269,7 @@ fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
         let summary = format!("{}\n", render::plural(rows.len(), "definition"));
         (rows, summary)
     } else {
-        let (rows, unsure) = super::drift::rows(files, path, &mut answer.warnings)?;
+        let (rows, unsure) = super::drift::rows(files, path, true, &mut answer.warnings)?;
         // a link into a file that changed or is gone may no longer hold
         let summary = not_answered(if unsure {
             BTreeSet::from([render::path_token(path)])
@@ -193,13 +301,13 @@ fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
 fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let query = answer.asked.query;
     let Some((from, to)) = query.split_once("->") else {
-        return Ok(answer.nothing(query));
+        return answer.nothing(files, query);
     };
     let (from, to) = (from.trim(), to.trim());
     let (a, b) = (subject::find(files.c, from)?, subject::find(files.c, to)?);
     for (side, subject) in [(from, &a), (to, &b)] {
         if subject.defs.is_empty() {
-            return Ok(answer.nothing(side));
+            return answer.nothing(files, side);
         }
     }
     let mut lines = answer.about(files, &a)?;

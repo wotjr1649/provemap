@@ -897,10 +897,14 @@ fn explore_lists_the_linked_uses_and_their_users() {
             && several.contains("Twice  struct  src/lib.rs:3\n"),
         "{several}"
     );
+    // a document names the word in a link, so it is not nothing
     let (code, nothing) = f.explore("absent", "users");
     assert_eq!(code, 4, "{nothing}");
+    assert!(nothing.ends_with("no definition of absent\n"), "{nothing}");
+    let (code, nothing) = f.explore("nowhere_at_all", "users");
+    assert_eq!(code, 4, "{nothing}");
     assert!(
-        nothing.ends_with("nothing matches absent; try rg\n"),
+        nothing.ends_with("nothing matches nowhere_at_all; try rg\n"),
         "{nothing}"
     );
     let (_, quoted) = f.explore("a\"b", "users");
@@ -2069,5 +2073,105 @@ fn explore_states_nothing_it_read_from_a_file_that_changed() {
         let (_, drift) = f.explore(document, "drift");
         assert!(!drift.contains("no drift"), "{drift}");
         assert!(drift.contains("not answered"), "{drift}");
+    }
+}
+
+/// `nothing matches` is said only of what neither the graph, the text nor the disk has. A path is answered from the text,
+/// a file that is not indexed with its reason, a name without a definition as such, and `uses` of a document lists its
+/// links.
+#[test]
+fn explore_says_nothing_matches_only_where_nothing_has_it() {
+    let f = Fixture::new();
+    let padding = format!("// {}\n", "x".repeat(1000)).repeat(5200);
+    let big = format!("{padding}export function far_away() {{}}\n");
+    f.files(&[
+        ("docs/lonely.md", "# Lonely\n"),
+        ("src/lonely.ts", "export function solo() {}\n"),
+        (
+            "docs/use.md",
+            "See docs/lonely.md for details and src/lonely.ts too.\n",
+        ),
+        (
+            "src/use.ts",
+            "// docs/lonely.md\nexport const where = \"src/lonely.ts\" + MAX_RETRIES;\n",
+        ),
+        (
+            "docs/links.md",
+            "[one](../src/use.ts)\n\n[two](nowhere.md)\n",
+        ),
+        ("src/big.ts", &big),
+    ]);
+    f.run("index");
+    for path in ["docs/lonely.md", "src/lonely.ts"] {
+        // without a view the path of an indexed file gets its outline
+        for view in ["users", "impact"] {
+            let (code, answer) = f.explore(path, view);
+            assert_eq!(code, 0, "{answer}");
+            assert!(answer.contains("docs/use.md\n"), "{answer}");
+            assert!(!answer.contains("nothing matches"), "{answer}");
+        }
+    }
+    // a lowercase word the text holds, asked for its users
+    let (_, answer) = f.explore("retries", "users");
+    assert!(
+        answer.ends_with("nothing matches retries; try rg\n"),
+        "{answer}"
+    );
+    let (_, answer) = f.explore("details", "users");
+    assert!(answer.ends_with("no definition of details\n"), "{answer}");
+    for view in ["uses", "path", "outline", "drift"] {
+        let (code, answer) = f.explore("MAX_RETRIES", view);
+        assert_eq!(code, 4, "{answer}");
+        assert!(
+            answer.contains("\nno definition of MAX_RETRIES\n"),
+            "{answer}"
+        );
+        let (_, answer) = f.explore("MAX_ABSENT", view);
+        assert!(
+            answer.ends_with("nothing matches MAX_ABSENT; try rg\n"),
+            "{answer}"
+        );
+    }
+    for view in ["outline", "", "uses"] {
+        let (_, answer) = f.explore("src/big.ts", view);
+        assert!(
+            answer.contains("\nnot indexed (too_large): src/big.ts\n"),
+            "{view}: {answer}"
+        );
+    }
+    let (_, answer) = f.explore("far_away", "");
+    assert!(
+        answer.contains("no indexed definition of far_away; "),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("  text, not indexed (too_large)  "),
+        "{answer}"
+    );
+    for (query, rows) in [
+        (
+            "docs/links.md",
+            &[
+                "  ../src/use.ts  1  exact  ->src/use.ts:1",
+                "  nowhere.md  3  text, file not found  ->-",
+            ][..],
+        ),
+        (
+            "docs/links.md:3",
+            &["  nowhere.md  3  text, file not found  ->-"][..],
+        ),
+    ] {
+        let (code, answer) = f.explore(query, "uses");
+        assert_eq!(code, 0, "{answer}");
+        for row in rows {
+            assert!(
+                answer.lines().any(|l| l.starts_with(row)),
+                "{row}: {answer}"
+            );
+        }
+        assert!(
+            !query.ends_with(":3") || !answer.contains("use.ts"),
+            "{answer}"
+        );
     }
 }

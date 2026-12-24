@@ -6,6 +6,7 @@ use super::places::{Places, edges_to, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
 use super::text::{is_source, load, occurrences};
+use super::views;
 use super::*;
 use crate::role;
 use std::fmt::Write as _;
@@ -316,14 +317,24 @@ pub(super) fn text(
     mut warnings: Warnings,
     budget: usize,
 ) -> Result<Option<Reply>> {
-    let name = query.strip_suffix("()").unwrap_or(query);
-    let title = format!("no definition of {}; ", render::name_token(name));
-    let mut lines = prefixed(
-        files,
-        name,
-        &format!("{title}definitions that start with it:"),
-        &mut warnings,
-    )?;
+    // a path is looked for as the graph writes paths
+    let path = match views::file(files.c, query)? {
+        Some(path) => Some(path),
+        None => views::on_disk(files, query),
+    };
+    let name = path
+        .as_deref()
+        .unwrap_or_else(|| query.strip_suffix("()").unwrap_or(query));
+    let mut lines = vec![];
+    if path.is_none() {
+        lines = prefixed(
+            files,
+            name,
+            "definitions that start with it:",
+            &mut warnings,
+        )?;
+    }
+    let mut unindexed = false;
     let mut found = Places {
         warnings,
         ..Places::default()
@@ -351,6 +362,12 @@ pub(super) fn text(
         if doc.changed {
             found.warnings.changed(&doc.path);
         }
+        unindexed |= doc.unindexed;
+        let level = if doc.unindexed {
+            "text, not indexed (too_large)"
+        } else {
+            "text"
+        };
         for (line, start) in at {
             // the definition around the line, where the graph still knows the lines of the file
             let around = if doc.changed || doc.unindexed {
@@ -364,7 +381,7 @@ pub(super) fn text(
                 file: render::path_token(&doc.path),
                 name: render::name_token(&around),
                 lines: vec![line],
-                level: "text".to_owned(),
+                level: level.to_owned(),
                 target: String::new(),
                 source: render::source(doc, line),
             });
@@ -374,11 +391,21 @@ pub(super) fn text(
         return Ok(None);
     }
     if !rows.is_empty() {
-        lines.push(if lines.is_empty() {
-            format!("{title}lines that contain it:")
-        } else {
-            "lines that contain it:".to_owned()
-        });
+        lines.push("lines that contain it:".to_owned());
+    }
+    let shown = render::name_token(name);
+    match (&path, lines.first_mut()) {
+        (Some(path), Some(head)) => {
+            *head = format!("lines that name {}:", render::path_token(path))
+        }
+        (None, Some(head)) => {
+            let indexed = if unindexed { "indexed " } else { "" };
+            *head = format!("no {indexed}definition of {shown}; {head}");
+        }
+        (_, None) => {}
+    }
+    if let Some(line) = views::not_indexed(files, query)? {
+        lines.insert(0, line.trim_end().to_owned());
     }
     let mut head = header(found.warnings.stale);
     for line in &lines {
