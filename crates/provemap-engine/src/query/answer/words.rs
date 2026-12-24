@@ -7,6 +7,7 @@ use super::source::{Files, Warnings};
 use super::subject;
 use super::*;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 /// Definitions listed, and the users listed of each of the first ones.
 const SHOWN: usize = 30;
@@ -66,22 +67,30 @@ struct Item {
     path: String,
     rank: u8,
     name: BTreeSet<String>,
-    file: BTreeSet<String>,
+    file: Rc<BTreeSet<String>>,
 }
 
 /// Every definition and heading a word can find.
 fn items(c: &Connection) -> Result<Vec<Item>> {
+    // What a file gives each definition and heading in it, read once for each file: a join reads the row of a large
+    // file, with all its line ends before its role, once for every definition in it.
+    let mut files: HashMap<String, (u8, Rc<BTreeSet<String>>)> = HashMap::new();
+    let mut statement = c.prepare_cached("SELECT path, role FROM files WHERE role <> 'data'")?;
+    let mut rows = statement.query([])?;
+    while let Some(r) = rows.next()? {
+        let (path, role): (String, String) = (r.get(0)?, r.get(1)?);
+        let file = path.rsplit('/').next().unwrap_or(&path);
+        let named = Rc::new(words(file.rsplit_once('.').map_or(file, |f| f.0)));
+        files.insert(path, (rank(&role), named));
+    }
     let mut items = vec![];
-    let file_words = |path: &str| {
-        let file = path.rsplit('/').next().unwrap_or(path);
-        words(file.rsplit_once('.').map_or(file, |f| f.0))
-    };
+    // in the order of the key, which decides between equals
     let mut statement = c.prepare_cached(&format!(
-        "SELECT s.path, s.kind, s.qualified_name, s.ordinal, s.name, f.role
-         FROM symbols AS s JOIN files AS f ON f.path = s.path
-         WHERE f.role <> 'data' AND NOT {}
+        "SELECT s.path, s.kind, s.qualified_name, s.ordinal, s.name FROM symbols AS s
+         WHERE NOT {}
              AND s.kind NOT IN ('parameter', 'type_parameter', 'property', 'field', 'variant', 'enum_member',
-                 'module', 'mod', 'crate', 'package', 'dependency', 'config', 'reference', 'impl')",
+                 'module', 'mod', 'crate', 'package', 'dependency', 'config', 'reference', 'impl')
+         ORDER BY s.path, s.kind, s.qualified_name, s.ordinal",
         local_sql("s")
     ))?;
     let mut rows = statement.query([])?;
@@ -92,30 +101,35 @@ fn items(c: &Connection) -> Result<Vec<Item>> {
             qualified_name: r.get(2)?,
             ordinal: r.get(3)?,
         };
+        let Some((rank, file)) = files.get(&key.path) else {
+            continue;
+        };
         if is_binding(&key.kind) {
             continue;
         }
-        let (name, role): (String, String) = (r.get(4)?, r.get(5)?);
+        let name: String = r.get(4)?;
         items.push(Item {
             path: key.path.clone(),
-            rank: rank(&role),
+            rank: *rank,
             name: words(&name),
-            file: file_words(&key.path),
+            file: file.clone(),
             what: What::Symbol(key),
         });
     }
     let mut statement = c.prepare_cached(
-        "SELECT a.path, a.start, a.text, f.role FROM anchors AS a JOIN files AS f ON f.path = a.path
-         WHERE a.text IS NOT NULL AND f.role <> 'data' ORDER BY a.path, a.start",
+        "SELECT path, start, text FROM anchors WHERE text IS NOT NULL ORDER BY path, start",
     )?;
     let mut rows = statement.query([])?;
     while let Some(r) = rows.next()? {
-        let (path, text, role): (String, String, String) = (r.get(0)?, r.get(2)?, r.get(3)?);
+        let (path, text): (String, String) = (r.get(0)?, r.get(2)?);
+        let Some((rank, file)) = files.get(&path) else {
+            continue;
+        };
         items.push(Item {
             path: path.clone(),
-            rank: rank(&role),
+            rank: *rank,
             name: words(&text),
-            file: file_words(&path),
+            file: file.clone(),
             what: What::Heading(path, r.get(1)?, text),
         });
     }
