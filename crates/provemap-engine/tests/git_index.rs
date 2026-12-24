@@ -823,6 +823,31 @@ fn c11_the_extensions_git_writes_are_skipped_or_refused_as_designed() {
     git(&sha256, &["add", "-A"]);
     let bytes = std::fs::read(sha256.join(".git/index")).unwrap();
     unknown(&bytes, "sha256 repository");
+    // without a checksum the wrong object format still shows in the entries
+    let sha256 = temp("c11_sha256_unsummed");
+    git(&sha256, &["init", "-q", "--object-format=sha256"]);
+    std::fs::write(sha256.join("a.txt"), "a").unwrap();
+    git(&sha256, &["-c", "index.skipHash=true", "add", "-A"]);
+    let bytes = std::fs::read(sha256.join(".git/index")).unwrap();
+    assert_eq!(bytes[bytes.len() - 20..], [0; 20]);
+    assert!(tracked_files(&bytes).is_err(), "sha256 without a checksum");
+}
+
+/// git writes no checksum under `index.skipHash`, which `feature.manyFiles` turns on: discovery reads such an index as
+/// git does. Creating the data directory still refuses it (spec 0002 B10(b)), and both refuse a wrong checksum.
+#[test]
+fn an_index_without_a_checksum_is_read_for_tracked_files_only() {
+    let dir = temp("skip_hash");
+    git(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    git(&dir, &["-c", "feature.manyFiles=true", "add", "-A"]);
+    let bytes = std::fs::read(dir.join(".git/index")).unwrap();
+    assert_eq!(bytes[bytes.len() - 20..], [0; 20], "git wrote no checksum");
+    assert_eq!(tracked_files(&bytes).unwrap(), [b"a.txt".to_vec()]);
+    unknown(&bytes, "no checksum, for the data directory");
+    let mut wrong = bytes;
+    *wrong.last_mut().unwrap() = 1;
+    assert!(tracked_files(&wrong).is_err(), "a wrong checksum");
 }
 
 // ---- C22: linear work and bounded memory ----

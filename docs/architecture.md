@@ -94,7 +94,8 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     (name bytes, then stage) checked, optional extensions (signature starting with `A`–`Z`) skipped, any other
     extension (split index `link`, sparse index `sdir`) unknown. Its work is linear in the file: a name is rebuilt in one
     buffer and facts about its components sit on stacks that a cut truncates. The SHA-1 is written in safe Rust, with no
-    dependency, and only checks git's own checksum.
+    dependency, and only checks git's own checksum. Discovery (§3) also takes an all-zero trailer, which git writes
+    under `index.skipHash` and `feature.manyFiles`, as git does; creating `.provemap` refuses it.
 - **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
@@ -131,13 +132,14 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      reader (`.git/index`, or for a `.git` file the file `index` of its git directory, below), at most once per walk and
      only when a rule ignores something, with `git_index`'s checks and limits (§2); all tracked names together are at most
      64 MiB. A missing index tracks nothing. One that cannot be read or parsed (split or sparse index, SHA-256
-     repository, `index.skipHash`, over 64 MiB, a link or placeholder on its path, a transient read error; on other
+     repository, over 64 MiB, a link or placeholder on its path, a transient read error; on other
      systems than Windows, the index behind a `.git` file) tracks nothing either: the rules alone admit, nothing fails,
      and the sweep records why (`walk_inputs` `tracked_unknown`, `store::tracked_unknown`), which `status` reports as
      `tracked_files`; no answer may then call itself complete. The index is an input without events of its own
      (`git add -f`, `git rm --cached`, a checkout): the periodic sweep reads it, so the graph follows within one sweep
      period (10 s, §4), and an update by path already applies it to the paths it names. An index that changes without
-     changing which ignored files are tracked changes nothing in the graph.
+     changing which ignored files are tracked changes nothing in the graph. While the index of a linked worktree is
+     read, its git directory is held without delete sharing, so `git worktree remove` can fail for that moment.
    - Languages: a file's language is the partition that owns it (`.rs` and `Cargo.toml` `rust`; `.ts`, `.mts`, `.cts`, `.tsx`, the
      JSON files of the TypeScript rules and `.gitignore` `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` `javascript`, Tier 1 (§7)); every other file gets the language the detector
      (`src/detect.rs`) decides from its path and the first 4 KiB of its decoded text: an exact file name, then a shebang, then the

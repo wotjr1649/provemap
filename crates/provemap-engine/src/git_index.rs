@@ -274,15 +274,16 @@ fn varint(b: &[u8]) -> Option<(u64, usize)> {
 /// Parses the whole index and answers whether the first component of any tracked path is the data directory.
 /// `Err` means the index could not be proved well formed, which is not an answer.
 pub fn first_component_tracked(bytes: &[u8]) -> Result<bool, IndexError> {
-    parse(bytes, |_, _| Ok(()))
+    parse(bytes, false, |_, _| Ok(()))
 }
 
 /// The names of the tracked files (symbolic links too, which a checkout may hold as plain files; a submodule's entry
 /// is none). All names together are bounded by the index's own size limit: version 4 writes a name as an edit of the
-/// one before, so the names of a small file can be far longer than it.
+/// one before, so the names of a small file can be far longer than it. An all-zero checksum, which git writes under
+/// `index.skipHash`, is accepted as git accepts it.
 pub fn tracked_files(bytes: &[u8]) -> Result<Vec<Vec<u8>>, IndexError> {
     let (mut names, mut total) = (Vec::new(), 0u64);
-    parse(bytes, |name, mode| {
+    parse(bytes, true, |name, mode| {
         if mode >> 12 != 0b1110 {
             total += name.len() as u64;
             if total > MAX_INDEX_BYTES {
@@ -299,11 +300,13 @@ pub fn tracked_files(bytes: &[u8]) -> Result<Vec<Vec<u8>>, IndexError> {
 /// whose value is [first_component_tracked]'s answer.
 fn parse(
     bytes: &[u8],
+    unsummed: bool,
     mut entry: impl FnMut(&[u8], u32) -> Result<(), IndexError>,
 ) -> Result<bool, IndexError> {
     let (version, count) = header(bytes)?;
     let end = bytes.len() - 20;
-    if sha1(&bytes[..end]) != bytes[end..] {
+    // creating the data directory needs the checksum (spec 0002 B10(b)); discovery reads what git reads
+    if !(unsummed && bytes[end..] == [0; 20]) && sha1(&bytes[..end]) != bytes[end..] {
         return bad("checksum does not match");
     }
     let mut cur = 12usize;
