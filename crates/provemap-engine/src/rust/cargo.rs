@@ -3,42 +3,61 @@
 
 use super::kind;
 use crate::model::{Span, Symbol};
+use std::collections::HashSet;
 
-/// A line-based reading of the tables resolution needs: `[package]` `name` and `edition`, `[lib]` `name`, the keys of
+/// A line-based reading of the tables resolution needs: `[package]` `name` and `edition`, `[lib]` `name`, the names in
 /// the dependency tables, and `[workspace.package]` `edition`. An edition is `workspace` when inherited and `?` when
-/// written in a way this reader does not follow.
-// shortcut: inline tables spanning lines and dotted keys (`package.name = ...`) are not read; use a TOML parser if a
+/// written in a way this reader does not follow. A dependency is named by the segment after its table, whether a header
+/// or a dotted key writes it.
+// shortcut: inline tables spanning lines and dotted `package.name` or `lib.name` are not read; use a TOML parser if a
 // corpus needs them.
 pub(super) fn extract(text: &str) -> Vec<Symbol> {
     let mut table = String::new();
+    // the segments of the table the lines are in, each with its offset in the file
+    let mut header: Vec<(&str, usize)> = vec![];
     let mut package: Option<(String, Span)> = None;
     let mut lib: Option<(String, Span)> = None;
     let mut edition = String::from("2015");
     let mut workspace: Option<(Option<String>, Span)> = None;
     let mut deps = vec![];
+    // a table may write one dependency in several lines
+    let mut named = HashSet::new();
+    let mut dependency = |path: &[(&str, usize)]| {
+        let Some(at) = dependency_name(path) else {
+            return;
+        };
+        let table: Vec<&str> = path[..=at].iter().map(|s| s.0).collect();
+        let (name, offset) = path[at];
+        if named.insert(table.join("\0")) {
+            deps.push((name.to_string(), span(offset, name.len())));
+        }
+    };
     let mut offset = 0usize;
     for line in text.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
         let body = line.trim();
+        let body_at = start + (line.len() - line.trim_start().len());
         if body.starts_with('[') {
-            table = body.trim_matches(['[', ']']).trim().to_string();
+            let inner = body.trim_start_matches('[');
+            (header, _) = segments(inner, body_at + body.len() - inner.len());
+            table = joined(&header);
             if (table == "workspace" || table.starts_with("workspace.")) && workspace.is_none() {
                 workspace = Some((None, span(start, line.trim_end().len())));
             }
-            // [dependencies.foo]
-            if let Some(name) = dep_table(&table).and_then(|t| t.strip_prefix('.')) {
-                let at = start + line.find(name).unwrap_or(0);
-                deps.push((name.trim_matches('"').to_string(), span(at, name.len())));
-            }
+            dependency(&header);
             continue;
         }
-        let Some((key, value)) = body.split_once('=') else {
+        let (keys, rest) = segments(body, body_at);
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
             continue;
         };
-        let key = key.trim();
+        if keys.is_empty() {
+            continue;
+        }
+        dependency(&[header.as_slice(), &keys].concat());
+        let key = joined(&keys);
         let value = value.trim();
-        let key_at = start + line.find(key).unwrap_or(0);
         let string = || {
             let quote = value.chars().next().filter(|q| matches!(q, '"' | '\''))?;
             let v = &value[1..];
@@ -47,7 +66,7 @@ pub(super) fn extract(text: &str) -> Vec<Symbol> {
             Some((v.to_string(), span(at, v.len())))
         };
         let inherited = || value.replace(' ', "").contains("workspace=true");
-        match (table.as_str(), key) {
+        match (table.as_str(), key.as_str()) {
             ("package", "name") => package = string(),
             ("package", "edition") => {
                 edition = match string() {
@@ -66,9 +85,6 @@ pub(super) fn extract(text: &str) -> Vec<Symbol> {
                 }
             }
             ("lib", "name") => lib = string(),
-            (t, k) if dep_table(t) == Some("") => {
-                deps.push((k.trim_matches('"').to_string(), span(key_at, k.len())))
-            }
             _ => {}
         }
     }
@@ -117,18 +133,57 @@ pub(super) fn extract(text: &str) -> Vec<Symbol> {
     out
 }
 
-/// For a dependency table header, what follows its name: `""` for `dependencies`, `".foo"` for `dependencies.foo`.
-fn dep_table(table: &str) -> Option<&str> {
-    // [dependencies], [dev-dependencies.foo], [target.'cfg(windows)'.dependencies]
-    ["dev-dependencies", "build-dependencies", "dependencies"]
-        .iter()
-        .find_map(|d| {
-            let pos = table.rfind(d)?;
-            let rest = &table[pos + d.len()..];
-            ((pos == 0 || table[..pos].ends_with('.'))
-                && (rest.is_empty() || rest.starts_with('.')))
-            .then_some(rest)
-        })
+/// The segments of the TOML key that `s` (at offset `at` of the file) begins with, each without its quotes, and what
+/// follows the key.
+// shortcut: escapes in a quoted segment are not decoded; no package name holds one
+fn segments(s: &str, at: usize) -> (Vec<(&str, usize)>, &str) {
+    // every rest is a suffix of s
+    let offset = |rest: &str| at + s.len() - rest.len();
+    let mut out = vec![];
+    let mut rest = s.trim_start();
+    loop {
+        let (segment, start, after) = match rest.chars().next() {
+            Some(quote @ ('"' | '\'')) => match rest[1..].find(quote) {
+                Some(end) => (&rest[1..=end], offset(rest) + 1, &rest[end + 2..]),
+                None => break,
+            },
+            _ => {
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                    .unwrap_or(rest.len());
+                if end == 0 {
+                    break;
+                }
+                (&rest[..end], offset(rest), &rest[end..])
+            }
+        };
+        out.push((segment, start));
+        rest = after.trim_start();
+        let Some(next) = rest.strip_prefix('.') else {
+            break;
+        };
+        rest = next.trim_start();
+    }
+    (out, rest)
+}
+
+fn joined(segments: &[(&str, usize)]) -> String {
+    segments.iter().map(|s| s.0).collect::<Vec<_>>().join(".")
+}
+
+/// Which segment of a key's full path names a dependency: the one after `dependencies`, `dev-dependencies` or
+/// `build-dependencies`, at the top, under `workspace` or under `target.<platform>`.
+fn dependency_name(path: &[(&str, usize)]) -> Option<usize> {
+    let table = match path.first()?.0 {
+        "workspace" => 1,
+        "target" => 2,
+        _ => 0,
+    };
+    let dependencies = matches!(
+        path.get(table)?.0,
+        "dependencies" | "dev-dependencies" | "build-dependencies"
+    );
+    (dependencies && path.len() > table + 1).then_some(table + 1)
 }
 
 fn span(at: usize, len: usize) -> Span {
@@ -167,6 +222,23 @@ mod tests {
         assert_eq!(p.signature.as_deref(), Some("2021"));
         let lib = extract("[package]\nname = \"a\"\n[lib]\nname = \"b\"\n");
         assert_eq!(lib[0].name, "b");
+    }
+
+    /// `x.workspace = true` is dependency `x`, as `x = { workspace = true }` is, however the key is written.
+    #[test]
+    fn a_dotted_key_names_the_dependency_before_its_dot() {
+        let text = "dependencies.h = \"1\"\n[package]\nname = \"a\"\n[dependencies]\nb-c.workspace = true\nd.path = \"../d\"\nd.features = [\n  \"x=y\",\n]\n\"e\".version = \"1\"\nf . version = \"1\"\n[dependencies.'g']\nversion = \"1\"\n[target.'cfg(target_os = \"linux\")'.dependencies]\ni.version = \"1\"\n[dev-dependencies] # tests\nj = { workspace = true }\n[workspace.dependencies]\nk.version = \"1\"\n";
+        let s = extract(text);
+        let names: Vec<&str> = s
+            .iter()
+            .filter(|s| s.kind == kind::DEPENDENCY)
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(names, ["h", "b_c", "d", "e", "f", "g", "i", "j", "k"]);
+        for s in s.iter().filter(|s| s.kind == kind::DEPENDENCY) {
+            let at = &text[s.name_span.start as usize..s.name_span.end as usize];
+            assert_eq!(at.replace('-', "_"), s.name);
+        }
     }
 
     /// PR #10 review 1, finding 4: editions inherited from the workspace or single-quoted, and unreadable ones.

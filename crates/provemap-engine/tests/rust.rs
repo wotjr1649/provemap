@@ -2983,3 +2983,31 @@ fn an_imported_macro_takes_the_name_of_a_prelude_macro() {
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A dependency written with a dotted key is external, not a name that is missing.
+#[test]
+fn a_dependency_inherited_by_a_dotted_key_is_external() {
+    let base = tmp("dotted_dependency");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"a\"\nedition = \"2021\"\n\n[dependencies]\nother-crate.workspace = true\n",
+    );
+    let lib = "pub fn f() {\n    other_crate::g();\n}\n";
+    put(&root, "src/lib.rs", lib);
+    rust_indexer(&root, &data).sweep().unwrap();
+    let at = lib.find("g();").unwrap() as i64;
+    let reason: Option<String> = Reader::open(&data)
+        .unwrap()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT reason FROM edges WHERE site_path = 'src/lib.rs' AND site_start = ?1",
+                [at],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+        .value;
+    assert_eq!(reason.as_deref(), Some("external"));
+}
