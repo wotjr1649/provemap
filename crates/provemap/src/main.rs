@@ -78,6 +78,10 @@ enum Action {
 enum View {
     Users,
     Impact,
+    Uses,
+    Path,
+    Outline,
+    Drift,
 }
 #[derive(Clone, ValueEnum)]
 #[value(rename_all = "PascalCase")]
@@ -343,6 +347,10 @@ fn run() -> Result<u8> {
             let view = match view {
                 View::Users => Answer::Users,
                 View::Impact => Answer::Impact,
+                View::Uses => Answer::Uses,
+                View::Path => Answer::Path,
+                View::Outline => Answer::Outline,
+                View::Drift => Answer::Drift,
             };
             let wait = if changed.is_empty() {
                 0

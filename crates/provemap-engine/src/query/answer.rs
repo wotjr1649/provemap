@@ -2,12 +2,18 @@
 //! read transaction and the files the answer shows from disk. Nothing is stored.
 
 mod cache;
+mod drift;
 mod lex;
+mod listing;
+mod outline;
+mod path;
 mod places;
 mod render;
 mod source;
 mod subject;
 mod text;
+mod uses;
+mod views;
 
 pub use cache::Cache;
 
@@ -18,6 +24,10 @@ use super::*;
 pub enum View {
     Users,
     Impact,
+    Uses,
+    Path,
+    Outline,
+    Drift,
 }
 
 impl View {
@@ -25,6 +35,10 @@ impl View {
         match self {
             View::Users => "users",
             View::Impact => "impact",
+            View::Uses => "uses",
+            View::Path => "path",
+            View::Outline => "outline",
+            View::Drift => "drift",
         }
     }
 }
@@ -72,6 +86,20 @@ pub fn answer(
         .map(String::as_str)
         .collect();
     let mut files = source::Files::new(c, root, cache);
+    if !matches!(view, View::Users | View::Impact) {
+        let asked = views::Asked {
+            query,
+            view,
+            version,
+            building,
+            stale: !behind.is_empty() || done.rehash_owed.is_some(),
+        };
+        let warnings = source::Warnings {
+            queued: behind.iter().map(|path| (*path).to_owned()).collect(),
+            ..source::Warnings::default()
+        };
+        return views::answer(&mut files, &asked, warnings);
+    }
     let subject = subject::find(c, query)?;
     if subject.defs.is_empty() {
         let state = state(building, !behind.is_empty() || done.rehash_owed.is_some());
@@ -97,7 +125,7 @@ pub fn answer(
     places::linked(c, &mut files, &targets, &mut found)?;
     let lone = match view {
         View::Impact => places::indirect(c, &mut files, &targets, &mut found)?,
-        View::Users => vec![],
+        _ => vec![],
     };
     let names: BTreeSet<String> = subject
         .defs

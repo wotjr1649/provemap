@@ -89,7 +89,7 @@ pub(super) fn rank(role: &str) -> u8 {
 }
 
 /// `scoped` is a link that knows the receiver or owner and finds the member on it.
-fn level_of(decider: &str) -> &'static str {
+pub(super) fn level_of(decider: &str) -> &'static str {
     match decider {
         "rust.field" | "ts.this" | "ts.member" => "scoped",
         _ => "exact",

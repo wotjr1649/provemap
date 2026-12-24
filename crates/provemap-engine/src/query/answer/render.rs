@@ -110,11 +110,11 @@ pub(super) fn source(doc: &Doc, line: usize) -> String {
     }
 }
 
-fn plural(n: usize, one: &str) -> String {
+pub(super) fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-fn numbers(lines: &[usize]) -> String {
+pub(super) fn numbers(lines: &[usize]) -> String {
     let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
     lines.join(",")
 }
@@ -682,7 +682,7 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
 }
 
 /// The last resort, for an answer whose headings alone pass the budget: whole lines, and no claim of completeness.
-fn truncate(text: &str, budget: usize) -> String {
+pub(super) fn truncate(text: &str, budget: usize) -> String {
     let note = "cut: dropped everything below; lines of one file: rg -n -w NAME FILE\n";
     let mut out = String::new();
     let mut used = note.len();

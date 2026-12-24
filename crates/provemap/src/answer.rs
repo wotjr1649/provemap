@@ -125,6 +125,10 @@ pub fn explore_view(project: &Project, args: &Value) -> Result<String> {
     let view = match args["view"].as_str() {
         Some("users") => query::answer::View::Users,
         Some("impact") => query::answer::View::Impact,
+        Some("uses") => query::answer::View::Uses,
+        Some("path") => query::answer::View::Path,
+        Some("outline") => query::answer::View::Outline,
+        Some("drift") => query::answer::View::Drift,
         _ => anyhow::bail!("unknown view"),
     };
     let changed: Vec<String> = args

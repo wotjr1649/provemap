@@ -1474,3 +1474,105 @@ fn explore_with_a_view_answers_the_server_in_text() {
     assert!(text.contains("\n  outer  3  exact  via middle\n"), "{text}");
     assert!(reply["structuredContent"].is_null(), "{reply}");
 }
+
+/// A crate with two ways from `entry` to `shared`, a call that cannot be linked and a definition that calls nothing.
+const ROUTES: [(&str, &str); 3] = [
+    (
+        "Cargo.toml",
+        "[package]\nname = \"routes\"\nedition = \"2024\"\n",
+    ),
+    ("src/lib.rs", "pub mod a;\n"),
+    (
+        "src/a.rs",
+        "pub struct Setting;\npub fn shared() {}\npub fn left() {\n    shared();\n}\npub fn right() {\n    shared();\n}\n\
+         pub fn entry(hidden: fn()) -> Option<Setting> {\n    left();\n    right();\n    hidden();\n    None\n}\n\
+         pub fn alone() {}\npub fn stops(hook: fn()) {\n    hook();\n}\n",
+    ),
+];
+
+#[test]
+fn explore_lists_what_a_definition_uses() {
+    let f = Fixture::new();
+    f.files(&ROUTES);
+    f.run("index");
+    let (code, uses) = f.explore("entry", "uses");
+    assert_eq!(code, 0, "{uses}");
+    for line in [
+        "entry  fn  src/a.rs:9",
+        "src/a.rs",
+        "  left  10  exact  ->src/a.rs:3  left();",
+        "  right  11  exact  ->src/a.rs:6  right();",
+        "  Setting  9  exact  ->src/a.rs:1  pub fn entry(hidden: fn()) -> Option<Setting> {",
+    ] {
+        assert!(uses.lines().any(|l| l == line), "{line}: {uses}");
+    }
+    // what nothing in the repository defines is a row too, with no target
+    assert!(
+        uses.lines()
+            .any(|l| l.starts_with("  Option  9  text, external  ->-  ")),
+        "{uses}"
+    );
+    assert!(uses.contains(" names used\n"), "{uses}");
+}
+
+#[test]
+fn explore_gives_every_route_or_the_open_ends() {
+    let f = Fixture::new();
+    f.files(&ROUTES);
+    f.run("index");
+    let (code, path) = f.explore("entry -> shared", "path");
+    assert_eq!(code, 0, "{path}");
+    assert!(
+        path.contains(
+            "route 1 of 2, 2 hops:\nsrc/a.rs\n  left  10  exact  ->src/a.rs:3  left();\n  shared  4  exact  ->src/a.rs:2  shared();\n\
+             route 2 of 2, 2 hops:\nsrc/a.rs\n  right  11  exact  ->src/a.rs:6  right();\n  shared  7  exact  ->src/a.rs:2  shared();\n"
+        ),
+        "{path}"
+    );
+    let (_, open) = f.explore("stops -> shared", "path");
+    assert!(
+        open.contains("1 open end, nearest first:\n  text, "),
+        "{open}"
+    );
+    assert!(open.contains("src/a.rs:17  hook();\n"), "{open}");
+    assert!(!open.contains("no path"), "{open}");
+    let (_, none) = f.explore("alone -> shared", "path");
+    assert!(none.contains("\nno path from alone to shared\n"), "{none}");
+    let (code, nothing) = f.explore("entry -> absent", "path");
+    assert_eq!(code, 4, "{nothing}");
+}
+
+#[test]
+fn explore_outlines_a_file() {
+    let f = Fixture::new();
+    f.files(&ROUTES);
+    f.run("index");
+    let (code, outline) = f.explore("src/a.rs", "outline");
+    assert_eq!(code, 0, "{outline}");
+    for line in [
+        "src/a.rs",
+        "  Setting  1  struct  pub struct Setting;",
+        "  shared  2  fn  pub fn shared() {}",
+        "  entry  9  fn  pub fn entry(hidden: fn()) -> Option<Setting> {",
+        "7 definitions",
+    ] {
+        assert!(outline.lines().any(|l| l == line), "{line}: {outline}");
+    }
+    assert_eq!(f.explore("src/absent.rs", "outline").0, 4);
+}
+
+#[test]
+fn explore_names_the_references_that_no_longer_hold() {
+    let f = Fixture::new();
+    f.run("index");
+    let (code, drift) = f.explore("guide.md", "drift");
+    assert_eq!(code, 0, "{drift}");
+    assert!(
+        drift
+            .lines()
+            .any(|l| l == "  absent.md  3  file not found  [missing](absent.md)"),
+        "{drift}"
+    );
+    let (_, sound) = f.explore("target.md", "drift");
+    assert!(sound.contains("\nno drift in target.md\n"), "{sound}");
+}

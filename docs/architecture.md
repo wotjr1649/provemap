@@ -1228,8 +1228,10 @@ SEP      = two or more spaces
 - **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import`
   (a proven import: not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
+  `callback` (a call of a parameter or a variable, in an open end of `path`),
   `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
-  A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level.
+  A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level: `file not found`,
+  `anchor not found`, `case differs`, `line out of range` or `target not found`.
 - **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
   `path` the name used; in `outline` the definition; in `drift` the reference, under the path of the document.
 - **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
@@ -1249,12 +1251,21 @@ SEP      = two or more spaces
   not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
   `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
   links and the text say with `not proven`, and the alias note names it when such a file's lines are listed.
+- **Views of one thing:** `uses` lists the sites inside the definition, those of the functions written inside it
+  included, one row for each name and target: proven links, then `possible` ones, then unlinked names, external ones
+  last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
+  five at most (`route I of N` counts them all, up to 1,000); a chain runs through `possible` links, which its rows say.
+  When no chain reaches the goal it gives the calls on the way that could not be linked, those that leave the
+  repository apart, nearest to the goal by file, and says `no path` only when there is none. `outline` lists the
+  definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
+  document.
 - **State:** `building` until the first full pass and discovery are done; `stale` when files are queued or failed, or a
   file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
 - **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
   (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
-  number. The other stages are `indirect users`, `functions without users`,
+  number. The other stages are `line numbers` and `further rows` (in `uses` and `outline`, whose rows are counted
+  by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
