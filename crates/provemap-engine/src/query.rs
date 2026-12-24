@@ -1085,10 +1085,20 @@ fn symbol_keys(c: &Connection, cond: &str, p: &[String]) -> Result<(Vec<Key>, bo
     Ok((keys, aliased))
 }
 
+/// The condition that the site `site` is inside the own item of a `use` or `use_glob` binding.
+fn in_use_sql(site: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM symbols u WHERE u.path = {site}.path AND u.kind IN ('{}', '{}')
+             AND {site}.start >= u.item_start AND {site}.start < u.item_end)",
+        crate::rust::kind::USE,
+        crate::rust::kind::USE_GLOB,
+    )
+}
+
 /// The definition each import, use or export binding that meets `cond` stands for: the proven target of the binding's own
 /// site, or for `export default` of a declaration the declared item. A binding whose own site is not proven has no entry.
 /// With them, the bindings that lead somewhere in the repository: the own site has a `resolved` or `candidate` edge, or for
-/// a renamed `use a::{self as c}` the segment before `self` has one or is `super` or `crate`.
+/// a renamed `use a::{self as c}` the segment before `self` has one or is `self`, `super` or `crate`.
 /// One statement, as a name can be bound in a thousand files.
 fn alias_definitions(
     c: &Connection,
@@ -1134,12 +1144,13 @@ fn alias_definitions(
                  AND (SELECT count(*) FROM sites z WHERE z.path = b.path AND z.start >= b.item_start
                      AND z.start < b.item_end) = 1
              UNION ALL
-             -- the segment before a renamed `self`, the one of that name closest before the new name. The binding's own
-             -- item starts at `self` in a group, so the segment may be before it
+             -- the segment before a renamed `self`: the site of that name closest before the new name that is in no
+             -- `use` binding's own item. A group member's item starts at the member, so the path before the group is in
+             -- none, while another member such as `inner::a` holds its own
              SELECT r.path, r.kind, r.qn, r.ord, y.path, y.start, y.end, y.kind, 0
              FROM renamed AS r JOIN sites y ON y.path = r.path AND y.start < r.name_start AND y.name = r.module
-             WHERE r.name <> r.module AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path AND z.start > y.start
-                 AND z.start < r.name_start AND z.name = y.name)),
+             WHERE r.name <> r.module AND NOT {in_use_y} AND NOT EXISTS (SELECT 1 FROM sites z WHERE z.path = y.path
+                 AND z.start > y.start AND z.start < r.name_start AND z.name = y.name AND NOT {in_use_z})),
          target(path, kind, qn, ord, proven, to_path, to_kind, to_qn, to_ord) AS (
              SELECT own.path, own.kind, own.qn, own.ord, own.stands AND e.status = 'resolved', t.path, t.kind,
                  t.qualified_name, t.ordinal
@@ -1153,9 +1164,9 @@ fn alias_definitions(
              SELECT b.path, b.kind, b.qualified_name, b.ordinal, 1, d.path, d.kind, d.qualified_name, d.ordinal
              FROM b JOIN symbols d ON {DECLARED} WHERE b.kind = 'export'
              UNION ALL
-             -- `super` and `crate` have no reference and always name a module of the crate; the target is not read
+             -- `self`, `super` and `crate` have no reference and always name a module of the crate; the target is not read
              SELECT path, kind, qn, ord, 0, path, kind, qn, ord FROM renamed
-             WHERE name <> module AND module IN ('super', 'crate'))
+             WHERE name <> module AND module IN ('self', 'super', 'crate'))
          SELECT target.path, target.kind, qn, ord, proven AND NOT {} AND NOT coalesce({}, 0), to_path, to_kind, to_qn,
              to_ord
          FROM target LEFT JOIN symbols y
@@ -1163,6 +1174,8 @@ fn alias_definitions(
         binding_sql("s.kind"),
         binding_sql("to_kind"),
         local_sql("y"),
+        in_use_y = in_use_sql("y"),
+        in_use_z = in_use_sql("z"),
         use_ = crate::rust::kind::USE,
         export = crate::typescript::kind::EXPORT,
     );

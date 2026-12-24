@@ -2430,16 +2430,17 @@ fn a_renamed_self_of_a_module_of_the_repository_keeps_a_name_ambiguous() {
             ),
             (
                 "src/lib.rs",
-                "pub fn b() {}\npub fn deep() {}\npub fn twin() {}\npub fn up() {}\npub fn root() {}\npub fn outside() {}\npub mod a;\npub mod d;\n",
+                "pub fn b() {}\npub fn deep() {}\npub fn twin() {}\npub fn up() {}\npub fn root() {}\npub fn outside() {}\npub fn here() {}\npub fn same() {}\npub fn starred() {}\npub mod a;\npub mod d;\n",
             ),
             (
                 "src/a.rs",
-                "pub mod inner {}\n#[cfg(unix)]\npub mod t {}\n#[cfg(windows)]\npub mod t {}\n",
+                // the resolver sees neither `inner::a`, which the macro makes
+                "pub mod inner {\n    macro_rules! mk {\n        () => {\n            pub fn a() {}\n            pub mod a {}\n        };\n    }\n    mk!();\n}\n#[cfg(unix)]\npub mod t {}\n#[cfg(windows)]\npub mod t {}\n",
             ),
             (
                 "src/d.rs",
                 // an unrenamed `{self}` is found by the module's own name; `other_crate` leads nowhere in the repository
-                "use crate::a::{self};\nuse crate::a::{self as b};\nuse crate::{a::{inner::{self as deep}}};\nuse crate::a::t::{self as twin};\nuse crate::{self as root};\nuse other_crate::{self as outside};\npub mod k {\n    use super::{self as up};\n}\n",
+                "use crate::a::{self};\nuse crate::a::{self as b};\nuse crate::{a::{inner::{self as deep}}};\nuse crate::a::t::{self as twin};\nuse crate::{self as root};\nuse other_crate::{self as outside};\npub mod k {\n    use super::{self as up};\n}\nuse self::{self as here};\nuse crate::a::{inner::a, self as same};\nuse crate::a::{\n    inner::a::*, // another `a` before the new name\n    self as starred,\n};\n",
             ),
         ],
     );
@@ -2450,6 +2451,9 @@ fn a_renamed_self_of_a_module_of_the_repository_keeps_a_name_ambiguous() {
         ("up", "src/lib.rs up, src/d.rs d::k::up"),
         ("root", "src/lib.rs root, src/d.rs d::root"),
         ("outside", "src/lib.rs outside"),
+        ("same", "src/lib.rs same, src/d.rs d::same"),
+        ("starred", "src/lib.rs starred, src/d.rs d::starred"),
+        ("here", "src/lib.rs here, src/d.rs d::here"),
         ("a", "src/lib.rs a"),
     ] {
         assert_eq!(found(&data, name), expected, "{name}");

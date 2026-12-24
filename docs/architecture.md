@@ -873,10 +873,11 @@ a target stands for it whatever its qualified name. A binding without one stays 
 definitions. It is left out only when the target is a declared qualified name that it does not repeat and it leads
 nowhere in the repository: the reference at its own name has no `resolved` or `candidate` edge. A renamed
 `use a::{self as b}` has no such reference and never stands for the module; it leads into the repository when the
-segment before `self` has such an edge, or is `super` or `crate`, which carry no reference. Only references that are
-recorded and resolved count, so a binding into the repository can still be left out: an alias into another crate of the
-same workspace, which the Rust resolver leaves `external`, and `export * as b from` inside `declare module`, which
-records no reference.
+segment before `self` has such an edge, or is `self`, `super` or `crate`, which carry no reference. Only a recorded
+reference with a `resolved` or `candidate` edge counts, so a binding into the repository can still be left out: an alias
+into another crate of the same workspace, which the Rust resolver leaves `external`, and `export * as b from` inside
+`declare module`, which records no reference. `extern crate self as b` and `export as namespace b` make no binding at
+all.
 
 **Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
 and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
