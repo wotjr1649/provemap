@@ -1184,8 +1184,8 @@ SEP      = two or more spaces
 ```
 
 - **Counts** are written in the singular for one: `1 line`, `1 use`, `1 more indirect user not listed`, `1 open end`.
-- **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import` (a proven import: not a use),
-  `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
+- **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import`
+  (a proven import: not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
   `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
   A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level.
@@ -1208,8 +1208,9 @@ SEP      = two or more spaces
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
   number. The other stages are `indirect users`, `the functions with no linked user`,
   `comment, string, document and import lines`, `test lines (counted per file)`, `possible uses`, `test files`,
-  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means the direct users
-  are complete and the indirect users are listed but not proven complete; it is not said when any of them is left out.
+  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
+  the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
+  them is left out.
 - **What `omitted` counts:** every line not listed with its number, counted ones included: uses are those proven
   (`exact`, `scoped`), and everything else is an other line. In a count, only those two levels are uses; a file has one row
   for a level.
