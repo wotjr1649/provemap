@@ -182,11 +182,9 @@ impl<'a> Files<'a> {
 
     /// The parts of a file that are not plain code.
     pub fn lex<'d>(&self, doc: &'d Doc) -> &'d Lex {
-        doc.entry.lex.get_or_init(|| {
-            let lex = lex(&doc.info.language, doc.text());
-            self.cache.grew(lex.size());
-            lex
-        })
+        doc.entry
+            .lex
+            .get_or_init(|| lex(&doc.info.language, doc.text()))
     }
 
     /// The line the graph has a byte offset of the file at.

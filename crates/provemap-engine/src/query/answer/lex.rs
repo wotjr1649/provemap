@@ -15,22 +15,6 @@ pub(super) struct Lex {
     pub patterns: Vec<(usize, usize)>,
 }
 
-impl Lex {
-    pub fn size(&self) -> usize {
-        [
-            &self.comments,
-            &self.strings,
-            &self.imports,
-            &self.macros,
-            &self.errors,
-            &self.patterns,
-        ]
-        .iter()
-        .map(|v| v.len() * size_of::<(usize, usize)>())
-        .sum()
-    }
-}
-
 pub(super) fn inside(ranges: &[(usize, usize)], offset: usize) -> bool {
     ranges
         .iter()

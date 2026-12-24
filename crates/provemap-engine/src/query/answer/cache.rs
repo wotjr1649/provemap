@@ -35,10 +35,9 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    /// The text and its line starts. The lex made later is not counted: it grows with the text.
     fn size(&self) -> usize {
-        self.text.len()
-            + self.starts.len() * size_of::<usize>()
-            + self.lex.get().map_or(0, super::lex::Lex::size)
+        self.text.len() + self.starts.len() * size_of::<usize>()
     }
 }
 
@@ -154,17 +153,18 @@ impl Cache {
             text,
             lex: OnceLock::new(),
         });
-        let size = entry.size();
-        if self.bytes.load(Ordering::Relaxed).saturating_add(size) <= MOST_BYTES {
-            self.bytes.fetch_add(size, Ordering::Relaxed);
-            self.lock().insert(path.to_owned(), entry.clone());
-        }
+        self.keep(path, &entry);
         Ok(entry)
     }
 
-    /// Counts what an entry grew by after it was kept.
-    pub(super) fn grew(&self, by: usize) {
-        self.bytes.fetch_add(by, Ordering::Relaxed);
+    fn keep(&self, path: &str, entry: &Arc<Entry>) {
+        let size = entry.size();
+        if self.bytes.load(Ordering::Relaxed).saturating_add(size) <= MOST_BYTES {
+            self.bytes.fetch_add(size, Ordering::Relaxed);
+            if let Some(old) = self.lock().insert(path.to_owned(), entry.clone()) {
+                self.bytes.fetch_sub(old.size(), Ordering::Relaxed);
+            }
+        }
     }
 
     /// Drops what is not among `paths`: the files that are gone.
@@ -222,6 +222,20 @@ mod tests {
             cache.load(&root, "a.rs", false).unwrap().text,
             "fn two() {}\n"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_kept_twice_is_counted_once() {
+        let dir = std::env::temp_dir().join(format!("provemap cache twice {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.rs"), "fn one() {}\n").unwrap();
+        let root = Root::new(&dir).unwrap();
+        let cache = Cache::default();
+        // as when two answers miss the same file at once
+        let entry = cache.load(&root, "a.rs", false).unwrap();
+        cache.keep("a.rs", &entry);
+        assert_eq!(cache.bytes.load(Ordering::Relaxed), entry.size());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
