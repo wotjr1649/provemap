@@ -3,6 +3,13 @@
 
 use super::score::{Answer, Claim, noisy};
 
+/// The stages of a cut that leave every place listed with its line number.
+const HARMLESS_CUTS: [&str; 3] = [
+    "source lines",
+    "definition names",
+    "source lines, definition names",
+];
+
 /// What the rows indented by two spaces are, as the last line at the left edge said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rows {
@@ -10,8 +17,8 @@ enum Rows {
     Places,
     Indirect,
     Open,
-    /// Lines given as a count; `true` for those of test files.
-    Counted(bool),
+    /// Lines given as a count; with the level when they are uses in test files.
+    Counted(Option<bool>),
     NoUser,
     Mentions,
 }
@@ -62,15 +69,20 @@ fn numbers(s: &str) -> Option<Vec<u64>> {
     s.split(',').map(|n| n.parse().ok()).collect()
 }
 
+/// The line numbers of a place, which a list of places may follow with a comma.
+fn lines_of(s: &str) -> Option<Vec<u64>> {
+    numbers(s.strip_suffix(',').unwrap_or(s))
+}
+
 /// `path:line{,line}` at the start of `s`, and what follows it.
 fn place(s: &str) -> Option<(String, Vec<u64>, &str)> {
     let (first, rest) = token(s)?;
     if s.starts_with('"') {
         let (lines, rest) = token(rest.strip_prefix(':')?)?;
-        return Some((first, numbers(&lines)?, rest));
+        return Some((first, lines_of(&lines)?, rest));
     }
     let (path, lines) = first.rsplit_once(':')?;
-    Some((path.to_owned(), numbers(lines)?, rest))
+    Some((path.to_owned(), lines_of(lines)?, rest))
 }
 
 /// `N noun` or `N nouns` at the start of `s`.
@@ -135,6 +147,7 @@ impl Reader {
 
     fn claim(&mut self, path: &str, line: u64, name: &str, link: bool, noise: bool, text: &str) {
         self.a.claims.push(Claim {
+            mention: false,
             path: path.to_owned(),
             line,
             name: name.to_owned(),
@@ -150,11 +163,17 @@ impl Reader {
     fn place_row(&mut self, row: &str) -> Option<()> {
         let (name, rest) = token(row)?;
         let (lines, rest) = field(gap(rest)?);
-        let (level, mut rest) = field(rest);
+        let (level, rest) = field(rest);
+        let (level, reason) = level.split_once(", ").unwrap_or((level, ""));
         let (level, which) = match level.split_once(':') {
             Some((level, i)) => (level, i.parse().ok()),
             None => (level, None),
         };
+        // A proven level keeps its link with a note after it; an import that is not proven is none.
+        let proven = links(level) && !reason.ends_with("not proven");
+        // A row of a view of uses that is no link is a place left open.
+        self.a.open |=
+            !proven && matches!(self.view.as_str(), "users" | "uses" | "impact" | "path");
         self.placed = true;
         // Only the view says whether a row has a target.
         let mut target = None;
@@ -162,13 +181,7 @@ impl Reader {
             && let Some(to) = rest.strip_prefix("->")
         {
             // `->?N` and `->-` name no place.
-            match place(to) {
-                Some((path, lines, after)) => {
-                    target = Some((path, lines[0]));
-                    rest = after.trim_start_matches(' ');
-                }
-                None => rest = field(rest).1,
-            }
+            target = place(to).map(|(path, lines, _)| (path, lines[0]));
         }
         let path = self.path.clone();
         // A name kept without its lines shows no place.
@@ -189,15 +202,12 @@ impl Reader {
             ("drift", _) => vec![name],
             _ => self.asked(&path, which),
         };
-        let kind = if self.view == "outline" { level } else { "" };
         for line in lines {
             for name in &names {
-                let linking = self.view != "outline" && self.view != "drift" && links(level);
-                let noise = level == "import" || noisy(kind, &path);
+                let linking = self.view != "outline" && self.view != "drift" && proven;
+                let noise = level == "import" || noisy("", &path);
                 self.claim(&path, line, name, linking, noise, row);
-                let last = self.a.claims.last_mut()?;
-                last.to = target.clone();
-                last.site = line != 0;
+                self.a.claims.last_mut()?.to = target.clone();
                 if let Some((to, at)) = &target {
                     self.claim(to, *at, name, linking, false, "");
                     self.a.claims.last_mut()?.site = false;
@@ -213,6 +223,7 @@ impl Reader {
         let level = level.split_once(", ").map_or(level, |l| l.0);
         let (path, lines, _) = place(rest)?;
         self.placed = true;
+        self.a.open = true;
         for line in lines {
             for name in self.asked(&path, None) {
                 self.claim(&path, line, &name, false, level == "import", row);
@@ -229,6 +240,7 @@ impl Reader {
         for line in lines {
             for name in self.asked(&path, None) {
                 self.claim(&path, line, &name, false, false, kind);
+                self.a.claims.last_mut()?.mention = true;
             }
         }
         Some(())
@@ -239,11 +251,12 @@ impl Reader {
             Rows::Places | Rows::Indirect => self.place_row(row),
             Rows::Open => self.open_row(row),
             Rows::Mentions => self.mention_row(row),
-            Rows::Counted(test) => {
+            Rows::Counted(uses) => {
                 let (path, rest) = token(row)?;
                 let n = count(gap(rest)?, "line")?;
-                if test {
-                    *self.a.counted.entry(path).or_default() += n;
+                if let Some(scoped) = uses {
+                    // One row per file and level: a repeat says nothing new.
+                    self.a.counted.entry((path, scoped)).or_insert(n);
                 }
                 Some(())
             }
@@ -251,7 +264,6 @@ impl Reader {
                 let (name, rest) = token(row)?;
                 let (path, lines, _) = place(gap(rest)?)?;
                 self.claim(&path, lines[0], &short(&name), false, false, row);
-                self.a.claims.last_mut()?.site = false;
                 Some(())
             }
         }
@@ -267,30 +279,55 @@ impl Reader {
             self.subjects.push(short(&name));
         }
         self.claim(&path, lines[0], &short(&name), false, noise, line);
-        self.a.claims.last_mut()?.site = !self.heading;
         self.body = Some(self.a.claims.len() - 1);
         Some(())
     }
 
-    /// A line at the left edge: the path of a file, a definition, or a statement or the head of a section. Only the
-    /// first two can hold two spaces in a row or be one token alone.
-    fn line(&mut self, line: &str) {
-        if let Some((path, "")) = token(line)
-            && (line.starts_with('"') || !line.ends_with(':'))
+    /// `name: path:line{, name: path:line}[, N more]`: other definitions of the name, listed.
+    fn also_named(&mut self, mut rest: &str) {
+        while let Some((name, after)) = token(rest)
+            && let Some((path, lines, after)) = place(after.trim_start_matches([':', ' ']))
         {
-            self.path = path;
-            if self.rows != Rows::Indirect {
-                self.rows = Rows::Places;
-            }
-        } else if line.contains("  ") {
-            self.subject(line);
-        } else {
-            self.statement(line);
+            let name = name.trim_end_matches(':');
+            self.claim(&path, lines[0], &short(name), false, false, rest);
+            rest = after.trim_start_matches(' ');
         }
     }
 
+    /// A line at the left edge: the path of a file when it is one token, a definition when two spaces follow its first
+    /// token, else a statement or the head of a section.
+    fn line(&mut self, line: &str) {
+        match token(line) {
+            Some((path, "")) if line.starts_with('"') || !line.ends_with(':') => {
+                self.path = path;
+                if self.rows != Rows::Indirect {
+                    self.rows = Rows::Places;
+                }
+            }
+            Some((_, rest)) if rest.starts_with("  ") => {
+                self.subject(line);
+            }
+            _ => self.statement(line),
+        }
+    }
+
+    /// `alias is an alias of name (path:line)`.
+    fn alias(&mut self, line: &str) -> Option<()> {
+        let (alias, rest) = token(line)?;
+        let rest = rest.strip_prefix(" is an alias of ")?;
+        let (_, rest) = token(rest)?;
+        let (path, ..) = place(rest.strip_prefix(" (")?.strip_suffix(')')?)?;
+        self.aliases.push((short(&alias), path));
+        Some(())
+    }
+
     fn statement(&mut self, line: &str) {
+        // Before the words a statement starts with: an alias may be named like one.
+        if self.alias(line).is_some() {
+            return;
+        }
         if let Some(rest) = line.strip_prefix("NOT complete, ") {
+            self.a.open = true;
             if rest.ends_with("open:") {
                 self.rows = Rows::Open;
             } else {
@@ -298,32 +335,46 @@ impl Reader {
             }
         } else if line.starts_with("complete by name") || line == "no users" {
             self.a.complete = true;
-        } else if line.ends_with(':') && line.starts_with("test lines, ") {
-            self.rows = Rows::Counted(true);
+        } else if let Some(level) = line.strip_prefix("test lines, ") {
+            self.rows = Rows::Counted(match level {
+                "exact:" => Some(false),
+                "scoped:" => Some(true),
+                _ => None,
+            });
             self.a.cut = true;
-        } else if line.ends_with(':') && line.starts_with("other lines, ") {
-            self.rows = Rows::Counted(false);
+        } else if line.starts_with("other lines, ") {
+            self.rows = Rows::Counted(None);
             self.a.cut = true;
         } else if line == "indirect users:" {
             self.rows = Rows::Indirect;
-        } else if line.ends_with(" more indirect users not listed") {
+        } else if line.contains(" more indirect user") {
             self.a.cut = true;
-        } else if line.starts_with("no user (") && line.ends_with(':') {
+        } else if line.starts_with("no user (") {
             self.rows = Rows::NoUser;
         } else if line == "comments, strings and documents:" || line == "documents:" {
             self.rows = Rows::Mentions;
-            self.heading = false;
-        } else if line.contains(" open ends") && line.ends_with(':') {
+        } else if count(line, "open end").is_some() && line.ends_with(':') {
             self.rows = Rows::Open;
+        } else if let Some(rest) = line.strip_prefix("also named ") {
+            self.also_named(rest);
         } else if let Some(path) = line
             .strip_prefix("changed since indexed: ")
             .or_else(|| line.strip_prefix("not read: "))
         {
+            self.a.open = true;
             self.a.warned.extend(token(path).map(|t| t.0));
         } else if line.starts_with("cut: ") {
-            self.a.cut = true;
+            let dropped = line
+                .strip_prefix("cut: dropped ")
+                .and_then(|r| r.split_once(';'));
+            // Any stage this reader does not know left a place out.
+            self.a.cut |= !dropped.is_some_and(|d| HARMLESS_CUTS.contains(&d.0));
         } else if let Some(rest) = line.strip_prefix("omitted ") {
             self.a.omitted = count(rest, "use");
+            self.a.other = rest
+                .split_once(", ")
+                .and_then(|r| count(r.1, "other line"))
+                .unwrap_or(0);
             self.a.cut = true;
         } else if line.starts_with("nothing matches") || line.starts_with("several definitions;") {
             self.refusal = true;
@@ -332,19 +383,11 @@ impl Reader {
             || line.starts_with("users: ")
             || line.starts_with("no definition of ")
             || line.contains(" definitions match ")
-            || line == "lines that contain it:"
         {
+            // The definitions below are entries of a list, not what is asked about.
             self.heading = false;
-            self.rows = Rows::Places;
         } else if let Some(total) = summary(line) {
             self.a.total = Some(total);
-        } else if let Some((alias, rest)) = line.split_once(" is an alias of ")
-            && let Some((alias, _)) = token(alias)
-            && let Some((path, _, _)) = rest
-                .split_once(" (")
-                .and_then(|r| place(r.1.trim_end_matches(')')))
-        {
-            self.aliases.push((short(&alias), path));
         }
     }
 }
@@ -355,7 +398,8 @@ fn summary(line: &str) -> Option<u64> {
     count(rest, "line")
 }
 
-/// Reads a plain-text answer. A line counts only when all of it ends within `budget` characters.
+/// Reads a plain-text answer. A line counts only when all of it ends within `budget` characters; a last line without
+/// its end is a torn one and does not count.
 pub fn read_text(text: &str, budget: usize) -> Answer {
     let mut r = Reader {
         a: Answer::default(),
@@ -371,7 +415,11 @@ pub fn read_text(text: &str, budget: usize) -> Answer {
         placed: false,
     };
     let mut used = 0;
-    for (i, raw) in text.split('\n').enumerate() {
+    for (i, raw) in text
+        .split_inclusive('\n')
+        .map_while(|line| line.strip_suffix('\n'))
+        .enumerate()
+    {
         let end = used + raw.chars().count();
         if end > budget {
             break;

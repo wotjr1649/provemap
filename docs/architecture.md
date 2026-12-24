@@ -1143,45 +1143,48 @@ limits and trust boundaries remain.
 Step 1c introduces this form with its one tool `explore`. Until then the product prints the JSON of §8; what reads
 the form today is G1's scorer (`provemap-eval questions`). One line states one thing. A line at the left edge is the
 header, a statement, the head of a section, the path of a file or a definition; a row is indented by exactly 2 spaces,
-a line of a definition's body by exactly 4. A statement or the head of a section holds no two spaces in a row and is
-more than one word; a definition line holds two, and a path line is one token. So no name can make a line read as a
-statement.
+a line of a definition's body by exactly 4. Every line ends with a newline. A line at the left edge is told apart by
+its first token: nothing follows it in a path line, two or more spaces follow it in a definition line, one space follows
+it in a statement or the head of a section. So no name or path can make a definition or a path read as a statement.
 
 ```text
 header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "stale" | "building")
-subject  = name SEP kind SEP path ":" N [SEP level]
+subject  = name SEP kind SEP path ":" N [SEP level]                 (level only in a list of users without a view)
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
          | "also bound by an import that is not proven: " path ":" N
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
 row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
 lines    = N {"," N} | N " lines"
-target   = path ":" N | "?" N | "-"
+target   = path ":" N | "?" N | "-"                                  (in every row of `uses` and `path`, nowhere else)
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
          | "NOT complete, places left out" | "no users"
 open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
-counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
-indirect = "indirect users:"  then files and rows (last column "via " name)  [N " more indirect users not listed"]
+counted  = ("test lines, " | "other lines, ") level [", " reason] ":"  then rows  2SP path SEP N " lines"
+indirect = "indirect users:"  then files and rows without source (last column "via " name)
+           [N " more indirect users not listed"]
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
 ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
-mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N}
+mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = "changed since indexed: " path | "not read: " path " (" why ")"
 data     = "data files: " N " lines in " M " files, not quoted"
-cut      = "cut: dropped " what "; lines of one file: rg -n -w NAME FILE"
+cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
 omitted  = "omitted " U " uses, " O " other lines"
 block    = 4SP N SEP source
 lists    = N " definitions match " words "; the first " N ":" | "users: " N " definitions" | "users of " name ":"
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
+empty    = "no path from " name " to " name | "no drift in " path
 routes   = "route " I " of " N ", " H " hops:"  then files and rows
          | N " open ends, nearest first:"  then open rows
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
 ```
 
-- **Level** says how a place is known: `exact`, `scoped` (proven links), `import` (a proven import: not a use),
+- **Counts** are written in the singular for one: `1 line`, `1 use`, `1 more indirect user not listed`, `1 open end`.
+- **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import` (a proven import: not a use),
   `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
   `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
@@ -1191,15 +1194,24 @@ SEP      = two or more spaces
 - **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
   subject the row uses, when an answer is about several definitions.
 - **One token** is a name or a path: bare, or a JSON string when it holds a space, a quote or a control character (a
-  path also when it holds `:`). A query that holds `=` or two spaces in a row is a JSON string. Every string passes
+  path also when it holds `:`). A query that holds `"`, `=` or two spaces in a row is a JSON string. Every string passes
   the display escape (controls, format characters, line and paragraph separators, direction marks).
 - **Repository text cannot pass for an answer line:** source follows a line number (in a row, a level) on one
   physical line, cut after 200 characters with `...`; a data file is never quoted.
-- **One form for open places,** the flat one, below the status line. An unproven import is an open row
-  (`import, not proven`), so the count of the status line and the rows below it agree. A proven import is one row per
-  file with its line numbers. The lines of a name without a definition are not open places: they are rows under their
-  files, level `text`, as in a view.
-- **What a cut says:** lines counted instead of listed (`test lines`, `other lines`), names kept without lines
-  (`N lines`), the indirect users not listed, and the `cut` and `omitted` lines. An answer with any of them does not
-  say `complete`.
-- **Budget:** 4,000 characters with a view, 12,000 without. A reader takes only the lines that end inside it.
+- **Open places:** in `users`, `impact` and open ends, the flat form below the status line. In `uses` and `path` the
+  name used is what a place is about, so a place no link accounts for is a row under its file, with that name, its level
+  and `->-` or `->?N`. An unproven import is an open row (`import, not proven`), so the count of the status line and the
+  rows below it agree. A proven import is one row per file with its line numbers. The lines of a name without a
+  definition are not open places: they are rows under their files, level `text`, as in a view.
+- **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
+  (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
+  a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
+  number. The other stages are `indirect users`, `the functions with no linked user`,
+  `comment, string, document and import lines`, `test lines (counted per file)`, `possible uses`, `test files`,
+  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means the direct users
+  are complete and the indirect users are listed but not proven complete; it is not said when any of them is left out.
+- **What `omitted` counts:** every line not listed with its number, counted ones included: uses are those proven
+  (`exact`, `scoped`), and everything else is an other line. In a count, only those two levels are uses; a file has one row
+  for a level.
+- **Budget:** 4,000 characters with a view, 12,000 without. The writer cuts whole lines; a reader takes only the lines
+  that end inside the budget with their newline.
