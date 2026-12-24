@@ -5,7 +5,7 @@ use crate::confine::{ReadError, Root, fold_case};
 use crate::discover::{Admission, Rules, ambient_source, package_cache, refusal_of};
 use crate::index::{Extractor, Indexer};
 use crate::store::{self, StoreError};
-use notify::event::ModifyKind;
+use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -219,6 +219,13 @@ fn ancestor(root: &Path, path: &Path, modified: bool) -> Option<Signal> {
         _ if root.starts_with(path) => Some(Signal::Sweep),
         _ => None,
     }
+}
+
+/// Whether an event only reports a read, which changes nothing. inotify reports every open, the indexer's own included:
+/// each sweep opens the root, which would ask for the next one. A close after writing is not one, since a write through
+/// a memory mapping has no other event.
+fn only_reads(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Access(access) if *access != AccessKind::Close(AccessMode::Write))
 }
 
 /// Watches the indexer's root until `stop` is set: a startup sweep, then commits as §4 describes.
@@ -563,6 +570,7 @@ fn run_with<E: Extractor>(
                 .min(schedule.next_sweep)
                 .min(now + Duration::from_millis(crate::settings::get().watch.stop_poll_ms));
             match events.recv_timeout(next.saturating_duration_since(now)) {
+                Ok(Ok(event)) if only_reads(&event.kind) => {}
                 Ok(Ok(event)) if !event.need_rescan() => {
                     // a content or metadata change, not a rename
                     let modified = matches!(

@@ -12,8 +12,8 @@ use provemap_engine::store::{self, Completion, Reader, StoreError};
 use provemap_engine::watch::{Pending, Signal, Timing, classify, run, watch};
 use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -133,6 +133,99 @@ fn ignored_paths_and_git_churn_are_dropped_before_they_arm_the_timer() {
 
 type Change = fn(&Path);
 
+/// Whether the graph holds the content that `rel` has on disk now; no row and no file match each other.
+fn is_stored(root: &Path, data: &Path, rel: &str) -> bool {
+    let on_disk = std::fs::read(root.join(rel))
+        .ok()
+        .map(|b| provemap_engine::index::hash(&b));
+    let sql = "SELECT hash FROM files WHERE path = ?1";
+    let stored: Option<String> = Reader::open(data)
+        .unwrap()
+        .read(|c| Ok(c.query_row(sql, [rel], |r| r.get(0)).optional()?))
+        .unwrap()
+        .value;
+    stored == on_disk
+}
+
+fn await_stored(root: &Path, data: &Path, rel: &str) {
+    let start = Instant::now();
+    while !is_stored(root, data, rel) {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{rel}: never committed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What inotify reports for a save through a temporary file renamed over the original, in notify's kinds, and for the
+/// reads that the indexer's own work then makes. Fed by hand, so that every system runs it.
+#[test]
+fn the_events_of_a_linux_save_by_rename_update_only_what_was_written() {
+    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RenameMode};
+    use notify::{Event, EventKind};
+    let base = tmp("watch_linux_events");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    for name in ["a", "b", "c", "d"] {
+        put(&root, &format!("{name}.toy"), "def x\n");
+    }
+    let mut ix = indexer(&root, &data);
+    let dir = ix.root().path().to_path_buf();
+    let (send, events) = std::sync::mpsc::channel();
+    // no periodic sweep: only events may bring the changes in
+    let timing = Timing {
+        sweep_every: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let (stop, h) = spawn(move |stop| run(&mut ix, &events, &timing, stop));
+    wait_built(&data);
+    let report = |kind: EventKind, paths: &[&str]| {
+        let event = paths.iter().fold(Event::new(kind), |event, p| {
+            event.add_path(if p.is_empty() {
+                dir.clone()
+            } else {
+                dir.join(p)
+            })
+        });
+        send.send(Ok(event)).unwrap();
+    };
+    let open = EventKind::Access(AccessKind::Open(AccessMode::Any));
+    let written = EventKind::Access(AccessKind::Close(AccessMode::Write));
+    let renamed = |mode| EventKind::Modify(ModifyKind::Name(mode));
+    // the root, a directory and a file of git, and a file, each opened to be read
+    let reads = || {
+        for p in ["", ".git", ".git/HEAD", "d.toy"] {
+            report(open, &[p]);
+        }
+    };
+    // changed and never reported as written: `b.toy` not at all, `d.toy` only as opened
+    put(&root, "b.toy", "def y\n");
+    put(&root, "d.toy", "def y\n");
+    reads();
+    replace(&root, "a.toy", "def y\n");
+    let temporary = "a.toy.pmtmp";
+    report(EventKind::Create(CreateKind::File), &[temporary]);
+    report(open, &[temporary]);
+    let data_change = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+    report(data_change, &[temporary]);
+    report(written, &[temporary]);
+    report(renamed(RenameMode::From), &[temporary]);
+    report(renamed(RenameMode::To), &["a.toy"]);
+    report(renamed(RenameMode::Both), &[temporary, "a.toy"]);
+    await_stored(&root, &data, "a.toy");
+    // the reads of that commit, and behind them a save that only its close reports, as after a write through a mapping
+    reads();
+    put(&root, "c.toy", "def y\n");
+    report(written, &["c.toy"]);
+    await_stored(&root, &data, "c.toy");
+    for unreported in ["b.toy", "d.toy"] {
+        assert!(!is_stored(&root, &data, unreported), "{unreported}: read");
+    }
+    stop.store(true, Ordering::Relaxed);
+    h.join().unwrap().unwrap();
+}
+
 /// Feeds `run` a removal hint for `a.toy` after `change` made it, with `b.toy` changed and never reported: only a sweep
 /// sees `b.toy`. Waits for the commit that shows the state of `awaited`, and returns whether `b.toy` is still as it was
 /// then and how long it took.
@@ -152,32 +245,9 @@ fn removal_hint(case: &str, timing: Timing, awaited: &str, change: Change) -> (b
     let sent = Instant::now();
     let hint = notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::Any));
     send.send(Ok(hint.add_path(hinted))).unwrap();
-    let hash = |p: &str| {
-        std::fs::read(root.join(p))
-            .ok()
-            .map(|b| provemap_engine::index::hash(&b))
-    };
-    let mut reader = Reader::open(&data).unwrap();
-    let mut stored = |p: &str| -> Option<String> {
-        reader
-            .read(|c| {
-                Ok(
-                    c.query_row("SELECT hash FROM files WHERE path = ?1", [p], |r| r.get(0))
-                        .optional()?,
-                )
-            })
-            .unwrap()
-            .value
-    };
-    while stored(awaited) != hash(awaited) {
-        assert!(
-            sent.elapsed() < Duration::from_secs(20),
-            "{case}: never committed"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    await_stored(&root, &data, awaited);
     let took = sent.elapsed();
-    let untouched = stored("b.toy") != hash("b.toy");
+    let untouched = !is_stored(&root, &data, "b.toy");
     stop.store(true, Ordering::Relaxed);
     h.join().unwrap().unwrap();
     (untouched, took)
@@ -272,10 +342,17 @@ fn saves_by_rename_keep_the_graph_equal_to_a_full_build() {
         // none of `canary.ts`, so that only a sweep sees it, and none of `.git`, whose own late directory notification
         // asks for a sweep
         let (send, events) = std::sync::mpsc::channel();
+        // what the watcher reported since the step began, for a failure on a system that is not at hand
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let unwanted = |p: &PathBuf| p.ends_with("canary.ts") || p.ends_with(".git");
                 if !matches!(&event, Ok(e) if e.paths.iter().any(unwanted)) {
+                    if let Ok(e) = &event {
+                        let report = format!("{:?} {:?}", e.kind, e.paths);
+                        record.lock().unwrap().push(report);
+                    }
                     let _ = send.send(event);
                 }
             })
@@ -313,6 +390,7 @@ fn saves_by_rename_keep_the_graph_equal_to_a_full_build() {
             changes.set(changes.get() + 1);
             let canary = format!("export const canary = {};\n", changes.get());
             put(&root, "canary.ts", &canary);
+            seen.lock().unwrap().clear();
             f();
             let want = without_canary(ts_full_dump(&root, &base.join("full")));
             let start = Instant::now();
@@ -330,7 +408,12 @@ fn saves_by_rename_keep_the_graph_equal_to_a_full_build() {
             std::thread::sleep(Duration::from_millis(500));
             assert_eq!(without_canary(dump(&data)), want, "{what}");
             let swept = stored_canary() == provemap_engine::index::hash(canary.as_bytes());
-            assert_eq!(swept, sweeps, "{what}, work tree {work_tree}: a sweep");
+            assert_eq!(
+                swept,
+                sweeps,
+                "{what}, work tree {work_tree}: a sweep; events: {:#?}",
+                seen.lock().unwrap()
+            );
             eprintln!("{what}, work tree {work_tree}: {took:?}");
         };
         step("a source file", false, &|| {
@@ -365,7 +448,8 @@ fn saves_by_rename_keep_the_graph_equal_to_a_full_build() {
                 "export function f() {}\nexport function i() {}\n",
             );
         });
-        step("another case of the name", true, &|| {
+        // where names differ by case it is another file beside the old one, and nothing has gone
+        step("another case of the name", cfg!(windows), &|| {
             std::fs::write(root.join("new.pmtmp"), "export function f() {}\n").unwrap();
             std::fs::rename(root.join("new.pmtmp"), root.join("A.ts")).unwrap();
         });

@@ -277,7 +277,9 @@ test fails, the rule is widened, never the test.
 
 ## 4. Change detection
 
-- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only; an event for the
+- `notify` (ReadDirectoryChangesW on Windows) with provemap's own debounce. Events are hints only. An event that
+  reports a read is dropped (inotify reports every open, the indexer's own included, and a sweep opens the root, so
+  acting on one would sweep without end); a close after writing is kept. An event for the
   data directory `.provemap` (any spelling, any depth, §3) is dropped first, so the engine's own writes into it never start
   an update (the recursive watch still receives them; dropping them is the whole cost), and events for
   ignored paths are dropped before they arm the timer, except under `node_modules` (outside its dot-entries such as
