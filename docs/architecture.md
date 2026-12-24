@@ -1223,7 +1223,7 @@ SEP      = two or more spaces
 
 - **Counts** are written in the singular for one: `1 line`, `1 use`, `1 more indirect user not listed`, `1 open end`.
 - **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import`
-  (a proven import: not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
+  (a proven import or re-export, which binds and is not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
   `callback` (a call of a parameter or a variable, in an open end of `path`),
   `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.

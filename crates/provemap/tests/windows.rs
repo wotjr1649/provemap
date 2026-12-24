@@ -1808,3 +1808,41 @@ fn explore_names_no_stage_that_dropped_nothing() {
         "{answer}"
     );
 }
+
+/// An export of a name binds it and uses nothing: its line is an import.
+#[test]
+fn explore_lists_a_re_export_as_an_import() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "package.json",
+            "{\"name\": \"re\", \"version\": \"1.0.0\"}\n",
+        ),
+        (
+            "src/m.ts",
+            "export function parse(s: string): number {\n  return s.length;\n}\n",
+        ),
+        (
+            "src/from.ts",
+            "export { parse as parseIt } from \"./m\";\nexport { parse } from \"./m\";\n",
+        ),
+        (
+            "src/local.ts",
+            "import { parse } from \"./m\";\nexport { parse };\n",
+        ),
+        (
+            "src/user.ts",
+            "import { parseIt } from \"./from\";\nexport const n = parseIt(\"x\");\n",
+        ),
+    ]);
+    f.run("index");
+    let answer = f.explore("src/m.ts:parse", "users").1;
+    for expected in [
+        "src/from.ts\n  -  1,2  import\n",
+        "src/local.ts\n  -  1,2  import\n",
+        "  n  2  exact  export const n = parseIt(\"x\");\n",
+        "\n1 definition, 1 line, 0 of them in tests\ncomplete by name\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?} in {answer}");
+    }
+}

@@ -124,7 +124,9 @@ pub(super) struct Edge {
 /// The edges whose targets include one of `keys`, with one statement for all of them.
 pub(super) fn edges_to(c: &Connection, keys: &[&Key]) -> Result<Vec<Edge>> {
     let mut statement = c.prepare_cached(
-        "SELECT j.key, e.site_path, e.site_start, e.site_end, e.kind, e.status, e.reason, e.decider
+        // an export specifier binds a name and uses nothing, so it is taken as an import is
+        "SELECT j.key, e.site_path, e.site_start, e.site_end,
+             iif(e.site_kind = 'references.export', 'imports', e.kind), e.status, e.reason, e.decider
          FROM json_each(?1) AS j
          CROSS JOIN edge_targets AS t ON t.path = j.value ->> 0 AND t.kind = j.value ->> 1
              AND t.qualified_name = j.value ->> 2 AND t.ordinal = j.value ->> 3
