@@ -1175,17 +1175,17 @@ it in a statement or the head of a section. So no name or path can make a defini
 
 ```text
 header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "stale" | "building")
-subject  = name SEP kind SEP path ":" N [SEP level]                 (level only in a list of users without a view)
+subject  = name SEP kind SEP path [":" N] [SEP level]               (level only in a list of users without a view)
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
 row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
 lines    = N {"," N} | N " lines"
-target   = path ":" N | "?" N | "-"                                  (in every row of `uses` and `path`, nowhere else)
+target   = path [":" N] | "?" N | "-"                                (in every row of `uses` and `path`, nowhere else)
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
          | "NOT complete, places left out" | "no users"
-open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
+open     = 2SP level [", " reason] SEP path [":" N {"," N}] [SEP "->" target] [SEP source]
 counted  = ("test lines, " | "unlinked lines, ") level ":"  then rows  2SP path SEP N " lines"
 listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
@@ -1208,6 +1208,7 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
          | "links to " target ":"                                       (files and rows follow)
 empty    = "no path from " name " to " name | "no drift in " path
+         | "not answered for " path {", " path}                       (alone or under the rows)
 routes   = "route " I " of " N ", " H " hops:"  then files and rows
          | N " open ends, nearest first:"  then open rows
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
@@ -1257,10 +1258,16 @@ SEP      = two or more spaces
   included, one row for each name and target: proven links, then `possible` ones, then unlinked names, external ones
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
   five at most (`route I of N` counts them all, up to 1,000); a chain runs through `possible` links, which its rows say.
-  When no chain reaches the goal it gives the calls on the way that could not be linked, those that leave the
-  repository apart, nearest to the goal by file, and says `no path` only when there is none. `outline` lists the
+  When no chain reaches the goal it gives the open ends on the way, nearest to the goal by file, and says `no path`
+  only when there is none: a call that could not be linked, those that leave the repository apart; a link that does
+  not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
+  export, which a chain still runs through; and a definition whose file changed (`text, changed since indexed  PATH`,
+  no line). `outline` lists the
   definitions of a file without locals, imports, fields and variants. `drift` lists the unresolved references of a
   document.
+- **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
+  and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
+  with a link to something in such a file, or to a file that is gone.
 - **Without a view** the query says what is meant: `A -> B` is a path; a query that names definitions gets their
   lines, the bodies of the first three (30 lines each, 4,000 characters together, never of a data file), the
   definitions whose names start with it, the lines of documents that mention it, and the definitions that use it

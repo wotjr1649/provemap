@@ -295,7 +295,7 @@ pub(super) fn indirect(
             found.indirect.push(Indirect {
                 rank: rank(&doc.info.role),
                 path: key.path.clone(),
-                line: def.line(files, &mut found.warnings)?,
+                line: files.stored_line(&key.path, def.name_start)?,
                 owner: subject::display(&key),
                 level: level_of(&edge.decider),
                 via: subject::display(&frontier[edge.to]),

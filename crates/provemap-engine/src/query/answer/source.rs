@@ -186,6 +186,16 @@ impl<'a> Files<'a> {
         Ok(1 + table.partition_point(|end| u64::from(u32::from_le_bytes(*end) >> 2) <= offset))
     }
 
+    /// `path:line` of an offset the graph has, or the path alone where the file is no longer the one the graph was built
+    /// from: the line it had is not where it is now.
+    pub fn place(&mut self, path: &str, offset: i64, warnings: &mut Warnings) -> Result<String> {
+        let path_token = super::render::path_token(path);
+        Ok(match self.check(path, warnings)? {
+            Some(_) => format!("{path_token}:{}", self.stored_line(path, offset)?),
+            None => path_token,
+        })
+    }
+
     /// The file when its stored facts still hold; a warning names it when they do not.
     pub fn check(&mut self, path: &str, warnings: &mut Warnings) -> Result<Option<Arc<Doc>>> {
         Ok(match self.load(path)? {

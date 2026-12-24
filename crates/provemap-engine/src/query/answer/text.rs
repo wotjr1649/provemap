@@ -235,7 +235,6 @@ struct Judge<'a> {
     /// The definitions asked about and the proven bindings that stand for them.
     known: &'a HashSet<Key>,
     targets: HashMap<Key, Target>,
-    candidates: usize,
 }
 
 impl Judge<'_> {
@@ -274,17 +273,8 @@ impl Judge<'_> {
                     .first()
                     .map_or(Verdict::Explained, |t| self.target(name, t, path)),
                 "candidate" if known => Verdict::Listed,
-                // A list cut at its limit may have left out what is asked about.
-                "candidate" if targets.len() >= self.candidates => {
-                    Verdict::Open("text", "several targets")
-                }
-                "candidate" if targets.iter().any(|t| is_binding(&t.kind)) => {
-                    Verdict::Open("text", "import not proven")
-                }
-                "candidate" if by_name_alone(&doc.info.language, site.reason.as_deref()) => {
-                    Verdict::Open("text", why(site.reason.as_deref()))
-                }
-                "candidate" => Verdict::Explained,
+                "candidate" => left_open(&doc.info.language, site.reason.as_deref(), targets)
+                    .map_or(Verdict::Explained, |why| Verdict::Open("text", why)),
                 _ if site.import => Verdict::Open("import", "not proven"),
                 _ => Verdict::Open("text", why(site.reason.as_deref())),
             };
@@ -295,6 +285,25 @@ impl Judge<'_> {
             Some(key) => self.target(name, key, path),
             None => Verdict::Unknown,
         }
+    }
+}
+
+/// Why a set of candidates does not rule out what it does not name, or `None` where it is all the site can mean. `users`
+/// and `path` both go by it: a line it leaves open is an open end of a path.
+pub(super) fn left_open(
+    language: &str,
+    reason: Option<&str>,
+    targets: &[Key],
+) -> Option<&'static str> {
+    // a list cut at its limit may have left out what is asked about
+    if targets.len() >= crate::settings::get().graph.rust.max_candidates {
+        Some("several targets")
+    } else if targets.iter().any(|t| is_binding(&t.kind)) {
+        Some("import not proven")
+    } else if by_name_alone(language, reason) {
+        Some(why(reason))
+    } else {
+        None
     }
 }
 
@@ -521,7 +530,6 @@ pub(super) fn search(
     let mut judge = Judge {
         known,
         targets: HashMap::new(),
-        candidates: crate::settings::get().graph.rust.max_candidates,
     };
     let mut by_name: HashMap<&String, Name> = HashMap::new();
     for name in names.iter().chain(own.values().flatten()) {
@@ -672,7 +680,7 @@ fn named<'t, 'n: 't>(
 
 /// Splits the functions on the way of an impact walk that have no linked user: `no user` when the only lines that
 /// name them define something, else an open end of the walk.
-pub(super) fn ends(files: &Files, lone: Vec<Key>, found: &mut Places) -> Result<()> {
+pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Result<()> {
     let mut ends = vec![];
     for key in lone {
         if let Some(def) = super::subject::def_of(files.c, &key)? {
@@ -703,12 +711,10 @@ pub(super) fn ends(files: &Files, lone: Vec<Key>, found: &mut Places) -> Result<
         let definitions: i64 = defined.query_row([&def.name], |r| r.get(0))?;
         let shown = super::subject::display(&def.key);
         if lines[def.name.as_str()] <= offset(definitions) {
-            let line = files.stored_line(&def.key.path, def.name_start)?;
-            found.no_user.push(format!(
-                "{}  {}:{line}",
-                render::name_token(&shown),
-                render::path_token(&def.key.path)
-            ));
+            let at = files.place(&def.key.path, def.name_start, &mut found.warnings)?;
+            found
+                .no_user
+                .push(format!("{}  {at}", render::name_token(&shown)));
         } else {
             found.open_ends.insert(render::name_token(&shown));
         }

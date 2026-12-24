@@ -125,9 +125,8 @@ pub(super) fn within(c: &Connection, key: &Key) -> Result<Vec<EdgeRow>> {
 
 /// `path:line` of a target; a file is its first line.
 pub(super) fn place(files: &mut Files, key: &Key, warnings: &mut Warnings) -> Result<String> {
-    let line = match super::subject::def_of(files.c, key)? {
-        Some(def) => def.line(files, warnings)?,
-        None => 1,
-    };
-    Ok(format!("{}:{line}", render::path_token(&key.path)))
+    Ok(match super::subject::def_of(files.c, key)? {
+        Some(def) => files.place(&key.path, def.name_start, warnings)?,
+        None => format!("{}:1", render::path_token(&key.path)),
+    })
 }

@@ -235,12 +235,10 @@ pub(super) fn answer(
                 listed.push((line, body));
             }
             What::Heading(path, start, text) => {
-                files.check(path, &mut warnings)?;
                 let line = format!(
-                    "{}  heading  {}:{}",
+                    "{}  heading  {}",
                     render::name_token(text),
-                    render::path_token(path),
-                    files.stored_line(path, *start)?
+                    files.place(path, *start, &mut warnings)?
                 );
                 listed.push((line, vec![]));
             }

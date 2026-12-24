@@ -156,7 +156,7 @@ pub fn answer(
         warnings,
         ..places::Places::default()
     };
-    let bound = subject::bindings(&files, &subject)?;
+    let bound = subject::bindings(&mut files, &subject, &mut found.warnings)?;
     let targets: Vec<(Key, usize)> = subject
         .targets()
         .into_iter()
@@ -216,7 +216,7 @@ pub fn answer(
         shown,
     };
     text::search(&mut files, &names, &own, &member, &known, &mut found)?;
-    text::ends(&files, lone, &mut found)?;
+    text::ends(&mut files, lone, &mut found)?;
     let mut head = vec![];
     for def in &subject.defs {
         head.push(subject::line(&mut files, def, &mut found.warnings)?);

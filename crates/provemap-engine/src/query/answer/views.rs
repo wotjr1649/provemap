@@ -103,12 +103,31 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     }
     let lines = answer.about(files, &subject)?;
     let rows = super::uses::rows(files, &subject, &mut answer.warnings)?;
+    let mut unread = BTreeSet::new();
+    for (key, _) in subject.targets() {
+        if files.check(&key.path, &mut answer.warnings)?.is_none() {
+            unread.insert(render::path_token(&key.path));
+        }
+    }
     let names: BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    let summary = format!("{} used\n", render::plural(names.len(), "name"));
+    let mut summary = String::new();
+    if unread.is_empty() || !names.is_empty() {
+        summary = format!("{} used\n", render::plural(names.len(), "name"));
+    }
+    summary += &not_answered(unread);
     Ok(Reply {
         text: answer.listing(&lines, &rows, &summary, true),
         outcome: several(&subject.defs),
     })
+}
+
+/// The line that says which files an answer could not speak for; none when it could for all.
+fn not_answered(paths: BTreeSet<String>) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let paths: Vec<String> = paths.into_iter().collect();
+    format!("not answered for {}\n", paths.join(", "))
 }
 
 fn several(defs: &[Def]) -> Outcome {
@@ -132,17 +151,32 @@ fn of_file(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let Some(path) = &file(files.c, query)? else {
         return Ok(answer.nothing(query));
     };
+    // The graph says nothing sure about what is in a file that changed.
+    if files.check(path, &mut answer.warnings)?.is_none() {
+        let line = not_answered(BTreeSet::from([render::path_token(path)]));
+        return Ok(answer.says(&line, Outcome::Answered));
+    }
     let (rows, summary) = if answer.asked.view == View::Outline {
         let rows = super::outline::rows(files, path, &mut answer.warnings)?;
         let summary = format!("{}\n", render::plural(rows.len(), "definition"));
         (rows, summary)
     } else {
-        let rows = super::drift::rows(files, path, &mut answer.warnings)?;
+        let (rows, unsure) = super::drift::rows(files, path, &mut answer.warnings)?;
+        // a link into a file that changed or is gone may no longer hold
+        let summary = not_answered(if unsure {
+            BTreeSet::from([render::path_token(path)])
+        } else {
+            BTreeSet::new()
+        });
         if rows.is_empty() {
-            let line = format!("no drift in {}\n", render::path_token(path));
+            let line = if summary.is_empty() {
+                format!("no drift in {}\n", render::path_token(path))
+            } else {
+                summary
+            };
             return Ok(answer.says(&line, Outcome::Answered));
         }
-        (rows, String::new())
+        (rows, summary)
     };
     // a path line stands above the rows, and where there are none
     let lines = if rows.is_empty() {

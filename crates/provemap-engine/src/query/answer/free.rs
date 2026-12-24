@@ -146,7 +146,7 @@ pub(super) fn overview(
         definitions.push((line, body));
     }
     let mut notes = subject::notes(files, subject, &mut warnings)?;
-    let bound = subject::bindings(files, subject)?;
+    let bound = subject::bindings(files, subject, &mut warnings)?;
     let mut keys: Vec<&Key> = subject.targets().into_iter().map(|t| t.0).collect();
     keys.extend(bound.iter().map(|b| &b.key));
     let users = users(files, &keys, &mut warnings)?;

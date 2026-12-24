@@ -1908,3 +1908,166 @@ fn explore_says_a_changed_file_it_waited_for_in_vain_is_behind() {
         assert!(!a.contains("complete by name"), "{a}");
     }
 }
+
+/// A language, its files, a path query and the line that is open on the way.
+type PathCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
+
+/// `no path` is said only where no call on the way is open. A call whose candidates were gathered by the name alone does
+/// not rule out the goal, in any language.
+#[test]
+fn explore_says_no_path_only_where_no_call_on_the_way_is_open() {
+    let cases: [PathCase; 5] = [
+        (
+            "typescript",
+            &[
+                (
+                    "src/m.ts",
+                    "export function parse(s: string) {\n  return s;\n}\n",
+                ),
+                (
+                    "src/p.ts",
+                    "export class P {\n  parse(s: string) { return s; }\n}\n",
+                ),
+                (
+                    "src/use.ts",
+                    "export async function d() {\n  const m = await import(\"./m\");\n  return m.parse(\"z\");\n}\n",
+                ),
+            ],
+            "d -> src/m.ts:parse",
+            "src/use.ts:3",
+        ),
+        (
+            "javascript",
+            &[
+                (
+                    "src/m.js",
+                    "function parse(s) {\n  return s;\n}\nfunction other() {}\nmodule.exports = { parse, other };\n",
+                ),
+                (
+                    "src/p.js",
+                    "class P {\n  parse(s) { return s; }\n}\nmodule.exports = { P };\n",
+                ),
+                (
+                    "src/use.js",
+                    "function d(m) {\n  return m.parse(\"z\");\n}\nmodule.exports = { d };\n",
+                ),
+            ],
+            "d -> src/m.js:other",
+            "src/use.js:2",
+        ),
+        (
+            "python",
+            &[
+                (
+                    "m.py",
+                    "def parse(s):\n    return s\ndef other():\n    return 1\n",
+                ),
+                (
+                    "p.py",
+                    "class P:\n    def parse(self, s):\n        return s\n",
+                ),
+                ("use.py", "def d(m):\n    return m.parse(\"z\")\n"),
+            ],
+            "d -> m.py:other",
+            "use.py:2",
+        ),
+        (
+            "go",
+            &[
+                ("go.mod", "module example.com/x\n\ngo 1.22\n"),
+                (
+                    "m/m.go",
+                    "package m\n\nfunc Parse(s string) string {\n\treturn s\n}\n\nfunc Other() {}\n",
+                ),
+                (
+                    "p.go",
+                    "package main\n\ntype P struct{}\n\nfunc (P) Parse(s string) string {\n\treturn s\n}\n",
+                ),
+                (
+                    "use.go",
+                    "package main\n\nfunc d() {\n\tx := factory()\n\tx.Parse(\"z\")\n}\n",
+                ),
+            ],
+            "d -> m/m.go:Other",
+            "use.go:5",
+        ),
+        (
+            "java",
+            &[
+                (
+                    "m/M.java",
+                    "package m;\n\npublic class M {\n    public static String parse(String s) {\n        return s;\n    }\n\n    public static void other() {}\n}\n",
+                ),
+                (
+                    "p/P.java",
+                    "package p;\n\npublic class P {\n    public String parse(String s) {\n        return s;\n    }\n}\n",
+                ),
+                (
+                    "u/Use.java",
+                    "package u;\n\npublic class Use {\n    void d() {\n        var y = factory();\n        y.parse(\"z\");\n    }\n}\n",
+                ),
+            ],
+            "Use.d -> m/M.java:other",
+            "u/Use.java:6",
+        ),
+    ];
+    for (language, files, query, at) in cases {
+        let f = Fixture::new();
+        f.files(files);
+        f.run("index");
+        let (_, path) = f.explore(query, "path");
+        assert!(!path.contains("no path"), "{language}: {path}");
+        // a set gathered by the name alone does not rule out a goal it does not hold
+        assert!(path.contains(at), "{language}: {path}");
+    }
+}
+
+/// What was read from a file that changed is stated by no view: not `no path`, `0 names used` or `no drift`, and no line
+/// number the graph had.
+#[test]
+fn explore_states_nothing_it_read_from_a_file_that_changed() {
+    let a = "import { mid } from \"./mid\";\nexport function start() {\n  mid();\n}\n";
+    let mid = "import { goal } from \"./goal\";\nexport function mid() {\n  goal();\n}\n";
+    let files = [
+        ("src/a.ts", a),
+        ("src/mid.ts", mid),
+        ("src/goal.ts", "export function goal() {}\n"),
+        ("docs/later.md", "# Later\n"),
+        ("src/g.ts", "export function g() {}\n"),
+        ("docs/gone.md", "See [g](../src/g.ts).\n"),
+    ];
+    for changed in ["src/mid.ts", "src/a.ts"] {
+        let f = Fixture::new();
+        f.files(&files);
+        f.run("index");
+        let text = if changed == "src/a.ts" { a } else { mid };
+        f.files(&[(changed, &format!("// moved down\n{text}"))]);
+        let (_, path) = f.explore("start -> goal", "path");
+        assert!(!path.contains("no path"), "{path}");
+        assert!(
+            path.contains(&format!("changed since indexed  {changed}\n")),
+            "{path}"
+        );
+    }
+    let f = Fixture::new();
+    f.files(&files);
+    f.run("index");
+    f.files(&[
+        ("src/a.ts", &format!("// moved down\n{a}")),
+        ("docs/later.md", "# Later\n\n[none](nowhere.md)\n"),
+    ]);
+    fs::remove_file(f.0.join("한글/src/g.ts")).unwrap();
+    let (_, uses) = f.explore("start", "uses");
+    assert!(!uses.contains("0 names used"), "{uses}");
+    assert!(!uses.contains("src/a.ts:2"), "{uses}");
+    assert!(uses.contains("changed since indexed: src/a.ts\n"), "{uses}");
+    let (_, outline) = f.explore("src/a.ts", "outline");
+    assert!(!outline.contains("start  2  "), "{outline}");
+    assert!(!outline.contains("definitions\n"), "{outline}");
+    assert!(outline.contains("not answered"), "{outline}");
+    for document in ["docs/later.md", "docs/gone.md"] {
+        let (_, drift) = f.explore(document, "drift");
+        assert!(!drift.contains("no drift"), "{drift}");
+        assert!(drift.contains("not answered"), "{drift}");
+    }
+}

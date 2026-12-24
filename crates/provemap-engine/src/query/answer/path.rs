@@ -5,7 +5,9 @@ use super::listing::Row;
 use super::places::{level_of, why};
 use super::source::{Files, Warnings};
 use super::subject::Subject;
+use super::text::left_open;
 use super::*;
+use std::fmt::Write as _;
 
 /// Routes printed, and routes counted before the search stops.
 pub(super) const SHOWN: usize = 5;
@@ -28,8 +30,9 @@ struct Link {
 
 struct Open {
     path: String,
-    start: i64,
-    reason: Option<String>,
+    /// The offset of the call; none where the file changed, and what it calls now is not known.
+    start: Option<i64>,
+    reason: &'static str,
     /// Links from A to the definition that holds the call.
     hops: usize,
 }
@@ -143,6 +146,22 @@ fn out_of(
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
     let (mut links, mut open) = (vec![], vec![]);
+    let language = match files.load(&key.path)? {
+        Ok(doc) if !doc.changed => doc.info.language.clone(),
+        // A file that is gone calls nothing. Of one that changed, or cannot be read, nothing stored holds: it is open.
+        read => {
+            files.check(&key.path, warnings)?;
+            if !matches!(read, Err("missing")) {
+                open.push(Open {
+                    path: key.path.clone(),
+                    start: None,
+                    reason: "changed since indexed",
+                    hops,
+                });
+            }
+            return Ok((links, open));
+        }
+    };
     let edges = if HOLDERS.contains(&key.kind.as_str()) {
         let every = EdgeFilter {
             locals: true,
@@ -172,8 +191,8 @@ fn out_of(
             if call && !matches!(edge.reason.as_deref(), Some("external" | "outside_root")) {
                 open.push(Open {
                     path: edge.path,
-                    start: edge.start,
-                    reason: edge.reason,
+                    start: Some(edge.start),
+                    reason: why(edge.reason.as_deref()),
                     hops,
                 });
             }
@@ -195,11 +214,28 @@ fn out_of(
         if local && matches!(edge.kind.as_str(), "calls" | "function_call") {
             open.push(Open {
                 path: edge.path,
-                start: edge.start,
-                reason: Some("callback".to_owned()),
+                start: Some(edge.start),
+                reason: "callback",
                 hops,
             });
             continue;
+        }
+        // A link that may miss what it does not name is followed and is an open end too. A binding is walked no
+        // further, so what it stands for is open as well.
+        let unsure = if edge.status != "resolved" {
+            left_open(&language, edge.reason.as_deref(), &targets)
+        } else if targets.iter().any(|t| is_binding(&t.kind)) {
+            Some("import not proven")
+        } else {
+            None
+        };
+        if let Some(reason) = unsure {
+            open.push(Open {
+                path: edge.path.clone(),
+                start: Some(edge.start),
+                reason,
+                hops,
+            });
         }
         for to in targets {
             if &to != key && !is_local(c, &to)? {
@@ -213,10 +249,6 @@ fn out_of(
                 });
             }
         }
-    }
-    // nothing of a file that changed holds
-    if (!links.is_empty() || !open.is_empty()) && files.check(&key.path, warnings)?.is_none() {
-        return Ok((vec![], vec![]));
     }
     Ok((links, open))
 }
@@ -375,19 +407,14 @@ fn ends(
     let count = open.len();
     let mut rows = vec![];
     for end in open.into_iter().take(ENDS_SHOWN) {
-        let Some(doc) = files.check(&end.path, warnings)? else {
-            continue;
-        };
-        let line = files.stored_line(&end.path, end.start)?;
-        rows.push(format!(
-            "  text, {}  {}:{line}  {}",
-            match end.reason.as_deref() {
-                Some("callback") => "callback",
-                reason => why(reason),
-            },
-            render::path_token(&end.path),
-            render::source(&doc, line)
-        ));
+        let mut row = format!("  text, {}  {}", end.reason, render::path_token(&end.path));
+        if let Some(start) = end.start
+            && let Some(doc) = files.check(&end.path, warnings)?
+        {
+            let line = files.stored_line(&end.path, start)?;
+            let _ = write!(row, ":{line}  {}", render::source(&doc, line));
+        }
+        rows.push(row);
     }
     Ok(Found::Open { rows, count })
 }

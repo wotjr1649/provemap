@@ -92,7 +92,11 @@ pub(super) struct Bound {
 }
 
 /// The proven bindings of the definitions, followed to a fixed point: a re-export of a renaming renames again.
-pub(super) fn bindings(files: &Files, subject: &Subject) -> Result<Vec<Bound>> {
+pub(super) fn bindings(
+    files: &mut Files,
+    subject: &Subject,
+    warnings: &mut Warnings,
+) -> Result<Vec<Bound>> {
     let c = files.c;
     let mut known: HashMap<Key, usize> = subject
         .targets()
@@ -132,11 +136,10 @@ pub(super) fn bindings(files: &Files, subject: &Subject) -> Result<Vec<Bound>> {
             let renames = def.name != subject.defs[of].name && def.name != "default";
             let note = if renames {
                 Some(format!(
-                    "{} is an alias of {} ({}:{})",
+                    "{} is an alias of {} ({})",
                     render::name_token(&def.name),
                     render::name_token(&display(&subject.defs[of].key)),
-                    render::path_token(&key.path),
-                    files.stored_line(&key.path, def.name_start)?
+                    files.place(&key.path, def.name_start, warnings)?
                 ))
             } else {
                 None
@@ -216,20 +219,8 @@ pub(super) fn display(key: &Key) -> String {
     parts[parts.len().saturating_sub(shown)..].join(separator)
 }
 
-impl Def {
-    /// The line the graph has the definition at. A file that changed since is named by a warning.
-    pub fn line(&self, files: &mut Files, warnings: &mut Warnings) -> Result<usize> {
-        files.check(&self.key.path, warnings)?;
-        files.stored_line(&self.key.path, self.name_start)
-    }
-}
-
 fn place(files: &mut Files, def: &Def, warnings: &mut Warnings) -> Result<String> {
-    Ok(format!(
-        "{}:{}",
-        render::path_token(&def.key.path),
-        def.line(files, warnings)?
-    ))
+    files.place(&def.key.path, def.name_start, warnings)
 }
 
 /// `name  kind  path:line`
