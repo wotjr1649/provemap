@@ -201,10 +201,11 @@ impl<'a> Files<'a> {
         })
     }
 
-    /// Whether a file the graph holds, which is not read now for `why`, has changed by that: it is past the size cap,
-    /// or no encoding reads it and one did when it was indexed. One that cannot be opened proves nothing.
+    /// Whether a file the graph holds, which is not read now for `why`, has changed by that: it is past the size cap or
+    /// no file any more, or no encoding reads it and one did when it was indexed. One that cannot be opened proves
+    /// nothing.
     pub fn changed_since(&self, path: &str, why: &str) -> Result<bool> {
-        if !matches!(why, "too_large" | "unsupported_encoding") {
+        if !matches!(why, "too_large" | "not_a_file" | "unsupported_encoding") {
             return Ok(false);
         }
         let indexed: Option<String> = self

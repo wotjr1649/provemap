@@ -2818,7 +2818,7 @@ fn explore_names_a_file_that_was_text_and_is_binary_now() {
 
 #[test]
 fn explore_says_stale_where_a_file_it_holds_is_no_text_any_more() {
-    for why in ["unsupported_encoding", "too_large"] {
+    for why in ["unsupported_encoding", "too_large", "not_a_file"] {
         let f = Fixture::new();
         f.files(&[
             ("src/t.ts", "export function target() {}\n"),
@@ -2829,11 +2829,15 @@ fn explore_says_stale_where_a_file_it_holds_is_no_text_any_more() {
             ("docs/d.md", "[c](../src/v.ts#caller)\n"),
         ]);
         f.run("index");
-        let bytes = match why {
-            "too_large" => vec![b' '; 5 << 20],
-            _ => SEGMENT.to_vec(),
-        };
-        fs::write(f.0.join("한글/src/v.ts"), bytes).unwrap();
+        let path = f.0.join("한글/src/v.ts");
+        match why {
+            "too_large" => fs::write(&path, vec![b' '; 5 << 20]).unwrap(),
+            "not_a_file" => {
+                fs::remove_file(&path).unwrap();
+                fs::create_dir(&path).unwrap();
+            }
+            _ => fs::write(&path, SEGMENT).unwrap(),
+        }
         for (query, view) in [
             ("target", "users"),
             ("target", ""),
