@@ -1320,10 +1320,14 @@ SEP      = two or more spaces
   the rule that leaves a line of `users` open, or that ends at an import or export, which a chain still runs through;
   and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
-  in Python), the initializers of its fields and those of what it extends, as far as that is linked, and a chain runs
-  through them; a class in a file that changed is read for none of this, so that it is such an open end, and a getter,
-  a setter and a `static` member are none of these. Where the goal is one of these of the class the chain starts at, or
-  a class that one extends, the route has no hop: a `0 hops` route for each such goal, which names it.
+  in Python) and the initializers of its fields, which are reached as the class is; a getter, a setter, a `static` member
+  and a function that is the value of a field are none of these, and a class in a file that changed is read for none of
+  this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
+  the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
+  only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
+  as a call is, and one that a value holds is a `callback` one. No heritage of Python is linked, so no chain runs into a
+  base there. Where the goal is the constructor or a field of the class the chain starts at, the route has no hop: a
+  `0 hops` route for each such goal, which names it.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is
@@ -1331,7 +1335,9 @@ SEP      = two or more spaces
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
-  most; a part where only a token is missing is not among them). In the walk of `impact` a function with no linked user
+  most; a part where only a token is missing is not among them). An indirect user of `impact` has the level of the weakest
+  link between it and what is asked about, `scoped` where one of those is.
+  In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a

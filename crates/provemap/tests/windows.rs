@@ -4080,6 +4080,135 @@ fn explore_says_no_path_only_where_none_is_written() {
     assert!(!away.contains("open end"), "{away}");
 }
 
+/// A base class is reached through the heritage clause, a hop with its own line and level: no chain reads stronger than
+/// that step.
+#[test]
+fn explore_path_takes_a_base_class_as_a_hop_of_its_own() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/goal.ts", "export function goal() {}\n"),
+        (
+            "src/b1.ts",
+            "import { goal } from \"./goal\";\nexport class Base { constructor() { goal(); } }\n",
+        ),
+        ("src/b2.ts", "export class Base { constructor() {} }\n"),
+        (
+            "src/barrel.ts",
+            "export * from \"./b1\";\nexport * from \"./b2\";\n",
+        ),
+        (
+            "src/child.ts",
+            "import { Base } from \"./barrel\";\nexport class Child extends Base {}\n\
+             export function mk() { return new Child(); }\n",
+        ),
+        (
+            "src/other.ts",
+            "import { Gone } from \"./goal\";\nexport class Lost extends Gone {}\n\
+             export function lose() { new Lost(); }\n\
+             function mix() { return class {}; }\nexport const Made = mix();\n\
+             export class Held extends Made {}\nexport function hold() { new Held(); }\n\
+             export function name(c: unknown) { return c instanceof Child; }\n\
+             import { Child } from \"./child\";\n",
+        ),
+    ]);
+    f.run("index");
+    // the base is one of two: the hop to it says so, between hops that are proven
+    let (_, made) = f.explore("mk -> goal", "path");
+    assert!(
+        made.contains(
+            "\nroute 1 of 1, 3 hops:\nsrc/child.ts\n  Child  3  exact  ->src/child.ts:2  "
+        ),
+        "{made}"
+    );
+    assert!(
+        made.contains("\n  Base  2  possible  ->src/b1.ts:2  "),
+        "{made}"
+    );
+    assert!(
+        made.contains("\nsrc/b1.ts\n  goal  2  exact  ->src/goal.ts:1  "),
+        "{made}"
+    );
+    let (_, asked) = f.explore("Child -> goal", "path");
+    assert!(
+        asked.contains("\nroute 1 of 1, 2 hops:\nsrc/child.ts\n  Base  2  possible  "),
+        "{asked}"
+    );
+    // a base that is not linked, and one that a value holds, are open ends and no way on
+    for (query, open) in [
+        (
+            "lose -> goal",
+            "\n  text, target not found  src/other.ts:2  ",
+        ),
+        ("hold -> goal", "\n  text, callback  src/other.ts:6  "),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nno linked path from "), "{query}: {path}");
+        assert!(path.contains(open), "{query}: {path}");
+    }
+    // naming a class makes nothing, so it leads into no base
+    let (_, named) = f.explore("name -> goal", "path");
+    assert!(named.contains("\nno linked path from "), "{named}");
+}
+
+/// Naming a class and making one of it are one way into what the class itself holds, and only making leads on to what
+/// it extends.
+#[test]
+fn explore_path_gives_a_class_named_and_made_one_route() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export function goal() {}\nexport function other() {}\n\
+         export class Base { constructor() { other(); } }\n\
+         export class C extends Base { static make() {} static { goal(); } }\n\
+         export function mk() { C.make(); new C(); }\n",
+    )]);
+    f.run("index");
+    for query in ["mk -> goal", "mk -> other"] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nroute 1 of 1, "), "{query}: {path}");
+    }
+}
+
+/// A function that is the value of a field is held by the object, not run by making it.
+#[test]
+fn explore_path_runs_no_function_a_field_only_holds() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export function held() {}\nexport function run() {}\n\
+         export class C {\n  arrow = () => held();\n  other = function () { held(); };\n  x = [1].map(() => run());\n}\n\
+         export function mk() { return new C(); }\nexport function use(c: C) { c.arrow(); }\n",
+    )]);
+    f.run("index");
+    for query in ["mk -> held", "C -> held"] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nno linked path from "), "{query}: {path}");
+    }
+    // what an initializer runs while the object is made is run
+    let (_, path) = f.explore("mk -> run", "path");
+    assert!(path.contains("\nroute 1 of 1, 2 hops:\n"), "{path}");
+}
+
+/// An indirect user is no surer than the weakest link between it and what is asked about.
+#[test]
+fn explore_impact_gives_an_indirect_user_the_weakest_level_of_its_chain() {
+    let f = Fixture::new();
+    f.files(&[(
+        "c.ts",
+        "export class C {\n  static target() {}\n  static direct() { this.target(); }\n}\n\
+         export function mid() { C.direct(); }\nexport function top() { mid(); }\n",
+    )]);
+    f.run("index");
+    let (_, impact) = f.explore("C.target", "impact");
+    for row in [
+        "\n  C.direct  3  scoped  ",
+        "\n  mid  5  scoped  via C.direct\n",
+        "\n  top  6  scoped  via mid\n",
+    ] {
+        assert!(impact.contains(row), "{row}: {impact}");
+    }
+}
+
 /// What making one of the class a chain starts at runs is reached without a call.
 #[test]
 fn explore_reaches_what_making_the_class_it_starts_at_runs() {
@@ -4094,14 +4223,16 @@ fn explore_reaches_what_making_the_class_it_starts_at_runs() {
     f.run("index");
     let (_, made) = f.explore("Fresh -> mark", "path");
     assert!(made.contains("\nroute 1 of 1, 1 hop:\n"), "{made}");
-    for (query, goal) in [
-        ("Box -> Box.constructor", "Box.constructor  a.ts:2"),
-        ("Lid -> Box.constructor", "Box.constructor  a.ts:2"),
-        ("Lid -> Box", "Box  a.ts:2"),
-    ] {
+    let (_, own) = f.explore("Box -> Box.constructor", "path");
+    assert!(
+        own.contains("\nroute 1 of 1, 0 hops: Box.constructor  a.ts:2\n"),
+        "{own}"
+    );
+    // a base class is one hop away, by the line that extends it
+    for query in ["Lid -> Box.constructor", "Lid -> Box"] {
         let (_, path) = f.explore(query, "path");
-        let route = format!("\nroute 1 of 1, 0 hops: {goal}\n");
-        assert!(path.contains(&route), "{query}: {path}");
+        let route = "\nroute 1 of 1, 1 hop:\na.ts\n  Box  3  exact  ->a.ts:2  ";
+        assert!(path.contains(route), "{query}: {path}");
     }
 }
 
@@ -4116,8 +4247,8 @@ fn explore_counts_and_names_every_goal_that_making_the_start_reaches() {
     f.run("index");
     let (_, path) = f.explore("Box -> constructor", "path");
     for route in [
-        "\nroute 1 of 2, 0 hops: Base.constructor  a.ts:1\n",
-        "\nroute 2 of 2, 0 hops: Box.constructor  a.ts:2\n",
+        "\nroute 1 of 2, 0 hops: Box.constructor  a.ts:2\n",
+        "\nroute 2 of 2, 1 hop:\na.ts\n  Base  2  exact  ->a.ts:1  ",
     ] {
         assert!(path.contains(route), "{path}");
     }

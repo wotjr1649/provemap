@@ -289,15 +289,22 @@ pub(super) fn indirect(
     let mut seen: HashSet<Key> = asked.iter().map(|&key| key.clone()).collect();
     let mut owners = Owners::default();
     let mut frontier = vec![];
+    // how sure the chain from each user to what is asked about is: that of its weakest link
+    let mut chain: HashMap<Key, &'static str> = HashMap::new();
     for edge in edges_to(c, &asked)? {
         if edge.status == "resolved"
             && edge.kind != "imports"
             && let Some(doc) = files.check(&edge.path, &mut found.warnings)?
             && let Some(key) = owner(c, &mut owners, &edge.path, edge.start, edge.end)?
-            && seen.insert(key.clone())
-            && !doc.in_test(offset(edge.start))
         {
-            frontier.push(key);
+            // of a direct user's links any one will do
+            let best = chain.entry(key.clone()).or_insert("scoped");
+            if level_of(&edge.decider) == "exact" {
+                *best = "exact";
+            }
+            if seen.insert(key.clone()) && !doc.in_test(offset(edge.start)) {
+                frontier.push(key);
+            }
         }
     }
     let mut lone = vec![];
@@ -322,13 +329,18 @@ pub(super) fn indirect(
                 continue;
             };
             let at = offset(def.name_start);
+            let level = match chain.get(&frontier[edge.to]) {
+                Some(&"scoped") => "scoped",
+                _ => level_of(&edge.decider),
+            };
+            chain.insert(key.clone(), level);
             found.indirect.push(Indirect {
                 rank: rank(&doc.info.role),
                 cut: rank(role_at(&doc.info.role, &doc.info.tests, at)),
                 path: key.path.clone(),
                 line: files.stored_line(&key.path, def.name_start)?,
                 owner: subject::display(&key),
-                level: level_of(&edge.decider),
+                level,
                 via: subject::display(&frontier[edge.to]),
                 hop,
             });
