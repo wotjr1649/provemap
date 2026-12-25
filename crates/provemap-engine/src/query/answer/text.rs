@@ -616,6 +616,9 @@ pub(super) fn search(
     let mut data = (0, 0);
     for (doc, at) in &hits {
         let path = &doc.path;
+        if doc.changed {
+            found.warnings.changed(path);
+        }
         if doc.info.role == role::DATA {
             if is_source(path) {
                 found.warnings.unread(path, "language not indexed");
@@ -624,9 +627,6 @@ pub(super) fn search(
                 data = (data.0 + lines.len(), data.1 + 1);
             }
             continue;
-        }
-        if doc.changed {
-            found.warnings.changed(path);
         }
         if named(doc.text(), &containers).next().is_some() {
             found.near.insert(path.clone());

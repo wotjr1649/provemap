@@ -1234,7 +1234,8 @@ SEP      = two or more spaces
   (a proven import or re-export, which binds and is not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
   `callback` (a call of a parameter or a variable, in an open end of `path`),
-  `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
+  `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`,
+  `not checked` (there, and not looked into: nothing says that it changed).
   A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level: `file not found`,
   `anchor not found`, `case differs`, `line out of range` or `target not found`.
 - **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
@@ -1278,7 +1279,7 @@ SEP      = two or more spaces
   only when there is none: a call that could not be linked, those that leave the repository apart; a link that does
   not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
   export, which a chain still runs through; and a definition whose file changed or is gone (`text, changed since
-  indexed  PATH`, no line). `outline` lists the
+  indexed  PATH`, no line; `text, not checked` where the file cannot be read and nothing says it changed). `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
   is under `no user` only when no line but its definitions names it and it is no member: a constructor, a `drop` or a
@@ -1292,7 +1293,7 @@ SEP      = two or more spaces
   graph holds and the disk no longer has is `file not found`. `#L3-L99` is checked by its first line alone. Images,
   HTML links, links that end with `/` or carry `?query`, and root-relative ones (`/docs/x.md`) are no references of
   `drift`, so `no drift` says nothing of them. `uses` of a document, or of `PATH:N`, lists the links written there,
-  one to something the graph does not hold as `not linked`.
+  one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
   slash, in another case. A view asked about what it does not take says what the query names and what takes it.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)

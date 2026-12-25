@@ -2885,6 +2885,157 @@ fn explore_takes_what_it_cannot_read_and_never_could_for_unchanged() {
 }
 
 #[test]
+fn explore_drift_calls_nothing_changed_that_did_not() {
+    let f = Fixture::new();
+    f.files(&[
+        ("build/out.js", "a\nb\nc\nd\n"),
+        ("src/big.ts", ""),
+        ("media/seg.ts", ""),
+        ("src/t.ts", "export function target() {}\n"),
+        (
+            "docs/d.md",
+            "[a](../build/out.js#L3) [b](../src/big.ts#L1) [c](../media/seg.ts#L1) [d](../src#x) [e](../src/t.ts#L1)\n",
+        ),
+        ("docs/notes.md", "See `src/a.ts#alpha` for it.\n"),
+        ("docs/src/a.ts", "export function alpha() {}\n"),
+    ]);
+    fs::write(f.0.join("한글/src/big.ts"), vec![b' '; 5 << 20]).unwrap();
+    fs::write(f.0.join("한글/media/seg.ts"), SEGMENT).unwrap();
+    f.run("index");
+    for doc in ["docs/d.md", "docs/notes.md"] {
+        let (_, uses) = f.explore(doc, "uses");
+        assert!(uses.contains("graph 1, current\n"), "{uses}");
+        assert!(!uses.contains("changed since indexed"), "{uses}");
+    }
+    let (_, uses) = f.explore("docs/d.md", "uses");
+    assert_eq!(uses.matches("text, not linked").count(), 5, "{uses}");
+    let (_, drift) = f.explore("docs/d.md", "drift");
+    assert!(drift.contains("\nno drift in docs/d.md\n"), "{drift}");
+    // the name in a file the graph did not link to it was not looked for
+    let (_, uses) = f.explore("docs/notes.md", "uses");
+    assert!(uses.contains("text, not checked"), "{uses}");
+}
+
+#[test]
+fn explore_drift_names_the_changed_file_it_cannot_answer_for() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/v.ts", "export function caller() {}\n"),
+        ("src/w.ts", "export function other() {}\n"),
+        ("docs/l.md", "[l](../src/v.ts#L99)\n"),
+        ("docs/m.md", "See `src/w.ts#later_name` for it.\n"),
+        ("docs/n.md", "[n](new.md#part)\n"),
+    ]);
+    f.run("index");
+    f.files(&[
+        ("src/v.ts", "export function caller() {}\n// more\n"),
+        ("src/w.ts", "export function later_name() {}\n"),
+        ("docs/new.md", "# Part\n"),
+    ]);
+    for (doc, changed) in [
+        ("docs/l.md", "src/v.ts"),
+        ("docs/m.md", "src/w.ts"),
+        ("docs/n.md", "docs/new.md"),
+    ] {
+        for view in ["drift", "uses"] {
+            let (_, said) = f.explore(doc, view);
+            assert!(said.contains("graph 1, stale\n"), "{said}");
+            assert!(said.contains("changed since indexed: "), "{said}");
+            assert!(said.contains(changed), "{said}");
+        }
+    }
+}
+
+#[test]
+fn explore_counts_no_changed_data_file_under_current() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        ("data/list.csv", "a\n"),
+    ]);
+    f.run("index");
+    f.files(&[("data/list.csv", "target\nquux_word\n")]);
+    for (query, view) in [("target", "users"), ("quux_word", "")] {
+        let (_, said) = f.explore(query, view);
+        assert!(said.contains("data files: 1 line"), "{said}");
+        assert!(said.contains("graph 1, stale\n"), "{said}");
+        assert!(
+            said.contains("changed since indexed: data/list.csv"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn explore_lists_no_link_into_a_changed_file_under_current() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/v.ts", "export function caller() {}\n"),
+        ("docs/d.md", "[c](../src/v.ts#caller) [f](../src/v.ts)\n"),
+    ]);
+    f.run("index");
+    for (change, says) in [
+        (
+            Some("export function renamed() {}\n"),
+            "changed since indexed: src/v.ts",
+        ),
+        (None, "not read (missing): src/v.ts"),
+    ] {
+        match change {
+            Some(text) => f.files(&[("src/v.ts", text)]),
+            None => fs::remove_file(f.0.join("한글/src/v.ts")).unwrap(),
+        }
+        let (_, said) = f.explore("src/v.ts", "users");
+        assert!(said.contains("links to src/v.ts:"), "{said}");
+        assert!(said.contains("graph 1, stale\n"), "{said}");
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
+fn explore_path_says_no_change_of_a_file_it_could_not_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function goal() {}\n"),
+        (
+            "src/b.ts",
+            "import { goal } from \"./t\";\nexport function mid() {\n  goal();\n}\n",
+        ),
+        (
+            "src/a.ts",
+            "import { mid } from \"./b\";\nexport function top() {\n  mid();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("한글/src/b.ts"))
+        .unwrap();
+    let (_, said) = f.explore("top -> goal", "path");
+    assert!(said.contains("graph 1, current\n"), "{said}");
+    assert!(said.contains("text, not checked  src/b.ts"), "{said}");
+    assert!(!said.contains("changed since indexed"), "{said}");
+    drop(locked);
+}
+
+#[test]
+fn explore_overview_lists_no_line_of_a_changed_document_under_current() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        ("docs/d.md", "target is here.\n"),
+    ]);
+    f.run("index");
+    f.files(&[("docs/d.md", "moved.\ntarget is here.\n")]);
+    let (_, said) = f.explore("target", "");
+    assert!(said.contains("document  docs/d.md:2"), "{said}");
+    assert!(said.contains("graph 1, stale\n"), "{said}");
+    assert!(said.contains("changed since indexed: docs/d.md"), "{said}");
+}
+
+#[test]
 fn explore_says_which_folder_it_could_not_list() {
     use std::os::windows::fs::OpenOptionsExt;
     // what lets a folder be opened at all

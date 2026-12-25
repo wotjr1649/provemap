@@ -217,6 +217,14 @@ impl<'a> Files<'a> {
         Ok(indexed.is_some_and(|status| status != why))
     }
 
+    /// Whether the file is not read now and nothing says that it changed.
+    pub fn unproven(&mut self, path: &str) -> Result<bool> {
+        Ok(match self.load(path)? {
+            Err(why) => why != "missing" && !self.changed_since(path, why)?,
+            Ok(_) => false,
+        })
+    }
+
     /// The file when its stored facts still hold; a warning names it when they do not.
     pub fn check(&mut self, path: &str, warnings: &mut Warnings) -> Result<Option<Arc<Doc>>> {
         Ok(match self.load(path)? {

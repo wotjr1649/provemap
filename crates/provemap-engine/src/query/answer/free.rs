@@ -120,6 +120,10 @@ fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<(St
             .map(|at| doc.line(at))
             .collect();
         if !lines.is_empty() {
+            // the lines are those of the file as it is now
+            if doc.changed {
+                found.warnings.changed(&doc.path);
+            }
             let lines: Vec<usize> = lines.into_iter().collect();
             let row = format!(
                 "  document  {}:{}",
@@ -363,6 +367,9 @@ pub(super) fn text(
         if at.is_empty() {
             continue;
         }
+        if doc.changed {
+            found.warnings.changed(&doc.path);
+        }
         if doc.info.role == role::DATA {
             if is_source(&doc.path) {
                 found.warnings.unread(&doc.path, "language not indexed");
@@ -370,9 +377,6 @@ pub(super) fn text(
                 data = (data.0 + at.len(), data.1 + 1);
             }
             continue;
-        }
-        if doc.changed {
-            found.warnings.changed(&doc.path);
         }
         unindexed |= doc.unindexed;
         let level = if doc.unindexed {

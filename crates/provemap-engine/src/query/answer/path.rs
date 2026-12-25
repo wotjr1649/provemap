@@ -156,10 +156,15 @@ fn out_of(
         // is open. What a file that is gone held may be elsewhere now.
         _ => {
             files.check(&key.path, warnings)?;
+            let reason = if files.unproven(&key.path)? {
+                "not checked"
+            } else {
+                "changed since indexed"
+            };
             open.push(Open {
                 path: key.path.clone(),
                 start: None,
-                reason: "changed since indexed",
+                reason,
                 hops,
                 names_goal: false,
             });

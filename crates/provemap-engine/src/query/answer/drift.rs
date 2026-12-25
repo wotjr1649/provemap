@@ -2,9 +2,10 @@
 
 use super::listing::Row;
 use super::places::{Places, level_of, why};
-use super::source::{Files, Warnings};
+use super::source::{Doc, Files, Warnings};
 use super::views::{self, Named};
 use super::*;
+use std::sync::Arc;
 
 fn what(reason: &str) -> &'static str {
     match reason {
@@ -24,6 +25,22 @@ enum Now {
     Held,
     /// A file changed since indexing may hold it.
     Unknown,
+    /// What it names is there, but not looked into, and nothing says it changed.
+    Unchecked,
+}
+
+/// The files that are not what the graph was built from, new ones included.
+fn behind<'f>(files: &'f mut Files, warnings: &mut Warnings) -> Result<&'f [Arc<Doc>]> {
+    if files.behind.is_none() {
+        let mut found = Places {
+            warnings: std::mem::take(warnings),
+            ..Places::default()
+        };
+        let docs = super::text::load(files, &mut found)?;
+        *warnings = found.warnings;
+        files.behind = Some(docs.into_iter().filter(|d| d.changed).collect());
+    }
+    Ok(files.behind.as_deref().unwrap_or_default())
 }
 
 /// A reference written in `from` that the graph could not follow: `name` as written, a link or a mention.
@@ -41,22 +58,18 @@ fn now(
         .map_or((name, None), |(base, fragment)| (base, Some(fragment)));
     // a name the graph found no definition for: a file that changed, or a new one, may have it now
     if reason == "no_such_target" && !(link && fragment.is_some()) {
-        if files.behind.is_none() {
-            let mut found = Places {
-                warnings: std::mem::take(warnings),
-                ..Places::default()
-            };
-            let docs = super::text::load(files, &mut found)?;
-            *warnings = found.warnings;
-            files.behind = Some(docs.into_iter().filter(|d| d.changed).collect());
-        }
         let word = name
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
             .find(|word| !word.is_empty())
             .unwrap_or(name);
-        let mut behind = files.behind.iter().flatten();
-        let held = behind.any(|d| super::text::occurrences(d.text(), word).next().is_some());
-        return Ok(if held { Now::Unknown } else { broken });
+        let mut answer = broken;
+        for doc in behind(files, warnings)? {
+            if super::text::occurrences(doc.text(), word).next().is_some() {
+                warnings.changed(&doc.path);
+                answer = Now::Unknown;
+            }
+        }
+        return Ok(answer);
     }
     let (base, numbered) = match base.rsplit_once(':') {
         Some((base, line)) if line.parse::<usize>().is_ok() => (base, true),
@@ -98,20 +111,30 @@ fn now(
             broken = Now::Broken(what("missing_file"));
         }
     }
-    Ok(match (reason, found) {
-        ("missing_file" | "case_mismatch", None) => broken,
-        ("missing_file" | "case_mismatch", Some((wanted, named))) => {
-            let (Named::Indexed(path) | Named::Disk(path) | Named::Folder(path)) = named;
-            if wanted.as_deref() != Some(path.trim_end_matches('/')) {
-                Now::Broken(what("case_mismatch"))
-            } else if fragment.is_some() || numbered {
-                Now::Unknown
-            } else {
-                Now::Held
-            }
+    let Some((wanted, named)) = found else {
+        return Ok(broken);
+    };
+    let (Named::Indexed(path) | Named::Disk(path) | Named::Folder(path)) = &named;
+    let absent = matches!(reason, "missing_file" | "case_mismatch");
+    let exact = wanted.as_deref() == Some(path.trim_end_matches('/'));
+    if !exact && (absent || !matches!(named, Named::Indexed(_))) {
+        return Ok(Now::Broken(what("case_mismatch")));
+    }
+    let within = fragment.is_some() || numbered;
+    Ok(match &named {
+        // a new file may hold what is named in it; another that the graph does not hold, or a folder, is no drift
+        Named::Disk(path) if within && behind(files, warnings)?.iter().any(|d| d.path == *path) => {
+            warnings.changed(path);
+            Now::Unknown
         }
-        (_, Some((_, Named::Indexed(path)))) => match files.load(&path)? {
-            Ok(doc) if !doc.changed => {
+        Named::Disk(_) | Named::Folder(_) => Now::Held,
+        Named::Indexed(_) if absent && !within => Now::Held,
+        Named::Indexed(path) => match files.check(path, warnings)? {
+            None if files.unproven(path)? => Now::Unchecked,
+            None => Now::Unknown,
+            // found beside the document, where the graph has no link: the name or line in it is not looked for
+            Some(_) if absent => Now::Unchecked,
+            Some(doc) => {
                 // `#L12` and `#L12-L20` name lines, as the web pages of a repository do
                 let line = fragment
                     .and_then(|f| f.strip_prefix('L'))
@@ -129,9 +152,7 @@ fn now(
                     _ => broken,
                 }
             }
-            _ => Now::Unknown,
         },
-        _ => Now::Unknown,
     })
 }
 
@@ -224,12 +245,15 @@ pub(super) fn rows(
             Some(Now::Broken(why)) => Some(why),
             Some(Now::Held) if drifted => continue,
             Some(Now::Held) => Some("not linked"),
-            Some(Now::Unknown) => {
+            Some(now @ (Now::Unknown | Now::Unchecked)) => {
                 unsure = true;
                 if drifted {
                     continue;
                 }
-                Some("changed since indexed")
+                Some(match now {
+                    Now::Unchecked => "not checked",
+                    _ => "changed since indexed",
+                })
             }
         };
         // `drift` says why in the place of a level and has no target; `uses` has both

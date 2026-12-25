@@ -76,6 +76,10 @@ pub(super) fn answer(
     budget: usize,
 ) -> Result<Option<Reply>> {
     let keys = target(files, query, named)?;
+    // what is listed leads into this file: one that is not as it was indexed makes the answer say so
+    if let Some(key) = keys.first() {
+        files.check(&key.path, &mut warnings)?;
+    }
     let mut rows: BTreeMap<(u8, String, usize), Row> = BTreeMap::new();
     for edge in places::edges_to(files.c, &keys.iter().collect::<Vec<_>>())? {
         let Some(doc) = files.check(&edge.path, &mut warnings)? else {
