@@ -136,34 +136,15 @@ impl Wrong {
 }
 
 impl Question {
-    /// The call today's tools get: the recorded one, or the one the view stands for. Today has no path or outline.
-    pub fn call(&self) -> Option<Call> {
-        if let Some(c) = &self.today {
-            return Some(c.clone());
+    /// The `explore` call of the question. `today` is not asked: it names tools that are gone.
+    pub fn call(&self) -> Call {
+        let mut args = json!({"query": self.query});
+        if let Some(view) = &self.view {
+            args["view"] = json!(view);
         }
-        let relations = |mut args: Value| {
-            args["target"] = json!(self.query);
-            Some(Call {
-                tool: "relations".into(),
-                args,
-            })
-        };
-        match self.view.as_deref() {
-            None if self.kind == "Q8" => {
-                relations(json!({"direction":"in","kinds":["doc_symbol","doc_file","doc_link"]}))
-            }
-            None => Some(Call {
-                tool: "explore".into(),
-                args: json!({"query": self.query}),
-            }),
-            Some("users") => relations(json!({"direction":"in"})),
-            Some("uses") => relations(json!({"direction":"out"})),
-            Some("impact") => relations(json!({"direction":"in","depth":2})),
-            Some("drift") => Some(Call {
-                tool: "drift".into(),
-                args: json!({"paths":[self.query]}),
-            }),
-            Some(_) => None,
+        Call {
+            tool: "explore".into(),
+            args,
         }
     }
 }

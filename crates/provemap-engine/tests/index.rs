@@ -6,7 +6,8 @@ mod git_support;
 use common::{dump, full_dump, indexer, put, rust_indexer, tmp};
 use git_support::git;
 use provemap_engine::confine::Root;
-use provemap_engine::fresh::read_fresh;
+use provemap_engine::fresh::{Freshness, read_fresh};
+use provemap_engine::query::answer::{self, Cache, View};
 use provemap_engine::store::{self, Reader};
 use std::path::Path;
 use std::time::Duration;
@@ -596,13 +597,16 @@ fn unchanged_and_binary_files_are_read_again_only_when_their_stat_changes() {
     assert!(files_of(&now).contains(&"b.toy".to_string()));
     assert!(!files_of(&now).contains(&"d.toy".to_string()));
     assert_ne!(now, full_dump(&root, &base.join("full1")));
-    // a new writer keeps no such record, so it reads a and d again
+    // a new writer keeps no record of a binary file, so it reads d again. a's row took the time a was read at, so a's new
+    // content stays unseen, as an edit that keeps size and time does, until every file is hashed
     drop(ix);
     let writer = Writer::open(&data).unwrap().expect("lease");
     let mut ix = Indexer::new(Root::new(&root).unwrap(), writer, Toy);
     ix.sweep().unwrap();
     assert!(files_of(&dump(&data)).contains(&"d.toy".to_string()));
-    assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+    assert_ne!(dump(&data), full_dump(&root, &base.join("full2")));
+    ix.rehash().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full3")));
 }
 
 #[test]
@@ -680,6 +684,56 @@ fn a_read_record_needs_the_index_hash_it_was_made_against() {
     // a rename keeps size and mtime
     std::fs::rename(root.join("A.toy"), root.join("a.toy")).unwrap();
     ix.sweep().unwrap();
+    assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
+}
+
+/// A file written again with what it held changes nothing in the graph: no version, the same dump. Its row takes the size
+/// and write time of the read that found it unchanged, so nothing after has to read it to know that.
+#[test]
+fn a_touched_file_gets_its_new_time_in_its_row_without_a_new_version() {
+    use provemap_engine::confine::mtime_ns;
+    use std::time::SystemTime;
+
+    let base = tmp("touched_rows");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let paths = ["a.toy", "c.toy", "latin.toy"];
+    put(&root, "a.toy", "def a\nuse c\n");
+    put(&root, "c.toy", "def c\nuse a\n");
+    put(&root, "latin.toy", b"def d \xff\n");
+    let touch = |rel: &str, ago: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(ago))
+            .unwrap()
+    };
+    let on_disk = |rel: &str| mtime_ns(&std::fs::metadata(root.join(rel)).unwrap());
+    let mut ix = indexer(&root, &data);
+    ix.sweep().unwrap();
+    let version = ix.writer().graph_version().unwrap();
+    let first = dump(&data);
+    // as the watcher does
+    for rel in paths {
+        touch(rel, 3600);
+    }
+    let report = ix.update(&paths.map(String::from)).unwrap();
+    assert!(report.version.is_none());
+    let rows = ix.writer().files().unwrap();
+    for rel in paths {
+        assert_eq!(rows[rel].mtime_ns, on_disk(rel), "update: {rel}");
+    }
+    // as `index` does
+    for rel in paths {
+        touch(rel, 7200);
+    }
+    assert!(ix.sweep().unwrap().version.is_none());
+    let rows = ix.writer().files().unwrap();
+    for rel in paths {
+        assert_eq!(rows[rel].mtime_ns, on_disk(rel), "sweep: {rel}");
+    }
+    assert_eq!(ix.writer().graph_version().unwrap(), version);
+    assert_eq!(dump(&data), first);
     assert_eq!(dump(&data), full_dump(&root, &base.join("full")));
 }
 
@@ -836,4 +890,85 @@ fn an_index_that_cannot_be_read_is_said_and_the_rules_alone_admit() {
     assert_eq!(indexed(&data), [".gitignore", "a.toy"]);
     assert_eq!(tracked_unknown(&data), None);
     assert_eq!(dump(&data), full_dump(&root, &base.join("full2")));
+}
+
+/// Every attempt queues `.git/HEAD` beside its paths, so it is in the queue while a pass runs: the graph is being
+/// brought up to date, so no answer is current or complete, but no file of that name changed.
+#[test]
+fn an_answer_during_a_pass_is_building_and_names_no_git_head() {
+    let base = tmp("answer_during_pass");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let code = "pub fn target() {}\npub fn caller() {\n    target();\n}\n";
+    put(&root, "src/lib.rs", code);
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let mut reader = Reader::open(&data).unwrap();
+    let mut asked = |query: &str, view| {
+        let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
+            answer::answer(c, &root, &cache, query, view, &Freshness::default())
+        })
+        .unwrap();
+        answer.value.text
+    };
+    let before = asked("target", View::Users);
+    assert!(before.contains("graph 1, current\n"), "{before}");
+    assert!(before.contains("\ncomplete by name\n"), "{before}");
+    ix.writer().set_queue(&[".git/HEAD".to_owned()]).unwrap();
+    let during = asked("target", View::Users);
+    assert!(during.contains("graph 1, building\n"), "{during}");
+    // nothing was left out: what keeps it from `complete` is the pass
+    assert!(
+        during.contains("\nNOT complete, the index is behind the files\n"),
+        "{during}"
+    );
+    assert!(!during.contains(".git/HEAD"), "{during}");
+    let outline = asked("src/lib.rs", View::Outline);
+    assert!(outline.contains("graph 1, building\n"), "{outline}");
+    assert!(!outline.contains(".git/HEAD"), "{outline}");
+}
+
+/// While the graph is brought up to date (after a `git checkout` every file is queued for a while) an answer must still
+/// answer: what is queued is named for a few files and counted for the rest.
+#[test]
+fn a_queue_larger_than_the_budget_does_not_crowd_out_the_answer() {
+    let base = tmp("answer_queue");
+    let (root, data) = (base.join("root"), base.join("data"));
+    let code = "pub fn target() {}\npub fn caller() {\n    target();\n}\n";
+    put(&root, "src/lib.rs", code);
+    let mut ix = rust_indexer(&root, &data);
+    ix.sweep().unwrap();
+    let queued: Vec<String> = (0..400)
+        .map(|i| format!("src/generated/module_{i:03}.rs"))
+        .chain([".git/HEAD".to_owned()])
+        .collect();
+    ix.writer().set_queue(&queued).unwrap();
+    drop(ix);
+    let root = Root::new(&root).unwrap();
+    let cache = Cache::default();
+    let mut reader = Reader::open(&data).unwrap();
+    let (answer, _) = read_fresh(&mut reader, &root, &[], None, Duration::ZERO, |c| {
+        answer::answer(
+            c,
+            &root,
+            &cache,
+            "target",
+            View::Users,
+            &Freshness::default(),
+        )
+    })
+    .unwrap();
+    let text = answer.value.text;
+    assert!(text.contains("graph 1, building\n"), "{text}");
+    assert!(text.chars().count() <= 4000, "{text}");
+    assert!(text.contains("  caller  3  exact"), "{text}");
+    assert!(!text.contains("everything below"), "{text}");
+    assert!(
+        text.contains(
+            "\nchanged since indexed: src/generated/module_000.rs, src/generated/module_001.rs, \
+             src/generated/module_002.rs, 397 more\n"
+        ),
+        "{text}"
+    );
 }

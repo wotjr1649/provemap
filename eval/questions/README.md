@@ -53,7 +53,7 @@ linked uses. What `omitted` and a count per test file stand for is said below.
   fact is missing, a `link` fact is only listed, a place was left out or only counted, a place is shown without its
   line, or (views users, uses, impact, path) any fact or listed line is named without a link. `complete` means what
   spec.md says: every place is shown with its line.
-- **none**: a refusal or `not_found` that says so, or a view today's tools do not have (path, outline).
+- **none**: a refusal or `not_found` that says so.
 
 A stated total counts linked uses, so it is wrong when it is above the question's `total`, or below the number of
 places of the question (listed test lines included) that the answer itself shows as links inside the budget. Links to
@@ -75,14 +75,16 @@ as today's compact JSON. The rules above are the same for both. In the text form
   indirect row. A row that numbers a subject (`exact:2`) takes only the aliases whose note names that subject as its
   line writes it, and two subjects written the same share them; a row without a number takes every alias its file binds.
 - A count per test file (`N lines` under `test lines, exact:` or `scoped:`) stands for that many of the file's listed
-  lines, so it can complete the file's entry. Counts under other levels stand for no line of the file. A file has one count for a level; a
+  lines, so it can complete the file's entry. Counts under other levels stand for no line of the file. Line numbers in place
+  of the count under `test lines, text:` are listed places without a link. A file has one count for a level; a
   repeat says nothing. The counts of a file stand only when they can be true: with the lines of the file the answer
   shows, they are no more than the lines of the file the question knows (listed, facts and `wrong`).
 - `complete` is wrong, beside the rules above, when the answer itself says that something is open: a warning, an open
   row, a row of a view of uses that is no link, or `NOT complete`. It is wrong when a place was left out or only counted.
   A `cut` line that names only `source lines` and `definition names` leaves nothing out; any other stage, a word the
   scorer does not know included, does.
-- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:` or `not read:`.
+- The stated total is the `M lines` of the summary, and a warning is `changed since indexed:`, `not read (why):` with a
+  list of files, or `not read:` with one. A file the list only counts (`N more`) is not named.
 - A last line without its newline is torn and does not count.
 
 ## Writing a question
@@ -123,7 +125,7 @@ fact = [
   a fact.
 - `file` and `wrong` are optional. A question with `total` lists under `wrong` the lines where another item of the same
   name is used as the asked item is (for a method, a call of that name), so that a link from them could be taken for
-  it. `today` names the call today's tools get; without it the view decides.
+  it. `today` records the call the tools before step 1c got; it is not asked, but marks a question whose call `cost` repeats.
 - A use is written once: no path stands twice under `file` and no line twice in `lines`, no fact or `wrong` place is a
   listed line (both may lie elsewhere in such a file), and no two facts or `wrong` places give one name on one line (a
   bare path is every line of its file), except facts of two routes or with two different `to` targets.

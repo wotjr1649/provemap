@@ -317,11 +317,6 @@ fn routes(q: &Question) -> Vec<Vec<&Fact>> {
     }
 }
 
-/// How many facts and test files a complete answer has.
-pub fn wanted(q: &Question) -> usize {
-    routes(q)[0].len() + q.file.len()
-}
-
 /// What an answer has of one fact set.
 struct Met<'a> {
     wanted: usize,

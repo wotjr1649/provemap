@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use provemap_engine::{
     confine::{Root, fold_case, local_path, user_file},
     data_dir::{self, Placement},
+    fresh::MAX_WAIT_MS,
     index::Indexer,
     markdown, settings,
     store::{self, Reader, Writer},
@@ -25,6 +26,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The longest line a host's hook may print.
+const HOOK_CHARS: usize = 1000;
+
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -43,6 +47,18 @@ enum Action {
         full: bool,
     },
     Status {
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Answer from the graph in plain text. Exits with 3 when a name matches several definitions, 4 when none.
+    Explore {
+        query: String,
+        /// Without it the query says what is meant: a definition, a file, `A -> B`, a name or words.
+        #[arg(long, value_enum)]
+        view: Option<mcp::View>,
+        /// Files just changed: the answer waits briefly for them to be indexed.
+        #[arg(long, num_args = 1..)]
+        changed: Vec<String>,
         #[arg(long)]
         root: Option<PathBuf>,
     },
@@ -134,6 +150,8 @@ struct Project {
     placement: Placement,
     id: String,
     writer: Arc<AtomicBool>,
+    /// Text the answers of this process have read.
+    cache: Arc<provemap_engine::query::answer::Cache>,
 }
 impl Project {
     fn open(dir: Option<PathBuf>, hook: bool, in_repository: bool) -> Result<Self> {
@@ -187,6 +205,7 @@ impl Project {
             placement,
             id,
             writer: Arc::default(),
+            cache: Arc::default(),
         })
     }
     fn reader(&self) -> store::Result<Reader> {
@@ -201,7 +220,7 @@ impl Project {
         Ok(w)
     }
     fn status(&self) -> Result<Value> {
-        answer::run(self, "status", json!({}))
+        answer::status(self)
     }
     fn index(&self, full: bool) -> Result<u8> {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -301,10 +320,7 @@ impl Project {
             if answer.value.1 { "ready" } else { "building" },
             answer.value.0
         );
-        ensure!(
-            line.len() < settings::get().answers.hook_chars,
-            "hook limit"
-        );
+        ensure!(line.len() < HOOK_CHARS, "hook limit");
         println!("{line}");
         Ok(())
     }
@@ -316,6 +332,24 @@ fn run() -> Result<u8> {
             return Project::open(root, false, cli.in_repository)?.index(full);
         }
         Action::Serve { root } => Project::open(root, false, cli.in_repository)?.serve()?,
+        Action::Explore {
+            query,
+            view,
+            changed,
+            root,
+        } => {
+            use provemap_engine::query::answer::{Outcome, View};
+            let project = Project::open(root, false, cli.in_repository)?;
+            let wait = if changed.is_empty() { 0 } else { MAX_WAIT_MS };
+            let view = view.map(View::from);
+            let reply = answer::explore(&project, &query, view, &changed, wait)?;
+            print!("{}", reply.text);
+            return Ok(match reply.outcome {
+                Outcome::Answered => 0,
+                Outcome::Several => 3,
+                Outcome::Nothing => 4,
+            });
+        }
         Action::Status { root } => println!(
             "{}",
             Project::open(root, false, cli.in_repository)?.status()?

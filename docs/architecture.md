@@ -10,7 +10,7 @@ file save ─► watcher (hint) ─► stat sweep + BLAKE3 ─► parse (bounded
                                                                                               │
                                      one SQLite write transaction: facts + edges + graph_version+1
                                                                                               │
-MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► query ─► answer {version, pending, ...}
+MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► query ─► a text answer (§14)
 ```
 
 ## 2. Process model
@@ -96,7 +96,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
     buffer and facts about its components sit on stacks that a cut truncates. The SHA-1 is written in safe Rust, with no
     dependency, and only checks git's own checksum. Discovery (§3) also takes an all-zero trailer, which git writes
     under `index.skipHash` and `feature.manyFiles`, as git does; creating `.provemap` refuses it.
-- **db_epoch:** a random 64-bit identifier created with each database. Versions, cursors and `min_version` are
+- **db_epoch:** a random 64-bit identifier created with each database. Versions and `min_version` are
   meaningful only within one `db_epoch`.
 - **Writer lease:** the first `serve` or `index` process that takes an exclusive lock (fs4) on `writer.lock` becomes
   the writer and runs the watcher and indexer. Other processes open the database read-only and retry the lease every
@@ -169,7 +169,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      whenever that condition fails. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
      nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
-   Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
+   Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter against the file's `files` row (a file the writer last read as binary has no row: it is compared with that read, which the writer keeps in memory only, so a new writer reads it once), then BLAKE3; the sweep after a `HEAD` change hashes every file. A file read and found unchanged under another size or mtime has its row given those of that read, from the handle whose bytes were hashed; no fact changes, so this moves no `graph_version`, and a row with a failed input keeps its own. The
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
@@ -407,16 +407,14 @@ SQLite (rusqlite, bundled) in WAL mode. Logical tables:
   short; the writer checkpoints (`wal_checkpoint(RESTART)`) when the WAL exceeds 64 MiB.
   A query error or ordinary unwind ends the read transaction. If rollback cannot be confirmed, the reader drops
   the connection before it can be reused; an unwind still propagates to the caller. A later read reconnects.
-- **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) and/or `min_version`, with
-  `wait_ms`. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
+- **Read your writes:** a call may pass `fresh_paths` (paths the caller just changed) with `wait_ms`; the engine also
+  takes a `min_version`, which no command or tool passes. The reader hashes the `fresh_paths` (ignored or skipped files are reported in `skipped` and never waited
   for) and, while any differs from the index or the version is below
-  `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers with `reached:
-  true|false`.
-- **Freshness:** the reader also re-hashes the files that contribute to the answer (limits in §10). `pending` lists
-  those whose content differs from the index plus the writer's `queue`, without the `.git/HEAD` entry of the attempt
-  itself: it names no changed file, and while it is queued `index_state` is `building`, so a running or unfinished check
-  is never answered as current. `unchecked` lists contributing files skipped
-  by the limits. A file the watcher has not reported is caught by the next periodic sweep.
+  `min_version`, polls with new read transactions until `wait_ms` runs out; it then answers, naming the paths it is still behind
+  (§8).
+- **Freshness:** an answer compares the files it shows with the disk (§8). `pending` of `status` lists the writer's
+  `queue` and the failed inputs, without the `.git/HEAD` entry of the attempt itself: it names no changed file, and while
+  it is queued the state is `building`, so a running or unfinished check is never answered as current. A file the watcher has not reported is caught by the next periodic sweep.
 - **Identity check:** opening a database, the writer (under its lease, first of all) and a reader compare
   `meta.components` with the build's identity text over a read-only connection, before any write: before a pending reset
   marker is completed, before a read/write connection exists (its close would checkpoint the file's WAL into `graph.db`),
@@ -864,55 +862,46 @@ defaults. No settings reload occurs during the process.
 Run `provemap settings-schema` for the nested editor schema and per-field ranges. Defaults are the maxima.
 Numeric minima are 1 except for a 16 MiB worker stack, a 100 ms sweep interval, 4 KiB batch and WAL limits and
 160 hook characters. The loader also requires quick ≤ quiet ≤ maximum delay, ambient file count ≤ entry count,
-ambient file bytes ≤ total bytes and answer defaults ≤ their maxima. Storage reset and placement initialization
+ambient file bytes ≤ total bytes and answer defaults ≤ their maxima (the `answers` group is checked and, until step 3 removes it, used by nothing). Storage reset and placement initialization
 share a wait, separate from the answer wait. Zero remains a valid per-request wait.
 `graph` controls admission, detection, parsing and language proof limits. All active graph components feed
 directory selection and database identity checks. Schema 7 includes the Markdown candidate limit and stores each decoded line end and newline width as one little-endian word. `watch`, `workers`, `storage` and `answers`
 reuse the same graph. A returning lease holder marks startup in the store and hashes the tree even for a
 previously used configuration. Until a full sweep finishes, readers report building and structural tools
-report input_pending. A sweep also records its time and skipped inputs for the live envelope.
+answer `building`. A sweep also records its time and skipped inputs for `status`.
 `index --full` rebuilds only the selected graph. An incomplete index returns nonzero with its status.
 
 ### Query contract
 
-- rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. Four tools, all read-only: each carries
-  `readOnlyHint: true`, readers cannot write (§5), and the server has no write path.
-- **Envelope** (every result, as a JSON object in `structuredContent` and mirrored as text in `content`): `db_epoch`,
-  `graph_version`, `index_state` (`ready` or `building`), `reached` (when `fresh_paths` or `min_version` was given),
-  `pending` (`{count, files[]}`), `unchecked` (`{count, files[]}`), `skipped` (`{count, files[]}` with reasons:
-  size, binary, placeholder, `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `truncated`, `cursor` (opaque, bound to
-  `db_epoch` and `graph_version`; a cursor from another version is rejected with an error).
-- Common optional inputs: `fresh_paths` (at most 16 paths), `min_version` (with `db_epoch`), `wait_ms` (0–2,000,
-  default 0), `cursor`.
-- **`explore`** (`anthropic/alwaysLoad`; `explore` and `relations` set `anthropic/maxResultSizeChars` to 70,000): input `query` (1–256 characters: a name, qualified name, path, `path#anchor`
-  or words), optional `languages`, `budget_tokens` (default 4,000, max 16,000). Matches symbol names, qualified names,
-  heading text and paths only — not file bodies. `Type::method`, `Type.method`, `file:name` and `name()` match as they
-  do for `relations`, and an import alias matches its definition by each of these forms (by `file:name` only an alias
-  bound in that file). Locals and parameters are not results. Ranking: every
-  match of the full name is one rank (exact qualified name or path, exact name, `Type::method` / `Type.method` ending,
-  `file:name`, an alias's definition), then prefix, then trigram. Within a rank: definitions before bindings (import,
-  use, export), then by role (code, documents, tests, then fixtures and generated files, then data), then, among the
-  matches of the full name, an exact qualified name or path before the others, then `(path, start byte)`. Output `items[]`: `{kind, key, name, qualified_name, language, path, span{start_byte, end_byte,
-  start_line, end_line}, snippet, edge_counts{resolved, candidate, unresolved}}`, at most 20 per page. A snippet is cut
-  from the file only when its hash matches the index; otherwise it is omitted and the file is listed in `pending`.
-  Only code and documents are quoted (§10, "Not quoted").
-- **`relations`**: input `target` (symbol key, qualified name, name, `Type::method`, `Type.method`, `file:name`, any of
-  these followed by `()`, path, `path#anchor` or `path:line`), `direction`
-  (`in`/`out`/`both`, default `both`), optional `kinds`, `status` (default all three), `depth` (1–3, default 1),
-  `limit` (1–200, default 50), `budget_tokens` (default 4,000, max 16,000). Output `target_resolution` (how `target` itself was matched, with candidates if
-  ambiguous) and `edges[]`: `{kind, status, reason, decider, from{path, span}, to{key, path, span}|candidates[]}`.
-- **`drift`**: input optional `paths` (document paths or folders), `reasons`; output unresolved document references
-  (`missing_file`, `missing_anchor`, `case_mismatch`, `line_out_of_range`, `no_such_target`), paged with `limit`.
-- **`status`**: version, `index_state`, git `HEAD`, the languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`, JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), `tracked_files` when the git index could not be read (§3), edge counts by status (language rows use language, kind, tier and files, and edge_counts is keyed by status), pending files,
-  skipped files by reason, parse errors, last sweep age, writer state, component versions, the assumptions
-  `resolved` rests on (§7), and `roles`: file counts by language and role.
+- rmcp, stdio, protocol revisions 2025-11-25 and 2026-07-28. One tool, `explore`, read-only: it carries
+  `readOnlyHint: true` and `anthropic/alwaysLoad`, readers cannot write (§5), and the server has no write path. Its
+  description is two facts, and no order: `users` and `impact` already include the text search for the name, and an
+  answer says when it is complete.
+- **Input:** `query` (1–256 characters), optional `view` (`users`, `impact`, `uses`, `path`, `outline`, `drift`),
+  `fresh_paths` (at most 16 paths the caller just changed) and `wait_ms` (0–2,000, default 0: how long to wait for them).
+  Any other field is refused.
+- **Output:** plain text, one content block, in the form of §14. A tool error is a refusal or a fault: `invalid request`
+  or `graph unavailable`. A name that matches nothing, or several definitions, is an answer.
+- **CLI:** `provemap explore <query> [--view <view>] [--changed <paths>...]` prints the same text and exits with 0, with 3
+  when the name matches several definitions and with 4 when nothing matches. `provemap status` prints JSON and is no
+  tool: `db_epoch`, `graph_version`, `index_state`, `discovery_pending`, `rehash_owed`, `failed_inputs`, git `HEAD`, the
+  languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from
+  `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`,
+  JavaScript files (`.js`, `.jsx`, `.mjs`, `.cjs`) under `javascript` (tier 1), `Cargo.toml` under `rust`), `files`,
+  `roles` (file counts by language and role), `tracked_files` when the git index could not be read (§3), edge counts by
+  status, parse errors, `pending` and `skipped` (`{count, files[]}`, the latter with reasons: size, binary, placeholder,
+  `reparse_point`, encoding, `parse_timeout`, ignored), `last_sweep_age_ms`, `writer`, component versions, the assumptions
+  `resolved` rests on (§7), and `ignored_settings`: `answers` when the settings file changes a value of that group,
+  which is read and checked and used by nothing until step 3 removes it.
 - Server instructions stay under 4,096 characters and state facts only.
 
-**Target forms.** A key, `path#anchor`, `path:line` and a path are matched first. A name is then matched against
-qualified names. A bare name (no `.`, `::` or `:`) is every definition of that name, exact qualified names first, then
-by role. A longer name is also matched as a `Type::method` / `Type.method` ending when nothing declares it as a
-qualified name. When nothing matches, it is read as `file:name`, where `file` is a path or its last parts. Several
-matches are listed as candidates, definitions first, and none is chosen.
+**Target forms.** A name is matched against qualified names. A bare name (no `.`, `::` or `:`) is every definition of
+that name, exact qualified names first, then by role. A longer name is also matched as a `Type::method` /
+`Type.method` ending when nothing declares it as a qualified name. When nothing matches, it is read as `file:name`,
+where `file` is a path or its last parts. `()` after a name is taken off. Several matches are listed, definitions
+first, and none is chosen; the definitions of the product's code come before those of tests and fixtures, and free
+items before members. `path#anchor`, and the path of a file that no definition is named by, are targets of the links of
+documents.
 
 An import, use or export binding stands for its definition: the proven target of the reference at the binding's own
 name (for `use a::b as c` the path's last segment, for `export default x` the one reference of the statement), and for
@@ -928,24 +917,30 @@ into another crate of the same workspace, which the Rust resolver leaves `extern
 all.
 
 **Locals.** `local`, `generic` and type parameter symbols, parameters that are not constructor parameter properties,
-and variables declared in a function or block are stored for the resolvers and answered by position only: they are no
-search results or target matches, and an edge that leads only to locals is left out, with a local never named as a
-target or as the owner of a site. Asked **by position** all of them are there: the target is a file (its path or
-`@file` key: a whole file is a position, so its edges to its own locals are listed), `path:line` or its `@line` key, or a
-local's own key.
+and variables declared in a function or block are stored for the resolvers: they are no search results or target
+matches, and an edge that leads only to locals is left out.
 
-**Text.** A snippet keeps its line breaks and tabs (CR and CRLF become LF) and escapes every other character of §10's
-list; names, paths and every other string are escaped in full. The snippet stays inside its JSON string, so source
-text cannot pass for a field of the answer. A plain-text answer must keep that property: mark each quoted line as
-quoted (for example by its line number) and keep names and paths escaped.
-
-The key object contains path, kind, qualified_name and ordinal. Explore includes incoming counts in
-`in_counts` alongside outgoing counts. Relations traverse breadth first and deduplicate sites. A line target uses the indexed line table for outgoing spans.
-Drift returns `items`. Internal page hashes and sizes stay inside the process. Cursors carry an offset and a
-digest of the project, engine, tool, request, answer settings, epoch and version. The final read transaction
-checks this digest. Reissue the same request with the cursor to continue. The server drops snippets first
-and then trailing items to meet the serialized budget. If the envelope or first item cannot fit, the tool
-returns an error. A reader never restores a stale snippet. Span line numbers come from the indexed snapshot, even for unchecked files. In returned key objects literal backslashes are encoded as `\u{5C}` before invisible characters are escaped. Pass the key object unchanged to `relations`.
+**Freshness of an answer.** A link depends on files an answer does not show, so before each answer every file the graph
+holds is compared with the one on disk. One walk lists the files the ignore rules admit, and each held file is looked up
+by its path, side by side: the listing of a directory can give an old size and write time for a file a writer holds open
+or for one with a second hard link. A file whose size and write time are as indexed is taken for unchanged; one that
+differs is read and hashed, so a file written again with what it held is no change. The indexer gives the row of such a
+file the new size and write time once it has read it (§3): with a server when the watcher reports it, without one at the
+next `provemap index`. Until then every answer reads and hashes it again: on the CodeGraph tree with all 2,018 files
+written again and not yet indexed, that added 0.25 to 0.29 s to a CLI answer, and after the indexer had seen them the
+times were those of a fresh index (measured at `be7a7cf`, Windows 11 Pro 10.0.26300, warm file cache). A file that is gone or holds
+something else, and one that an index would take and the graph does not hold (not a link, a placeholder, a binary file
+or a file past the size cap), makes the answer `stale`, is named in `changed since indexed` and forbids `complete`; in
+`serve` too, where this does not wait for the watcher. Nothing is written. Limits: what is not indexed is not compared
+(`node_modules`, ignored files, packages above the root); an edit that keeps size and write time is seen only in a file
+the answer itself reads; and a held file is not asked about again by the ignore rules, so one that only a new entry of
+`.git/info/exclude` or a change of git's own index hides leaves the answer `current` until the next index (a changed
+`.gitignore` is itself a changed file). A file an answer quotes or takes a link from is also compared by its content,
+and one that changed gives no stored link. A path of
+`fresh_paths` that the graph does not hold as it is when the wait ends is named the same way, and the answer is
+`stale`, although no queue names it. The text search
+reads every code and document file, from a cache of at most 128 MiB of decoded text in `serve`. Names, paths and source
+lines are escaped as in §10, and source follows a line number, so repository text cannot pass for a line of the answer.
 
 ## 9. Hooks
 
@@ -978,8 +973,7 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
   source code and is quoted.
 - **Untrusted text:** every repository-derived string in results — paths, names, snippets, branch and `HEAD` text,
   error messages — escapes characters of general categories Cc, Cf, Co, Cn, Zl, Zp and non-ASCII Zs, plus U+3164,
-  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`; only the line breaks and tabs of a
-  snippet stay (§8). Escaping cannot neutralise
+  U+FFA0, U+2800 and variation selectors (U+FE00–FE0F, U+E0100–E01EF), as `\u{…}`. Escaping cannot neutralise
   instructions written in plain language; results frame repository text as data with its path and span, and server
   instructions say so.
 - **No network:** the product crates (`provemap-engine`, `provemap`) use no networking APIs — clippy
@@ -995,11 +989,9 @@ returns an error. A reader never restores a stale snippet. Span line numbers com
 | Worker threads | min(logical cores − 1, 8), at least 1 |
 | Writer page cache | 32 MiB (SQLite `cache_size`) on the writer's connection, so a full build's pages mostly stay in memory until its commit; readers keep SQLite's default |
 | Read batch | a sweep or update extracts what it has read once that holds 64 MiB of file bytes, so it holds at most that plus one file's bytes; the extracted facts are kept until the commit |
-| Answer-time re-hash | at most 64 files and 32 MiB per answer; the rest go to `unchecked` |
-| Token estimate | characters ÷ 4, rounded up, over the text mirror |
-| `explore` and `relations` budget | default 4,000, maximum 16,000 estimated tokens; `truncated` is set when cut |
-| Page sizes | `explore` 20 items; `relations` and `drift` default 50, maximum 200 |
-| `relations` depth | at most 3 |
+| Answer | 4,000 characters with a view, 12,000 without (a token counted as four); what is cut is said (§14) |
+| Indirect users | walked to a depth of 3 |
+| Text an answer process keeps | 128 MiB of decoded text; past it a file is read for each answer |
 | `wait_ms` / `fresh_paths` | at most 2,000 ms / 16 paths |
 | Hook | at most 1,000 characters and 100 ms p95 |
 | `tsconfig` `extends` chain | at most 64 configs; a longer one is `parse_error` |
@@ -1105,7 +1097,7 @@ limits and trust boundaries remain.
   discovery_pending, retain the last graph, and hold **all** later update publication until a complete sweep with
   known admission succeeds. Retained resolved edges are proofs only for the prior snapshot, not current discovery.
   While that flag is set, fresh_paths reports reached=false and discovery_pending from its final graph/health read;
-  current structural MCP tools return input_pending and health rather than advertise retained relations as fresh.
+  `explore` answers `building` or `stale` and never `complete` rather than advertise retained relations as fresh.
   Generic library snapshot reads may inspect retained historical data but do not promise current-file freshness.
   A read-only fresh_paths call that directly observes unknown admission latches discovery_pending/reached=false for
   its response even if the writer flag is not yet set. It writes no database state; combine that observation with
@@ -1187,10 +1179,10 @@ limits and trust boundaries remain.
   rollback and post-publication maintenance, continuous-event retry, locked rules/HEAD, scan lock release without
   events, Windows case variants and a mixed healthy/new-unreadable/permanent-skip request.
 
-## 14. The text form of an answer (change 0003, step 1c)
+## 14. The text form of an answer
 
-Step 1c introduces this form with its one tool `explore`. Until then the product prints the JSON of §8; what reads
-the form today is G1's scorer (`provemap-eval questions`). One line states one thing. A line at the left edge is the
+`explore` answers in this form (change 0003, step 1c), and G1's scorer (`provemap-eval questions`) reads it. One line
+states one thing. A line at the left edge is the
 header, a statement, the head of a section, the path of a file or a definition; a row is indented by exactly 2 spaces,
 a line of a definition's body by exactly 4. Every line ends with a newline. A line at the left edge is told apart by
 its first token: nothing follows it in a path line, two or more spaces follow it in a definition line, one space follows
@@ -1198,50 +1190,81 @@ it in a statement or the head of a section. So no name or path can make a defini
 
 ```text
 header   = "explore " query [" view=" view] SEP "graph " N ", " ("current" | "stale" | "building")
-subject  = name SEP kind SEP path ":" N [SEP level]                 (level only in a list of users without a view)
+subject  = name SEP kind SEP path [":" N] [SEP level]               (level only in a list of users without a view)
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
-         | "also bound by an import that is not proven: " path ":" N
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
-row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
+row      = 2SP name SEP lines SEP level [":" I {"," I}] [", " reason] [SEP "->" target] [SEP source]
 lines    = N {"," N} | N " lines"
-target   = path ":" N | "?" N | "-"                                  (in every row of `uses` and `path`, nowhere else)
+target   = path [":" N] | "?" N | "-"                                (in every row of `uses` and `path`, nowhere else)
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
+         | N " headings"                                              (`outline` of a document)
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
-         | "NOT complete, places left out" | "no users"
-open     = 2SP level [", " reason] SEP path ":" N {"," N} [SEP "->" target] [SEP source]
-counted  = ("test lines, " | "other lines, ") level ":"  then rows  2SP path SEP N " lines"
+         | "NOT complete, places left out" | behind | "no users"
+open     = 2SP level [", " reason] SEP path [":" N {"," N}] [SEP "->" target] [SEP source]
+counted  = ("test lines, " | "unlinked lines, ") level ":"  then rows  2SP path SEP N " lines"
+listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
-no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
-ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
+no user  = ("no user (" | "no linked user, and the index is behind the files (") N "):"
+           then rows  2SP name SEP path ":" N  [2SP N " more"]
+ends     = ("no linked user, a member or named on other lines: " | "no linked user, and not every file was read: ")
+           N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
-warning  = "changed since indexed: " path | "not read: " path " (" why ")"
+warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
+                                            (for `not read (unparsed)` a path is
+                                             `path ":" lines {"," lines} [", " N " more"]`, a `package.json` that is not JSON its path alone)
+         | "not read (git index): tracked, ignored files may be missing"
+         | "fresh paths skipped: " path " (" why ")" {", " path " (" why ")"} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
-omitted  = "omitted " U " uses, " O " other lines"
-block    = 4SP N SEP source
-lists    = N " definitions match " words "; the first " N ":" | "users: " N " definitions" | "users of " name ":"
+omitted  = "omitted " ["at least "] U " uses, " O " other lines"
+another  = "another item: " N " lines of " name                        (name is module.member; one line per module)
+block    = 4SP N SEP source                                         (the body of the definition above it)
+           ["the rest of " name ": " path ":" N "-" N]
+literal  = "literal search: rg -n -F -- '" piece "'"             (above `lists`, for three words or more; the longest
+                                                                      piece of the query that every shell takes as written)
+lists    = N (" definitions match " | " definition matches ") words "; the first " N ":"
+         | "users: " N " definitions" | "users of " name ":"  [N " more user" ["s"]]
          | "no definition of " name "; definitions that start with it:"
          | "also starting with it:"                                   (definitions follow as subject lines)
          | "no definition of " name "; lines that contain it:" | "lines that contain it:"      (files and rows follow)
-empty    = "no path from " name " to " name | "no drift in " path
-routes   = "route " I " of " N ", " H " hops:"  then files and rows
+         | "lines that name " path ":"                                  (files and rows follow)
+         | "no indexed definition of " name "; " ...                  (a line is in a file that is not indexed)
+         | "links to " target ":"                                       (files and rows follow)
+         | "no user listed; view=users of a name lists the lines that are not linked"     (without a view)
+empty    = "no linked path from " name " to " name | "no drift in " path
+         | "not answered for " path {", " path} [", " N " more"]       (alone or under the rows)
+         | "no definition of " name "; try rg"
+         | "no line names " path [", and no indexed link leads to it"] "; try rg"
+                                                                      (without the middle, `not answered for` follows)
+         | "not indexed (" why "): " path                               (also above the lines that name the path)
+         | "no indexed file under " path
+         | path " is a " ("file" | "folder" | "heading") "; " what takes it
+         | name " is a definition in " path "; view=" view " takes a file"
+         | "view=path takes A -> B, two definitions"
+routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
+                                                     (the goal is written where H is 0, and no rows follow it)
          | N " open ends, nearest first:"  then open rows
+behind   = "NOT complete, the index is behind the files"     (a status, or under a line that says there is nothing; see "State")
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
 ```
 
 - **Counts** are written in the singular for one: `1 line`, `1 use`, `1 more indirect user not listed`, `1 open end`.
 - **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import`
-  (a proven import: not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
+  (a proven import or re-export, which binds and is not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
-  `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`.
-  A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level.
+  `callback` (a call of a parameter or a variable, in an open end of `path`), `macro`, `dispatch`, `no body`,
+  `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`,
+  `not checked` (there, and not looked into: nothing says that it changed).
+  A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level: `file not found`,
+  `anchor not found`, `case differs`, `line out of range` or `target not found`.
 - **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
   `path` the name used; in `outline` the definition; in `drift` the reference, under the path of the document.
 - **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
-  subject the row uses, when an answer is about several definitions. A row stands for the aliases whose note gives its
+  subject the row uses, when an answer is about several definitions. A line that uses more than one has `:1,2`, the
+  weaker of its levels, and as its name the definitions around those uses, joined by `,`. A row stands for the aliases whose note gives its
   file; a numbered row only for those whose note also names that definition as its subject line writes it, and two
   definitions written the same share them.
 - **One token** is a name or a path: bare, or a JSON string when it holds a space, a quote or a control character (a
@@ -1253,20 +1276,191 @@ SEP      = two or more spaces
   name used is what a place is about, so a place no link accounts for is a row under its file, with that name, its level
   and `->-` or `->?N`. An unproven import is an open row (`import, not proven`), so the count of the status line and the
   rows below it agree. A proven import is one row per file with its line numbers. The lines of a name without a
-  definition are not open places: they are rows under their files, level `text`, as in a view.
-- **What a cut says:** a place left out or only counted forbids `complete`: lines counted instead of listed
-  (`test lines`, `other lines`), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
+  definition are not open places: they are rows under their files, level `text`, as in a view. Such an answer claims
+  nothing and is cut as one of `users` is: a line that holds the name only in a comment, string, document or import
+  is counted under O; at the stage `other lines` such lines go from the end, only as many as the answer needs, test
+  lines are listed by number and then counted per file, and the rest are counted per directory. Where an import that is
+  not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
+  `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
+  links and the text say with `not proven`, and the alias note names it when such a file's lines are listed. The other
+  name a proven import gives is also searched in that file only; the other name an export gives (`export { a as b }`),
+  which any file can use, is searched everywhere, as the name of a definition is.
+- **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
+  string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
+  a changed file, and alone it makes no answer `stale`. One that is small enough now is one the index has not taken in.
+- **A new file an index would not take** is judged as the index judges it (§8), at one place: one that holds no text is
+  not searched, and a query that names such a file by its path says why the graph has none of it (`binary`,
+  `too_large`), not `new since indexed`.
+- **A lone CR** ends a line, but the parser ends no comment at it: in a file with such line ends, code after a line
+  comment is listed as a comment line. Not fixed: the indexer parses the file the same way.
+- **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
+  that other: a `resolved` link, or a candidate set of Rust, which follows its syntax and paths. A set gathered by the
+  name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what
+  it does not hold, so the line is open. A name a file takes apart of something (`const { a } = ...`) is a member of
+  it, at module level too.
+- **An `impl` block** belongs to the type that the reference in its header proves. Where none is proven (and the
+  header neither names the type by a path nor one outside the repository), it belongs to the type of its name that its
+  crate has, of several the one of its module. Where that does not decide, and where the type is of another crate, which
+  the graph does not prove, the block is a definition of its own (`Foo  impl  PATH:N`), one of the several the name has.
+- **Views of one thing:** `uses` lists the sites inside the definition, those of the functions written inside it
+  included, under the file they are written in (that of an `impl` block can be another than its type's), one row for each
+  file, name and target: proven links, then `possible` ones, then unlinked names, external ones
+  last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
+  five at most (`route I of N` counts them all, up to 1,000, and says `N or more` where it stops counting, at 1,000 or
+  after 200,000 steps); a chain runs through `possible` links, which its rows say. A function that calls itself is a way
+  to itself.
+  Where either end names several definitions the exit code is 3, whether routes or `no linked path` follow.
+  When no chain reaches the goal it says `no linked path from A to B`, never that there is none: it knows links, not
+  everything that runs. Under it come the open ends on the way, where there are any, those written with the goal's name
+  first and then the nearest to the goal by file: a call that could not be linked, those that leave the repository apart
+  (a call into another package of the repository does not leave it, although the resolver calls it `external`: its
+  path, followed through the import that names it, begins with such a package, a Cargo dependency with a `path` or
+  `crate`; a function of another package that is only named counts too, and so do a name among the tokens of a macro
+  written as a call of something the repository defines and `name!` of a macro of the repository); a link to what does
+  not hold all that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`),
+  a TypeScript signature that the graph holds as having its implementation elsewhere (`no body`: an overload signature,
+  `declare function`) or a value that is called (`callback`); a link that does not rule out what it does not name, by
+  the rule that leaves a line of `users` open, or that ends at an import or export, which a chain still runs through;
+  and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
+  where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
+  in Python) and the initializers of its fields, which are reached as the class is; a getter, a setter, a `static` member
+  and a function that is the value of a field are none of these, and a class in a file that changed is read for none of
+  this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
+  the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
+  only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
+  as a call is, and one that a value or a call gives (`extends mix(Base)`) is a `callback` one. No heritage of Python or
+  JavaScript is linked, so no chain runs into a base there. Where the goal is the constructor or a field of the class the
+  chain starts at, the route has no hop: a `0 hops` route for each such goal, which names it.
+  Of the lines a TypeScript or JavaScript class holds itself (in JavaScript those of its constructor and fields are
+  among them), a chain that comes to the class, by naming it or by making one, runs all but what is known not to run so:
+  a `static` block, the value of a `static` field, a decorator, the computed key of a member and the heritage clause,
+  which run when the class is defined, and all of a method that is not the constructor and of a function that a field
+  only holds, parameters and their defaults included, which run when called. A chain that comes to a field runs none of
+  its decorators. A chain that starts at the class has every line it holds.
+  Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
+  a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
+  at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is
+  defined. `outline` lists the definitions of a file without locals,
+  imports, fields and variants, and the headings of a document; of a file no
+  language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
+  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
+  most; a part where only a token is missing is not among them). An indirect user of `impact` has the level of the weakest
+  link between it and what is asked about, `scoped` where one of those is.
+  In the walk of `impact` a function with no linked user
+  is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
+  indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
+  does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
+  file that could hold a use is not read, or the tracked files are unknown, no function is under `no user` and the
+  others' line says `not every file was read`. Programs past the size cap are looked through as text for the names
+  first, 128 MiB of them for one answer together, and count as read for this; what does not fit does not. `drift` lists the unresolved references of a document,
+  or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
+  not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
+  binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
+  document's folder, is no drift; one that a changed or new file
+  may satisfy is `not answered`, and so is, of an unchanged document too, a code span `path#name` whose file is beside
+  the document alone; one written in another case than the disk has says `case differs`. A file or folder that the
+  graph holds and the disk no longer has is `file not found`. Each line a `#L` fragment
+  names is looked for (`#L1-L9`, `#L1-9`, `#L1C2-L9C3`), whichever end comes first; columns are not. `path:A-B` and
+  `path:line:column` are not read as line references: the index takes them for paths that leave the repository, so
+  `drift` says nothing of them and `uses` lists them as `external`. Images,
+  HTML links, links that end with `/` or carry `?query`, and root-relative ones (`/docs/x.md`) are no references of
+  `drift`, so `no drift` says nothing of them. `uses` of a document, or of `PATH:N`, lists the links written there,
+  one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.
+- **A document** is a Markdown file wherever it lies: one under a folder of fixtures or of generated files is one
+  too.
+- **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
+  slash, in another case. A view asked about what it does not take says what the query names and what takes it.
+- **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file. Where
+  any definition of the name is one, there is no `names used` line and what is omitted is counted `at least`.
+- **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
+  and no stored link. A link that another file holds and that was resolved through it (by a re-export, an inherited
+  member) is still listed, under a `stale` answer that names the file: the graph does not record what a link went
+  through, so it cannot say which links the change moves. `uses` and `outline` say
+  `not answered for PATH`, and so does `drift` of it, or of a document with a link to something in such a file, or to
+  a file that is gone.
+- **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is a
+  path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000 characters
+  together, never of a data file), the definitions whose names start with it, the lines of documents that mention it,
+  and the definitions that use it through a link, proven ones first, each with its level. It claims nothing complete:
+  `users` and `impact` list every line. The path of a file gets its outline, also where a definition bears its name, as
+  the module of a TypeScript file does. `path#anchor`, and under `users` and `impact` the path of a file no definition
+  is named by, list the lines of documents that link there, to the file, a heading of it or a line of it, as rows under
+  their files with the level of the link; where none does, the path is answered from the lines that hold it, as is the
+  path of a file that is not indexed, which is named with why. Lines are searched for the path as the graph writes it:
+  `src\a.ts` or another case on a line is not found. An answer without a view that names definitions and lists no user
+  says that `view=users` lists the lines that are not linked, and `not answered for PATH` where the links of a changed
+  file were not read. A name no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered
+  from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it the same
+  way. `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
+  could not be read (past the size cap, unreadable, a link, a cloud placeholder, or in an encoding that cannot be read)
+  is named where an answer would say that
+  nothing has what is asked, one no language is known for aside; other answers do not name it, a line of it being no
+  use. Any other query is matched word by word against the names of definitions, headings and, at half weight, file
+  names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
+  Such an answer may take 12,000 characters, one with a view 4,000.
+- **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
+  in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
+  or a file on disk is not as the graph has it (§8), whether or not the answer shows it: a file of no interest to the
+  query makes it `stale` too, and without a server the CLI says so until the next index. A `stale` or `building` answer
+  does not say `complete`, and nothing in it says plainly that there is none: `no users` is not said, and where nothing
+  else keeps it from being `complete` the status of `users` and `impact` is `NOT complete, the index is behind the
+  files`. A status names one reason: the open lines; else `places left out`, where the cut left some out or a file could
+  not be read, which the header does not say; else that the index is behind. The functions of
+  `no user` are listed as `no linked user, and the index is behind the files`, and a line that says `nothing matches`,
+  `no line names`, `no definition of`, `no linked path`, `no drift`, `no indexed file under`, `no user listed`,
+  `0 names used`, `0 definitions` or `0 headings` is followed by `NOT complete, the index is behind the files`.
+  A file that is gone since the index is named in `changed since indexed` with the others, not as
+  `not read (missing)`.
+  `changed since indexed` also names a file the index has not taken in yet: one it could not open, when it indexed or
+  for a call that names it in `fresh_paths`, or one that waits for another parse. An answer that says it, or `new since
+  indexed`, is `stale`. A file
+  or folder that cannot be looked at is `not read (unavailable)`. While the git index cannot be read an answer says
+  `not read (git index)` and none says `complete`: every answer when the last sweep met it, and one that looks through
+  the root (`users`, `impact`, an answer from the text) when it meets it itself. A file skipped as binary or missing when indexed is
+  read again, and one that was too large is when it is no longer. Where there is no graph yet, `explore` fails and
+  says that the index is not built.
+- **Limits**, known and not handled:
+  - A link (reparse point) in the root is not searched, and what is behind a link to a folder is not named either.
+  - Git Bash rewrites `name=/path` in the `literal search` line before `rg` gets it.
+  - A Rust format width or precision named by a constant (`{v:>WIDTH$}`) is read as part of the string.
+  - A rename that changes only the case lists the file twice until it is indexed.
+  - On Linux, a folder asked about in another case may be answered for another spelling the graph holds.
+- **What a cut says:** a place left out or only counted forbids `complete`: test lines counted instead of listed,
+  other lines left out (`omitted` counts both), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line
-  number. The other stages are `indirect users`, `the functions with no linked user`,
-  `comment, string, document and import lines`, `test lines (counted per file)`, `possible uses`, `test files`,
-  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`. `complete by name, direct users` means
+  number. The other stages are `line numbers` and `further rows` (in `uses` and `outline`, whose rows are counted
+  by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
+  `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
+  `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
+  (the `omitted` line stays); an answer without a view has `further documents`, whose lines it counts as O, and
+  `source lines` where it leaves out the source of a definition. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
+- **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
+  counts the rest; the reader also takes `not read: path (why)`, one file to a line. The files that changed or wait to
+  be indexed share one line in the same way. Where an answer has to drop place lines these lines name three, so that no
+  list of files takes the place of a use; the files the answer lists are named first, then the other files it looked at,
+  then the rest that changed. A line number under
+  `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
+- **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the
+  `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line
+  keeps its number while it fits. The unproven import lines of test files are left out at the stage
+  `other lines`.
+- **A member of a type:** the open rows of the files that name the type come before the others, so they are cut last,
+  within the order above. A line where the member follows the name that `import` gives a module from outside the
+  repository (`pytest.mark`), in a file that never uses that name bare, is another item: it is not listed and counts
+  among the other lines, and the answer says for each such module how many there are
+  (`another item: 1157 lines of pytest.mark`), so that it can be checked. That line excuses nothing.
 - **What `omitted` counts:** `omitted U uses, O other lines` counts the lines left out or only counted. U: those that are
   or may be uses: the levels `exact`, `scoped` and `possible` and the `text` lines in code. O: the rest: comment,
   string, document and import lines, and matches the answer shows to be another definition. In a question of the view
   `users`, `uses`, `impact` or `path`, with or without `total`, only U excuses a missing use; in the other views U and O
   count together. Indirect users left out have their own line, and the lines of `data` files are only counted in theirs.
   In a count per test file only `exact` and `scoped` stand for lines of the file; a file has one row for a level.
-- **Budget:** 4,000 characters with a view, 12,000 without. The writer cuts whole lines; a reader takes only the lines
-  that end inside the budget with their newline.
+- **Budget:** 4,000 characters with a view, 12,000 without, and no answer is longer. The writer cuts whole lines; a
+  reader takes only the lines that end inside the budget with their newline. Where `path` would pass it with a line for
+  every definition of its ends, it lists fewer of each, one at least, and counts the others (`N more`), so that the
+  routes, or what says none was found, stay. What is still too long, as very long names and paths make it, is cut from
+  its end (`everything below`), and a `no linked path`, `nothing matches`, `no line names` or `no definition of` that is left
+  then has `NOT complete, places left out` under it; so does any other status, the line that says the index is behind
+  included: the answer is cut now.

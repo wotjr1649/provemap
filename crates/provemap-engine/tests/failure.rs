@@ -304,6 +304,29 @@ impl Extractor for Faults {
     }
 }
 
+/// A row that holds a failed input keeps its state when its file is written again as it was.
+#[test]
+fn a_failed_row_does_not_take_the_time_of_a_later_read() {
+    let base = tmp("o5_touched");
+    let (root, data) = (base.join("root"), base.join("data"));
+    put(&root, "error.toy", "def a\n");
+    let faults = Faults::default();
+    faults.extraction.store(true, Ordering::Relaxed);
+    let mut ix = reopen(&root, &data, faults);
+    ix.sweep().unwrap();
+    let row = ix.writer().files().unwrap()["error.toy"].clone();
+    assert_eq!(row.parse_status, "parse_error");
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("error.toy"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    ix.update(&["error.toy".to_string()]).unwrap();
+    ix.sweep().unwrap();
+    assert_eq!(ix.writer().files().unwrap()["error.toy"], row);
+}
+
 #[test]
 fn o5_extraction_outcomes_discard_partial_results_and_retry_the_same_bytes() {
     let base = tmp("o5_parse");

@@ -169,7 +169,8 @@ could change that answer.
   synonyms are not attempted.
 - **Paths that stop:** when no chain of links reaches B, the answer gives the number of open ends (calls from A onwards
   that could not be linked) and the first five, nearest to B by file, each with its call site, reason (callback, macro,
-  unknown receiver) and `possible` targets. "No path" is said only when no end was left open.
+  unknown receiver) and `possible` targets. It says "no linked path" and never
+  that there is none: it knows links, not everything that runs.
 - **Text cross-check:** `users` and `impact` also search the indexed code and document files, linked language or not,
   for lines that use the name like the link kind (a call, an import), without its definitions. The answer gives the
   number of unlinked lines and lists them as places marked `text`; "Many places" applies to them too. Lines that name

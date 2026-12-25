@@ -23,18 +23,6 @@ pub mod toy;
 pub mod typescript;
 pub mod watch;
 
-/// Repository source text as an answer quotes it: its lines and tabs stay (a CR or CRLF becomes LF), every other
-/// character [display_text] escapes stays escaped.
-pub fn source_text(s: &str) -> String {
-    let s = s.replace("\r\n", "\n").replace('\r', "\n");
-    s.split_inclusive(['\n', '\t'])
-        .map(|part| {
-            let body = part.strip_suffix(['\n', '\t']).unwrap_or(part);
-            display_text(body) + &part[body.len()..]
-        })
-        .collect()
-}
-
 /// Escape invisible repository text before embedding it in an answer (architecture §10).
 pub fn display_text(s: &str) -> String {
     static UNSAFE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {

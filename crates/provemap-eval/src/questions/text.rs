@@ -19,6 +19,8 @@ enum Rows {
     Open,
     /// Lines given as a count; with the level when they are uses in test files.
     Counted(Option<bool>),
+    /// Under `test lines, text:`: a count, or the numbers of open lines.
+    TestText,
     NoUser,
     Mentions,
 }
@@ -89,6 +91,34 @@ fn place(s: &str) -> Option<(String, Vec<u64>, &str)> {
 fn count(s: &str, noun: &str) -> Option<u64> {
     let (n, rest) = s.split_once(' ')?;
     rest.starts_with(noun).then(|| n.parse().ok())?
+}
+
+/// The paths of `path{, path}[, N more]`; nothing when the list is not of that form.
+fn unread(mut list: &str) -> Option<Vec<String>> {
+    let mut paths = vec![];
+    loop {
+        let (path, rest) = if list.starts_with('"') {
+            token(list)?
+        } else {
+            let (path, rest) = list.split_at(list.find(", ").unwrap_or(list.len()));
+            if path.is_empty() || path.contains(' ') {
+                return None;
+            }
+            (path.to_owned(), rest)
+        };
+        paths.push(path);
+        if rest.is_empty() {
+            return Some(paths);
+        }
+        list = rest.strip_prefix(", ")?;
+        // The files only counted are not named.
+        if list
+            .strip_suffix(" more")
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+        {
+            return Some(paths);
+        }
+    }
 }
 
 /// The name a fact writes: the last segment of a qualified one.
@@ -235,6 +265,21 @@ impl Reader {
         Some(())
     }
 
+    /// `  path  N lines`, a count, or `  path  N{,N}`: places no link accounts for, as open rows of level `text`.
+    fn test_text_row(&mut self, row: &str) -> Option<()> {
+        let (path, rest) = token(row)?;
+        // A count there is no list of numbers, so it names no line.
+        let lines = numbers(gap(rest)?).filter(|lines| !lines.contains(&0))?;
+        self.placed = true;
+        self.a.open = true;
+        for line in lines {
+            for name in self.asked(&path, None) {
+                self.claim(&path, line, &name, false, false, row);
+            }
+        }
+        Some(())
+    }
+
     /// `  kind  path:lines`: lines that only name what is asked about.
     fn mention_row(&mut self, row: &str) -> Option<()> {
         let (kind, rest) = field(row);
@@ -263,6 +308,7 @@ impl Reader {
                 }
                 Some(())
             }
+            Rows::TestText => self.test_text_row(row),
             Rows::NoUser => {
                 let (name, rest) = token(row)?;
                 let (path, lines, _) = place(gap(rest)?)?;
@@ -341,13 +387,14 @@ impl Reader {
         } else if line.starts_with("complete by name") || line == "no users" {
             self.a.complete = true;
         } else if let Some(level) = line.strip_prefix("test lines, ") {
-            self.rows = Rows::Counted(match level {
-                "exact:" => Some(false),
-                "scoped:" => Some(true),
-                _ => None,
-            });
+            self.rows = match level {
+                "exact:" => Rows::Counted(Some(false)),
+                "scoped:" => Rows::Counted(Some(true)),
+                "text:" => Rows::TestText,
+                _ => Rows::Counted(None),
+            };
             self.a.cut = true;
-        } else if line.starts_with("other lines, ") {
+        } else if line.starts_with("unlinked lines, ") {
             self.rows = Rows::Counted(None);
             self.a.cut = true;
         } else if line == "indirect users:" {
@@ -362,10 +409,14 @@ impl Reader {
             self.rows = Rows::Open;
         } else if let Some(rest) = line.strip_prefix("also named ") {
             self.also_named(rest);
-        } else if let Some(path) = line
-            .strip_prefix("changed since indexed: ")
-            .or_else(|| line.strip_prefix("not read: "))
-        {
+        } else if let Some(rest) = line.strip_prefix("not read (") {
+            self.a.open = true;
+            let paths = rest.split_once("): ").and_then(|(_, list)| unread(list));
+            self.a.warned.extend(paths.into_iter().flatten());
+        } else if let Some(list) = line.strip_prefix("changed since indexed: ") {
+            self.a.open = true;
+            self.a.warned.extend(unread(list).into_iter().flatten());
+        } else if let Some(path) = line.strip_prefix("not read: ") {
             self.a.open = true;
             self.a.warned.extend(token(path).map(|t| t.0));
         } else if line.starts_with("cut: ") {
@@ -388,6 +439,7 @@ impl Reader {
             || line.starts_with("users: ")
             || line.starts_with("no definition of ")
             || line.contains(" definitions match ")
+            || line.contains(" definition matches ")
         {
             // The definitions below are entries of a list, not what is asked about.
             self.heading = false;

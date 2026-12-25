@@ -39,6 +39,12 @@ pub fn quotable(language: Option<&str>) -> bool {
     language.is_some_and(|l| CODE_LANGUAGES.contains(&l) || DOCUMENT_LANGUAGES.contains(&l))
 }
 
+/// Whether a file an extractor reads as `language` is a document. Its role says so only outside folders of fixtures and
+/// of generated files.
+pub fn document(language: &str) -> bool {
+    DOCUMENT_LANGUAGES.contains(&language)
+}
+
 /// The role of the file at `path` (root-relative, `/`-separated) with its decoded text, empty when there is none.
 pub fn role(path: &str, language: Option<&str>, text: &str) -> &'static str {
     if !quotable(language) {
@@ -53,7 +59,7 @@ pub fn role(path: &str, language: Option<&str>, text: &str) -> &'static str {
         FIXTURE
     } else if in_dir(&GENERATED_DIRS) || generated_name(name) || generated_header(text) {
         GENERATED
-    } else if language.is_some_and(|l| DOCUMENT_LANGUAGES.contains(&l)) {
+    } else if language.is_some_and(document) {
         DOCUMENT
     } else if in_dir(&TEST_DIRS) || test_name(name) {
         TEST
