@@ -1,6 +1,7 @@
 //! `view=path`: how `A -> B`. Every shortest chain of links from A to B and those up to two hops longer; or, when no
 //! chain reaches B, the calls on the way that could not be linked. "No path" only when none was left open.
 
+use super::lex::inside;
 use super::listing::Row;
 use super::places::{level_of, offset, why};
 use super::source::{Files, Warnings};
@@ -70,17 +71,41 @@ pub(super) fn find(
     let mut nodes: HashMap<Key, Node> = HashMap::new();
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
-    let inside = inside(files)?;
+    let repository = repository(files.c)?;
+    let mut owners = Owners::default();
+    let mut starts = starts;
+    for start in starts.clone() {
+        // what is asked from may itself run what is not in its text
+        if let Some(reason) = beyond(files, &start, false)? {
+            open.push(Open {
+                path: start.path.clone(),
+                start: None,
+                reason,
+                hops: 0,
+                names_goal: false,
+            });
+        }
+        if start.kind == "class" {
+            starts.extend(constructed(files, &mut owners, &start, &repository)?.0);
+        }
+    }
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
-    let mut owners = Owners::default();
     let mut shortest = None;
     let mut hops = 0;
     // Layer by layer: up to the longest route that is wanted, and to the end when B is not reached.
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
         let mut next = vec![];
         for key in frontier {
-            let (links, ends) = out_of(files, &mut owners, &key, hops, &sought, &inside, warnings)?;
+            let (links, ends) = out_of(
+                files,
+                &mut owners,
+                &key,
+                hops,
+                &sought,
+                &repository,
+                warnings,
+            )?;
             open.extend(ends);
             for link in &links {
                 if goals.contains(&link.to) {
@@ -147,7 +172,7 @@ fn out_of(
     key: &Key,
     hops: usize,
     sought: &HashSet<&str>,
-    inside: &HashSet<String>,
+    repository: &Repository,
     warnings: &mut Warnings,
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
@@ -174,57 +199,64 @@ fn out_of(
         }
     };
     let edges = if HOLDERS.contains(&key.kind.as_str()) {
-        let every = EdgeFilter {
-            locals: true,
-            ..EdgeFilter::default()
-        };
-        owned_edges(c, owners, key, &every, usize::MAX)?
+        owned(c, owners, key)?
     } else {
+        open.extend(unwritten(files, key, hops)?);
         super::uses::within(c, key)?
     };
     for edge in edges {
-        if !matches!(
-            edge.kind.as_str(),
-            "calls"
-                | "references"
-                | "proc_call"
-                | "function_call"
-                | "view_use"
-                | "table_read"
-                | "table_write"
-        ) {
+        // Java writes what it makes as a type: `new A()`
+        let made = edge.kind == "type_ref" && written_after_new(files, &edge.path, edge.start)?;
+        if !made
+            && !matches!(
+                edge.kind.as_str(),
+                "calls"
+                    | "references"
+                    | "proc_call"
+                    | "function_call"
+                    | "view_use"
+                    | "table_read"
+                    | "table_write"
+            )
+        {
             continue;
         }
+        let call = made || matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
         let targets = edge_targets(c, &edge)?;
-        let (name, qualifier): (String, Option<String>) = c
-            .prepare_cached(
-                "SELECT name, qualifier FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
-            )?
-            .query_row(
-                params![edge.path, edge.start, edge.end, edge.site_kind],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+        let (name, qualifier) = site(c, &edge)?;
         let names_goal = sought.contains(name.as_str());
         if targets.is_empty() {
-            let call = matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
-            let open_end = match edge.reason.as_deref() {
-                // what leaves the repository does not lead to B
-                Some("outside_root") => false,
-                Some("external") => {
-                    let path = qualifier.unwrap_or_default();
-                    call && stays(c, &edge.path, &path, &name, inside)?
-                }
-                // among the tokens of a macro a name is stored as a reference, whatever it does there
-                Some("macro_unexpanded") if !call => {
-                    called(files, &edge.path, edge.end)? && defined(c, &name)?
-                }
-                _ => call,
-            };
+            // a macro of the repository that no rule reaches, written `name!`
+            let invoked = !call
+                && written_after(files, &edge.path, edge.end, &["!"])?
+                && has(c, &name, "kind = 'macro' OR attributes LIKE '%proc_macro%'")?;
+            let open_end = invoked
+                || match edge.reason.as_deref() {
+                    // what leaves the repository does not lead to B
+                    Some("outside_root") => false,
+                    // another package of the repository is outside to a link: what is called in it, or named as a
+                    // function of it, is not
+                    Some("external") => {
+                        let path = qualifier.unwrap_or_default();
+                        (call || has(c, &name, "kind IN ('fn', 'function', 'method')")?)
+                            && stays(c, &edge.path, &path, &name, repository)?
+                    }
+                    // among the tokens of a macro a name is stored as a reference, whatever it does there
+                    Some("macro_unexpanded") if !call => {
+                        written_after(files, &edge.path, edge.end, &["(", "::<"])?
+                            && defined(c, &name)?
+                    }
+                    _ => call,
+                };
             if open_end {
                 open.push(Open {
                     path: edge.path,
                     start: Some(edge.start),
-                    reason: why(edge.reason.as_deref()),
+                    reason: if invoked {
+                        "macro"
+                    } else {
+                        why(edge.reason.as_deref())
+                    },
                     hops,
                     names_goal,
                 });
@@ -257,6 +289,23 @@ fn out_of(
             if unsure.is_none() && (is_binding(&to.kind) || taken_apart(files, to)?) {
                 unsure = Some("import not proven");
             }
+            if unsure.is_none() {
+                unsure = beyond(files, to, call)?;
+            }
+        }
+        // making one of a class runs more than the class holds itself
+        let mut targets = targets;
+        if call {
+            for i in 0..targets.len() {
+                if targets[i].kind == "class" {
+                    let class = targets[i].clone();
+                    let (more, unknown) = constructed(files, owners, &class, repository)?;
+                    targets.extend(more);
+                    if unknown {
+                        unsure = unsure.or(Some("not proven"));
+                    }
+                }
+            }
         }
         if let Some(reason) = unsure {
             open.push(Open {
@@ -283,51 +332,38 @@ fn out_of(
     Ok((links, open))
 }
 
-/// The first segments of a path that does not leave the repository: the names of its packages, what a dependency with a
-/// `path` is called, which may be another name than its package has, and `crate`, `self` and `super`.
-fn inside(files: &mut Files) -> Result<HashSet<String>> {
-    type Declared = (String, String, String, i64, Option<String>);
-    let declared: Vec<Declared> = files
-        .c
-        .prepare_cached(
-            "SELECT kind, path, name, name_start, signature FROM symbols
-             WHERE kind IN ('package', 'dependency', 'config')",
-        )?
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut names: HashSet<String> = ["crate", "self", "super"].map(str::to_owned).into();
-    for (kind, path, name, start, signature) in declared {
-        names.extend(match kind.as_str() {
-            "package" => Some(name),
-            "dependency" => (files.load(&path)?)
-                .is_ok_and(|doc| has_path(doc.text(), offset(start)))
-                .then_some(name),
-            _ => signature
+/// The first segments of a path that may not leave the repository.
+struct Repository {
+    /// The names of its packages, and `crate`, `self` and `super`.
+    packages: HashSet<String>,
+    /// What dependencies are declared as, any of which may be a package of the repository under another name.
+    dependencies: HashSet<String>,
+}
+
+fn repository(c: &Connection) -> Result<Repository> {
+    let mut found = Repository {
+        packages: ["crate", "self", "super"].map(str::to_owned).into(),
+        dependencies: HashSet::new(),
+    };
+    let mut statement = c.prepare_cached(
+        "SELECT kind, path, name, signature FROM symbols WHERE kind IN ('package', 'dependency', 'config')",
+    )?;
+    let mut rows = statement.query([])?;
+    while let Some(r) = rows.next()? {
+        let (kind, path, name): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        match kind.as_str() {
+            "package" => found.packages.insert(name),
+            "dependency" => found.dependencies.insert(name),
+            _ => (r.get::<_, Option<String>>(3)?)
                 .filter(|_| path.rsplit('/').next() == Some("package.json"))
                 .and_then(|s| {
                     let config: serde_json::Value = serde_json::from_str(&s).ok()?;
                     config["name"].as_str().map(str::to_owned)
-                }),
-        });
+                })
+                .is_some_and(|name| found.packages.insert(name)),
+        };
     }
-    Ok(names)
-}
-
-/// Whether the dependency a `Cargo.toml` declares at `at` has a `path`: on its line, or in the table it heads.
-fn has_path(text: &str, at: usize) -> bool {
-    let Some((before, rest)) = text.split_at_checked(at) else {
-        return false;
-    };
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    let declared = if line.trim_start().starts_with('[') {
-        rest.split("\n[").next()
-    } else {
-        rest.lines().next()
-    };
-    let mut after = declared.unwrap_or_default().split("path").skip(1);
-    after.any(|s| s.trim_start().starts_with('='))
+    Ok(found)
 }
 
 /// Whether a call the resolver gave up as `external` stays in the repository: another package of the workspace is
@@ -338,16 +374,21 @@ fn stays(
     path: &str,
     qualifier: &str,
     name: &str,
-    inside: &HashSet<String>,
+    repository: &Repository,
 ) -> Result<bool> {
     let mut head = qualifier.trim_start_matches([':', '~']).split(['.', ':']);
     let head = head.next().unwrap_or_default();
-    let within = |source: &str| {
+    let within = |source: &str, names: &HashSet<String>| {
         let source = source.trim_start_matches(':');
-        inside.iter().any(|first| {
+        names.iter().any(|first| {
             (source.strip_prefix(first.as_str()))
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
         })
+    };
+    // a dependency may be a package of the repository under another name: then only what the repository defines
+    let leads_back = |source: &str| -> Result<bool> {
+        Ok(within(source, &repository.packages)
+            || within(source, &repository.dependencies) && defined(c, name)?)
     };
     let signatures = |of: &str, named: &str| -> Result<Vec<String>> {
         let sql = format!(
@@ -359,37 +400,269 @@ fn stays(
     };
     let named = if head.is_empty() { name } else { head };
     let imports = signatures("name = ?2 AND kind IN ('use', 'import')", named)?;
+    // of TypeScript the name and the specifier
+    for s in &imports {
+        if leads_back(s.rsplit('\t').next().unwrap_or_default())? {
+            return Ok(true);
+        }
+    }
     if !imports.is_empty() {
-        // of TypeScript the name and the specifier
-        return Ok(imports
-            .iter()
-            .any(|s| within(s.rsplit('\t').next().unwrap_or_default())));
+        return Ok(false);
     }
     if !head.is_empty() {
-        return Ok(within(head));
+        return leads_back(head);
     }
     let globs = signatures("name = ?2 AND kind = 'use_glob'", "*")?;
-    Ok(globs.iter().any(|s| within(s)) && defined(c, name)?)
+    Ok(globs
+        .iter()
+        .any(|s| within(s, &repository.packages) || within(s, &repository.dependencies))
+        && defined(c, name)?)
 }
 
 /// Whether the repository defines what a call of `name` in Rust would run or make.
 fn defined(c: &Connection, name: &str) -> Result<bool> {
-    Ok(c.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM symbols WHERE name = ?1 AND kind IN ('fn', 'struct', 'variant'))",
-    )?
-    .query_row([name], |r| r.get(0))?)
+    has(c, name, "kind IN ('fn', 'struct', 'variant')")
 }
 
-/// Whether what ends at `end` is written as a call.
-fn called(files: &mut Files, path: &str, end: i64) -> Result<bool> {
+/// Whether a symbol of that name is one `which` says.
+fn has(c: &Connection, name: &str, which: &str) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM symbols WHERE name = ?1 AND ({which}))");
+    Ok(c.prepare_cached(&sql)?.query_row([name], |r| r.get(0))?)
+}
+
+/// Whether what ends at `end` is followed by one of `marks`: `(` for a call, `!` for a macro.
+fn written_after(files: &mut Files, path: &str, end: i64, marks: &[&str]) -> Result<bool> {
     Ok(files.load(path)?.is_ok_and(|doc| {
         let rest = doc
             .text()
             .get(offset(end)..)
             .unwrap_or_default()
             .trim_start();
-        !doc.changed && (rest.starts_with('(') || rest.starts_with("::<"))
+        !doc.changed && !rest.starts_with("!=") && marks.iter().any(|m| rest.starts_with(m))
     }))
+}
+
+/// Whether `new` stands before what starts at `start`, with nothing but the rest of a name between.
+fn written_after_new(files: &mut Files, path: &str, start: i64) -> Result<bool> {
+    Ok(files.load(path)?.is_ok_and(|doc| {
+        let before = doc.text().get(..offset(start)).unwrap_or_default();
+        let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '.' || c == '_');
+        !doc.changed && before.trim_end().ends_with("new")
+    }))
+}
+
+/// The symbol of `key`: its parent's kind, its attributes and where it starts, is named and ends.
+type Item = (Option<String>, String, i64, i64, i64);
+
+fn item(c: &Connection, key: &Key) -> Result<Option<Item>> {
+    Ok(c.prepare_cached(
+        "SELECT parent_kind, attributes, item_start, name_start, item_end FROM symbols
+         WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
+    )?
+    .query_row(
+        params![key.path, key.kind, key.qualified_name, key.ordinal],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )
+    .optional()?)
+}
+
+/// Why what a use of `to` runs is not all in the text of `to`, where a walk would end in silence.
+fn beyond(files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str>> {
+    let function = matches!(to.kind.as_str(), "fn" | "function" | "method");
+    let value = matches!(
+        to.kind.as_str(),
+        "variable" | "const" | "static" | "field" | "property"
+    );
+    if to.kind == "macro" {
+        // no site is read from the body of `macro_rules!`
+        return Ok(Some("macro"));
+    }
+    if !function && !value {
+        return Ok(None);
+    }
+    let Some((parent, attributes, start, _, end)) = item(files.c, to)? else {
+        return Ok(None);
+    };
+    Ok(
+        if matches!(parent.as_deref(), Some("trait" | "interface")) {
+            // what implements it may run
+            Some("dispatch")
+        } else if value {
+            // a value holds what was put in it, unless it is written as a function itself
+            (call && !attributes.contains("\"plain_fn\"")).then_some("callback")
+        } else {
+            // a declaration runs what is written elsewhere. A file that changed or cannot be read is open where it is
+            // walked
+            let declared = files.load(&to.path)?.is_ok_and(|doc| {
+                let text = doc
+                    .text()
+                    .get(offset(start)..offset(end))
+                    .unwrap_or_default();
+                let body =
+                    doc.info.language == "python" || text.contains('{') || text.contains("=>");
+                !doc.changed
+                    && (!body
+                        || attributes.contains("\"overload\"")
+                        || text
+                            .split('(')
+                            .next()
+                            .is_some_and(|head| head.contains("abstract ")))
+            });
+            declared.then_some("no body")
+        },
+    )
+}
+
+/// The calls written in `key` that the graph has no site for, of what an expression gives, as `f()()` or `t[0]()`, and
+/// what stands where the parser could make no sense of the text.
+fn unwritten(files: &mut Files, key: &Key, hops: usize) -> Result<Vec<Open>> {
+    let Some((_, _, start, name, end)) = item(files.c, key)? else {
+        return Ok(vec![]);
+    };
+    let Ok(doc) = files.load(&key.path)? else {
+        return Ok(vec![]);
+    };
+    if key.kind == "macro" || doc.changed {
+        return Ok(vec![]);
+    }
+    let (start, end) = (offset(start), offset(end));
+    let lex = files.lex(&doc);
+    let unparsed = lex.errors.iter().find(|e| e.0 < end && start < e.1);
+    let mut found: Vec<(usize, &str)> = unparsed
+        .map(|e| (e.0.max(start), "unparsed"))
+        .into_iter()
+        .collect();
+    let text = doc.text().get(start..end).unwrap_or_default();
+    // `func f[T any](` closes its own parameters, and calls nothing
+    let declared = generics_end(doc.text().get(offset(name)..end).unwrap_or_default())
+        .map(|at| offset(name) + at);
+    for given in [")(", "]("] {
+        found.extend(
+            text.match_indices(given)
+                .map(|(at, _)| start + at)
+                .filter(|&at| {
+                    Some(at) != declared && !inside(&lex.comments, at) && !inside(&lex.strings, at)
+                })
+                .map(|at| (at, "callback")),
+        );
+    }
+    Ok(found
+        .into_iter()
+        .map(|(at, reason)| Open {
+            path: key.path.clone(),
+            start: i64::try_from(at).ok(),
+            reason,
+            hops,
+            names_goal: false,
+        })
+        .collect())
+}
+
+/// Where the `[...]` that stands right after the name a definition starts with closes, if one does.
+fn generics_end(named: &str) -> Option<usize> {
+    let after = named.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let from = named.len() - after.len();
+    let mut depth = 0;
+    for (at, c) in after.starts_with('[').then_some(after)?.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(from + at);
+        }
+    }
+    None
+}
+
+/// The sites a definition holds itself, without those of the definitions inside it.
+fn owned(c: &Connection, owners: &mut Owners, key: &Key) -> Result<Vec<EdgeRow>> {
+    let every = EdgeFilter {
+        locals: true,
+        ..EdgeFilter::default()
+    };
+    owned_edges(c, owners, key, &every, usize::MAX)
+}
+
+/// What runs when one of `class` is made, besides what it holds itself: its constructor and the initializers of its
+/// fields, and the same of what it extends. `true` where what it extends is not linked and may be of the repository.
+fn constructed(
+    files: &mut Files,
+    owners: &mut Owners,
+    class: &Key,
+    repository: &Repository,
+) -> Result<(Vec<Key>, bool)> {
+    let c = files.c;
+    let mut classes = vec![class.clone()];
+    let (mut members, mut unknown) = (vec![], false);
+    let mut next = 0;
+    while let Some(class) = classes.get(next).cloned() {
+        next += 1;
+        type Member = (String, String, i64, i64, i64);
+        let held: Vec<Member> = c
+            .prepare_cached(
+                "SELECT kind, qualified_name, ordinal, item_start, name_start FROM symbols
+                 WHERE path = ?1 AND parent_kind = 'class' AND parent_qualified_name = ?2
+                     AND (kind = 'property' OR name IN ('constructor', '__init__'))
+                 ORDER BY item_start",
+            )?
+            .query_map(params![class.path, class.qualified_name], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (kind, qualified_name, ordinal, start, name) in held {
+            // a `static` field is set when the class is defined, not when one is made
+            let once = kind == "property"
+                && files.load(&class.path)?.is_ok_and(|doc| {
+                    (doc.text().get(offset(start)..offset(name)))
+                        .is_some_and(|before| before.contains("static"))
+                });
+            if !once {
+                members.push(Key {
+                    path: class.path.clone(),
+                    kind,
+                    qualified_name,
+                    ordinal,
+                });
+            }
+        }
+        for edge in owned(c, owners, &class)? {
+            if edge.kind != "extends" {
+                continue;
+            }
+            let targets = edge_targets(c, &edge)?;
+            if targets.is_empty() {
+                unknown |= match edge.reason.as_deref() {
+                    Some("outside_root") => false,
+                    Some("external") => {
+                        let (name, qualifier): (String, Option<String>) = site(c, &edge)?;
+                        let path = qualifier.unwrap_or_default();
+                        stays(c, &edge.path, &path, &name, repository)?
+                    }
+                    _ => true,
+                };
+            }
+            for to in targets {
+                if to.kind == "class" && !classes.contains(&to) {
+                    classes.push(to);
+                }
+            }
+        }
+    }
+    members.extend(classes.split_off(1));
+    Ok((members, unknown))
+}
+
+/// The name of the site of an edge, and the path written before it.
+fn site(c: &Connection, edge: &EdgeRow) -> Result<(String, Option<String>)> {
+    Ok(c.prepare_cached(
+        "SELECT name, qualifier FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
+    )?
+    .query_row(
+        params![edge.path, edge.start, edge.end, edge.site_kind],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
 }
 
 /// A route: each hop's target and the sites that link to it from the definition before.

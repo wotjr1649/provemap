@@ -836,6 +836,158 @@ fn java_tier1_through_the_product_binary() {
     );
 }
 
+#[test]
+fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n",
+        ),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a-lib\"\nedition = \"2021\"\n",
+        ),
+        (
+            "a/src/lib.rs",
+            "mod broken;\npub fn goal() {}\npub fn validate(x: i32) -> bool { x > 0 }\n\
+             macro_rules! check { ($e:expr) => { validate($e) }; }\n\
+             #[macro_export]\nmacro_rules! shared { () => { $crate::goal() }; }\n\
+             pub trait T { fn f(&self) {} }\npub struct S;\nimpl T for S { fn f(&self) { goal() } }\n\
+             pub trait U { fn u(&self); }\nimpl U for S { fn u(&self) { goal() } }\n\
+             extern \"C\" { fn outside(); }\npub struct F { pub f: fn() }\nfn make(f: fn()) -> fn() { f }\n\
+             pub fn by_macro(x: i32) -> bool { check!(x) }\n\
+             pub fn by_default<X: T>(x: X) { T::f(&x) }\n\
+             pub fn by_declared(s: S) { U::u(&s) }\n\
+             pub fn by_extern() { unsafe { outside() } }\n\
+             pub fn by_field(s: F) { (s.f)() }\n\
+             pub fn by_returned(x: fn()) { make(x)() }\n\
+             pub fn by_index(t: [fn(); 1]) { t[0]() }\n\
+             pub fn quiet(v: [u8; 1]) { /* )( */ println!(\"{} )( ](\", v[0]); Vec::<u8>::new(); }\n",
+        ),
+        ("a/src/broken.rs", "pub fn mangled() { let x = 1; @@ }\n"),
+        (
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nedition = \"2021\"\n[dependencies]\na-lib = { path = \"../a\" }\n\
+             ff.package = \"a-lib\"\nff.path = \"../a\"\n",
+        ),
+        (
+            "b/src/lib.rs",
+            "use a_lib::{goal, shared};\nmacro_rules! cross { () => { a_lib::goal() }; }\n\
+             pub fn by_cross() { cross!(); }\npub fn by_export() { a_lib::shared!(); }\n\
+             pub fn by_import() { shared!(); }\npub fn by_value() -> fn() { goal }\n\
+             pub fn by_dotted() { ff::goal(); }\n",
+        ),
+        (
+            "web/a.ts",
+            "import { make } from \"lib\";\nexport function goal() {}\n\
+             export interface I { m(): void }\nexport const impl = { m() { goal(); } };\n\
+             export function byInterface(x: I) { x.m(); }\n\
+             export abstract class Shape { abstract n(): void; }\nexport function byAbstract(s: Shape) { s.n(); }\n\
+             declare function helper(): void;\nexport function byDeclared() { helper(); }\n\
+             export function o(a: string): void;\nexport function o(a: any) { goal(); }\n\
+             export function byOverload() { o(\"\"); }\n\
+             let held: () => void;\nexport function set() { held = goal; }\nexport function byVariable() { held(); }\n\
+             const made = make();\nexport function byMade() { made(); }\n\
+             export function byCurried(x: any) { make(x)(); }\n\
+             export class Built { constructor() { goal(); } }\nexport function byNew() { new Built(); }\n\
+             export class Base { constructor() { goal(); } }\nexport class Child extends Base {}\n\
+             export function bySuper() { new Child(); }\n\
+             export class Fields { x = goal(); }\nexport function byInitializer() { new Fields(); }\n\
+             export class Statics { static x = goal(); }\nexport function byStatic() { new Statics(); }\n\
+             const arrow = () => {};\nexport function byArrow() { arrow(); const s = \")(\"; /* ]( */ }\n",
+        ),
+        (
+            "web/b.tsx",
+            "export function byMarkup(p: { n: number }) { return <>{p.n > 0 ? <b {...p}>x</b> : null}</>; }\n",
+        ),
+        (
+            "gen/a.go",
+            "package gen\nfunc last() {}\nfunc generic[T any](s []T) {}\n",
+        ),
+        (
+            "java/A.java",
+            "class A {\n  static void done() {}\n  static class B { B() { done(); } }\n  static class C extends B {}\n\
+             \x20 static void byNew() { new B(); }\n  static void bySuper() { new C(); }\n}\n",
+        ),
+    ]);
+    f.run("index");
+    for (query, reason) in [
+        ("by_macro -> validate", "macro"),
+        ("by_default -> a/src/lib.rs:goal", "dispatch"),
+        ("by_declared -> a/src/lib.rs:goal", "dispatch"),
+        ("by_extern -> a/src/lib.rs:goal", "no body"),
+        ("by_field -> a/src/lib.rs:goal", "callback"),
+        ("by_returned -> a/src/lib.rs:goal", "callback"),
+        ("by_index -> a/src/lib.rs:goal", "callback"),
+        ("mangled -> a/src/lib.rs:goal", "unparsed"),
+        ("check -> validate", "macro"),
+        ("by_cross -> a/src/lib.rs:goal", "macro"),
+        ("by_export -> a/src/lib.rs:goal", "macro"),
+        ("by_import -> a/src/lib.rs:goal", "macro"),
+        ("by_value -> a/src/lib.rs:goal", "external"),
+        ("by_dotted -> a/src/lib.rs:goal", "external"),
+        ("byInterface -> web/a.ts:goal", ""),
+        ("byAbstract -> web/a.ts:goal", ""),
+        ("byDeclared -> web/a.ts:goal", "no body"),
+        ("byOverload -> web/a.ts:goal", "no body"),
+        ("byVariable -> web/a.ts:goal", "callback"),
+        ("byMade -> web/a.ts:goal", "callback"),
+        ("byCurried -> web/a.ts:goal", "callback"),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        let open = format!("\n  text, {reason}");
+        assert!(
+            path.contains(&open) && !path.contains("no path"),
+            "{query}: {path}"
+        );
+    }
+    for query in [
+        "byNew -> web/a.ts:goal",
+        "bySuper -> web/a.ts:goal",
+        "byInitializer -> web/a.ts:goal",
+        "Built -> web/a.ts:goal",
+        "byNew -> done",
+        "bySuper -> done",
+    ] {
+        let query = query.replace("byNew -> done", "java/A.java:byNew -> done");
+        let query = query.replace("bySuper -> done", "java/A.java:bySuper -> done");
+        let (_, path) = f.explore(&query, "path");
+        assert!(path.contains("\nroute 1 of "), "{query}: {path}");
+    }
+    for query in [
+        "quiet -> a/src/lib.rs:goal",
+        "byMarkup -> web/a.ts:goal",
+        "generic -> last",
+        "byStatic -> web/a.ts:goal",
+        "byArrow -> web/a.ts:goal",
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nno path from "), "{query}: {path}");
+    }
+}
+
+#[test]
+fn explore_impact_looks_through_no_more_of_the_programs_past_the_cap_than_its_bound() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        (
+            "src/mid.ts",
+            "import { target } from \"./t\";\nexport function mid() {\n  target();\n}\n",
+        ),
+    ]);
+    // 65 MiB each, past the size cap, and 130 MiB together
+    let big = "// filler\n".repeat((65 << 20) / 10);
+    f.files(&[("gen/a.c", &big), ("gen/b.c", &big)]);
+    f.run("index");
+    let (_, impact) = f.explore("target", "impact");
+    assert!(
+        impact.contains("\nno linked user, and not every file was read: 1: mid\n"),
+        "{impact}"
+    );
+}
+
 impl Fixture {
     /// Writes files of the repository, with the directories they are in.
     fn files(&self, files: &[(&str, &str)]) {
@@ -3287,11 +3439,12 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
             "use a_lib::Foo;\nuse a_lib as renamed;\npub fn run() { a_lib::helper(); }\n\
              pub fn through() { renamed::helper(); }\npub fn other_name() { other::helper(); }\n\
              pub fn imported() { Foo::new(); }\npub fn block() { use a_lib::second; second(); }\n\
-             pub fn leaves() { log::info(); drop(1); std::process::exit(0); }\n\
+             pub fn leaves() { log::warn(); drop(1); std::process::exit(0); }\n\
              pub fn printed() { println!(\"{:?}\", a_lib::helper()); }\n\
              pub fn show<X>(x: X) { println!(\"{}{}\", x.name(), x.name::<u8>()); }\n\
              pub fn wraps() { println!(\"{:?}{}\", Some(1), 2.to_string()); }\n\
-             pub mod g {\n    use a_lib::*;\n    pub fn globbed() { drop(1); second(); }\n}\n",
+             pub mod g {\n    use a_lib::*;\n    pub fn globbed() { drop(1); second(); }\n}\n\
+             pub fn logs() { log::info(); }\n",
         ),
         (
             "package.json",
@@ -3326,6 +3479,8 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
             "a macro may define it  b/src/lib.rs:10  ",
         ),
         ("globbed -> second", "external  b/src/lib.rs:14  "),
+        // a call through any declared dependency of a name the repository defines
+        ("logs -> helper", "external  b/src/lib.rs:16  "),
         ("bare -> shout", "external  web/b/index.ts:4  "),
         ("spaced -> shout", "external  web/b/index.ts:5  "),
     ] {

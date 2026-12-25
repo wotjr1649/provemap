@@ -785,9 +785,20 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     let mut past_cap = HashSet::new();
     if !ends.is_empty() {
         let root = files.root;
-        let hits: Vec<Option<Vec<&str>>> = (found.large.par_iter())
+        let mut left = SEARCHED;
+        let fits: Vec<(&String, u64)> = (found.large.iter())
+            .filter_map(|path| {
+                let size = std::fs::symlink_metadata(root.path().join(path))
+                    .ok()?
+                    .len();
+                left = left.checked_sub(size)?;
+                Some((path, size))
+            })
+            .collect();
+        blind |= fits.len() < found.large.len();
+        let hits: Vec<Option<Vec<&str>>> = (fits.par_iter())
             .map(
-                |path| match decode(&root.read_up_to(path, SEARCHED).ok()?.bytes) {
+                |&(path, size)| match decode(&root.read_up_to(path, size).ok()?.bytes) {
                     Decoded::Text { text, .. } => {
                         Some(named(&text, &names).map(|(_, name)| name).collect())
                     }
