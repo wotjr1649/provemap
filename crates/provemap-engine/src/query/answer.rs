@@ -79,8 +79,26 @@ pub fn answer(
     view: impl Into<Option<View>>,
     seen: &Freshness,
 ) -> Result<Reply> {
-    let asked_view: Option<View> = view.into();
-    let budget = if asked_view.is_some() { BUDGET } else { WIDE };
+    let view: Option<View> = view.into();
+    let budget = if view.is_some() { BUDGET } else { WIDE };
+    let mut reply = composed(c, root, cache, query, view, budget, seen)?;
+    // The one way out. Each answer cuts what it can spare; what is still too long, by long names or paths, is cut
+    // here from its end.
+    if reply.text.chars().count() > budget {
+        reply.text = render::truncate(&reply.text, budget);
+    }
+    Ok(reply)
+}
+
+fn composed(
+    c: &Connection,
+    root: &Root,
+    cache: &Cache,
+    query: &str,
+    asked_view: Option<View>,
+    budget: usize,
+    seen: &Freshness,
+) -> Result<Reply> {
     // a chain asked for without a view is a path
     let view = asked_view.or_else(|| query.contains(" -> ").then_some(View::Path));
     let (_, version) = store::read_version(c)?;

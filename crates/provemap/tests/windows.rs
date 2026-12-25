@@ -4027,3 +4027,96 @@ fn explore_keeps_open_what_a_metaclass_may_run() {
     let row = "  text, not proven  c.py:6  class Sole(metaclass=Meta):";
     assert!(path.lines().any(|l| l == row), "{path}");
 }
+
+#[test]
+fn explore_keeps_every_answer_within_its_budget() {
+    let f = Fixture::new();
+    f.files(&[("src/goal.ts", "export function goal() {}\n")]);
+    for i in 0..300 {
+        f.files(&[
+            (&format!("src/run{i:03}.ts"), "export function run() {}\n"),
+            (
+                &format!("src/hit{i:03}.ts"),
+                "import { goal } from \"./goal\";\nexport function hit() { goal(); }\n",
+            ),
+            (
+                &format!("src/dyn{i:03}.ts"),
+                "export function dyn(x: any) { x.lone(); }\n",
+            ),
+            // a link that does not spell the path, so that no line names it once the document changed
+            (&format!("src/notes/d{i:03}.md"), "[t](../note.txt.ts)\n"),
+        ]);
+    }
+    f.files(&[("src/note.txt.ts", "const k = 1;\n")]);
+    f.run("index");
+    let within = |answer: &str, budget: usize| {
+        let length = answer.chars().count();
+        assert!(length <= budget, "{length}: {answer}");
+    };
+    let counted = |answer: &str| answer.lines().filter(|l| *l == "295 more").count();
+
+    // no route: the verdict and the count of the definitions left out, for both ends
+    let (_, none) = f.explore("run -> run", "path");
+    within(&none, 4000);
+    assert!(none.contains("\nno path from run to run\n"), "{none}");
+    assert_eq!(counted(&none), 2, "{none}");
+    let (_, wide) = f.explore("run -> run", "");
+    within(&wide, 12_000);
+    assert!(wide.contains("\nno path from run to run\n"), "{wide}");
+    let (_, open) = f.explore("dyn -> run", "path");
+    within(&open, 4000);
+    assert!(open.contains(" open ends, nearest first:\n"), "{open}");
+    assert_eq!(counted(&open), 2, "{open}");
+    // a route is not given up for the lines of what is asked from
+    let (_, route) = f.explore("hit -> goal", "path");
+    within(&route, 4000);
+    assert!(route.contains("\nroute 1 of "), "{route}");
+
+    // documents that changed since they were indexed: the list of what is not answered for counts them
+    for i in 0..300 {
+        f.files(&[(
+            &format!("src/notes/d{i:03}.md"),
+            "changed\n[t](../note.txt.ts)\n",
+        )]);
+    }
+    let (_, users) = f.explore("src/note.txt.ts", "users");
+    within(&users, 4000);
+    assert!(
+        users.contains("\nnot answered for src/notes/d000.md, "),
+        "{users}"
+    );
+    assert!(users.contains(", 292 more\n"), "{users}");
+}
+
+/// Names of files long enough that eight of them pass the budget: what is left out is still said.
+#[test]
+fn explore_keeps_its_budget_however_long_the_paths_are() {
+    let f = Fixture::new();
+    let long = ["d".repeat(200), "e".repeat(200), "f".repeat(150)].join("/");
+    f.files(&[("src/note.txt.ts", "const k = 1;\n")]);
+    let documents: Vec<String> = (0..10).map(|i| format!("src/{long}/{i}.md")).collect();
+    for path in &documents {
+        f.files(&[(path, "[t](../../../note.txt.ts)\n")]);
+    }
+    f.run("index");
+    for path in &documents {
+        f.files(&[(path, "changed\n[t](../../../note.txt.ts)\n")]);
+    }
+    let (_, users) = f.explore("src/note.txt.ts", "users");
+    assert!(users.chars().count() <= 4000, "{users}");
+    assert!(
+        users.contains("\ncut: dropped everything below; "),
+        "{users}"
+    );
+
+    // a route through a name longer than the budget: nothing fits, and the two ends are still named
+    let name = "n".repeat(5000);
+    let code = format!(
+        "export function a() {{ {name}(); }}\nfunction {name}() {{ b(); }}\nexport function b() {{}}\n"
+    );
+    f.files(&[("src/long.ts", code.as_str())]);
+    f.run("index");
+    let (_, path) = f.explore("a -> b", "path");
+    assert!(path.chars().count() <= 4000, "{path}");
+    assert!(path.contains("\na  function  src/long.ts:1\n"), "{path}");
+}

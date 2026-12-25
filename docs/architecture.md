@@ -1217,7 +1217,7 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "links to " target ":"                                       (files and rows follow)
          | "no user listed; view=users of a name lists the lines that are not linked"     (without a view)
 empty    = "no path from " name " to " name | "no drift in " path
-         | "not answered for " path {", " path}                       (alone or under the rows)
+         | "not answered for " path {", " path} [", " N " more"]       (alone or under the rows)
          | "no definition of " name "; try rg"
          | "no line names " path [", and no indexed link leads to it"] "; try rg"
                                                                       (without the middle, `not answered for` follows)
@@ -1402,5 +1402,8 @@ SEP      = two or more spaces
   `users`, `uses`, `impact` or `path`, with or without `total`, only U excuses a missing use; in the other views U and O
   count together. Indirect users left out have their own line, and the lines of `data` files are only counted in theirs.
   In a count per test file only `exact` and `scoped` stand for lines of the file; a file has one row for a level.
-- **Budget:** 4,000 characters with a view, 12,000 without. The writer cuts whole lines; a reader takes only the lines
-  that end inside the budget with their newline.
+- **Budget:** 4,000 characters with a view, 12,000 without, and no answer is longer. The writer cuts whole lines; a
+  reader takes only the lines that end inside the budget with their newline. Where `path` would pass it with a line for
+  every definition of its ends, it lists fewer of each, one at least, and counts the others (`N more`), so that the
+  routes, or what says there is none, stay. What is still too long, as very long names and paths make it, is cut from
+  its end (`everything below`).

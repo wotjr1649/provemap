@@ -435,7 +435,12 @@ pub(super) fn not_answered(paths: BTreeSet<String>) -> String {
     if paths.is_empty() {
         return String::new();
     }
-    let paths: Vec<String> = paths.into_iter().collect();
+    // as many are named as a warning line names
+    let more = paths.len().saturating_sub(render::UNREAD_SHOWN);
+    let mut paths: Vec<String> = paths.into_iter().take(render::UNREAD_SHOWN).collect();
+    if more > 0 {
+        paths.push(format!("{more} more"));
+    }
     format!("not answered for {}\n", paths.join(", "))
 }
 
@@ -511,8 +516,10 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
             return answer.not_taken(files, side, named.as_ref());
         }
     }
-    let mut lines = answer.about(files, &a)?;
-    lines.extend(answer.about(files, &b)?);
+    let ends = [
+        (answer.about(files, &a)?, a.defs.len()),
+        (answer.about(files, &b)?, b.defs.len()),
+    ];
     let found = super::path::find(files, &a, &b, &mut answer.warnings)?;
     // either end that one name matches several definitions for says so, whatever the graph then finds
     let outcome = if a.defs.len() > 1 || b.defs.len() > 1 {
@@ -520,22 +527,37 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     } else {
         Outcome::Answered
     };
-    Ok(match found {
+    // the lines of both ends with at most `most` definitions of each, the others counted
+    let lines = |most: usize| -> Vec<String> {
+        ends.iter()
+            .flat_map(|(lines, defs)| {
+                let left = defs.saturating_sub(most);
+                let more = (left > 0).then(|| format!("{left} more"));
+                // after the definitions come the notes about them, which stay
+                let notes = lines[*defs..].iter().cloned();
+                lines[..*defs - left]
+                    .iter()
+                    .cloned()
+                    .chain(more)
+                    .chain(notes)
+            })
+            .collect()
+    };
+    let render = |lines: &[String]| match &found {
         super::path::Found::Routes { shown, count, more } => {
-            let text = routes(answer, &lines, shown, count, more);
-            Reply { text, outcome }
+            routes(answer, lines, shown, *count, *more)
         }
         super::path::Found::Open { rows, count } => {
             let mut text = lines.join("\n") + "\n";
             let _ = writeln!(
                 text,
                 "{}, nearest first:",
-                render::plural(count, "open end")
+                render::plural(*count, "open end")
             );
             for row in rows {
                 let _ = writeln!(text, "{row}");
             }
-            answer.says(&text, outcome)
+            answer.says(&text, outcome).text
         }
         super::path::Found::None => {
             let name =
@@ -546,16 +568,26 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
                 name(&a),
                 name(&b)
             );
-            answer.says(&text, outcome)
+            answer.says(&text, outcome).text
         }
-    })
+    };
+    // Every definition while that fits, then fewer: the routes, or what says there is none, are not given up for them.
+    // One of each end stays: a count alone would not say what was asked about.
+    let mut text = String::new();
+    for most in std::iter::once(usize::MAX).chain((1..=subject::NAMED_SHOWN).rev()) {
+        text = render(&lines(most));
+        if text.chars().count() <= answer.asked.budget {
+            break;
+        }
+    }
+    Ok(Reply { text, outcome })
 }
 
 /// As many routes as fit, with source lines while they do.
 fn routes(
     answer: &Answer,
     lines: &[String],
-    shown: Vec<(usize, Vec<Row>)>,
+    shown: &[(usize, Vec<Row>)],
     count: usize,
     more: bool,
 ) -> String {
@@ -625,5 +657,5 @@ fn routes(
         .rev()
         .map(|routes| render(routes, false))
         .find(fits)
-        .unwrap_or_else(|| render::truncate(&render(1, false), answer.asked.budget))
+        .unwrap_or_else(|| render(1, false))
 }
