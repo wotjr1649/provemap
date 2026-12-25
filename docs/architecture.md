@@ -1217,7 +1217,7 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
          | "no indexed definition of " name "; " ...                  (a line is in a file that is not indexed)
          | "links to " target ":"                                       (files and rows follow)
          | "no user listed; view=users of a name lists the lines that are not linked"     (without a view)
-empty    = "no path from " name " to " name | "no drift in " path
+empty    = "no linked path from " name " to " name | "no drift in " path
          | "not answered for " path {", " path} [", " N " more"]       (alone or under the rows)
          | "no definition of " name "; try rg"
          | "no line names " path [", and no indexed link leads to it"] "; try rg"
@@ -1288,37 +1288,26 @@ SEP      = two or more spaces
   five at most (`route I of N` counts them all, up to 1,000, and says `N or more` where it stops counting, at 1,000 or
   after 200,000 steps); a chain runs through `possible` links, which its rows say. A function that calls itself is a way
   to itself.
-  Where either end names several definitions the exit code is 3, whether routes, open ends or no path follow.
-  When no chain reaches the goal it gives the open ends on the way, those written with the goal's name first and then
-  the nearest to the goal by file, and says `no path`
-  only when there is none: a call that could not be linked, those that leave the repository apart (a call into another
-  package of the repository does not leave it, although the resolver calls it `external`: its path, followed through the
-  import that names it, begins with such a package, a path dependency, a name a `package.json` gives a package it takes
-  by folder (a path that starts with `.`, or `file:`, `link:`, `workspace:` or `portal:`, among its dependencies,
-  `overrides`, `resolutions` or `pnpm.overrides`; a `package.json` that cannot be read so is named `not read`) or
-  `crate`; a function of another package that
-  is only named counts too; so does a name among the tokens
-  of a macro written as a call of something the repository defines, and `name!` of a macro of the repository); a call
-  that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
-  that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`), a
-  declaration without a body (`no body`), a value that is called (`callback`) or a class that extends what no link
-  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none); a
-  link that does not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at
-  an import or export, which a chain still runs through; a part of a walked definition the parser could make no sense
-  of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
-  `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
-  constructor (`__new__` too in Python), the initializers of its fields and those of what it extends, and a chain runs
-  through them. Where a chain starts at a class whose base is not linked, the open end is the line of the class. `no
-  path` is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration,
-  property access), and code that a derive, a decorator or an attribute adds, are not followed. Nor are: what loading a
-  module runs, the initializers of an enum among it; a call of what an expression gives where `(` does not follow its
-  `)` or `]` directly, or with only `?`, `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
-  body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
-  is not open; a part that does not parse and stands directly in a class, module or namespace body; and a path
-  dependency renamed with quoted keys. A `package.json` that takes a folder by an absolute or `~/` path without a
-  protocol, or overrides under a key that is more than the name, is not read so. A chain from a module or an `impl`
-  block walks what it holds itself, not what its functions run. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when
-  the class is defined. `outline` lists the definitions of a file without locals,
+  Where either end names several definitions the exit code is 3, whether routes or `no linked path` follow.
+  When no chain reaches the goal it says `no linked path from A to B`, never that there is none: it knows links, not
+  everything that runs. Under it come the open ends on the way, where there are any, those written with the goal's name
+  first and then the nearest to the goal by file: a call that could not be linked, those that leave the repository apart
+  (a call into another package of the repository does not leave it, although the resolver calls it `external`: its
+  path, followed through the import that names it, begins with such a package, a Cargo dependency with a `path` or
+  `crate`; a function of another package that is only named counts too, and so do a name among the tokens of a macro
+  written as a call of something the repository defines and `name!` of a macro of the repository); a link to what does
+  not hold all that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`),
+  a TypeScript signature that the graph holds as having its implementation elsewhere (`no body`: an overload signature,
+  `declare function`) or a value that is called (`callback`); a link that does not rule out what it does not name, by
+  the rule that leaves a line of `users` open, or that ends at an import or export, which a chain still runs through;
+  and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
+  where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
+  in Python), the initializers of its fields and those of what it extends, as far as that is linked, and a chain runs
+  through them; where the goal is one of these of the class the chain starts at, the route has no hop (`0 hops`).
+  Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
+  a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
+  at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is
+  defined. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
@@ -1342,6 +1331,8 @@ SEP      = two or more spaces
   HTML links, links that end with `/` or carry `?query`, and root-relative ones (`/docs/x.md`) are no references of
   `drift`, so `no drift` says nothing of them. `uses` of a document, or of `PATH:N`, lists the links written there,
   one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.
+- **A document** is a Markdown file wherever it lies: one under a folder of fixtures or of generated files is one
+  too.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
   slash, in another case. A view asked about what it does not take says what the query names and what takes it.
 - **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file. Where
@@ -1420,6 +1411,6 @@ SEP      = two or more spaces
 - **Budget:** 4,000 characters with a view, 12,000 without, and no answer is longer. The writer cuts whole lines; a
   reader takes only the lines that end inside the budget with their newline. Where `path` would pass it with a line for
   every definition of its ends, it lists fewer of each, one at least, and counts the others (`N more`), so that the
-  routes, or what says there is none, stay. What is still too long, as very long names and paths make it, is cut from
-  its end (`everything below`), and a `no path`, `nothing matches`, `no line names` or `no definition of` that is left
+  routes, or what says none was found, stay. What is still too long, as very long names and paths make it, is cut from
+  its end (`everything below`), and a `no linked path`, `nothing matches`, `no line names` or `no definition of` that is left
   then has `NOT complete, places left out` under it.

@@ -1,5 +1,6 @@
 //! `view=path`: how `A -> B`. Every shortest chain of links from A to B and those up to two hops longer; or, when no
-//! chain reaches B, the calls on the way that could not be linked. "No path" only when none was left open.
+//! chain reaches B, the calls on the way that could not be linked. It knows links, not everything that runs: it says
+//! that there is no linked path, never that there is none.
 
 use super::lex::inside as within_one;
 use super::listing::Row;
@@ -52,12 +53,8 @@ pub(super) enum Found {
         count: usize,
         more: bool,
     },
-    /// Calls that could not be linked, nearest to B first, and how many there are.
-    Open {
-        rows: Vec<String>,
-        count: usize,
-    },
-    None,
+    /// No chain of links reaches B: the calls that could not be linked, nearest to B first, and how many there are.
+    Unlinked { rows: Vec<String>, count: usize },
 }
 
 pub(super) fn find(
@@ -71,12 +68,13 @@ pub(super) fn find(
     let mut nodes: HashMap<Key, Node> = HashMap::new();
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
-    let inside = inside(files, warnings)?;
+    let inside = inside(files)?;
     let mut owners = Owners::default();
     let mut starts = starts;
+    let asked = starts.len();
     for start in starts.clone() {
         // what is asked from may itself run what is not in its text
-        if let Some(reason) = beyond(files, &start, false)? {
+        if let Some(reason) = beyond(files.c, &start, false)? {
             open.push(Open {
                 path: start.path.clone(),
                 start: None,
@@ -86,23 +84,14 @@ pub(super) fn find(
             });
         }
         if start.kind == "class" {
-            let (more, unknown) = constructed(files, &mut owners, &start, &inside)?;
-            starts.extend(more);
-            if unknown && let Some((_, _, _, name, _)) = item(files.c, &start)? {
-                open.push(Open {
-                    path: start.path.clone(),
-                    start: Some(name),
-                    reason: "not proven",
-                    hops: 0,
-                    names_goal: false,
-                });
-            }
+            starts.extend(constructed(files, &mut owners, &start)?);
         }
     }
+    // what making one of a class that is asked from runs is reached without a call
+    let made = starts[asked..].iter().any(|key| goals.contains(key));
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
-    let mut walked = vec![];
-    let mut shortest = None;
+    let mut shortest = made.then_some(0);
     let mut hops = 0;
     // Layer by layer: up to the longest route that is wanted, and to the end when B is not reached.
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
@@ -118,25 +107,19 @@ pub(super) fn find(
                     next.push(link.to.clone());
                 }
             }
-            walked.push((key.clone(), hops));
             nodes.insert(key, Node { links });
         }
         hops += 1;
         frontier = next;
     }
     let Some(shortest) = shortest else {
-        let Some(goal) = to.defs.first() else {
-            return Ok(Found::None);
-        };
-        // only an answer without a route gives open ends, and what no site says is found by parsing each file walked
-        for (key, hops) in walked {
-            if !HOLDERS.contains(&key.kind.as_str()) {
-                open.extend(unwritten(files, &key, hops)?);
-            }
-        }
-        return ends(files, open, &goal.key.path, warnings);
+        let goal = to.defs.first().map_or("", |d| d.key.path.as_str());
+        return ends(files, open, goal, warnings);
     };
     let (mut routes, stopped) = routes(&nodes, &starts, &goals, shortest + LONGER);
+    if made {
+        routes.push(vec![]);
+    }
     // where the walk stopped, at enough routes or at its bound, there may be others
     let more = stopped || routes.len() >= COUNTED;
     // proven routes first, then short ones, then by where they start
@@ -300,7 +283,7 @@ fn out_of(
                 unsure = Some("import not proven");
             }
             if unsure.is_none() {
-                unsure = beyond(files, to, call)?;
+                unsure = beyond(c, to, call)?;
             }
         }
         // making one of a class runs more than the class holds itself
@@ -309,11 +292,7 @@ fn out_of(
             for i in 0..targets.len() {
                 if targets[i].kind == "class" {
                     let class = targets[i].clone();
-                    let (more, unknown) = constructed(files, owners, &class, inside)?;
-                    targets.extend(more);
-                    if unknown {
-                        unsure = unsure.or(Some("not proven"));
-                    }
+                    targets.extend(constructed(files, owners, &class)?);
                 }
             }
         }
@@ -343,9 +322,9 @@ fn out_of(
     Ok((links, open))
 }
 
-/// The first segments of a path that does not leave the repository: the names of its packages, what a dependency with a
-/// `path` is called, which may be another name than its package has, and `crate`, `self` and `super`.
-fn inside(files: &mut Files, warnings: &mut Warnings) -> Result<HashSet<String>> {
+/// The first segments of a path that does not leave the repository: the names of its packages, what a Cargo dependency
+/// with a `path` is called, which may be another name than its package has, and `crate`, `self` and `super`.
+fn inside(files: &mut Files) -> Result<HashSet<String>> {
     type Declared = (String, String, String, i64, Option<String>);
     let declared: Vec<Declared> = files
         .c
@@ -359,19 +338,6 @@ fn inside(files: &mut Files, warnings: &mut Warnings) -> Result<HashSet<String>>
         .collect::<rusqlite::Result<_>>()?;
     let mut names: HashSet<String> = ["crate", "self", "super"].map(str::to_owned).into();
     for (kind, path, name, start, signature) in declared {
-        // what an unread one takes by folder is not known, so it is named
-        if kind == "config" && path.rsplit('/').next() == Some("package.json") {
-            match files.load(&path)? {
-                Ok(doc) => match local_dependencies(doc.text()) {
-                    Some(found) => names.extend(found),
-                    None => warnings.unread(&path, "unparsed"),
-                },
-                Err(why) => {
-                    warnings.stale |= files.changed_since(&path, why)?;
-                    warnings.unread(&path, why);
-                }
-            }
-        }
         names.extend(match kind.as_str() {
             "package" => Some(name),
             "dependency" => (files.load(&path)?)
@@ -386,37 +352,6 @@ fn inside(files: &mut Files, warnings: &mut Warnings) -> Result<HashSet<String>>
         });
     }
     Ok(names)
-}
-
-/// The names a `package.json` gives the packages it takes by their folder, which may be other names than theirs. The
-/// index stores no dependencies, so the file is read.
-fn local_dependencies(text: &str) -> Option<Vec<String>> {
-    let text = text.trim_start_matches('\u{feff}');
-    let manifest = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let local = |from: &serde_json::Value| {
-        let from = from.as_str().unwrap_or_default();
-        // npm reads what starts with `.` as a folder
-        [".", "file:", "link:", "workspace:", "portal:"]
-            .iter()
-            .any(|start| from.starts_with(start))
-    };
-    let fields = [
-        "/dependencies",
-        "/devDependencies",
-        "/peerDependencies",
-        "/optionalDependencies",
-        "/overrides",
-        "/resolutions",
-        "/pnpm/overrides",
-    ];
-    Some(
-        (fields.iter())
-            .filter_map(|field| manifest.pointer(field)?.as_object())
-            .flatten()
-            .filter(|(_, from)| local(from))
-            .map(|(name, _)| name.clone())
-            .collect(),
-    )
 }
 
 /// Whether the dependency `name` a `Cargo.toml` declares at `at` has a `path`: on its line, in the table it heads, or
@@ -527,7 +462,7 @@ pub(super) fn item(c: &Connection, key: &Key) -> Result<Option<Item>> {
 }
 
 /// Why what a use of `to` runs is not all in the text of `to`, where a walk would end in silence.
-fn beyond(files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str>> {
+fn beyond(c: &Connection, to: &Key, call: bool) -> Result<Option<&'static str>> {
     let function = matches!(to.kind.as_str(), "fn" | "function" | "method");
     let value = matches!(
         to.kind.as_str(),
@@ -540,7 +475,7 @@ fn beyond(files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str
     if !function && !value {
         return Ok(None);
     }
-    let Some((parent, attributes, start, _, end)) = item(files.c, to)? else {
+    let Some((parent, attributes, ..)) = item(c, to)? else {
         return Ok(None);
     };
     Ok(
@@ -551,97 +486,10 @@ fn beyond(files: &mut Files, to: &Key, call: bool) -> Result<Option<&'static str
             // a value holds what was put in it, unless it is written as a function itself
             (call && !attributes.contains("\"plain_fn\"")).then_some("callback")
         } else {
-            // a declaration runs what is written elsewhere. A file that changed or cannot be read is open where it is
-            // walked
-            let declared = files.load(&to.path)?.is_ok_and(|doc| {
-                let text = doc
-                    .text()
-                    .get(offset(start)..offset(end))
-                    .unwrap_or_default();
-                let body =
-                    doc.info.language == "python" || text.contains('{') || text.contains("=>");
-                !doc.changed
-                    && (!body
-                        || attributes.contains("\"overload\"")
-                        || text
-                            .split('(')
-                            .next()
-                            .is_some_and(|head| head.contains("abstract ")))
-            });
-            declared.then_some("no body")
+            // a signature that an implementation elsewhere follows
+            attributes.contains("\"overload\"").then_some("no body")
         },
     )
-}
-
-/// The calls written in `key` that the graph has no site for, of what an expression gives, as `f()()` or `t[0]()`, and
-/// what stands where the parser could make no sense of the text.
-fn unwritten(files: &mut Files, key: &Key, hops: usize) -> Result<Vec<Open>> {
-    let Some((_, _, start, name, end)) = item(files.c, key)? else {
-        return Ok(vec![]);
-    };
-    let Ok(doc) = files.load(&key.path)? else {
-        return Ok(vec![]);
-    };
-    if key.kind == "macro" || doc.changed {
-        return Ok(vec![]);
-    }
-    let (start, end) = (offset(start), offset(end));
-    let lex = files.lex(&doc);
-    let unparsed = lex.errors.iter().find(|e| e.0 < end && start < e.1);
-    let mut found: Vec<(usize, &str)> = unparsed
-        .map(|e| (e.0.max(start), "unparsed"))
-        .into_iter()
-        .collect();
-    let text = doc.text().get(start..end).unwrap_or_default();
-    // `func f[T any](` closes its own parameters, and calls nothing
-    let declared = generics_end(doc.text().get(offset(name)..end).unwrap_or_default())
-        .map(|at| offset(name) + at);
-    // Java calls nothing but what it names, and casts as `(int)(x)`
-    let marks: &[&str] = if doc.info.language == "java" {
-        &[]
-    } else {
-        &[")(", "](", ")?(", "]?(", ")!(", "]!(", ")?.(", "]?.("]
-    };
-    for &given in marks {
-        found.extend(
-            text.match_indices(given)
-                .map(|(at, _)| start + at)
-                .filter(|&at| {
-                    Some(at) != declared
-                        && !within_one(&lex.comments, at)
-                        && !within_one(&lex.strings, at)
-                })
-                .map(|at| (at, "callback")),
-        );
-    }
-    Ok(found
-        .into_iter()
-        .map(|(at, reason)| Open {
-            path: key.path.clone(),
-            start: i64::try_from(at).ok(),
-            reason,
-            hops,
-            names_goal: false,
-        })
-        .collect())
-}
-
-/// Where the `[...]` that stands right after the name a definition starts with closes, if one does.
-fn generics_end(named: &str) -> Option<usize> {
-    let after = named.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
-    let from = named.len() - after.len();
-    let mut depth = 0;
-    for (at, c) in after.starts_with('[').then_some(after)?.char_indices() {
-        match c {
-            '[' => depth += 1,
-            ']' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return Some(from + at);
-        }
-    }
-    None
 }
 
 /// The sites a definition holds itself, without those of the definitions inside it.
@@ -654,16 +502,11 @@ fn owned(c: &Connection, owners: &mut Owners, key: &Key) -> Result<Vec<EdgeRow>>
 }
 
 /// What runs when one of `class` is made, besides what it holds itself: its constructor and the initializers of its
-/// fields, and the same of what it extends. `true` where what it extends is not all linked and may be of the repository.
-fn constructed(
-    files: &mut Files,
-    owners: &mut Owners,
-    class: &Key,
-    inside: &HashSet<String>,
-) -> Result<(Vec<Key>, bool)> {
+/// fields, and the same of what it extends, as far as it is linked.
+fn constructed(files: &mut Files, owners: &mut Owners, class: &Key) -> Result<Vec<Key>> {
     let c = files.c;
     let mut classes = vec![class.clone()];
-    let (mut members, mut unknown) = (vec![], false);
+    let mut members = vec![];
     let mut next = 0;
     while let Some(class) = classes.get(next).cloned() {
         next += 1;
@@ -704,46 +547,19 @@ fn constructed(
                 });
             }
         }
-        let mut linked = false;
         for edge in owned(c, owners, &class)? {
             if edge.kind != "extends" {
                 continue;
             }
-            linked = true;
-            let targets = edge_targets(c, &edge)?;
-            if targets.is_empty() {
-                unknown |= match edge.reason.as_deref() {
-                    Some("outside_root") => false,
-                    Some("external") => {
-                        let (name, qualifier): (String, Option<String>) = site(c, &edge)?;
-                        let path = qualifier.unwrap_or_default();
-                        stays(c, &edge.path, &path, &name, inside)?
-                    }
-                    _ => true,
-                };
-            }
-            for to in targets {
-                // a constant or a function that is extended stands for a class no link leads to
-                unknown |= to.kind != "class";
+            for to in edge_targets(c, &edge)? {
                 if to.kind == "class" && !classes.contains(&to) {
                     classes.push(to);
                 }
             }
         }
-        // a base no edge stands for: an expression in TypeScript (`super:*`), any base in JavaScript and Python
-        if let Some((_, attributes, _, name, _)) = item(c, &class)? {
-            unknown |= attributes.contains("\"super:*\"")
-                || !linked
-                    && files.load(&class.path)?.is_ok_and(|doc| {
-                        // only these are parsed for it
-                        matches!(doc.info.language.as_str(), "javascript" | "python")
-                            && !doc.changed
-                            && files.lex(&doc).based.contains(&offset(name))
-                    });
-        }
     }
     members.extend(classes.split_off(1));
-    Ok((members, unknown))
+    Ok(members)
 }
 
 /// The name of the site of an edge, and the path written before it.
@@ -890,9 +706,6 @@ fn ends(
     goal: &str,
     warnings: &mut Warnings,
 ) -> Result<Found> {
-    if open.is_empty() {
-        return Ok(Found::None);
-    }
     let shared = |path: &str| {
         let same = path
             .split('/')
@@ -921,5 +734,5 @@ fn ends(
         }
         rows.push(row);
     }
-    Ok(Found::Open { rows, count })
+    Ok(Found::Unlinked { rows, count })
 }

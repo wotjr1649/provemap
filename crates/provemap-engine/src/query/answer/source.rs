@@ -52,6 +52,11 @@ impl Doc {
         start.map_or("", |start| &self.entry.text[start..end])
     }
 
+    /// Whether the file is a document, wherever it lies.
+    pub fn is_document(&self) -> bool {
+        role::document(&self.info.language)
+    }
+
     /// Whether the byte offset is in test code: a test file, or a test module of a file of code.
     pub fn in_test(&self, offset: usize) -> bool {
         self.info.role == role::TEST

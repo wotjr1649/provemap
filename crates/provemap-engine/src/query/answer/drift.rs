@@ -143,7 +143,7 @@ fn now(
                             .collect()
                     });
                 match cited {
-                    Some(cited) if doc.info.role != crate::role::DOCUMENT => {
+                    Some(cited) if !doc.is_document() => {
                         // the line the text ends in; a lone CR ends one too
                         let last = doc.text().len().checked_sub(1).map_or(0, |at| doc.line(at));
                         if cited.iter().all(|line| (1..=last).contains(line)) {

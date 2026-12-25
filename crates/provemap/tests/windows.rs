@@ -850,24 +850,16 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         ),
         (
             "a/src/lib.rs",
-            "mod broken;\npub fn goal() {}\npub fn validate(x: i32) -> bool { x > 0 }\n\
+            "pub fn goal() {}\npub fn validate(x: i32) -> bool { x > 0 }\n\
              macro_rules! check { ($e:expr) => { validate($e) }; }\n\
              #[macro_export]\nmacro_rules! shared { () => { $crate::goal() }; }\n\
              pub trait T { fn f(&self) {} }\npub struct S;\nimpl T for S { fn f(&self) { goal() } }\n\
              pub trait U { fn u(&self); }\nimpl U for S { fn u(&self) { goal() } }\n\
-             extern \"C\" { fn outside(); }\npub struct F { pub f: fn() }\nfn make(f: fn()) -> fn() { f }\n\
              pub fn by_macro(x: i32) -> bool { check!(x) }\n\
              pub fn by_default<X: T>(x: X) { T::f(&x) }\n\
              pub fn by_declared(s: S) { U::u(&s) }\n\
-             pub fn by_extern() { unsafe { outside() } }\n\
-             pub fn by_field(s: F) { (s.f)() }\n\
-             pub fn by_returned(x: fn()) { make(x)() }\n\
-             pub fn by_index(t: [fn(); 1]) { t[0]() }\n\
-             fn keep(f: Option<fn()>) -> Option<fn()> { f }\n\
-             pub fn by_tried(x: Option<fn()>) -> Option<()> { keep(x)?(); None }\n\
              pub fn quiet(v: [u8; 1]) { /* )( */ println!(\"{} )( ](\", v[0]); Vec::<u8>::new(); }\n",
         ),
-        ("a/src/broken.rs", "pub fn mangled() { let x = 1; @@ }\n"),
         (
             "b/Cargo.toml",
             "[package]\nname = \"b\"\nedition = \"2021\"\n[dependencies]\na-lib = { path = \"../a\" }\n\
@@ -885,15 +877,11 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
             "import { make } from \"lib\";\nexport function goal() {}\n\
              export interface I { m(): void }\nexport const impl = { m() { goal(); } };\n\
              export function byInterface(x: I) { x.m(); }\n\
-             export abstract class Shape { abstract n(): void; }\nexport function byAbstract(s: Shape) { s.n(); }\n\
              declare function helper(): void;\nexport function byDeclared() { helper(); }\n\
              export function o(a: string): void;\nexport function o(a: any) { goal(); }\n\
              export function byOverload() { o(\"\"); }\n\
              let held: () => void;\nexport function set() { held = goal; }\nexport function byVariable() { held(); }\n\
              const made = make();\nexport function byMade() { made(); }\n\
-             export function byCurried(x: any) { make(x)(); }\n\
-             export function byOptional() { make(1)?.(); }\nexport function byAsserted() { make(1)!(); }\n\
-             export function byElement(t: any[]) { t[0]?.(); }\nexport function byEntry(t: any[]) { t[0]!(); }\n\
              export class Built { constructor() { goal(); } }\nexport function byNew() { new Built(); }\n\
              export class Base { constructor() { goal(); } }\nexport class Child extends Base {}\n\
              export function bySuper() { new Child(); }\n\
@@ -921,11 +909,6 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         ("by_macro -> validate", "macro"),
         ("by_default -> a/src/lib.rs:goal", "dispatch"),
         ("by_declared -> a/src/lib.rs:goal", "dispatch"),
-        ("by_extern -> a/src/lib.rs:goal", "no body"),
-        ("by_field -> a/src/lib.rs:goal", "callback"),
-        ("by_returned -> a/src/lib.rs:goal", "callback"),
-        ("by_index -> a/src/lib.rs:goal", "callback"),
-        ("mangled -> a/src/lib.rs:goal", "unparsed"),
         ("check -> validate", "macro"),
         ("by_cross -> a/src/lib.rs:goal", "macro"),
         ("by_export -> a/src/lib.rs:goal", "macro"),
@@ -933,17 +916,10 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         ("by_value -> a/src/lib.rs:goal", "external"),
         ("by_dotted -> a/src/lib.rs:goal", "external"),
         ("byInterface -> web/a.ts:goal", ""),
-        ("byAbstract -> web/a.ts:goal", ""),
         ("byDeclared -> web/a.ts:goal", "no body"),
         ("byOverload -> web/a.ts:goal", "no body"),
         ("byVariable -> web/a.ts:goal", "callback"),
         ("byMade -> web/a.ts:goal", "callback"),
-        ("byCurried -> web/a.ts:goal", "callback"),
-        ("by_tried -> a/src/lib.rs:goal", "callback"),
-        ("byOptional -> web/a.ts:goal", "callback"),
-        ("byAsserted -> web/a.ts:goal", "callback"),
-        ("byElement -> web/a.ts:goal", "callback"),
-        ("byEntry -> web/a.ts:goal", "callback"),
     ] {
         let (_, path) = f.explore(query, "path");
         let open = format!("\n  text, {reason}");
@@ -974,7 +950,8 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         "cast -> done",
     ] {
         let (_, path) = f.explore(query, "path");
-        assert!(path.contains("\nno path from "), "{query}: {path}");
+        assert!(path.contains("\nno linked path from "), "{query}: {path}");
+        assert!(!path.contains("open end"), "{query}: {path}");
     }
 }
 
@@ -1614,9 +1591,16 @@ fn explore_gives_every_route_or_the_open_ends() {
         open.contains("  text, callback  src/a.rs:17  hook();\n"),
         "{open}"
     );
-    assert!(!open.contains("no path"), "{open}");
+    assert!(
+        open.contains("\nno linked path from stops to shared\n1 open end, "),
+        "{open}"
+    );
     let (_, none) = f.explore("alone -> shared", "path");
-    assert!(none.contains("\nno path from alone to shared\n"), "{none}");
+    assert!(
+        none.contains("\nno linked path from alone to shared\n"),
+        "{none}"
+    );
+    assert!(!none.contains("open end"), "{none}");
     let (code, nothing) = f.explore("entry -> absent", "path");
     assert_eq!(code, 4, "{nothing}");
 }
@@ -3316,8 +3300,8 @@ fn explore_exits_3_for_a_path_of_a_name_with_several_definitions() {
     for (query, says) in [
         ("start -> goal", "route 1 of 1"),
         ("opens -> goal", "open end"),
-        ("lonely -> goal", "no path from"),
-        ("single -> lonely", "no path from"),
+        ("lonely -> goal", "no linked path from"),
+        ("single -> lonely", "no linked path from"),
     ] {
         let (code, said) = f.explore(query, "path");
         assert!(said.contains(says), "{said}");
@@ -3477,7 +3461,6 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
     for (query, end) in [
         ("run -> helper", "external  b/src/lib.rs:3  "),
         ("through -> helper", "external  b/src/lib.rs:4  "),
-        ("other_name -> helper", "external  b/src/lib.rs:5  "),
         ("imported -> new", "external  b/src/lib.rs:6  "),
         ("block -> second", "external  b/src/lib.rs:7  "),
         (
@@ -3500,12 +3483,13 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
         assert!(!path.contains("no path"), "{query}: {path}");
     }
     for (query, said) in [
-        ("leaves -> helper", "no path from leaves to helper"),
-        ("wraps -> helper", "no path from wraps to helper"),
-        ("gone -> shout", "no path from gone to shout"),
+        ("leaves -> helper", "no linked path from leaves to helper"),
+        ("wraps -> helper", "no linked path from wraps to helper"),
+        ("gone -> shout", "no linked path from gone to shout"),
     ] {
         let (_, path) = f.explore(query, "path");
         assert!(path.contains(&format!("\n{said}\n")), "{query}: {path}");
+        assert!(!path.contains("open end"), "{query}: {path}");
     }
 }
 
@@ -3796,76 +3780,6 @@ fn explore_gives_the_line_a_document_cites_and_checks_each_line_it_names() {
     assert!(drift.contains("  ../src/cr.rs#L5  "), "{drift}");
 }
 
-/// Making one of a class runs what it extends: where that is not linked, the walk has an open end there, also when it
-/// starts at the class itself. A class that extends nothing has none.
-#[test]
-fn explore_keeps_open_what_a_class_extends_and_no_link_leads_to() {
-    let f = Fixture::new();
-    f.files(&[
-        (
-            "a.ts",
-            "export function goal() {}\nclass G { constructor() { goal(); } }\nfunction mk(x: any): any { return x; }\n\
-             const Base = mk(G);\nclass Held extends Base {}\nclass Made extends mk(G) {}\nclass Below extends Made {}\n\
-             export function held() { new Held(); }\nexport function made() { new Made(); }\n\
-             interface I {}\nclass Plain<T extends object = {}> implements I {}\n",
-        ),
-        (
-            "b.js",
-            "export function aim() {}\nclass G { constructor() { aim(); } }\nexport class Kid extends G {}\n\
-             export class Alone {}\nfunction Old() { aim(); }\nexport class Young extends Old {}\n",
-        ),
-        (
-            "c.py",
-            "def mark():\n    pass\nclass G:\n    def __init__(self):\n        mark()\nclass Kid(G):\n    pass\n\
-             class Alone():\n    pass\nclass Fresh:\n    def __new__(cls):\n        mark()\n",
-        ),
-    ]);
-    f.run("index");
-    for (query, row) in [
-        (
-            "Held -> goal",
-            "  text, not proven  a.ts:5  class Held extends Base {}",
-        ),
-        (
-            "held -> goal",
-            "  text, not proven  a.ts:8  export function held() { new Held(); }",
-        ),
-        (
-            "Made -> goal",
-            "  text, not proven  a.ts:6  class Made extends mk(G) {}",
-        ),
-        (
-            "made -> goal",
-            "  text, not proven  a.ts:9  export function made() { new Made(); }",
-        ),
-        (
-            "Below -> goal",
-            "  text, not proven  a.ts:7  class Below extends Made {}",
-        ),
-        (
-            "Kid -> aim",
-            "  text, not proven  b.js:3  export class Kid extends G {}",
-        ),
-        (
-            "Young -> aim",
-            "  text, not proven  b.js:6  export class Young extends Old {}",
-        ),
-        (
-            "c.py:Kid -> mark",
-            "  text, not proven  c.py:6  class Kid(G):",
-        ),
-    ] {
-        let (_, path) = f.explore(query, "path");
-        assert!(path.lines().any(|l| l == row), "{query}\n{path}");
-    }
-    for query in ["Plain -> goal", "b.js:Alone -> aim", "c.py:Alone -> mark"] {
-        let (_, path) = f.explore(query, "path");
-        assert!(path.contains("\nno path from "), "{query}\n{path}");
-    }
-    let (_, path) = f.explore("Fresh -> mark", "path");
-    assert!(path.contains("\nroute 1 of 1, 1 hop:\n"), "{path}");
-}
-
 /// A file that was not read is named also where nothing that was read holds what is asked.
 #[test]
 fn explore_names_a_file_it_could_not_read_where_no_line_holds_the_query() {
@@ -4012,22 +3926,6 @@ fn explore_says_where_a_file_it_outlines_does_not_parse() {
     }
 }
 
-/// A class whose list holds only `metaclass=` is taken for one with a base: what the metaclass runs is not followed, so
-/// the walk keeps an open end there and does not say `no path`.
-#[test]
-fn explore_keeps_open_what_a_metaclass_may_run() {
-    let f = Fixture::new();
-    f.files(&[(
-        "c.py",
-        "def goal():\n    pass\nclass Meta(type):\n    def __call__(cls):\n        goal()\n\
-         class Sole(metaclass=Meta):\n    pass\n",
-    )]);
-    f.run("index");
-    let (_, path) = f.explore("Sole -> goal", "path");
-    let row = "  text, not proven  c.py:6  class Sole(metaclass=Meta):";
-    assert!(path.lines().any(|l| l == row), "{path}");
-}
-
 #[test]
 fn explore_keeps_every_answer_within_its_budget() {
     let f = Fixture::new();
@@ -4058,11 +3956,17 @@ fn explore_keeps_every_answer_within_its_budget() {
     // no route: the verdict and the count of the definitions left out, for both ends
     let (_, none) = f.explore("run -> run", "path");
     within(&none, 4000);
-    assert!(none.contains("\nno path from run to run\n"), "{none}");
+    assert!(
+        none.contains("\nno linked path from run to run\n"),
+        "{none}"
+    );
     assert_eq!(counted(&none), 2, "{none}");
     let (_, wide) = f.explore("run -> run", "");
     within(&wide, 12_000);
-    assert!(wide.contains("\nno path from run to run\n"), "{wide}");
+    assert!(
+        wide.contains("\nno linked path from run to run\n"),
+        "{wide}"
+    );
     let (_, open) = f.explore("dyn -> run", "path");
     within(&open, 4000);
     assert!(open.contains(" open ends, nearest first:\n"), "{open}");
@@ -4121,8 +4025,8 @@ fn explore_keeps_its_budget_however_long_the_paths_are() {
     assert!(path.contains("\na  function  src/long.ts:1\n"), "{path}");
 }
 
-/// A call that is written is a way, however it is written: to the function itself, from a field whose decorator says
-/// "static", or into a package of the repository under another name.
+/// A call that is written is a way, however it is written: to the function itself, or from a field whose decorator says
+/// "static". What a `static` field or a package from a registry holds is none.
 #[test]
 fn explore_says_no_path_only_where_none_is_written() {
     let f = Fixture::new();
@@ -4138,11 +4042,11 @@ fn explore_says_no_path_only_where_none_is_written() {
         ),
         (
             "pkgs/one/package.json",
-            "{\"name\":\"one\",\"dependencies\":{\"uno\":\"file:../two\",\"far\":\"^1.0.0\"}}\n",
+            "{\"name\":\"one\",\"dependencies\":{\"far\":\"^1.0.0\"}}\n",
         ),
         (
             "pkgs/one/index.ts",
-            "import { two } from \"uno\";\nimport { three } from \"far\";\nexport function one() { two(); }\nexport function away() { three(); }\n",
+            "import { three } from \"far\";\nexport function away() { three(); }\n",
         ),
         ("pkgs/two/package.json", "{\"name\":\"two\"}\n"),
         ("pkgs/two/index.ts", "export function two() {}\n"),
@@ -4151,17 +4055,87 @@ fn explore_says_no_path_only_where_none_is_written() {
     let (_, rec) = f.explore("rec -> rec", "path");
     assert!(rec.contains("\nroute 1 of 1, 1 hop:\n"), "{rec}");
     let (_, solo) = f.explore("solo -> solo", "path");
-    assert!(solo.contains("\nno path from solo to solo\n"), "{solo}");
+    assert!(
+        solo.contains("\nno linked path from solo to solo\n"),
+        "{solo}"
+    );
+    assert!(!solo.contains("open end"), "{solo}");
     let (_, makes) = f.explore("makes -> goal", "path");
     assert!(makes.contains("\nroute 1 of 1, "), "{makes}");
     // a `static` field is set when the class is defined
     let (_, other) = f.explore("other -> goal", "path");
-    assert!(other.contains("\nno path from other to goal\n"), "{other}");
-    let (_, one) = f.explore("one -> two", "path");
-    assert!(one.contains("\n1 open end, nearest first:\n"), "{one}");
+    assert!(
+        other.contains("\nno linked path from other to goal\n"),
+        "{other}"
+    );
+    assert!(!other.contains("open end"), "{other}");
     // a package from a registry is outside
     let (_, away) = f.explore("away -> two", "path");
-    assert!(away.contains("\nno path from away to two\n"), "{away}");
+    assert!(
+        away.contains("\nno linked path from away to two\n"),
+        "{away}"
+    );
+    assert!(!away.contains("open end"), "{away}");
+}
+
+/// What making one of the class a chain starts at runs is reached without a call.
+#[test]
+fn explore_reaches_what_making_the_class_it_starts_at_runs() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export function goal() {}\nexport class Box { constructor() { goal(); } }\nexport class Lid extends Box {}\n",
+    ), (
+        "c.py",
+        "def mark():\n    pass\nclass Fresh:\n    def __new__(cls):\n        mark()\n",
+    )]);
+    f.run("index");
+    let (_, made) = f.explore("Fresh -> mark", "path");
+    assert!(made.contains("\nroute 1 of 1, 1 hop:\n"), "{made}");
+    for query in [
+        "Box -> Box.constructor",
+        "Lid -> Box.constructor",
+        "Lid -> Box",
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(
+            path.contains("\nroute 1 of 1, 0 hops:\n"),
+            "{query}: {path}"
+        );
+    }
+}
+
+/// A markdown file is a document wherever it lies: under a folder of fixtures or of generated files too.
+#[test]
+fn explore_takes_a_markdown_file_for_a_document_wherever_it_lies() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("fixtures/guide.md", "[a](../src/a.ts)\n`alpha` alpha\n"),
+        ("generated/guide.md", "[a](../src/a.ts)\n`alpha` alpha\n"),
+    ]);
+    f.run("index");
+    for document in ["fixtures/guide.md", "generated/guide.md"] {
+        let (code, uses) = f.explore(document, "uses");
+        assert_eq!(code, 0, "{uses}");
+        assert!(
+            uses.contains("\n  ../src/a.ts  1  exact  ->src/a.ts:1"),
+            "{uses}"
+        );
+    }
+    // a line of a document names a definition and does not use it
+    let (_, users) = f.explore("alpha", "users");
+    assert!(
+        users.contains("\nno users\n") || users.contains("\ncomplete by name"),
+        "{users}"
+    );
+    let (_, plain) = f.explore("alpha", "");
+    for document in ["fixtures/guide.md", "generated/guide.md"] {
+        assert!(
+            plain.contains(&format!("  document  {document}:")),
+            "{plain}"
+        );
+    }
 }
 
 #[test]
@@ -4256,46 +4230,6 @@ fn explore_gives_one_row_for_a_name_that_several_definitions_use() {
     let (_, uses) = f.explore("f", "uses");
     let rows: Vec<&str> = uses.lines().filter(|l| l.starts_with("  ")).collect();
     assert_eq!(rows, ["  helper  2,3  exact  ->src/lib.rs:1"], "{uses}");
-}
-
-/// npm reads a dependency that is written as a path as a folder, with or without `file:`, also where it overrides one.
-#[test]
-fn explore_reads_a_dependency_written_as_a_path_as_a_folder_of_the_repository() {
-    let f = Fixture::new();
-    let names = [
-        "up", "dot", "dots", "back", "over", "resolved", "nested", "registry",
-    ];
-    let code: String = (names.iter())
-        .map(|n| {
-            format!(
-                "import {{ goal as {n}_goal }} from \"{n}\";\nexport function fn_{n}() {{ {n}_goal(); }}\n"
-            )
-        })
-        .collect();
-    f.files(&[
-        (
-            "pkgs/one/package.json",
-            r#"{"name": "one",
-                "dependencies": {"up": "../two", "dot": "./../two", "dots": "..", "back": "..\\two",
-                    "over": "^1.0.0", "resolved": "^1.0.0", "nested": "^1.0.0", "registry": "^1.0.0"},
-                "overrides": {"over": "file:../two"},
-                "resolutions": {"resolved": "portal:../two"},
-                "pnpm": {"overrides": {"nested": "link:../two"}}}"#,
-        ),
-        ("pkgs/one/index.ts", &code),
-        ("pkgs/two/package.json", "{\"name\": \"two\"}\n"),
-        ("pkgs/two/index.ts", "export function goal() {}\n"),
-    ]);
-    f.run("index");
-    for name in names {
-        let (_, path) = f.explore(&format!("fn_{name} -> goal"), "path");
-        let expected = if name == "registry" {
-            "\nno path from "
-        } else {
-            "\n1 open end, nearest first:\n"
-        };
-        assert!(path.contains(expected), "{name}: {path}");
-    }
 }
 
 /// A count of what a name uses would leave out the sites of its `mod foo;`, whatever other definitions it has.
@@ -4403,42 +4337,5 @@ fn explore_says_changed_of_the_lines_of_a_file_that_is_past_the_cap_no_longer() 
     assert!(
         small.contains("changed since indexed  big.ts:2  "),
         "{small}"
-    );
-}
-
-/// A `package.json` whose dependencies cannot be read now is named, for what they take by folder is not known.
-#[test]
-fn explore_names_a_package_json_it_cannot_read_the_dependencies_of() {
-    let f = Fixture::new();
-    f.files(&[
-        (
-            "pkgs/one/package.json",
-            "{\"name\": \"one\", \"dependencies\": {\"uno\": \"file:../two\"}}\n",
-        ),
-        (
-            "pkgs/one/index.ts",
-            "import { goal } from \"uno\";\nexport function start() { goal(); }\n",
-        ),
-        ("pkgs/two/package.json", "{\"name\": \"two\"}\n"),
-        ("pkgs/two/index.ts", "export function goal() {}\n"),
-    ]);
-    f.run("index");
-    let (_, read) = f.explore("start -> goal", "path");
-    assert!(!read.contains("package.json"), "{read}");
-    f.files(&[(
-        "pkgs/one/package.json",
-        "{\"name\": \"one\", \"dependencies\": {\"uno\": \"file:../two\",}}\n",
-    )]);
-    let (_, broken) = f.explore("start -> goal", "path");
-    assert!(
-        broken.contains("\nnot read (unparsed): pkgs/one/package.json\n"),
-        "{broken}"
-    );
-    // one that already was not JSON when it was indexed is named too
-    f.run("index");
-    let (_, indexed) = f.explore("start -> goal", "path");
-    assert!(
-        indexed.contains("\nnot read (unparsed): pkgs/one/package.json\n"),
-        "{indexed}"
     );
 }

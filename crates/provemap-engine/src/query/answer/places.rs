@@ -215,7 +215,7 @@ fn add(
     let line = doc.line(offset(edge.start));
     let at = (rank(&doc.info.role), edge.path.clone(), line);
     // A document names a definition and does not use it.
-    if doc.info.role == role::DOCUMENT {
+    if doc.is_document() {
         found.mentions.insert(at, "document");
         return Ok(());
     }

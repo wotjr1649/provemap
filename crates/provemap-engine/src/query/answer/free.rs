@@ -75,8 +75,7 @@ pub(super) fn users(files: &mut Files, keys: &[&Key], warnings: &mut Warnings) -
             }
             continue;
         };
-        if edge.kind == "imports" || [role::DOCUMENT, role::DATA].contains(&doc.info.role.as_str())
-        {
+        if edge.kind == "imports" || doc.is_document() || doc.info.role == role::DATA {
             continue;
         }
         let level = if edge.status == "resolved" {
@@ -112,7 +111,7 @@ pub(super) fn users(files: &mut Files, keys: &[&Key], warnings: &mut Warnings) -
 /// The lines documents mention `name` on, one row for each document with the number of lines it holds.
 fn mentions(files: &mut Files, name: &str, found: &mut Places) -> Result<Vec<(String, usize)>> {
     let mut docs = load(files, found)?;
-    docs.retain(|d| d.info.role == role::DOCUMENT);
+    docs.retain(|d| d.is_document());
     let mut rows = vec![];
     for doc in docs {
         let lines: BTreeSet<usize> = occurrences(doc.text(), name)
@@ -412,7 +411,7 @@ pub(super) fn text(
             };
             let around = around.map_or_else(|| "-".to_owned(), |k| subject::display(&k));
             // a comment, a string, a document or an import on every place of the line: no use of it
-            let other = doc.info.role == role::DOCUMENT
+            let other = doc.is_document()
                 || starts
                     .iter()
                     .all(|&at| matches!(classify(files, doc, at), Ok(_) | Err(("import", _))));

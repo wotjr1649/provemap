@@ -218,7 +218,7 @@ fn drift(files: &mut Files, answer: &mut Answer, scope: &str) -> Result<Reply> {
             return Ok(answer.says(&line, Outcome::Nothing));
         }
         under
-            .filter(|d| d.info.role == crate::role::DOCUMENT || linking.contains(&d.path))
+            .filter(|d| d.is_document() || linking.contains(&d.path))
             .map(|d| (d.path.clone(), d.unindexed))
             .collect()
     } else {
@@ -274,7 +274,7 @@ fn links_of(files: &mut Files, answer: &mut Answer) -> Result<Option<Reply>> {
         let lines = not_answered(BTreeSet::from([render::path_token(&path)]));
         return Ok(Some(answer.says(&lines, Outcome::Answered)));
     };
-    if doc.info.role != crate::role::DOCUMENT {
+    if !doc.is_document() {
         return Ok(None);
     }
     let (mut rows, _) = super::drift::rows(files, &path, false, &mut answer.warnings)?;
@@ -583,31 +583,22 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
         super::path::Found::Routes { shown, count, more } => {
             routes(answer, lines, shown, *count, *more)
         }
-        super::path::Found::Open { rows, count } => {
+        super::path::Found::Unlinked { rows, count } => {
+            let name =
+                |subject: &Subject| render::name_token(&subject::display(&subject.defs[0].key));
             let mut text = lines.join("\n") + "\n";
-            let _ = writeln!(
-                text,
-                "{}, nearest first:",
-                render::plural(*count, "open end")
-            );
+            let _ = writeln!(text, "no linked path from {} to {}", name(&a), name(&b));
+            if *count > 0 {
+                let ends = render::plural(*count, "open end");
+                let _ = writeln!(text, "{ends}, nearest first:");
+            }
             for row in rows {
                 let _ = writeln!(text, "{row}");
             }
             answer.says(&text, outcome).text
         }
-        super::path::Found::None => {
-            let name =
-                |subject: &Subject| render::name_token(&subject::display(&subject.defs[0].key));
-            let text = format!(
-                "{}\nno path from {} to {}\n",
-                lines.join("\n"),
-                name(&a),
-                name(&b)
-            );
-            answer.says(&text, outcome).text
-        }
     };
-    // Every definition while that fits, then fewer: the routes, or what says there is none, are not given up for them.
+    // Every definition while that fits, then fewer: the routes, or what says none was found, are not given up for them.
     // One of each end stays: a count alone would not say what was asked about.
     let mut text = String::new();
     for most in std::iter::once(usize::MAX).chain((1..=subject::NAMED_SHOWN).rev()) {

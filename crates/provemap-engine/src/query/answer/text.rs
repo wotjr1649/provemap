@@ -636,7 +636,7 @@ pub(super) fn search(
         .filter(|(doc, at)| {
             !doc.changed
                 && doc.info.role != role::DATA
-                && doc.info.role != role::DOCUMENT
+                && !doc.is_document()
                 && at.iter().any(|(at, name)| {
                     let facts = &by_name[name];
                     let place = (doc.path.clone(), *at);
@@ -679,7 +679,7 @@ pub(super) fn search(
         for &(at, name) in at {
             let line = doc.line(at);
             let place = (rank(&doc.info.role), path.clone(), line);
-            if doc.info.role == role::DOCUMENT {
+            if doc.is_document() {
                 found.mentions.insert(place, "document");
                 continue;
             }
@@ -787,9 +787,7 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     // every file that may use a name, a program no extractor reads among them; a document only names it
     let docs: Vec<&Arc<Doc>> = files
         .docs()
-        .filter(|d| {
-            d.info.role != role::DOCUMENT && (d.info.role != role::DATA || is_source(&d.path))
-        })
+        .filter(|d| !d.is_document() && (d.info.role != role::DATA || is_source(&d.path)))
         .collect();
     let found_in: Vec<Vec<(&str, &Doc, usize)>> = docs
         .par_iter()

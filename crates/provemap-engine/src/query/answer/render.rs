@@ -810,7 +810,7 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
     {
         // a verdict that what is cut may qualify does not stand bare
         let verdict = ["nothing matches ", "no line names ", "no definition of "];
-        let bare = line.starts_with("no path from ")
+        let bare = line.starts_with("no linked path from ")
             || line.ends_with("; try rg") && verdict.iter().any(|v| line.starts_with(v));
         let line = if line.starts_with("complete by name") || line == "no users" {
             "NOT complete, places left out".to_owned()
@@ -837,7 +837,7 @@ mod tests {
             "nothing matches x; try rg",
             "no line names a.txt; try rg",
             "no definition of x; try rg",
-            "no path from a to b",
+            "no linked path from a to b",
         ] {
             let text = format!(
                 "head\n{verdict}\nnot read (too_large): {}\n",
