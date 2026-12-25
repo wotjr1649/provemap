@@ -4012,19 +4012,18 @@ fn explore_says_where_a_file_it_outlines_does_not_parse() {
     }
 }
 
-/// `metaclass=` names no base, so a class with nothing else in its list has nothing unlinked to run.
+/// A class whose list holds only `metaclass=` is taken for one with a base: what the metaclass runs is not followed, so
+/// the walk keeps an open end there and does not say `no path`.
 #[test]
-fn explore_takes_a_metaclass_for_no_base() {
+fn explore_keeps_open_what_a_metaclass_may_run() {
     let f = Fixture::new();
     f.files(&[(
         "c.py",
-        "def goal():\n    pass\nclass Meta(type):\n    pass\nclass Sole(metaclass=Meta):\n    pass\n\
-         class Two(Meta, metaclass=Meta):\n    pass\n",
+        "def goal():\n    pass\nclass Meta(type):\n    def __call__(cls):\n        goal()\n\
+         class Sole(metaclass=Meta):\n    pass\n",
     )]);
     f.run("index");
     let (_, path) = f.explore("Sole -> goal", "path");
-    assert!(path.contains("\nno path from Sole "), "{path}");
-    let (_, path) = f.explore("Two -> goal", "path");
-    let row = "  text, not proven  c.py:7  class Two(Meta, metaclass=Meta):";
+    let row = "  text, not proven  c.py:6  class Sole(metaclass=Meta):";
     assert!(path.lines().any(|l| l == row), "{path}");
 }

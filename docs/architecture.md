@@ -1296,20 +1296,19 @@ SEP      = two or more spaces
   that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
   that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`), a
   declaration without a body (`no body`), a value that is called (`callback`) or a class that extends what no link
-  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none, a keyword
-  such as `metaclass=` being no base); a link that does not rule out what it does not name, by the rule that leaves a
-  line of `users` open, or that ends at an import or export, which a chain still runs through; a part of a walked
-  definition the parser could make no sense of (`unparsed`); and a definition whose file changed or is gone (`text,
-  changed since indexed  PATH`, no line; `text, not checked` where the file cannot be read and nothing says it changed).
-  Making one of a class runs its constructor (`__new__` too in Python), the initializers of its fields and those of what
-  it extends, and a chain runs through them. Where a chain starts at a class whose base is not linked, the open end is
-  the line of the class. `no path` is about what the source writes: what a language calls on its own (drop, operators,
-  formatting, iteration, property access), and code that a derive, a decorator, an attribute or a metaclass adds or
-  runs, are not followed. Nor are: what loading a module runs; a call of what an expression gives where `(` does not
-  follow its `)` or `]` directly, or with only `?`, `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that
-  stands directly in a class, module or namespace body; a function passed by a name the index did not link, one of
-  another package aside, where the call it is passed to is not open; and a path dependency renamed with quoted keys.
-  `outline` lists the definitions of a file without locals,
+  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none); a
+  link that does not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at
+  an import or export, which a chain still runs through; a part of a walked definition the parser could make no sense
+  of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
+  `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
+  constructor (`__new__` too in Python), the initializers of its fields and those of what it extends, and a chain runs
+  through them. Where a chain starts at a class whose base is not linked, the open end is the line of the class. `no
+  path` is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration,
+  property access), and code that a derive, a decorator or an attribute adds, are not followed. Nor are: what loading a
+  module runs; a call of what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`,
+  `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
+  body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
+  is not open; and a path dependency renamed with quoted keys. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at

@@ -92,11 +92,10 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
             // `extends` of JavaScript, and the list of bases of Python
             "class_heritage" | "argument_list"
                 if node.child(0).is_some_and(|c| c.kind() == "extends")
-                    || node.parent().is_some_and(|p| p.kind() == "class_definition")
-                        // a keyword, as `metaclass=` is, names no base
+                    || node.named_child_count() > 0
                         && node
-                            .named_children(&mut node.walk())
-                            .any(|c| c.kind() != "keyword_argument") =>
+                            .parent()
+                            .is_some_and(|p| p.kind() == "class_definition") =>
             {
                 let name = node.parent().and_then(|p| p.child_by_field_name("name"));
                 lex.based.extend(name.map(|name| name.start_byte()));
