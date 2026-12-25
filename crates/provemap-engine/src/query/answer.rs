@@ -66,11 +66,11 @@ const BUDGET: usize = 4000;
 /// Characters of an answer without a view: 3,000 tokens.
 const WIDE: usize = 12_000;
 
-/// Answers `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read in `cache`.
 /// What a call is told where there is no graph yet.
 pub const NOT_BUILT: &str =
     "the index is not built yet: ask again while a server builds it, or run `provemap index`";
 
+/// Answers `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read in `cache`.
 pub fn answer(
     c: &Connection,
     root: &Root,

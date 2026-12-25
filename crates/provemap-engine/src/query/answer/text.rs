@@ -106,16 +106,19 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
     let mut wanted: Vec<(String, Option<Info>, bool)> =
         new.into_iter().map(|p| (p, None, false)).collect();
     let owners = crate::markdown::mixed();
-    // skipped then for holding no text, or for not being there: read again, and passed over while that holds
-    let mut held_none = HashSet::new();
     for (path, reason) in &skipped {
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
             // Code and documents past the indexing cap are still text.
             "too_large" if quoted => wanted.push((path.clone(), None, true)),
+            // skipped then for holding no text, or for not being there: read again, but not while the indexer's own
+            // test still says binary
             "binary" | "missing" if quoted || is_source(path) => {
-                held_none.insert(path.as_str());
-                wanted.push((path.clone(), None, false));
+                let max = crate::settings::get().graph.inputs.max_file_bytes;
+                let binary = |file: crate::confine::FileRead| crate::index::is_binary(&file.bytes);
+                if !root.read_up_to(path, max).is_ok_and(binary) {
+                    wanted.push((path.clone(), None, false));
+                }
             }
             // What holds no text holds no use.
             "binary" | "missing" => {}
@@ -138,7 +141,6 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             Ok(doc) => docs.push(doc),
             // A file that is gone holds no use; a link it had is named by the pass over the links.
             Err("missing") => {}
-            Err("binary") if held_none.contains(path.as_str()) => {}
             Err(why) => {
                 if stored.get(&path).is_none_or(|i| i.role != role::DATA) || is_source(&path) {
                     found.warnings.unread(&path, why);

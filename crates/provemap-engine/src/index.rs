@@ -685,7 +685,7 @@ pub fn decode(bytes: &[u8]) -> Decoded {
 pub(crate) const BINARY_PROBE_BYTES: usize = 8192;
 
 /// A NUL byte in the first 8 KiB, unless the file starts with a UTF-16 byte order mark.
-fn is_binary(bytes: &[u8]) -> bool {
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
     !(bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]))
         && bytes[..bytes
             .len()

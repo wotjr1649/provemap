@@ -2776,6 +2776,46 @@ fn explore_reads_again_a_file_that_held_no_text_when_indexed() {
     assert!(users.contains("pkg/use.py"), "{users}");
 }
 
+// a segment of an MPEG transport stream, which no encoding reads, and text with NUL bytes
+const SEGMENT: &[u8] = &[0x47, 0x40, 0x00, 0x10, 0xff, 0xfe, 0x80, 0x81, 0x00, b'\n'];
+const WITH_NUL: &[u8] = b"abc\0\0\0 target \0\n";
+
+#[test]
+fn explore_passes_over_a_file_that_is_still_binary() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        ("src/u.ts", "import { target } from \"./t\";\ntarget();\n"),
+        ("media/seg0.ts", ""),
+        ("media/zero.ts", ""),
+    ]);
+    fs::write(f.0.join("한글/media/seg0.ts"), SEGMENT).unwrap();
+    fs::write(f.0.join("한글/media/zero.ts"), WITH_NUL).unwrap();
+    f.run("index");
+    let (_, users) = f.explore("target", "users");
+    assert!(users.contains("graph 1, current\n"), "{users}");
+    assert!(users.contains("\ncomplete by name"), "{users}");
+    assert!(!users.contains("media/"), "{users}");
+    let (_, none) = f.explore("nosuchname_xy", "users");
+    assert!(none.contains("\nnothing matches"), "{none}");
+    assert!(!none.contains("media/"), "{none}");
+}
+
+#[test]
+fn explore_names_a_file_that_was_text_and_is_binary_now() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        ("src/v.ts", "import { target } from \"./t\";\ntarget();\n"),
+    ]);
+    f.run("index");
+    fs::write(f.0.join("한글/src/v.ts"), WITH_NUL).unwrap();
+    let (_, users) = f.explore("target", "users");
+    assert!(users.contains("graph 1, stale\n"), "{users}");
+    assert!(users.contains("changed since indexed: src/v.ts"), "{users}");
+    assert!(!users.contains("\ncomplete by name"), "{users}");
+}
+
 #[test]
 fn explore_says_which_folder_it_could_not_list() {
     use std::os::windows::fs::OpenOptionsExt;
