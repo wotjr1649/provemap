@@ -271,11 +271,14 @@ impl<'a> Rendered<'a> {
         let total = found.uses.len();
         for ((rank, path), lines) in files {
             let mut rows = vec![];
-            let mut merged: Vec<((&str, String), Vec<usize>)> = vec![];
+            let mut merged: Vec<((String, String), Vec<usize>)> = vec![];
             for (i, at) in lines {
                 let used = &found.uses[at];
+                // `exact:1,2` for a line that uses two of the definitions asked about
                 let level = if several {
-                    format!("{}:{}", used.level, used.which + 1)
+                    let which: Vec<String> =
+                        used.which.iter().map(|w| (w + 1).to_string()).collect();
+                    format!("{}:{}", used.level, which.join(","))
                 } else {
                     used.level.to_owned()
                 };
@@ -287,20 +290,24 @@ impl<'a> Rendered<'a> {
                     self.omitted.0 += 1;
                     continue;
                 }
-                let owner = if i >= total - self.cut.names {
-                    "-"
+                let named: Vec<&str> = (used.owners.iter())
+                    .map(String::as_str)
+                    .filter(|&owner| owner != "-")
+                    .collect();
+                let owner = if i >= total - self.cut.names || named.is_empty() {
+                    "-".to_owned()
                 } else {
-                    used.owner.as_str()
+                    named.join(",")
                 };
                 if i >= total + found.open.len() - self.cut.source {
                     merge(&mut merged, (owner, level), at.2);
                 } else {
-                    let owner = name_token(owner);
+                    let owner = name_token(&owner);
                     rows.push(format!("  {owner}  {}  {level}  {}", at.2, used.source));
                 }
             }
             for ((owner, level), lines) in merged {
-                let owner = name_token(owner);
+                let owner = name_token(&owner);
                 rows.push(format!("  {owner}  {}  {level}", numbers(&lines)));
             }
             if let Some(imports) = found.imports.get(&(rank, path.to_owned())) {
@@ -321,11 +328,9 @@ impl<'a> Rendered<'a> {
 
     fn summary(&mut self) {
         let found = self.found;
-        let owners: BTreeSet<(&str, &str)> = found
-            .uses
-            .iter()
-            .filter(|(_, u)| u.owner != "-")
-            .map(|(at, u)| (at.1.as_str(), u.owner.as_str()))
+        let owners: BTreeSet<(&str, &str)> = (found.uses.iter())
+            .flat_map(|(at, u)| u.owners.iter().map(|o| (at.1.as_str(), o.as_str())))
+            .filter(|owner| owner.1 != "-")
             .collect();
         let tests = found.uses.values().filter(|u| u.test).count();
         self.line(format!(
@@ -514,7 +519,7 @@ impl<'a> Rendered<'a> {
                 n => format!(", {n} more"),
             };
             self.line(format!(
-                "no linked user, named on other lines: {}: {}{more}",
+                "no linked user, a member or named on other lines: {}: {}{more}",
                 ends.len(),
                 shown.join(", ")
             ));

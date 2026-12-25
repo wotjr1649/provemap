@@ -1,7 +1,7 @@
 use crate::{Project, mcp};
 use anyhow::{Result, ensure};
 use provemap_engine::{
-    display_text,
+    data_dir, display_text,
     fresh::{MAX_FRESH_PATHS, MAX_WAIT_MS, read_fresh, read_fresh_with},
     query, settings, store,
 };
@@ -29,7 +29,7 @@ pub fn explore(
         "query length"
     );
     ensure!(changed.len() <= MAX_FRESH_PATHS, "invalid limit");
-    let mut reader = project.reader()?;
+    let mut reader = project.reader().map_err(no_graph)?;
     let (answer, _) = read_fresh_with(
         &mut reader,
         &project.root,
@@ -37,8 +37,23 @@ pub fn explore(
         None,
         Duration::from_millis(wait_ms.min(MAX_WAIT_MS)),
         |c, seen| query::answer::answer(c, &project.root, &project.cache, text, view, seen),
-    )?;
+    )
+    .map_err(no_graph)?;
     Ok(answer.value)
+}
+
+/// A missing graph in words a caller can act on, where a store error would only say that something failed.
+fn no_graph(error: store::StoreError) -> anyhow::Error {
+    let none = match &error {
+        store::StoreError::Placement(e) => matches!(e.reason(), Some(data_dir::Reason::NotCreated)),
+        store::StoreError::Invalid(said) => said == query::answer::NOT_BUILT,
+        _ => false,
+    };
+    if none {
+        anyhow::anyhow!(query::answer::NOT_BUILT)
+    } else {
+        error.into()
+    }
 }
 
 /// An `explore` call of the server.

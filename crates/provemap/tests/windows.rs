@@ -228,6 +228,9 @@ fn both_protocols() {
         for field in ["fresh_paths", "wait_ms"] {
             assert!(fields[field]["description"].is_string(), "{list}");
         }
+        // without wait_ms the tool does not wait
+        let said = fields["fresh_paths"]["description"].as_str().unwrap();
+        assert!(said.contains("up to wait_ms"), "{said}");
         assert_eq!(f.ready()["languages"].as_array().unwrap().len(), 3);
         let a = s.explore(json!({"query":"target.md#start","view":"users"}));
         assert!(
@@ -2652,5 +2655,160 @@ fn explore_shows_the_open_call_that_names_the_goal_first() {
     assert!(
         answer.contains("\ngoal.ts  module  src/goal.ts:1\n"),
         "{answer}"
+    );
+}
+
+#[test]
+fn explore_drift_takes_for_held_only_what_the_disk_still_has() {
+    let f = Fixture::new();
+    f.files(&[
+        ("README.md", "See the [examples](examples) folder.\n"),
+        ("examples/one.ts", "export const one = 1;\n"),
+        ("docs/src/near.ts", "export const near = 1;\n"),
+        ("src/a.ts", "export function alpha() {}\n"),
+        ("docs/guide.md", "`src/near.ts`\n"),
+    ]);
+    f.run("index");
+    fs::remove_dir_all(f.0.join("한글/examples")).unwrap();
+    fs::remove_file(f.0.join("한글/docs/src/near.ts")).unwrap();
+    for (query, row) in [
+        ("README.md", "  examples  1  file not found"),
+        ("docs/guide.md", "  src/near.ts  1  file not found"),
+        (".", "  examples  1  file not found"),
+    ] {
+        let (_, drift) = f.explore(query, "drift");
+        assert!(drift.contains(row), "{query}: {drift}");
+        assert!(drift.lines().next().unwrap().ends_with("stale"), "{drift}");
+    }
+    let (_, uses) = f.explore("README.md", "uses");
+    assert!(uses.contains("examples  1  text, file not found"), "{uses}");
+}
+
+#[test]
+fn explore_impact_does_not_call_a_member_unused() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "fn release() {}\npub struct Guard;\nimpl Drop for Guard {\n    fn drop(&mut self) {\n        release();\n    }\n}\npub fn hold() {\n    let _g = Guard;\n}\n",
+        ),
+        (
+            "web/box.ts",
+            "export function setup() {}\nexport class Box {\n  constructor() {\n    setup();\n  }\n}\nexport function make() {\n  return new Box();\n}\n",
+        ),
+        (
+            "web/a.ts",
+            "export function goal() {}\nclass A { run() { return goal(); } }\n",
+        ),
+        ("web/b.ts", "export function run(x: any) { x.run(); }\n"),
+    ]);
+    f.run("index");
+    for (query, member) in [
+        ("setup", "Box.constructor"),
+        ("release", "Guard::drop"),
+        ("goal", "A.run"),
+    ] {
+        let (_, impact) = f.explore(query, "impact");
+        assert!(!impact.contains("no user ("), "{query}: {impact}");
+        let end = format!("\nno linked user, a member or named on other lines: 1: {member}\n");
+        assert!(impact.contains(&end), "{query}: {impact}");
+    }
+}
+
+#[test]
+fn explore_names_the_holder_no_index_reads_and_ends_absences_with_rg() {
+    let f = Fixture::new();
+    f.files(&[
+        ("scripts/deploy.rb", "def deploy_app_now\nend\n"),
+        ("src/lonely.ts", "export const lonely = 1;\n"),
+        ("docs/notes.md", "The file src\\lonely.ts is old.\n"),
+    ]);
+    f.run("index");
+    for view in ["", "users"] {
+        let (_, answer) = f.explore("deploy_app_now", view);
+        assert!(
+            answer.contains("not read (language not indexed): scripts/deploy.rb\n"),
+            "{answer}"
+        );
+    }
+    let (_, answer) = f.explore("src/lonely.ts", "users");
+    assert!(
+        answer.contains("\nno line names src/lonely.ts, and no indexed link leads to it; try rg\n"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn explore_marks_every_use_of_a_line() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub mod a { pub fn go() {} }\npub mod b { pub fn go() {} }\npub fn both() { a::go(); b::go(); }\npub fn h() { a::go(); } pub fn k() { a::go(); }\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, users) = f.explore("go", "users");
+    assert!(users.contains("\n  both  3  exact:1,2  "), "{users}");
+    assert!(users.contains("\n  h,k  4  exact:1  "), "{users}");
+    assert!(users.contains("\n3 definitions, 2 lines, "), "{users}");
+}
+
+#[test]
+fn explore_reads_again_a_file_that_held_no_text_when_indexed() {
+    let f = Fixture::new();
+    f.files(&[
+        ("pkg/lib.py", "def target():\n    pass\n"),
+        ("pkg/use.py", "\0\0\n"),
+    ]);
+    f.run("index");
+    f.files(&[("pkg/use.py", "from pkg.lib import target\ntarget()\n")]);
+    let (_, users) = f.explore("target", "users");
+    assert!(!users.contains("\nno users"), "{users}");
+    assert!(users.contains("pkg/use.py"), "{users}");
+}
+
+#[test]
+fn explore_says_which_folder_it_could_not_list() {
+    use std::os::windows::fs::OpenOptionsExt;
+    // what lets a folder be opened at all
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let f = Fixture::new();
+    f.files(&[("src/a.ts", "export function alpha() {}\n")]);
+    f.run("index");
+    f.files(&[("locked/new.ts", "alpha();\n")]);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(f.0.join("한글/locked"))
+        .unwrap();
+    let (_, users) = f.explore("alpha", "users");
+    assert!(
+        users.contains("not read (unavailable): locked/\n"),
+        "{users}"
+    );
+    assert!(!users.contains("\ncomplete by name"), "{users}");
+    assert!(!users.contains("\nno users"), "{users}");
+    drop(locked);
+}
+
+#[test]
+fn explore_says_what_to_do_where_there_is_no_index_yet() {
+    let f = Fixture::new();
+    let output = f.cmd("explore").arg("hello").output().unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("the index is not built yet") && said.contains("provemap index"),
+        "{said}"
     );
 }

@@ -8,11 +8,12 @@ use crate::role;
 
 /// A line with a proven use.
 pub(super) struct Use {
-    /// The definition around the line, or `-`.
-    pub owner: String,
+    /// The definitions around the uses on the line, `-` for one outside any.
+    pub owners: BTreeSet<String>,
+    /// The weakest of the levels of the uses on the line.
     pub level: &'static str,
-    /// The index of the definition used, when the answer is about several.
-    pub which: usize,
+    /// The index of each definition used, for an answer about several.
+    pub which: BTreeSet<usize>,
     pub test: bool,
     pub source: String,
 }
@@ -223,13 +224,19 @@ fn add(
                 Some(key) => subject::display(&key),
                 None => "-".into(),
             };
-            found.uses.entry(at).or_insert_with(|| Use {
-                owner,
-                level: level_of(&edge.decider),
-                which: edge.to,
+            let level = level_of(&edge.decider);
+            let used = found.uses.entry(at).or_insert_with(|| Use {
+                owners: BTreeSet::new(),
+                level,
+                which: BTreeSet::new(),
                 test,
                 source: render::source(doc, line),
             });
+            if level == "scoped" {
+                used.level = level;
+            }
+            used.owners.insert(owner);
+            used.which.insert(edge.to);
         }
         _ => {
             let (level, reason) = if import {

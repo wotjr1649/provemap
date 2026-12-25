@@ -377,9 +377,9 @@ pub(super) fn nothing(
             let unsearched = super::links::unsearched(files, path, warnings)?;
             let path = render::path_token(path);
             return Ok(if unsearched.is_empty() {
-                format!("no line names {path}, and no indexed link leads to it\n")
+                format!("no line names {path}, and no indexed link leads to it; try rg\n")
             } else {
-                format!("no line names {path}\n{}", not_answered(unsearched))
+                format!("no line names {path}; try rg\n{}", not_answered(unsearched))
             });
         }
         _ => {}
@@ -400,6 +400,10 @@ pub(super) fn nothing(
                 // the graph may not have what the file defines now
                 if doc.changed {
                     warnings.changed(&doc.path);
+                }
+                // nor what a file that no index reads defines
+                if doc.info.role == crate::role::DATA && text::is_source(&doc.path) {
+                    warnings.unread(&doc.path, "language not indexed");
                 }
             }
         }

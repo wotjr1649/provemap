@@ -74,11 +74,28 @@ fn now(
         written.push(base);
     }
     let mut found = None;
+    let mut broken = broken;
     for written in written {
         let written = written.trim_start_matches('/');
-        if let Some(named) = views::named(files, written)? {
+        let Some(named) = views::named(files, written)? else {
+            continue;
+        };
+        // the graph may hold what the disk no longer has
+        let there = match &named {
+            Named::Indexed(path) => !matches!(files.load(path)?, Err("missing")),
+            Named::Folder(path) => {
+                let path = path.trim_end_matches('/');
+                path.is_empty() || files.root.is_dir(path).unwrap_or(false)
+            }
+            Named::Disk(_) => true,
+        };
+        if there {
             found = Some((views::relative(files.root, written), named));
             break;
+        }
+        if let Named::Indexed(path) | Named::Folder(path) = &named {
+            warnings.unread(path, "missing");
+            broken = Now::Broken(what("missing_file"));
         }
     }
     Ok(match (reason, found) {

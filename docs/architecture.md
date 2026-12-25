@@ -1179,7 +1179,7 @@ subject  = name SEP kind SEP path [":" N] [SEP level]               (level only 
 note     = "also named " name ": " path ":" N {", " name ": " path ":" N} [", " N " more"]
          | name " is an alias of " name " (" path ":" N ")"
 file     = path                                                       (the rows below it are in this file)
-row      = 2SP name SEP lines SEP level [":" I] [", " reason] [SEP "->" target] [SEP source]
+row      = 2SP name SEP lines SEP level [":" I {"," I}] [", " reason] [SEP "->" target] [SEP source]
 lines    = N {"," N} | N " lines"
 target   = path [":" N] | "?" N | "-"                                (in every row of `uses` and `path`, nowhere else)
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
@@ -1192,7 +1192,7 @@ listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places w
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
-ends     = "no linked user, named on other lines: " N [": " name {", " name} [", " N " more"]]
+ends     = "no linked user, a member or named on other lines: " N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
          | "fresh paths skipped: " path " (" why ")" {", " path " (" why ")"} [", " N " more"]
@@ -1216,7 +1216,8 @@ lists    = N (" definitions match " | " definition matches ") words "; the first
 empty    = "no path from " name " to " name | "no drift in " path
          | "not answered for " path {", " path}                       (alone or under the rows)
          | "no definition of " name "; try rg"
-         | "no line names " path [", and no indexed link leads to it"]  (without it, `not answered for` the links follows)
+         | "no line names " path [", and no indexed link leads to it"] "; try rg"
+                                                                      (without the middle, `not answered for` follows)
          | "not indexed (" why "): " path                               (also above the lines that name the path)
          | "no indexed file under " path
          | path " is a " ("file" | "folder" | "heading") "; " what takes it
@@ -1239,7 +1240,8 @@ SEP      = two or more spaces
 - **Name** of a row: in `users`, `impact` and text answers the definition around the place, or `-`; in `uses` and
   `path` the name used; in `outline` the definition; in `drift` the reference, under the path of the document.
 - **The view decides the columns:** a row has a target only in `uses` and `path`. `:I` after a level numbers the
-  subject the row uses, when an answer is about several definitions. A row stands for the aliases whose note gives its
+  subject the row uses, when an answer is about several definitions. A line that uses more than one has `:1,2`, the
+  weaker of its levels, and as its name the definitions around those uses, joined by `,`. A row stands for the aliases whose note gives its
   file; a numbered row only for those whose note also names that definition as its subject line writes it, and two
   definitions written the same share them.
 - **One token** is a name or a path: bare, or a JSON string when it holds a space, a quote or a control character (a
@@ -1278,13 +1280,19 @@ SEP      = two or more spaces
   export, which a chain still runs through; and a definition whose file changed or is gone (`text, changed since
   indexed  PATH`, no line). `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
-  language indexes it says `not read (language not indexed)`. `drift` lists the unresolved references of a document,
+  language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
+  is under `no user` only when no line but its definitions names it and it is no member: a constructor, a `drop` or a
+  method can run without its name on a line. `drift` lists the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
   binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
   document's folder, is no drift; one that a changed or new file
-  may satisfy is `not answered`; one written in another case than the disk has says `case differs`. `uses` of a
-  document, or of `PATH:N`, lists the links written there, such a one as `not linked`.
+  may satisfy is `not answered`, and so is, of an unchanged document too, a code span `path#name` whose file is beside
+  the document alone; one written in another case than the disk has says `case differs`. A file or folder that the
+  graph holds and the disk no longer has is `file not found`. `#L3-L99` is checked by its first line alone. Images,
+  HTML links, links that end with `/` or carry `?query`, and root-relative ones (`/docs/x.md`) are no references of
+  `drift`, so `no drift` says nothing of them. `uses` of a document, or of `PATH:N`, lists the links written there,
+  one to something the graph does not hold as `not linked`.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
   slash, in another case. A view asked about what it does not take says what the query names and what takes it.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
@@ -1297,7 +1305,8 @@ SEP      = two or more spaces
   line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
   does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
   documents that link there, as rows under their files with the level of the link; where none does, the path is
-  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. An
+  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. Lines
+  are searched for the path as the graph writes it: `src\a.ts` or another case on a line is not found. An
   answer without a view that names definitions and lists no user says that `view=users` lists the lines that are not
   linked, and `not answered for PATH` where the links of a changed file were not read. A name
   no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered from the lines that
@@ -1307,7 +1316,15 @@ SEP      = two or more spaces
   heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds. Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
-  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
+  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`. A file
+  or folder that cannot be looked at is `not read (unavailable)`. A file skipped as binary or missing when indexed is
+  read again. Where there is no graph yet, `explore` fails and says that the index is not built.
+- **Limits**, known and not handled:
+  - A data file in an encoding that cannot be read, and a link (reparse point) in the root, are neither searched nor named.
+  - Git Bash rewrites `name=/path` in the `literal search` line before `rg` gets it.
+  - A Rust format width or precision named by a constant (`{v:>WIDTH$}`) is read as part of the string.
+  - A rename that changes only the case lists the file twice until it is indexed.
+  - On Linux, a folder asked about in another case may be answered for another spelling the graph holds.
 - **What a cut says:** a place left out or only counted forbids `complete`: test lines counted instead of listed,
   other lines left out (`omitted` counts both), names kept without lines (`N lines`), indirect users not listed, the `omitted` line, and
   a `cut` line that names any stage but `source lines` and `definition names`, which leave every place with its line

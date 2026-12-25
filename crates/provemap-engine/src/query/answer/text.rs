@@ -4,7 +4,7 @@
 
 use super::lex::{holding, inside};
 use super::places::{Open, Places, rank, why};
-use super::source::{Doc, Files, Info};
+use super::source::{Doc, Files, Info, Warnings};
 use super::*;
 use crate::detect::{Kind, detect, kind_of};
 use crate::discover::{Admission, Rules, refusal_of};
@@ -36,14 +36,21 @@ pub(super) fn is_source(path: &str) -> bool {
 }
 
 /// The files admitted to the graph that it does not hold: new ones. Directories only are listed; the ignore rules
-/// are asked about a directory and about a file the graph does not know.
-fn new_files(root: &Root, known: &HashSet<&str>, rules: &mut Rules<'_>) -> Vec<String> {
+/// are asked about a directory and about a file the graph does not know. What cannot be looked at or listed is warned
+/// of.
+fn new_files(
+    root: &Root,
+    known: &HashSet<&str>,
+    rules: &mut Rules<'_>,
+    warnings: &mut Warnings,
+) -> Vec<String> {
     let mut found = vec![];
     // With each directory, whether a rule ignores it. An entry is decided from that, as discovery decides it: asking
     // about its path would decide every directory above it again, which was most of the time of an answer.
     let mut directories = vec![(String::new(), false)];
     while let Some((directory, ignored)) = directories.pop() {
         let Ok(entries) = std::fs::read_dir(root.path().join(&directory)) else {
+            warnings.unread(&format!("{directory}/"), "unavailable");
             continue;
         };
         for entry in entries.flatten() {
@@ -64,6 +71,10 @@ fn new_files(root: &Root, known: &HashSet<&str>, rules: &mut Rules<'_>) -> Vec<S
             }
             let (admission, _, ignored) = rules.entry(&path, &name, is_dir, ignored);
             if admission != Admission::Admitted {
+                if admission == Admission::Unavailable {
+                    let path = if is_dir { format!("{path}/") } else { path };
+                    warnings.unread(&path, "unavailable");
+                }
                 continue;
             }
             if !is_dir {
@@ -91,15 +102,21 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
         .chain(skipped.iter().map(|s| s.0.as_str()))
         .collect();
     let mut rules = Rules::new(root);
-    let new = new_files(root, &known, &mut rules);
+    let new = new_files(root, &known, &mut rules, &mut found.warnings);
     let mut wanted: Vec<(String, Option<Info>, bool)> =
         new.into_iter().map(|p| (p, None, false)).collect();
     let owners = crate::markdown::mixed();
+    // skipped then for holding no text, or for not being there: read again, and passed over while that holds
+    let mut held_none = HashSet::new();
     for (path, reason) in &skipped {
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
             // Code and documents past the indexing cap are still text.
             "too_large" if quoted => wanted.push((path.clone(), None, true)),
+            "binary" | "missing" if quoted || is_source(path) => {
+                held_none.insert(path.as_str());
+                wanted.push((path.clone(), None, false));
+            }
             // What holds no text holds no use.
             "binary" | "missing" => {}
             _ if quoted || is_source(path) => found.warnings.unread(path, reason),
@@ -121,6 +138,7 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             Ok(doc) => docs.push(doc),
             // A file that is gone holds no use; a link it had is named by the pass over the links.
             Err("missing") => {}
+            Err("binary") if held_none.contains(path.as_str()) => {}
             Err(why) => {
                 if stored.get(&path).is_none_or(|i| i.role != role::DATA) || is_source(&path) {
                     found.warnings.unread(&path, why);
@@ -742,7 +760,9 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     for def in &ends {
         let definitions: i64 = defined.query_row([&def.name], |r| r.get(0))?;
         let shown = super::subject::display(&def.key);
-        if lines[def.name.as_str()] <= offset(definitions) {
+        // a member can be called without its name being written, as a constructor is
+        let lone = lines[def.name.as_str()] <= offset(definitions);
+        if lone && super::subject::container(&def.key).is_none() {
             let at = files.place(&def.key.path, def.name_start, &mut found.warnings)?;
             found
                 .no_user
@@ -779,7 +799,12 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let root = Root::new(&dir).unwrap();
-        let found = new_files(&root, &HashSet::from(["known.rs"]), &mut Rules::new(&root));
+        let found = new_files(
+            &root,
+            &HashSet::from(["known.rs"]),
+            &mut Rules::new(&root),
+            &mut Warnings::default(),
+        );
         assert_eq!(
             found,
             [

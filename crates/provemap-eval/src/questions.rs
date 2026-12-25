@@ -356,7 +356,7 @@ fn head(suites: &[Suite], provenance: &str, step: Option<(u8, bool)>) -> String 
     let q = |s: &str| Value::from(s).to_string();
     let (what, status) = match step {
         None => (
-            "What today's answers score (change 0003, step 1a)".to_owned(),
+            "What today's answers score (change 0003)".to_owned(),
             "BASELINE (not a pass)".to_owned(),
         ),
         Some((n, met)) => (

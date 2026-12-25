@@ -28,7 +28,7 @@ pub struct Explore {
     pub view: Option<View>,
     #[schemars(
         length(max = MAX_FRESH_PATHS),
-        description = "Files you just edited: the answer waits for the index to hold them."
+        description = "Files you just edited: the answer waits up to wait_ms for the index to hold them."
     )]
     pub fresh_paths: Option<Vec<String>>,
     #[schemars(
@@ -89,9 +89,12 @@ impl ServerHandler for Project {
     }
 }
 fn failed(err: &anyhow::Error) -> CallToolResult {
+    let not_built = provemap_engine::query::answer::NOT_BUILT;
     CallToolResult::error(vec![ContentBlock::text(
         if err.is::<provemap_engine::store::StoreError>() {
             "graph unavailable"
+        } else if err.to_string() == not_built {
+            not_built
         } else {
             "invalid request"
         },
@@ -101,4 +104,16 @@ pub async fn serve(project: Project) -> anyhow::Result<()> {
     let service = ServiceExt::serve(project, rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use provemap_engine::query::answer::NOT_BUILT;
+
+    #[test]
+    fn a_call_before_the_first_index_is_told_so() {
+        let said = super::failed(&anyhow::anyhow!(NOT_BUILT));
+        let said = serde_json::to_string(&said).unwrap();
+        assert!(said.contains("the index is not built yet"), "{said}");
+    }
 }

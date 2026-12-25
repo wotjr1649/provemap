@@ -67,6 +67,10 @@ const BUDGET: usize = 4000;
 const WIDE: usize = 12_000;
 
 /// Answers `query` from the graph in `c`'s read transaction and the files of `root`, keeping what it read in `cache`.
+/// What a call is told where there is no graph yet.
+pub const NOT_BUILT: &str =
+    "the index is not built yet: ask again while a server builds it, or run `provemap index`";
+
 pub fn answer(
     c: &Connection,
     root: &Root,
@@ -81,7 +85,7 @@ pub fn answer(
     let view = asked_view.or_else(|| query.contains(" -> ").then_some(View::Path));
     let (_, version) = store::read_version(c)?;
     if version == 0 {
-        return Err(invalid("the graph is not built yet"));
+        return Err(invalid(NOT_BUILT));
     }
     // What the indexer has yet to do: the graph says nothing sure about these files.
     let done = store::completion(c)?;
