@@ -420,13 +420,19 @@ impl<'a> Rendered<'a> {
                 || cut.mentions > 0 && !(found.mentions.is_empty() && found.imports.is_empty())
                 || counted
                 || found.elsewhere > 0;
+        // places are left out by the cut, and by a file that could not be read
+        let left_out =
+            left_out || !found.warnings.unread.is_empty() || found.warnings.index_unknown;
         if !found.open.is_empty() {
             self.line(format!(
                 "NOT complete, {} open:",
                 plural(found.open.len(), "line")
             ));
-        } else if found.unsure || !found.warnings.is_empty() || left_out {
+        } else if left_out {
+            // the header says that the graph is behind, where it is: this is what it does not say
             self.line("NOT complete, places left out");
+        } else if found.unsure || !found.warnings.is_empty() {
+            self.line(QUALIFIER);
         } else if found.uses.is_empty() {
             self.line("no users");
         } else if view == View::Impact {
@@ -845,17 +851,22 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
         .map(|line| (line, format!("{line}\n")));
     let mut out = String::new();
     let mut used = note.len() + omitted.as_ref().map_or(0, |o| o.1.len());
-    for line in text
+    let mut lines = text
         .lines()
         .filter(|line| omitted.as_ref().is_none_or(|o| o.0 != *line))
-    {
+        .peekable();
+    while let Some(line) = lines.next() {
         // a verdict that what is cut may qualify does not stand bare
         let verdict = ["nothing matches ", "no line names ", "no definition of "];
         let bare = line.starts_with("no linked path from ")
             || line.ends_with("; try rg") && verdict.iter().any(|v| line.starts_with(v));
-        let line = if line.starts_with("complete by name") || line == "no users" {
+        // the answer is cut now: that is what a status is to say
+        let stated =
+            line.starts_with("complete by name") || line == "no users" || line == QUALIFIER;
+        let line = if stated {
             "NOT complete, places left out".to_owned()
         } else if bare {
+            lines.next_if_eq(&QUALIFIER);
             format!("{line}\nNOT complete, places left out")
         } else {
             line.to_owned()
@@ -887,6 +898,19 @@ mod tests {
             let cut = super::truncate(&text, 200);
             let kept = format!("head\n{verdict}\nNOT complete, places left out\ncut: ");
             assert!(cut.starts_with(&kept), "{cut}");
+            // beside a graph behind the files it still says one thing, and that is that it was cut
+            let cut = super::truncate(&super::qualify(&text), 200);
+            assert!(cut.starts_with(&kept), "{cut}");
         }
+        let status = format!(
+            "head\n{}\nnot read (too_large): {}\n",
+            super::QUALIFIER,
+            "a".repeat(500)
+        );
+        let cut = super::truncate(&status, 200);
+        assert!(
+            cut.starts_with("head\nNOT complete, places left out\ncut: "),
+            "{cut}"
+        );
     }
 }

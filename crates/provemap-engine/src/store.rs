@@ -1342,6 +1342,18 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
+    /// Gives rows the size and write time their unchanged files have now, so that neither the next sweep nor an answer
+    /// reads them again. A dump holds neither.
+    pub(crate) fn restat(&mut self, rows: &[(String, u64, i64)]) -> Result<()> {
+        let mut stmt = self
+            .conn()
+            .prepare_cached("UPDATE files SET size = ?2, mtime_ns = ?3 WHERE path = ?1")?;
+        for (path, size, mtime_ns) in rows {
+            stmt.execute(params![path, *size as i64, mtime_ns])?;
+        }
+        Ok(())
+    }
+
     /// Sets a `meta` value the indexer keeps with the version (such as `walk_inputs`).
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         let result = self

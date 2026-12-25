@@ -3895,10 +3895,8 @@ fn explore_names_a_data_file_it_could_not_read_where_nothing_else_has_the_name()
     // no line of the grown file is asked about; it changed since the index all the same
     let (_, users) = f.explore("other", "users");
     behind(&users, "data/grown.yaml");
-    assert!(
-        users.contains("\nNOT complete, places left out\n") && !users.contains("not read"),
-        "{users}"
-    );
+    assert_eq!(status(&users), BEHIND, "{users}");
+    assert!(!users.contains("not read"), "{users}");
 }
 
 /// A definition in a part that does not parse can be missing from an outline, so the answer says which lines those are.
@@ -4528,6 +4526,72 @@ fn behind(answer: &str, changed: &str) {
     assert!(!answer.contains("\nno users"), "{answer}");
 }
 
+/// The status of a list that only the graph's age keeps from being `complete`.
+const BEHIND: &str = "NOT complete, the index is behind the files";
+
+/// The status line of a `users` or `impact` answer: the first line that states one.
+fn status(answer: &str) -> &str {
+    let states =
+        |line: &&str| line.starts_with("NOT complete, ") || line.starts_with("complete by");
+    answer
+        .lines()
+        .find(|line| states(line) || *line == "no users")
+        .unwrap_or_else(|| panic!("no status: {answer}"))
+}
+
+/// A list says why it is not `complete`: places were left out only where the answer left some out, and otherwise the
+/// index is behind the files.
+#[test]
+fn explore_says_what_keeps_a_list_from_being_complete() {
+    let f = Fixture::new();
+    let mut files =
+        vec![
+        ("apart.ts".to_owned(), "export const apart = 1;\n".to_owned()),
+        (
+            "a.ts".to_owned(),
+            "export function few() {}\nexport function many() {}\nexport function unused() {}\n"
+                .to_owned(),
+        ),
+        (
+            "one.ts".to_owned(),
+            "import { few } from './a';\nexport function once() {\n  few();\n}\n".to_owned(),
+        ),
+    ];
+    for i in 0..150 {
+        files.push((
+            format!("uses/a_file_with_a_long_enough_name_{i:03}.ts"),
+            format!("import {{ many }} from '../a';\nexport function u{i}() {{\n  many();\n}}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&p[..], &t[..])).collect();
+    f.files(&files);
+    f.run("index");
+    let (_, few) = f.explore("few", "users");
+    assert_eq!(status(&few), "complete by name", "{few}");
+    f.files(&[("apart.ts", "export const apart = 2;\n")]);
+    for (query, view) in [
+        ("few", "users"),
+        ("few", "impact"),
+        ("unused", "users"),
+        ("unused", "impact"),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        behind(&answer, "apart.ts");
+        assert_eq!(status(&answer), BEHIND, "{query} {view}: {answer}");
+        assert!(!answer.contains("places left out"), "{answer}");
+    }
+    // a cut is what the header does not say, so it is the one the status names
+    for view in ["users", "impact"] {
+        let (_, answer) = f.explore("many", view);
+        behind(&answer, "apart.ts");
+        assert_eq!(
+            status(&answer),
+            "NOT complete, places left out",
+            "{view}: {answer}"
+        );
+    }
+}
+
 /// A sentence that says there is nothing is followed by what qualifies it.
 fn qualified(answer: &str, verdict: &str) {
     let mut lines = answer.lines();
@@ -4719,10 +4783,7 @@ fn explore_qualifies_what_it_says_is_not_there_beside_a_file_that_changed() {
     }
     let (_, users) = f.explore("target_of_two", "users");
     behind(&users, "apart/note.txt");
-    assert!(
-        users.contains("\nNOT complete, places left out\n"),
-        "{users}"
-    );
+    assert_eq!(status(&users), BEHIND, "{users}");
     let (_, impact) = f.explore("lonely_target", "impact");
     behind(&impact, "apart/note.txt");
     assert!(!impact.contains("\nno user ("), "{impact}");
@@ -4754,6 +4815,31 @@ fn explore_takes_a_touched_file_for_unchanged() {
     );
     let (_, users) = f.explore("target", "users");
     assert!(users.contains("\ncomplete by name"), "{users}");
+}
+
+/// What `index` found unchanged under a new time is not read again by every answer after it: here it cannot be read at
+/// all, and the answer still knows that it did not change.
+#[test]
+fn explore_does_not_read_a_touched_file_again_once_it_is_indexed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.files(&[("src/apart.rs", "pub fn apart() {}\n")]);
+    f.run("index");
+    let path = f.0.join("한글/src/apart.rs");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    f.run("index");
+    let _held = fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    current_everywhere(&f, &[("target", "users"), ("src/apart.rs", "outline")]);
 }
 
 /// A file another program holds open unshared cannot be hashed: one that is as indexed in size and time is unchanged,

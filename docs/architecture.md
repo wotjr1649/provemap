@@ -169,7 +169,7 @@ MCP tool call ─► read transaction: read (db_epoch, graph_version) ─► que
      whenever that condition fails. The role is stored, not computed at answer time: a header needs the content and `cfg(test)` is kept
      nowhere else.
 2. **Read once:** each file is read once into a buffer; its BLAKE3, parse and stored facts all come from that buffer.
-   Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter (against the file's `files` row or, for a file the writer last read as binary or found unchanged under another size or mtime, against that read, which the writer keeps in memory only, so a new writer reads such files once), then BLAKE3; the sweep after a `HEAD` change hashes every file. The
+   Files named by watcher events are always hashed; periodic sweeps use a `(size, mtime)` prefilter against the file's `files` row (a file the writer last read as binary has no row: it is compared with that read, which the writer keeps in memory only, so a new writer reads it once), then BLAKE3; the sweep after a `HEAD` change hashes every file. A file read and found unchanged under another size or mtime has its row given those of that read, from the handle whose bytes were hashed; no fact changes, so this moves no `graph_version`, and a row with a failed input keeps its own. The
    content hash is the truth. When a file with several hard links is read under one name, its other names inside the
    root are read too; a change made only through a name that no event or walk reaches (outside the root, or ignored:
    §4 drops events for ignored paths) is found when an admitted name's size or mtime changes, or by a sweep that hashes every file.
@@ -1196,7 +1196,7 @@ target   = path [":" N] | "?" N | "-"                                (in every r
 summary  = N (" definitions" | " functions") ", " M " lines, " K " of them in tests" | N " names used" | N " definitions"
          | N " headings"                                              (`outline` of a document)
 status   = "complete by name" [", direct users"] | "NOT complete, " N " lines open:"
-         | "NOT complete, places left out" | "no users"
+         | "NOT complete, places left out" | behind | "no users"
 open     = 2SP level [", " reason] SEP path [":" N {"," N}] [SEP "->" target] [SEP source]
 counted  = ("test lines, " | "unlinked lines, ") level ":"  then rows  2SP path SEP N " lines"
 listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
@@ -1242,7 +1242,7 @@ empty    = "no linked path from " name " to " name | "no drift in " path
 routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
          | N " open ends, nearest first:"  then open rows
-behind   = "NOT complete, the index is behind the files"     (under a line that says there is nothing, see "State")
+behind   = "NOT complete, the index is behind the files"     (a status, or under a line that says there is nothing; see "State")
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
 ```
@@ -1383,7 +1383,10 @@ SEP      = two or more spaces
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file on disk is not as the graph has it (§8), whether or not the answer shows it: a file of no interest to the
   query makes it `stale` too, and without a server the CLI says so until the next index. A `stale` or `building` answer
-  does not say `complete`, and nothing in it says plainly that there is none: `no users` is not said, the functions of
+  does not say `complete`, and nothing in it says plainly that there is none: `no users` is not said, and where nothing
+  else keeps it from being `complete` the status of `users` and `impact` is `NOT complete, the index is behind the
+  files`. A status names one reason: the open lines; else `places left out`, where the cut left some out or a file could
+  not be read, which the header does not say; else that the index is behind. The functions of
   `no user` are listed as `no linked user, and the index is behind the files`, and a line that says `nothing matches`,
   `no line names`, `no definition of`, `no linked path`, `no drift`, `no indexed file under`, `no user listed`,
   `0 names used`, `0 definitions` or `0 headings` is followed by `NOT complete, the index is behind the files`.
@@ -1440,4 +1443,5 @@ SEP      = two or more spaces
   every definition of its ends, it lists fewer of each, one at least, and counts the others (`N more`), so that the
   routes, or what says none was found, stay. What is still too long, as very long names and paths make it, is cut from
   its end (`everything below`), and a `no linked path`, `nothing matches`, `no line names` or `no definition of` that is left
-  then has `NOT complete, places left out` under it.
+  then has `NOT complete, places left out` under it; so does any other status, the line that says the index is behind
+  included: the answer is cut now.

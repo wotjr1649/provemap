@@ -771,12 +771,11 @@ pub struct Indexer<E: Extractor> {
     rows_checked: bool,
 }
 
-/// What a read found of a file it did not index again: its content unchanged (`hash`: the index's) or binary (`None`).
+/// A binary file a read found: it has no row to hold its size and time.
 #[derive(Clone)]
 struct ReadStat {
     size: u64,
     mtime_ns: i64,
-    hash: Option<String>,
 }
 
 /// Files read and not yet extracted, and their total bytes.
@@ -791,6 +790,8 @@ type Packages = BTreeMap<String, serde_json::Value>;
 type PackageScans = (Vec<(String, Hidden)>, Packages);
 
 type Changes = BTreeMap<String, Option<FileFacts>>;
+/// Rows whose file was read and found as indexed under another size or write time, with the ones of that read.
+type Restats = Vec<(String, u64, i64)>;
 
 #[derive(Default)]
 struct Attempt {
@@ -798,6 +799,7 @@ struct Attempt {
     skipped: Vec<(String, String)>,
     reads: Reads,
     stats: HashMap<String, ReadStat>,
+    restats: Restats,
     paths: BTreeSet<String>,
     failed: FailedInputs,
     spellings: BTreeMap<String, Vec<String>>,
@@ -1160,6 +1162,7 @@ impl<E: Extractor> Indexer<E> {
             changes,
             skipped: attempted_skips,
             stats,
+            restats,
             paths: attempted,
             failed,
             ..
@@ -1203,7 +1206,7 @@ impl<E: Extractor> Indexer<E> {
                 id == head_id || (full || attempted.contains(&id)) && !failed_paths.contains(&id)
             })
             .collect();
-        let report = self.apply(changes, skipped, head, inputs, &old, new, &clear)?;
+        let report = self.apply(changes, restats, skipped, head, inputs, &old, new, &clear)?;
         if full {
             self.writer.record_sweep(&report.skipped)?;
         }
@@ -1258,14 +1261,13 @@ impl<E: Extractor> Indexer<E> {
                 }) {
                     continue;
                 }
-                if let Some(r) = last.get(&entry.rel).filter(|r| {
-                    same(r.size, r.mtime_ns) && r.hash.as_ref() == indexed.map(|s| &s.hash)
-                }) {
-                    if r.hash.is_none() {
-                        attempt
-                            .skipped
-                            .push((entry.rel.clone(), "binary".to_string()));
-                    }
+                if let Some(r) = last
+                    .get(&entry.rel)
+                    .filter(|r| indexed.is_none() && same(r.size, r.mtime_ns))
+                {
+                    attempt
+                        .skipped
+                        .push((entry.rel.clone(), "binary".to_string()));
                     attempt.stats.insert(entry.rel.clone(), r.clone());
                     continue;
                 }
@@ -1635,23 +1637,20 @@ impl<E: Extractor> Indexer<E> {
                     vec![]
                 };
                 let h = hash(&f.bytes);
+                attempt.stats.remove(&f.rel);
                 if let Some(s) = stored.get(&f.rel).filter(|s| {
                     s.hash == h && InputFailure::from_parse_status(&s.parse_status).is_none()
                 }) {
-                    let stat = ReadStat {
-                        size: f.size,
-                        mtime_ns: f.mtime_ns,
-                        hash: Some(h),
-                    };
                     if s.parse_status == "unsupported_encoding" {
                         attempt
                             .skipped
                             .push((f.rel.clone(), "unsupported_encoding".into()));
                     }
-                    attempt.stats.insert(f.rel, stat);
+                    if (s.size, s.mtime_ns) != (f.size, f.mtime_ns) {
+                        attempt.restats.push((f.rel, f.size, f.mtime_ns));
+                    }
                     return Ok(linked);
                 }
-                attempt.stats.remove(&f.rel);
                 attempt.reads.bytes += f.bytes.len();
                 attempt.reads.files.push((f, h));
                 if attempt.reads.bytes >= self.batch_bytes {
@@ -1665,14 +1664,9 @@ impl<E: Extractor> Indexer<E> {
                 return Ok(self.root.other_names(rel));
             }
             Look::Binary { size, mtime_ns } => {
-                attempt.stats.insert(
-                    rel.to_string(),
-                    ReadStat {
-                        size,
-                        mtime_ns,
-                        hash: None,
-                    },
-                );
+                attempt
+                    .stats
+                    .insert(rel.to_string(), ReadStat { size, mtime_ns });
                 attempt
                     .skipped
                     .push((rel.to_string(), "binary".to_string()));
@@ -1853,6 +1847,7 @@ impl<E: Extractor> Indexer<E> {
     fn apply(
         &mut self,
         changes: Changes,
+        restats: Restats,
         mut skipped: Vec<(String, String)>,
         head: Option<Option<String>>,
         inputs: String,
@@ -1889,7 +1884,7 @@ impl<E: Extractor> Indexer<E> {
             rehash_owed: new.rehash_owed.clone(),
             ..Report::default()
         };
-        if !versioned && old == &new && clear.is_empty() {
+        if !versioned && old == &new && clear.is_empty() && restats.is_empty() {
             return Ok(report);
         }
         let rules = self.invalidation;
@@ -1897,6 +1892,8 @@ impl<E: Extractor> Indexer<E> {
         let mut tx = self.writer.begin()?;
         tx.set_progress(old, &new)?;
         tx.clear_work(clear)?;
+        // no fact of the graph: by itself it moves no version, and no reader waits for it
+        tx.restat(&restats)?;
         if !versioned {
             tx.finish()?;
             return Ok(report);
