@@ -784,15 +784,19 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     // a program past the size cap is not linked, and is looked through as text for the names
     let mut past_cap = HashSet::new();
     if !ends.is_empty() {
-        for path in &found.large {
-            let file = files.root.read_up_to(path, SEARCHED);
-            match file.map(|file| decode(&file.bytes)) {
-                Ok(Decoded::Text { text, .. }) => {
-                    past_cap.extend(named(&text, &names).map(|(_, name)| name));
-                }
-                _ => blind = true,
-            }
-        }
+        let root = files.root;
+        let hits: Vec<Option<Vec<&str>>> = (found.large.par_iter())
+            .map(
+                |path| match decode(&root.read_up_to(path, SEARCHED).ok()?.bytes) {
+                    Decoded::Text { text, .. } => {
+                        Some(named(&text, &names).map(|(_, name)| name).collect())
+                    }
+                    _ => None,
+                },
+            )
+            .collect();
+        blind |= hits.iter().any(Option::is_none);
+        past_cap.extend(hits.into_iter().flatten().flatten());
     }
     found.blind = blind;
     let mut defined = files
