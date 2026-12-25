@@ -1325,9 +1325,13 @@ SEP      = two or more spaces
   this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
   the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
   only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
-  as a call is, and one that a value holds is a `callback` one. No heritage of Python is linked, so no chain runs into a
+  as a call is, and one that a value or a call gives (`extends mix(Base)`) is a `callback` one. No heritage of Python is linked, so no chain runs into a
   base there. Where the goal is the constructor or a field of the class the chain starts at, the route has no hop: a
   `0 hops` route for each such goal, which names it.
+  Of the lines a TypeScript or JavaScript class holds itself, a chain that comes to the class, by naming it or by making
+  one, runs only the values of its fields that are not `static` (those of a computed, string or number name): no
+  `static` block, computed key, decorator or call in the heritage clause, which run when the class is defined, and a
+  chain that comes to a field runs none of its decorators. A chain that starts at the class holds these lines and has them.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is

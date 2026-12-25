@@ -13,6 +13,8 @@ pub(super) struct Lex {
     pub errors: Vec<(usize, usize)>,
     /// Object patterns of JavaScript and TypeScript: a name bound there is a member of what is taken apart.
     pub patterns: Vec<(usize, usize)>,
+    /// Values of the fields of a class of JavaScript and TypeScript that are not `static`: making one sets them.
+    pub fields: Vec<(usize, usize)>,
 }
 
 /// The range that holds `offset`, of ranges that are in order and apart: a binary search, since a file can hold a
@@ -87,6 +89,15 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
             }
             "token_tree" => lex.macros.push(range),
             "object_pattern" => lex.patterns.push(range),
+            "public_field_definition" | "field_definition"
+                if node
+                    .children(&mut node.walk())
+                    .all(|c| c.kind() != "static") =>
+            {
+                let value = node.child_by_field_name("value");
+                lex.fields
+                    .extend(value.map(|v| (v.start_byte(), v.end_byte())));
+            }
             "ERROR" => lex.errors.push(range),
             _ => {}
         }
@@ -107,6 +118,7 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
         &mut lex.macros,
         &mut lex.errors,
         &mut lex.patterns,
+        &mut lex.fields,
     ] {
         ranges.dedup_by(|next, kept| {
             let within = next.0 < kept.1;

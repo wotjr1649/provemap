@@ -182,8 +182,8 @@ fn out_of(
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
     let (mut links, mut open) = (vec![], vec![]);
-    let language = match files.load(&key.path)? {
-        Ok(doc) if !doc.changed => doc.info.language.clone(),
+    let doc = match files.load(&key.path)? {
+        Ok(doc) if !doc.changed => doc,
         // Of a file that changed, is gone or cannot be read, nothing stored holds, nor does a link that led into it: it
         // is open. What a file that is gone held may be elsewhere now.
         _ => {
@@ -208,14 +208,45 @@ fn out_of(
     } else {
         super::uses::within(c, key)?
     };
+    let language = &doc.info.language;
+    let script = matches!(language.as_str(), "typescript" | "javascript");
+    // what a class or a field of TypeScript or JavaScript holds runs when it is defined: a chain that comes to a class
+    // runs the values of its fields alone, one that comes to a field no decorator; one that starts there has every line
+    let come = script && hops > 0;
+    let fields = (come && key.kind == "class").then(|| files.lex(&doc));
+    let name = match come && key.kind == "property" {
+        true => item(c, key)?.map_or(0, |found| found.3),
+        false => 0,
+    };
+    let unbased = script && !edges.iter().any(|e| e.kind == "extends");
     for edge in edges {
         // making one of a class makes what it extends, by the line that says so
         let extends = edge.kind == "extends";
         if extends != *heritage {
+            // a base that a call or a value gives is linked to nothing: what making one runs of it is not known
+            if *heritage
+                && unbased
+                && matches!(edge.kind.as_str(), "calls" | "references")
+                && follows(files, &edge.path, edge.start, "extends")?
+            {
+                open.push(Open {
+                    path: edge.path,
+                    start: Some(edge.start),
+                    reason: "callback",
+                    hops,
+                    names_goal: false,
+                });
+            }
+            continue;
+        }
+        if !extends
+            && (edge.start < name
+                || fields.is_some_and(|lex| !within_one(&lex.fields, offset(edge.start))))
+        {
             continue;
         }
         // Java writes what it makes as a type: `new A()`
-        let written = edge.kind == "type_ref" && written_after_new(files, &edge.path, edge.start)?;
+        let written = edge.kind == "type_ref" && follows(files, &edge.path, edge.start, "new")?;
         if !extends
             && !written
             && !matches!(
@@ -468,12 +499,14 @@ fn written_after(files: &mut Files, path: &str, end: i64, marks: &[&str]) -> Res
     }))
 }
 
-/// Whether `new` stands before what starts at `start`, with nothing but the rest of a name between.
-fn written_after_new(files: &mut Files, path: &str, start: i64) -> Result<bool> {
+/// Whether `word` stands before what starts at `start`, with nothing but the rest of a name between, and for `extends`
+/// parentheses.
+fn follows(files: &mut Files, path: &str, start: i64, word: &str) -> Result<bool> {
     Ok(files.load(path)?.is_ok_and(|doc| {
         let before = doc.text().get(..offset(start)).unwrap_or_default();
         let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '.' || c == '_');
-        !doc.changed && before.trim_end().ends_with("new")
+        let open = |c: char| c.is_whitespace() || c == '(' && word == "extends";
+        !doc.changed && before.trim_end_matches(open).ends_with(word)
     }))
 }
 

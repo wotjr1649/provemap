@@ -4150,8 +4150,70 @@ fn explore_path_takes_a_base_class_as_a_hop_of_its_own() {
     assert!(named.contains("\nno linked path from "), "{named}");
 }
 
-/// Naming a class and making one of it are one way into what the class itself holds, and only making leads on to what
-/// it extends.
+/// What a class of TypeScript or JavaScript runs when it is defined is no part of making one, which runs its
+/// constructor, the values of its fields and what it extends. A chain that starts at the class holds every line of it.
+#[test]
+fn explore_path_runs_nothing_of_a_definition_by_making_one() {
+    let f = Fixture::new();
+    let once = [
+        "block", "held", "key", "onfield", "onmethod", "mixed", "plain",
+    ];
+    let made = [
+        "named",
+        "computed",
+        "quoted",
+        "numbered",
+        "parameter",
+        "value",
+    ];
+    let lib: String = (once.iter().chain(&made))
+        .map(|name| format!("export function {name}() {{}}\n"))
+        .collect();
+    f.files(&[
+        ("src/lib.ts", lib.as_str()),
+        (
+            "src/a.ts",
+            "import { block, held, key, onfield, onmethod, mixed, plain, named, computed, quoted, numbered, parameter, \
+             value } from \"./lib\";\n\
+             function dec(_: unknown) { return (a: unknown, b?: unknown) => {}; }\n\
+             function mix(c: new () => object) { mixed(); return c; }\n\
+             export class Plain { constructor() { plain(); } }\n\
+             export class A {\n  static \"s\" = held();\n  static { block(); }\n  x = named();\n  [key()] = computed();\n  \
+             \"a-b\" = quoted();\n  0 = numbered();\n  constructor(private p = parameter()) {}\n  \
+             @dec(onfield()) y = value();\n  @dec(onmethod()) m() {}\n}\n\
+             export function mk() { return new A(); }\n\
+             export class M extends mix(Plain) {}\nexport function mkM() { return new M(); }\n",
+        ),
+    ]);
+    f.run("index");
+    for name in made {
+        let (_, path) = f.explore(&format!("mk -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of 1, "), "{name}: {path}");
+    }
+    for name in once {
+        let asked = if name == "mixed" || name == "plain" {
+            "M"
+        } else {
+            "A"
+        };
+        let of = if asked == "M" { "mkM" } else { "mk" };
+        let (_, path) = f.explore(&format!("{of} -> {name}"), "path");
+        assert!(
+            path.contains("\nno linked path from "),
+            "{of} {name}: {path}"
+        );
+        // the class holds the line, so a chain that starts at it has it; what only the base's constructor runs aside
+        if name != "plain" {
+            let (_, path) = f.explore(&format!("{asked} -> {name}"), "path");
+            assert!(path.contains("\nroute 1 of "), "{asked} {name}: {path}");
+        }
+    }
+    // the base a call gives is not linked, and the walk says so where it ends there
+    let (_, path) = f.explore("mkM -> mixed", "path");
+    assert!(path.contains("\n  text, callback  src/a.ts:17  "), "{path}");
+}
+
+/// Naming a class and making one of it are one way into what is asked about, and only making leads on to what it extends.
 #[test]
 fn explore_path_gives_a_class_named_and_made_one_route() {
     let f = Fixture::new();
@@ -4163,10 +4225,11 @@ fn explore_path_gives_a_class_named_and_made_one_route() {
          export function mk() { C.make(); new C(); }\n",
     )]);
     f.run("index");
-    for query in ["mk -> goal", "mk -> other"] {
-        let (_, path) = f.explore(query, "path");
-        assert!(path.contains("\nroute 1 of 1, "), "{query}: {path}");
-    }
+    let (_, path) = f.explore("mk -> other", "path");
+    assert!(path.contains("\nroute 1 of 1, "), "{path}");
+    // neither naming the class nor making one runs its `static` block
+    let (_, path) = f.explore("mk -> goal", "path");
+    assert!(path.contains("\nno linked path from "), "{path}");
 }
 
 /// A function that is the value of a field is held by the object, not run by making it.
