@@ -614,7 +614,7 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
 fn routes(
     answer: &Answer,
     lines: &[String],
-    shown: &[(usize, Vec<Row>)],
+    shown: &[(usize, String, Vec<Row>)],
     count: usize,
     more: bool,
 ) -> String {
@@ -628,10 +628,10 @@ fn routes(
         for line in lines {
             let _ = writeln!(text, "{line}");
         }
-        for (i, (hops, rows)) in shown.iter().take(routes).enumerate() {
+        for (i, (hops, goal, rows)) in shown.iter().take(routes).enumerate() {
             let _ = writeln!(
                 text,
-                "route {} of {of}, {}:",
+                "route {} of {of}, {}:{goal}",
                 i + 1,
                 render::plural(*hops, "hop")
             );

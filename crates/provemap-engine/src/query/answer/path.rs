@@ -47,9 +47,9 @@ struct Node {
 }
 
 pub(super) enum Found {
-    /// The first routes as rows, and how many there are.
+    /// The first routes, and how many there are: of each its hops, the goal it names where it has none, and its rows.
     Routes {
-        shown: Vec<(usize, Vec<Row>)>,
+        shown: Vec<(usize, String, Vec<Row>)>,
         count: usize,
         more: bool,
     },
@@ -87,11 +87,14 @@ pub(super) fn find(
             starts.extend(constructed(files, &mut owners, &start)?);
         }
     }
-    // what making one of a class that is asked from runs is reached without a call
-    let made = starts[asked..].iter().any(|key| goals.contains(key));
+    // what making one of a class that is asked from runs is reached without a call: a route of no hop to each
+    let made: BTreeSet<Key> = (starts[asked..].iter())
+        .filter(|key| goals.contains(key))
+        .cloned()
+        .collect();
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
-    let mut shortest = made.then_some(0);
+    let mut shortest = (!made.is_empty()).then_some(0);
     let mut hops = 0;
     // Layer by layer: up to the longest route that is wanted, and to the end when B is not reached.
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
@@ -117,9 +120,6 @@ pub(super) fn find(
         return ends(files, open, goal, warnings);
     };
     let (mut routes, stopped) = routes(&nodes, &starts, &goals, shortest + LONGER);
-    if made {
-        routes.push(vec![]);
-    }
     // where the walk stopped, at enough routes or at its bound, there may be others
     let more = stopped || routes.len() >= COUNTED;
     // proven routes first, then short ones, then by where they start
@@ -134,14 +134,19 @@ pub(super) fn find(
             .collect();
         (unproven, r.len(), at)
     });
-    let count = routes.len();
+    let count = made.len() + routes.len();
     let mut shown = vec![];
-    for route in routes.into_iter().take(SHOWN) {
+    for goal in made.iter().take(SHOWN) {
+        let name = render::name_token(&super::subject::display(goal));
+        let at = super::uses::place(files, goal, warnings)?;
+        shown.push((0, format!(" {name}  {at}"), vec![]));
+    }
+    for route in routes.into_iter().take(SHOWN - shown.len()) {
         let mut rows = vec![];
         for (target, links) in &route {
             rows.extend(hop(files, target, links, warnings)?);
         }
-        shown.push((route.len(), rows));
+        shown.push((route.len(), String::new(), rows));
     }
     Ok(Found::Routes { shown, count, more })
 }
@@ -511,11 +516,14 @@ fn constructed(files: &mut Files, owners: &mut Owners, class: &Key) -> Result<Ve
     while let Some(class) = classes.get(next).cloned() {
         next += 1;
         type Member = (String, String, i64, i64, i64);
+        // a `property` with an arity is a getter or a setter, which making one does not run
         let held: Vec<Member> = c
             .prepare_cached(
                 "SELECT kind, qualified_name, ordinal, item_start, name_start FROM symbols
                  WHERE path = ?1 AND parent_kind = 'class' AND parent_qualified_name = ?2
-                     AND (kind = 'property' OR name IN ('constructor', '__init__', '__new__'))
+                     AND (kind = 'property' AND attributes NOT LIKE '%\"arity:%'
+                         OR name = 'constructor' AND language NOT IN ('java', 'python')
+                         OR name IN ('__init__', '__new__') AND language = 'python')
                  ORDER BY item_start",
             )?
             .query_map(params![class.path, class.qualified_name], |r| {
@@ -523,13 +531,14 @@ fn constructed(files: &mut Files, owners: &mut Owners, class: &Key) -> Result<Ve
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (kind, qualified_name, ordinal, start, name) in held {
-            // a `static` field is set when the class is defined, not when one is made
-            let once = kind == "property"
-                && files.load(&class.path)?.is_ok_and(|doc| {
+            // a `static` field is set when the class is defined, not when one is made, and a `static` method is no
+            // constructor
+            let once = files.load(&class.path)?.is_ok_and(|doc| {
+                let (from, to) = (offset(start), offset(name));
+                let before = doc.text().get(from..to).unwrap_or_default();
+                // the modifier itself, not the word in what a decorator or a comment says; only then is the file parsed
+                before.contains("static") && {
                     let lex = files.lex(&doc);
-                    let (from, to) = (offset(start), offset(name));
-                    let before = doc.text().get(from..to).unwrap_or_default();
-                    // the modifier itself, not the word in what a decorator or a comment says
                     before.match_indices("static").any(|(at, _)| {
                         !before[..at].ends_with(|c: char| c.is_alphanumeric() || "_.@".contains(c))
                             && before[at + "static".len()..]
@@ -537,7 +546,8 @@ fn constructed(files: &mut Files, owners: &mut Owners, class: &Key) -> Result<Ve
                             && !within_one(&lex.comments, from + at)
                             && !within_one(&lex.strings, from + at)
                     })
-                });
+                }
+            });
             if !once {
                 members.push(Key {
                     path: class.path.clone(),

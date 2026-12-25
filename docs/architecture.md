@@ -1227,7 +1227,8 @@ empty    = "no linked path from " name " to " name | "no drift in " path
          | path " is a " ("file" | "folder" | "heading") "; " what takes it
          | name " is a definition in " path "; view=" view " takes a file"
          | "view=path takes A -> B, two definitions"
-routes   = "route " I " of " N ", " H " hops:"  then files and rows
+routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
+                                                     (the goal is written where H is 0, and no rows follow it)
          | N " open ends, nearest first:"  then open rows
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
@@ -1303,7 +1304,9 @@ SEP      = two or more spaces
   and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
   in Python), the initializers of its fields and those of what it extends, as far as that is linked, and a chain runs
-  through them; where the goal is one of these of the class the chain starts at, the route has no hop (`0 hops`).
+  through them; a getter, a setter and a `static` member are none of these. Where the goal is one of these of the class
+  the chain starts at, or a class that one extends, the route has no hop: a `0 hops` route for each such goal, which
+  names it.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is

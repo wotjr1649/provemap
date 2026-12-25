@@ -923,10 +923,7 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
     ] {
         let (_, path) = f.explore(query, "path");
         let open = format!("\n  text, {reason}");
-        assert!(
-            path.contains(&open) && !path.contains("no path"),
-            "{query}: {path}"
-        );
+        assert!(path.contains(&open), "{query}: {path}");
     }
     for query in [
         "byNew -> web/a.ts:goal",
@@ -2107,8 +2104,8 @@ fn explore_says_a_changed_file_it_waited_for_in_vain_is_behind() {
 /// A language, its files, a path query and the line that is open on the way.
 type PathCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
 
-/// `no path` is said only where no call on the way is open. A call whose candidates were gathered by the name alone does
-/// not rule out the goal, in any language.
+/// A call whose candidates were gathered by the name alone does not rule out the goal, in any language: it is an open
+/// end.
 #[test]
 fn explore_says_no_path_only_where_no_call_on_the_way_is_open() {
     let cases: [PathCase; 5] = [
@@ -2211,14 +2208,13 @@ fn explore_says_no_path_only_where_no_call_on_the_way_is_open() {
         f.files(files);
         f.run("index");
         let (_, path) = f.explore(query, "path");
-        assert!(!path.contains("no path"), "{language}: {path}");
         // a set gathered by the name alone does not rule out a goal it does not hold
         assert!(path.contains(at), "{language}: {path}");
     }
 }
 
-/// What was read from a file that changed is stated by no view: not `no path`, `0 names used` or `no drift`, and no line
-/// number the graph had.
+/// What was read from a file that changed is stated by no view: not a path that ends at it with nothing open, `0 names
+/// used` or `no drift`, and no line number the graph had.
 #[test]
 fn explore_states_nothing_it_read_from_a_file_that_changed() {
     let a = "import { mid } from \"./mid\";\nexport function start() {\n  mid();\n}\n";
@@ -2238,7 +2234,6 @@ fn explore_states_nothing_it_read_from_a_file_that_changed() {
         let text = if changed == "src/a.ts" { a } else { mid };
         f.files(&[(changed, &format!("// moved down\n{text}"))]);
         let (_, path) = f.explore("start -> goal", "path");
-        assert!(!path.contains("no path"), "{path}");
         assert!(
             path.contains(&format!("changed since indexed  {changed}\n")),
             "{path}"
@@ -2251,7 +2246,6 @@ fn explore_states_nothing_it_read_from_a_file_that_changed() {
     fs::remove_file(f.0.join("한글/src/mid.ts")).unwrap();
     f.files(&[("src/mid/index.ts", mid)]);
     let (_, path) = f.explore("start -> goal", "path");
-    assert!(!path.contains("no path"), "{path}");
     assert!(
         path.contains("changed since indexed  src/mid.ts\n"),
         "{path}"
@@ -2409,7 +2403,10 @@ fn explore_lists_the_lines_linked_to_a_binding_that_is_itself_open() {
     assert!(users.contains("src/far.ts:2"), "{users}");
     assert!(!users.contains("complete by name"), "{users}");
     let (_, path) = f.explore("n -> src/m.js:parse", "path");
-    assert!(!path.contains("no path"), "{path}");
+    assert!(
+        path.contains("\n  text, import not proven  src/far.ts:2"),
+        "{path}"
+    );
 }
 
 /// What an answer without a view leaves out is counted in lines, however many a document holds.
@@ -3461,6 +3458,7 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
     for (query, end) in [
         ("run -> helper", "external  b/src/lib.rs:3  "),
         ("through -> helper", "external  b/src/lib.rs:4  "),
+        ("other_name -> helper", "external  b/src/lib.rs:5  "),
         ("imported -> new", "external  b/src/lib.rs:6  "),
         ("block -> second", "external  b/src/lib.rs:7  "),
         (
@@ -3480,7 +3478,6 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
             path.contains(&format!("\n  text, {end}")),
             "{query}: {path}"
         );
-        assert!(!path.contains("no path"), "{query}: {path}");
     }
     for (query, said) in [
         ("leaves -> helper", "no linked path from leaves to helper"),
@@ -4092,16 +4089,73 @@ fn explore_reaches_what_making_the_class_it_starts_at_runs() {
     f.run("index");
     let (_, made) = f.explore("Fresh -> mark", "path");
     assert!(made.contains("\nroute 1 of 1, 1 hop:\n"), "{made}");
-    for query in [
-        "Box -> Box.constructor",
-        "Lid -> Box.constructor",
-        "Lid -> Box",
+    for (query, goal) in [
+        ("Box -> Box.constructor", "Box.constructor  a.ts:2"),
+        ("Lid -> Box.constructor", "Box.constructor  a.ts:2"),
+        ("Lid -> Box", "Box  a.ts:2"),
     ] {
         let (_, path) = f.explore(query, "path");
-        assert!(
-            path.contains("\nroute 1 of 1, 0 hops:\n"),
-            "{query}: {path}"
-        );
+        let route = format!("\nroute 1 of 1, 0 hops: {goal}\n");
+        assert!(path.contains(&route), "{query}: {path}");
+    }
+}
+
+/// Every goal that making the start reaches is a route of its own, which names it.
+#[test]
+fn explore_counts_and_names_every_goal_that_making_the_start_reaches() {
+    let f = Fixture::new();
+    f.files(&[(
+        "a.ts",
+        "export class Base { constructor() {} }\nexport class Box extends Base { constructor() { super(); } }\n",
+    )]);
+    f.run("index");
+    let (_, path) = f.explore("Box -> constructor", "path");
+    for route in [
+        "\nroute 1 of 2, 0 hops: Base.constructor  a.ts:1\n",
+        "\nroute 2 of 2, 0 hops: Box.constructor  a.ts:2\n",
+    ] {
+        assert!(path.contains(route), "{path}");
+    }
+}
+
+/// Making one of a class runs no getter or setter, no static method, and no method that only another language takes for
+/// its constructor.
+#[test]
+fn explore_runs_only_what_making_one_of_a_class_runs() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "a.ts",
+            "export function f1() {}\nexport class G { get only(): number { f1(); return 1; } set only(n: number) { f1(); } }\n\
+             export function mkG() { return new G(); }\n",
+        ),
+        (
+            "b.ts",
+            "export function f2() {}\nexport class H { __init__() { f2(); } static constructor() { f2(); } }\n\
+             export function mkH() { return new H(); }\n",
+        ),
+        (
+            "c.py",
+            "def f3():\n    pass\nclass P:\n    def constructor(self):\n        f3()\ndef mkP():\n    return P()\n",
+        ),
+        (
+            "D.java",
+            "class D {\n  static void f4() {}\n  static class E { void constructor() { f4(); } }\n\
+             \x20 static void mkE() { new E(); }\n}\n",
+        ),
+    ]);
+    f.run("index");
+    for query in [
+        "G -> G.only",
+        "G -> f1",
+        "mkG -> f1",
+        "H -> f2",
+        "mkH -> f2",
+        "mkP -> f3",
+        "mkE -> f4",
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nno linked path from "), "{query}: {path}");
     }
 }
 
