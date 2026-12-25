@@ -24,8 +24,10 @@ pub fn explore(
     changed: &[String],
     wait_ms: u64,
 ) -> Result<query::answer::Reply> {
+    // a space or a line end around a query is no part of the name
+    let text = text.trim();
     ensure!(
-        !text.trim().is_empty() && text.chars().count() <= MAX_QUERY,
+        !text.is_empty() && text.chars().count() <= MAX_QUERY,
         "query length"
     );
     ensure!(changed.len() <= MAX_FRESH_PATHS, "invalid limit");

@@ -4,6 +4,7 @@
 use super::places::{LineAt, Places};
 use super::source::{Doc, Warnings};
 use super::*;
+use crate::role;
 use std::fmt::Write as _;
 
 /// Characters of a source line an answer quotes before it cuts it.
@@ -127,15 +128,19 @@ pub(super) fn header(query: &str, view: Option<View>, version: u64, state: &str)
 
 /// A line of a file as an answer quotes it: one physical line, escaped and cut.
 pub(super) fn source(doc: &Doc, line: usize) -> String {
-    quoted(&doc.line_text(line).replace('\t', " "))
+    quoted(doc, &doc.line_text(line).replace('\t', " "))
 }
 
 /// A line of a body, which keeps its indentation: without it the structure of some code is lost.
 pub(super) fn body_line(doc: &Doc, line: usize) -> String {
-    quoted(&doc.raw_line(line).trim_end().replace('\t', "    "))
+    quoted(doc, &doc.raw_line(line).trim_end().replace('\t', "    "))
 }
 
-fn quoted(text: &str) -> String {
+/// The one way a line of a file gets into an answer: of a data file none does.
+fn quoted(doc: &Doc, text: &str) -> String {
+    if doc.info.role == role::DATA {
+        return String::new();
+    }
     let shown = crate::display_text(text);
     match shown.char_indices().nth(SOURCE_CHARS) {
         Some((end, _)) => format!("{}...", &shown[..end]),
@@ -186,14 +191,18 @@ enum Turn {
     ByNumber,
 }
 
+/// The level of a line of a file that is read but too large to be indexed.
+pub(super) const UNINDEXED: &str = "text, not indexed (too_large)";
+
 /// The order in which the test lines get shorter. A proven line needs no second look, so a count says enough of it; an
 /// unproven one is what the reader has to open, so its number is kept longest.
-const IN_TURN: [Turn; 6] = [
+const IN_TURN: [Turn; 7] = [
     Turn::Count("exact"),
     Turn::Count("scoped"),
     Turn::ByNumber,
     Turn::Count("possible"),
     Turn::Count("text"),
+    Turn::Count(UNINDEXED),
     Turn::Count("text only"),
 ];
 
@@ -212,6 +221,9 @@ fn merge<K: PartialEq>(rows: &mut Vec<(K, Vec<usize>)>, key: K, line: usize) {
 
 /// Counts per level, then per file or directory.
 type Counted = BTreeMap<&'static str, BTreeMap<String, usize>>;
+
+/// A line of a use with its number among all the lines, and among those that are or may be uses.
+type Numbered<'a> = (usize, usize, &'a LineAt);
 
 struct Rendered<'a> {
     found: &'a Places,
@@ -261,21 +273,27 @@ impl<'a> Rendered<'a> {
         *files.entry(path.to_owned()).or_default() += 1;
     }
 
-    /// The proven uses and import lines, under their files.
+    /// The proven uses and import lines, or the lines of a text answer, under their files.
     fn uses(&mut self, several: bool) {
         let found = self.found;
-        let mut files: BTreeMap<(u8, &str), Vec<(usize, &LineAt)>> = BTreeMap::new();
-        for (i, at) in found.uses.keys().enumerate() {
-            files.entry((at.0, &at.1)).or_default().push((i, at));
+        let mut files: BTreeMap<(u8, &str), Vec<Numbered>> = BTreeMap::new();
+        // `j` counts the lines that are or may be uses
+        let mut j = 0;
+        for (i, (at, used)) in found.uses.iter().enumerate() {
+            files.entry((at.0, &at.1)).or_default().push((i, j, at));
+            j += usize::from(!used.other);
         }
         for (rank, path) in found.imports.keys() {
             files.entry((*rank, path)).or_default();
         }
         let total = found.uses.len();
+        // The lines that only name it, which a text answer has among the others, give their source first and all at
+        // once, as such lines have none under `users`; the rest give theirs from the end.
+        let sourced = j + found.open.len() + usize::from(j < total);
         for ((rank, path), lines) in files {
             let mut rows = vec![];
             let mut merged: Vec<((String, String), Vec<usize>)> = vec![];
-            for (i, at) in lines {
+            for (i, j, at) in lines {
                 let used = &found.uses[at];
                 // `exact:1,2` for a line that uses two of the definitions asked about
                 let level = if several {
@@ -285,12 +303,27 @@ impl<'a> Rendered<'a> {
                 } else {
                     used.level.to_owned()
                 };
+                if used.other && self.cut.mentions > 0 {
+                    self.omitted.1 += 1;
+                    continue;
+                }
                 if used.test && self.counts(used.level) {
                     self.count_test(used.level, path);
                     continue;
                 }
+                if used.test && used.level == "text" && self.done(&Turn::ByNumber) {
+                    self.listed.insert(path);
+                    self.by_number.entry((rank, path)).or_default().push(at.2);
+                    continue;
+                }
                 if i >= total - self.cut.direct {
-                    self.omitted.0 += 1;
+                    self.omit(used.level, 1);
+                    // a text line has no link: it is counted per directory, as other unlinked lines are
+                    if used.level.starts_with("text") {
+                        let directory = at.1.rsplit_once('/').map_or(".", |d| d.0);
+                        let files = self.others.entry(used.level).or_default();
+                        *files.entry(directory.to_owned()).or_default() += 1;
+                    }
                     continue;
                 }
                 let named: Vec<&str> = (used.owners.iter())
@@ -302,7 +335,12 @@ impl<'a> Rendered<'a> {
                 } else {
                     named.join(",")
                 };
-                if i >= total + found.open.len() - self.cut.source {
+                let bare = if used.other {
+                    self.cut.source > 0
+                } else {
+                    j + self.cut.source >= sourced
+                };
+                if bare {
                     merge(&mut merged, (owner, level), at.2);
                 } else {
                     let owner = name_token(&owner);
@@ -516,13 +554,18 @@ impl<'a> Rendered<'a> {
         }
         let ends = &found.open_ends;
         if !ends.is_empty() {
+            let what = if found.warnings.blind() {
+                "no linked user, and not every file was read"
+            } else {
+                "no linked user, a member or named on other lines"
+            };
             let shown: Vec<&str> = ends.iter().take(ENDS_SHOWN).map(String::as_str).collect();
             let more = match ends.len() - shown.len() {
                 0 => String::new(),
                 n => format!(", {n} more"),
             };
             self.line(format!(
-                "no linked user, a member or named on other lines: {}: {}{more}",
+                "{what}: {}: {}{more}",
                 ends.len(),
                 shown.join(", ")
             ));
@@ -601,7 +644,14 @@ impl<'a> Rendered<'a> {
             (self.cut.possible, "possible uses"),
             (self.cut.test_files, "test files"),
             (self.cut.unlinked, "unlinked lines (counted per directory)"),
-            (self.cut.direct, "direct uses"),
+            (
+                self.cut.direct,
+                if (self.found.uses.values()).any(|u| u.level.starts_with("text")) {
+                    "unlinked lines (counted per directory)"
+                } else {
+                    "direct uses"
+                },
+            ),
         ];
         let what: Vec<_> = applied.iter().filter(|a| a.0 > 0).map(|a| a.1).collect();
         if !what.is_empty() {
@@ -621,7 +671,7 @@ impl<'a> Rendered<'a> {
     }
 }
 
-fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
+fn render(head: &str, found: &Places, view: Option<View>, cut: Cut) -> String {
     let mut r = Rendered {
         found,
         cut,
@@ -634,8 +684,11 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
         omitted: (0, 0),
     };
     r.uses(found.several);
-    r.summary();
-    r.open(view);
+    // a text answer, which has no view, sums up no links and claims nothing
+    if let Some(view) = view {
+        r.summary();
+        r.open(view);
+    }
     r.counted();
     r.indirect();
     r.tail();
@@ -645,7 +698,7 @@ fn render(head: &str, found: &Places, view: View, cut: Cut) -> String {
 }
 
 /// The answer within `budget` characters: detail is dropped before places, each step only as far as needed.
-pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> String {
+pub(super) fn fit(head: &str, found: &Places, view: Option<View>, budget: usize) -> String {
     let measured = |cut: Cut| {
         let text = render(head, found, view, cut);
         let length = text.chars().count();
@@ -680,6 +733,7 @@ pub(super) fn fit(head: &str, found: &Places, view: View, budget: usize) -> Stri
     // what the stage `other lines` has to drop
     let mentioned = !found.mentions.is_empty()
         || !found.imports.is_empty()
+        || found.uses.values().any(|u| u.other)
         || found.open.values().any(|o| o.test && o.level == "import");
     let steps: [Step; 10] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),

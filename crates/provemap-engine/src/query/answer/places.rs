@@ -16,6 +16,9 @@ pub(super) struct Use {
     pub which: BTreeSet<usize>,
     pub test: bool,
     pub source: String,
+    /// A line of a text answer that only names or imports what is asked about: `omitted` counts it among the other
+    /// lines, and it goes with the mentions.
+    pub other: bool,
 }
 
 /// A line that no proven link accounts for.
@@ -231,6 +234,7 @@ fn add(
                 which: BTreeSet::new(),
                 test,
                 source: render::source(doc, line),
+                other: false,
             });
             if level == "scoped" {
                 used.level = level;

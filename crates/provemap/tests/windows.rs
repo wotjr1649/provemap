@@ -263,7 +263,10 @@ fn only_code_and_documents_are_quoted() {
         ("server.pem", "PLACEHOLDER\n"),
         ("credentials", "PLACEHOLDER\n"),
         ("settings.yaml", "token: PLACEHOLDER\n"),
-        ("Cargo.toml", "# PLACEHOLDER\n[package]\nname = \"x\"\n"),
+        (
+            "Cargo.toml",
+            "# PLACEHOLDER\n[workspace] # PLACEHOLDER\n[package]\nname = \"x\"\n",
+        ),
         ("terraform.tfvars", "token = \"PLACEHOLDER\"\n"),
         (
             ".mcp.json",
@@ -908,6 +911,7 @@ fn explore_lists_the_linked_uses_and_their_users() {
     ] {
         assert!(lines.contains(&line), "{line}: {users}");
     }
+    assert_eq!(f.explore(" target\n", "users"), (0, users.clone()));
     let (code, impact) = f.explore("target", "impact");
     assert_eq!(code, 0, "{impact}");
     assert!(
@@ -1443,7 +1447,10 @@ fn explore_gives_every_route_or_the_open_ends() {
         open.contains("1 open end, nearest first:\n  text, "),
         "{open}"
     );
-    assert!(open.contains("src/a.rs:17  hook();\n"), "{open}");
+    assert!(
+        open.contains("  text, callback  src/a.rs:17  hook();\n"),
+        "{open}"
+    );
     assert!(!open.contains("no path"), "{open}");
     let (_, none) = f.explore("alone -> shared", "path");
     assert!(none.contains("\nno path from alone to shared\n"), "{none}");
@@ -1776,6 +1783,10 @@ fn explore_without_a_view_shows_a_definition_with_its_body() {
             "import { parse } from \"./m\";\nexport function run(): number {\n  return parse(\"x\");\n}\n",
         ),
         ("docs/guide.md", "# Guide\n\nCall parse first.\n"),
+        (
+            "src/alias.ts",
+            "import { parseAll as everything } from \"./m\";\neverything();\n",
+        ),
     ]);
     f.run("index");
     let (code, answer) = f.explore("parse", "");
@@ -1789,6 +1800,11 @@ fn explore_without_a_view_shows_a_definition_with_its_body() {
     ] {
         assert!(answer.contains(expected), "{expected:?}\n{answer}");
     }
+    let (_, aliased) = f.explore("everything", "");
+    assert!(
+        aliased.contains("parseAll  function  src/m.ts:4\n"),
+        "{aliased}"
+    );
     let (code, outline) = f.explore("src/user.ts", "");
     assert_eq!(code, 0, "{outline}");
     assert!(
@@ -1823,7 +1839,7 @@ fn explore_answers_a_name_without_a_definition_from_the_text() {
         ("settings.json", "{ \"APP_HOME\": \"secret-folder\" }\n"),
     ]);
     f.run("index");
-    for view in ["", "users"] {
+    for view in ["", "users", "impact"] {
         let (code, answer) = f.explore("APP_HOME", view);
         assert_eq!(code, 0, "{answer}");
         for expected in [
@@ -1858,7 +1874,7 @@ fn explore_finds_definitions_by_the_words_of_their_names() {
         ),
     ]);
     f.run("index");
-    let (code, answer) = f.explore("where are schemas generated", "");
+    let (code, answer) = f.explore("who, why and when are schemas generated", "");
     assert_eq!(code, 0, "{answer}");
     for expected in [
         // `other` is found by the name of its file alone, and comes after what a name finds
@@ -2650,6 +2666,7 @@ fn explore_shows_the_open_call_that_names_the_goal_first() {
         first.lines().next().unwrap().ends_with("return g.goal();"),
         "{path}"
     );
+    assert!(path.contains("  text, unknown receiver  "), "{path}");
     // a module is shown by its whole name
     let (_, answer) = f.explore("goal", "");
     assert!(
@@ -2717,6 +2734,8 @@ fn explore_impact_does_not_call_a_member_unused() {
         let end = format!("\nno linked user, a member or named on other lines: 1: {member}\n");
         assert!(impact.contains(&end), "{query}: {impact}");
     }
+    let (code, typed) = f.explore("Guard::drop", "users");
+    assert_eq!(code, 0, "{typed}");
 }
 
 #[test]
@@ -3160,7 +3179,8 @@ fn explore_is_not_complete_while_the_git_index_cannot_be_read() {
             ("built/x.ts", "export const x = 1;\n"),
             (
                 "src/t.ts",
-                "export function target() {}\nexport function lone() {}\nexport function makeWidgetFrame() {}\n",
+                "export function target() {}\nexport function lone() {}\nexport function makeWidgetFrame() {}\n\
+                 export function mid() {\n  target();\n}\n",
             ),
             ("src/u.ts", "import { target } from \"./t\";\ntarget();\n"),
         ]);
@@ -3205,6 +3225,9 @@ fn explore_is_not_complete_while_the_git_index_cannot_be_read() {
                 assert!(said.contains("makeWidgetFrame  function"), "{said}");
             }
             assert_eq!(said.contains(LINE), unknown, "{case}: {said}");
+            if (query, view) == ("target", "impact") {
+                assert_eq!(said.contains("\nno user ("), !unknown, "{case}: {said}");
+            }
             if unknown {
                 assert!(!said.contains("\ncomplete by name"), "{case}: {said}");
                 assert!(!said.contains("\nno users"), "{case}: {said}");
@@ -3226,6 +3249,275 @@ fn explore_is_not_complete_while_the_git_index_cannot_be_read() {
             }
         }
     }
+}
+
+/// A call that is to a link outside is still an open end where its code is in the repository: into another package of
+/// the workspace, under whatever name, and what a macro may call. What leaves the repository is none.
+#[test]
+fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
+    let f = Fixture::new();
+    // too many types hold a `name` for the call of one to be linked
+    let types: String = (0..12)
+        .map(|i| format!("pub struct T{i};\nimpl T{i} {{\n    pub fn name(&self) {{}}\n}}\n"))
+        .collect();
+    let library = format!(
+        "pub fn helper() {{}}\npub fn second() {{}}\npub fn info() {{}}\npub fn exit() {{}}\n\
+         pub struct Foo;\nimpl Foo {{\n    pub fn new() -> Self {{\n        Foo\n    }}\n}}\n{types}"
+    );
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\"]\n",
+        ),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a-lib\"\nedition = \"2021\"\n",
+        ),
+        (
+            "a/src/lib.rs",
+            &library,
+        ),
+        (
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nedition = \"2021\"\n[dependencies]\na-lib = { path = \"../a\" }\n\
+             log = \"0.4\"\n[dependencies.other]\npackage = \"a-lib\"\npath = \"../a\"\n",
+        ),
+        (
+            "b/src/lib.rs",
+            "use a_lib::Foo;\nuse a_lib as renamed;\npub fn run() { a_lib::helper(); }\n\
+             pub fn through() { renamed::helper(); }\npub fn other_name() { other::helper(); }\n\
+             pub fn imported() { Foo::new(); }\npub fn block() { use a_lib::second; second(); }\n\
+             pub fn leaves() { log::info(); drop(1); std::process::exit(0); }\n\
+             pub fn printed() { println!(\"{:?}\", a_lib::helper()); }\n\
+             pub fn show<X>(x: X) { println!(\"{}{}\", x.name(), x.name::<u8>()); }\n\
+             pub fn wraps() { println!(\"{:?}{}\", Some(1), 2.to_string()); }\n\
+             pub mod g {\n    use a_lib::*;\n    pub fn globbed() { drop(1); second(); }\n}\n",
+        ),
+        (
+            "package.json",
+            "{\"name\": \"test\", \"private\": true, \"workspaces\": [\"web/*\"]}\n",
+        ),
+        (
+            "web/a/package.json",
+            "{\"name\": \"@w/a\", \"main\": \"index.ts\"}\n",
+        ),
+        ("web/a/index.ts", "export function shout() {}\n"),
+        ("web/b/package.json", "{\"name\": \"@w/b\"}\n"),
+        (
+            "web/b/index.ts",
+            "import { shout } from \"@w/a\";\nimport * as all from \"@w/a\";\nimport z from \"zod\";\n\
+             export function bare() { shout(); }\nexport function spaced() { all.shout(); }\n\
+             export function gone() { z.object(); test(); }\n",
+        ),
+    ]);
+    f.run("index");
+    for (query, end) in [
+        ("run -> helper", "external  b/src/lib.rs:3  "),
+        ("through -> helper", "external  b/src/lib.rs:4  "),
+        ("other_name -> helper", "external  b/src/lib.rs:5  "),
+        ("imported -> new", "external  b/src/lib.rs:6  "),
+        ("block -> second", "external  b/src/lib.rs:7  "),
+        (
+            "printed -> helper",
+            "a macro may define it  b/src/lib.rs:9  ",
+        ),
+        (
+            "show -> T3::name",
+            "a macro may define it  b/src/lib.rs:10  ",
+        ),
+        ("globbed -> second", "external  b/src/lib.rs:14  "),
+        ("bare -> shout", "external  web/b/index.ts:4  "),
+        ("spaced -> shout", "external  web/b/index.ts:5  "),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(
+            path.contains(&format!("\n  text, {end}")),
+            "{query}: {path}"
+        );
+        assert!(!path.contains("no path"), "{query}: {path}");
+    }
+    for (query, said) in [
+        ("leaves -> helper", "no path from leaves to helper"),
+        ("wraps -> helper", "no path from wraps to helper"),
+        ("gone -> shout", "no path from gone to shout"),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains(&format!("\n{said}\n")), "{query}: {path}");
+    }
+}
+
+/// `no user` is said of a function only where nothing but its definitions names it: not where the other line is one a
+/// manifest or a package seems to make up for, is in a language no extractor reads, or took the place of a definition.
+#[test]
+fn explore_impact_says_no_user_only_where_no_other_line_names_it() {
+    let dependency: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"p\"\nedition = \"2021\"\n[dependencies]\nlog = \"0.4\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn target() {}\npub fn log() {\n    target();\n}\npub fn top() {\n    assert!(log() == ());\n}\n",
+        ),
+    ];
+    let crate_of_its_name: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver = \"2\"\nmembers = [\"app\", \"render\"]\n",
+        ),
+        (
+            "render/Cargo.toml",
+            "[package]\nname = \"render\"\nedition = \"2021\"\n",
+        ),
+        (
+            "render/src/lib.rs",
+            "pub fn target() {}\npub fn render() {\n    target();\n}\n",
+        ),
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nedition = \"2021\"\n[dependencies]\nrender = { path = \"../render\" }\n",
+        ),
+        ("app/src/main.rs", "fn main() {\n    render::render();\n}\n"),
+    ];
+    let other_language: &[(&str, &str)] = &[
+        (
+            "src/a.ts",
+            "export function target() {}\nexport function helper() {\n  target();\n}\n",
+        ),
+        ("tools/run.sh", "helper\n"),
+    ];
+    // `b.ts` defines the name when it is indexed and calls it afterwards: as many lines as before
+    let replaced: &[(&str, &str)] = &[
+        (
+            "src/a.ts",
+            "export function target() {}\nexport function helper() {\n  target();\n}\n",
+        ),
+        ("src/b.ts", "export function helper() {}\n"),
+    ];
+    for (files, name, after) in [
+        (dependency, "log", None),
+        (crate_of_its_name, "render", None),
+        (other_language, "helper", None),
+        (replaced, "helper", Some(("src/b.ts", "helper();\n"))),
+    ] {
+        let f = Fixture::new();
+        f.files(files);
+        f.run("index");
+        if let Some(after) = after {
+            f.files(&[after]);
+        }
+        let (_, impact) = f.explore("target", "impact");
+        assert!(!impact.contains("no user ("), "{name}: {impact}");
+        let end = format!("\nno linked user, a member or named on other lines: 1: {name}\n");
+        assert!(impact.contains(&end), "{name}: {impact}");
+    }
+}
+
+/// A file that cannot be read may hold the use, so no function is said to have none.
+#[test]
+fn explore_impact_says_no_user_of_nothing_with_a_file_not_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        (
+            "src/mid.ts",
+            "import { target } from \"./t\";\nexport function mid() {\n  target();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, impact) = f.explore("target", "impact");
+    assert!(impact.contains("\nno user (1):\n  mid  "), "{impact}");
+    f.files(&[("src/late.ts", "import { mid } from \"./mid\";\nmid();\n")]);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("한글").join("src/late.ts"))
+        .unwrap();
+    let (_, impact) = f.explore("target", "impact");
+    drop(locked);
+    assert!(impact.contains("src/late.ts"), "{impact}");
+    assert!(!impact.contains("no user ("), "{impact}");
+    assert!(
+        impact.contains("\nno linked user, and not every file was read: 1: mid\n"),
+        "{impact}"
+    );
+}
+
+/// A text answer is cut as the places of `users` are: lines of documents, comments and strings are no uses and go
+/// first, then test lines become counts per file, and other lines counts per directory.
+#[test]
+fn explore_cuts_a_text_answer_as_the_places_of_users() {
+    let f = Fixture::new();
+    let documented: String = (0..400).map(|i| format!("- `APP_HOME` {i}\n")).collect();
+    let tested = "    g(APP_HOME);\n".repeat(1200);
+    let code = "fn f() {\n    g(APP_HOME);\n    // APP_HOME\n    h(\"APP_HOME\");\n}\n";
+    f.files(&[("docs/guide.md", &documented), ("src/lib.rs", code)]);
+    f.run("index");
+    // the lines that only name it give their source first, and by their numbers all of them fit
+    let (_, answer) = f.explore("APP_HOME", "users");
+    for expected in [
+        "src/lib.rs\n  f  2  text  g(APP_HOME);\n",
+        "\ndocs/guide.md\n  -  1,2,3,",
+        ",399,400  text\n",
+        "\ncut: dropped source lines;",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(!answer.contains("\nomitted "), "{answer}");
+    f.files(&[("tests/t.rs", &format!("fn t() {{\n{tested}}}\n"))]);
+    let (_, answer) = f.explore("APP_HOME", "users");
+    for expected in [
+        "src/lib.rs\n  -  2  text\n",
+        "\ntest lines, text:\n  tests/t.rs  1200 lines\n",
+        "other lines",
+        "\nomitted 1200 uses, 402 other lines\n",
+    ] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    let many = "    g(APP_HOME);\n".repeat(3000);
+    f.files(&[("src/many.rs", &format!("fn many() {{\n{many}}}\n"))]);
+    let (_, answer) = f.explore("APP_HOME", "users");
+    assert!(
+        answer.contains("\nunlinked lines, text:\n  src  "),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("unlinked lines (counted per directory)")
+            && !answer.contains("direct uses"),
+        "{answer}"
+    );
+}
+
+/// An answer without a view that leaves out the source of a further definition says so.
+#[test]
+fn explore_without_a_view_says_that_it_left_out_the_source_of_a_definition() {
+    let f = Fixture::new();
+    let big = |tag: &str| {
+        let body: String = (0..25)
+            .map(|i| format!("  const {tag}{i} = {i};\n"))
+            .collect();
+        format!("export function big() {{\n{body}}}\n")
+    };
+    let callers: String = (0..400)
+        .map(|i| format!("export function caller{i}() {{\n  big();\n}}\n"))
+        .collect();
+    f.files(&[
+        ("src/a.ts", &big("first")),
+        ("src/b.ts", &big("second")),
+        (
+            "src/c.ts",
+            &format!("import {{ big }} from \"./a\";\n{callers}"),
+        ),
+    ]);
+    f.run("index");
+    let (_, answer) = f.explore("big", "");
+    assert!(answer.contains("const first24 = 24;"), "{answer}");
+    assert!(!answer.contains("const second0 = 0;"), "{answer}");
+    assert!(
+        answer.contains("\ncut: dropped source lines; lines of one file: rg -n -w NAME FILE\n"),
+        "{answer}"
+    );
 }
 
 #[test]

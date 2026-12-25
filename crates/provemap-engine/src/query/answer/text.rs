@@ -345,7 +345,7 @@ fn by_name_alone(language: &str, reason: Option<&str>) -> bool {
 }
 
 /// What a name in code is that nothing stored explains: a mention, or an open use.
-fn classify(
+pub(super) fn classify(
     files: &Files,
     doc: &Doc,
     at: usize,
@@ -742,30 +742,46 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
         }
     }
     let names: BTreeSet<&str> = ends.iter().map(|d| d.name.as_str()).collect();
+    // every file that may use a name, a program no extractor reads among them; a document only names it
     let docs: Vec<&Arc<Doc>> = files
         .docs()
-        .filter(|d| d.info.role != role::DATA && d.info.role != role::DOCUMENT)
+        .filter(|d| {
+            d.info.role != role::DOCUMENT && (d.info.role != role::DATA || is_source(&d.path))
+        })
         .collect();
-    let found_in: Vec<HashSet<(&str, usize)>> = docs
+    let found_in: Vec<Vec<(&str, &Doc, usize)>> = docs
         .par_iter()
-        .map(|doc| {
+        .map(|&doc| {
             named(doc.text(), &names)
-                .map(|(at, name)| (name, doc.line(at)))
+                .map(|(at, name)| (name, &**doc, at))
                 .collect()
         })
         .collect();
-    let mut lines: HashMap<&str, usize> = names.iter().map(|&name| (name, 0)).collect();
-    for (name, _) in found_in.iter().flatten() {
-        *lines.entry(name).or_default() += 1;
+    let mut named_at: HashMap<&str, Vec<(&Doc, usize)>> = HashMap::new();
+    for &(name, doc, at) in found_in.iter().flatten() {
+        named_at.entry(name).or_default().push((doc, at));
     }
-    let mut defined = files.c.prepare_cached(
-        "SELECT count(*) FROM (SELECT DISTINCT path, name_start FROM symbols WHERE name = ?1)",
-    )?;
+    // `no user` only where each place that names it is the name of a definition the graph has there, which of a file
+    // that changed is none, and where nothing that may hold another place is left unread
+    let blind = found.warnings.blind();
+    let mut defined = files
+        .c
+        .prepare_cached("SELECT path, name_start FROM symbols WHERE name = ?1")?;
+    let mut lone = vec![];
     for def in &ends {
-        let definitions: i64 = defined.query_row([&def.name], |r| r.get(0))?;
+        let definitions: HashSet<(String, usize)> = defined
+            .query_map([&def.name], |r| Ok((r.get(0)?, offset(r.get(1)?))))?
+            .collect::<rusqlite::Result<_>>()?;
+        lone.push(
+            !blind
+                && (named_at.get(def.name.as_str()).into_iter().flatten()).all(|&(doc, at)| {
+                    !doc.changed && definitions.contains(&(doc.path.clone(), at))
+                }),
+        );
+    }
+    for (def, lone) in ends.iter().zip(lone) {
         let shown = super::subject::display(&def.key);
         // a member can be called without its name being written, as a constructor is
-        let lone = lines[def.name.as_str()] <= offset(definitions);
         if lone && super::subject::container(&def.key).is_none() {
             let at = files.place(&def.key.path, def.name_start, &mut found.warnings)?;
             found

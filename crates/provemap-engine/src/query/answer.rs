@@ -265,7 +265,7 @@ pub fn answer(
         head.join("\n")
     );
     Ok(Reply {
-        text: render::fit(&head, &found, view, budget),
+        text: render::fit(&head, &found, Some(view), budget),
         outcome: if subject.defs.len() > 1 {
             Outcome::Several
         } else {

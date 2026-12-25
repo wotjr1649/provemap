@@ -1,11 +1,10 @@
 //! The answers without a view (spec 0003, "Without `view`" and "A name without a definition"): a definition with its
 //! body, documents and users, and a name no definition has, from the text.
 
-use super::listing::{Listing, Row};
-use super::places::{Places, edges_to, level_of, owner, rank};
+use super::places::{Places, Use, edges_to, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
-use super::text::{is_source, load, occurrences};
+use super::text::{classify, is_source, load, occurrences};
 use super::views::{self, Named};
 use super::*;
 use crate::role;
@@ -208,10 +207,15 @@ pub(super) fn overview(
         text.push_str(l);
         text.push('\n');
     };
+    // whether the source of a definition is not shown: it did not fit, or it came after those that get one
+    let mut unshown = false;
     for (i, (definition, body)) in definitions.iter().enumerate() {
         line(definition);
         if if i == 0 { first } else { others[i - 1] } {
             body.iter().for_each(|l| line(l));
+            unshown |= i >= BODIES && subject.defs[i].role != role::DATA;
+        } else {
+            unshown = true;
         }
     }
     notes.iter().chain(&also).for_each(|l| line(l));
@@ -234,11 +238,25 @@ pub(super) fn overview(
     }
     text += &views::not_answered(unread);
     text += &warned;
+    let mut dropped = vec![];
+    if unshown {
+        dropped.push("source lines");
+    }
+    if documented < documents.len() {
+        dropped.push("further documents");
+    }
+    if !dropped.is_empty() {
+        let dropped = dropped.join(", ");
+        let _ = writeln!(
+            text,
+            "cut: dropped {dropped}; lines of one file: rg -n -w NAME FILE"
+        );
+    }
     if documented < documents.len() {
         let lines: usize = documents[documented..].iter().map(|row| row.1).sum();
         let _ = writeln!(
             text,
-            "cut: dropped further documents; lines of one file: rg -n -w NAME FILE\nomitted 0 uses, {}",
+            "omitted 0 uses, {}",
             render::plural(lines, "other line")
         );
     }
@@ -356,14 +374,13 @@ pub(super) fn text(
         warnings,
         ..Places::default()
     };
-    let mut docs = load(files, &mut found)?;
-    docs.sort_by_key(|d| rank(&d.info.role));
-    let (mut rows, mut data) = (vec![], (0, 0));
+    let docs = load(files, &mut found)?;
     let mut owners = Owners::default();
+    // the lines are placed as the uses of a definition are, so that the answer is cut as one of `users` is
     for doc in &docs {
-        let mut at: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut at: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for offset in occurrences(doc.text(), name) {
-            at.entry(doc.line(offset)).or_insert(offset);
+            at.entry(doc.line(offset)).or_default().push(offset);
         }
         if at.is_empty() {
             continue;
@@ -375,41 +392,49 @@ pub(super) fn text(
             if is_source(&doc.path) {
                 found.warnings.unread(&doc.path, "language not indexed");
             } else {
-                data = (data.0 + at.len(), data.1 + 1);
+                found.data = (found.data.0 + at.len(), found.data.1 + 1);
             }
             continue;
         }
         unindexed |= doc.unindexed;
         let level = if doc.unindexed {
-            "text, not indexed (too_large)"
+            render::UNINDEXED
         } else {
             "text"
         };
-        for (line, start) in at {
+        for (line, starts) in at {
             // the definition around the line, where the graph still knows the lines of the file
             let around = if doc.changed || doc.unindexed {
                 None
             } else {
-                let end = offset_of(start + name.len());
-                owner(files.c, &mut owners, &doc.path, offset_of(start), end)?
+                let end = offset_of(starts[0] + name.len());
+                owner(files.c, &mut owners, &doc.path, offset_of(starts[0]), end)?
             };
             let around = around.map_or_else(|| "-".to_owned(), |k| subject::display(&k));
-            rows.push(Row {
-                file: render::path_token(&doc.path),
-                name: render::name_token(&around),
-                lines: vec![line],
-                level: level.to_owned(),
-                target: String::new(),
-                source: render::source(doc, line),
-            });
+            // a comment, a string, a document or an import on every place of the line: no use of it
+            let other = doc.info.role == role::DOCUMENT
+                || starts
+                    .iter()
+                    .all(|&at| matches!(classify(files, doc, at), Ok(_) | Err(("import", _))));
+            found.uses.insert(
+                (rank(&doc.info.role), doc.path.clone(), line),
+                Use {
+                    owners: [around].into(),
+                    level,
+                    which: BTreeSet::new(),
+                    test: doc.in_test(starts[0]),
+                    source: render::source(doc, line),
+                    other,
+                },
+            );
         }
     }
-    if rows.is_empty() && lines.is_empty() && data.0 == 0 {
+    if found.uses.is_empty() && lines.is_empty() && found.data.0 == 0 {
         // what this look met still holds for the answer that comes instead
         seen.index_unknown |= found.warnings.index_unknown;
         return Ok(None);
     }
-    if !rows.is_empty() {
+    if !found.uses.is_empty() {
         lines.push("lines that contain it:".to_owned());
     }
     let shown = render::name_token(name);
@@ -430,33 +455,8 @@ pub(super) fn text(
     for line in &lines {
         let _ = writeln!(head, "{line}");
     }
-    let files_listed: HashSet<&str> = rows.iter().map(|r| r.file.as_str()).collect();
-    let tail = |cut: bool| {
-        let mut tail = String::new();
-        if data.0 > 0 {
-            let _ = writeln!(
-                tail,
-                "data files: {} in {}, not quoted",
-                render::plural(data.0, "line"),
-                render::plural(data.1, "file")
-            );
-        }
-        let listed = |path: &str| files_listed.contains(render::path_token(path).as_str());
-        for line in render::warning_lines(&found.warnings, listed, cut) {
-            let _ = writeln!(tail, "{line}");
-        }
-        tail
-    };
-    let text = Listing {
-        head: &head,
-        rows: &rows,
-        tail: &tail(false),
-        cut_tail: &tail(true),
-        uses: true,
-    }
-    .fit(budget);
     Ok(Some(Reply {
-        text,
+        text: render::fit(&head, &found, None, budget),
         outcome: Outcome::Answered,
     }))
 }

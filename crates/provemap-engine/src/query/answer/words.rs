@@ -14,9 +14,9 @@ use std::rc::Rc;
 const SHOWN: usize = 30;
 const USERS: usize = 5;
 /// Words a question is made of and names are not.
-const STOP: [&str; 24] = [
+const STOP: [&str; 27] = [
     "where", "is", "are", "the", "a", "an", "of", "from", "how", "what", "which", "does", "do",
-    "in", "to", "and", "or", "by", "for", "it", "its", "on", "be", "as",
+    "in", "to", "and", "or", "by", "for", "it", "its", "on", "be", "as", "who", "why", "when",
 ];
 
 /// A word without its ending, so that `merged` finds `merge`.

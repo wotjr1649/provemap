@@ -1192,7 +1192,8 @@ listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places w
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
 no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
-ends     = "no linked user, a member or named on other lines: " N [": " name {", " name} [", " N " more"]]
+ends     = ("no linked user, a member or named on other lines: " | "no linked user, and not every file was read: ")
+           N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
          | "not read (git index): tracked, ignored files may be missing"
@@ -1255,7 +1256,10 @@ SEP      = two or more spaces
   name used is what a place is about, so a place no link accounts for is a row under its file, with that name, its level
   and `->-` or `->?N`. An unproven import is an open row (`import, not proven`), so the count of the status line and the
   rows below it agree. A proven import is one row per file with its line numbers. The lines of a name without a
-  definition are not open places: they are rows under their files, level `text`, as in a view. Where an import that is
+  definition are not open places: they are rows under their files, level `text`, as in a view. Such an answer claims
+  nothing and is cut as one of `users` is: a line that holds the name only in a comment, string, document or import
+  is counted under O, those lines give their source first and all together and go at the stage `other lines`, test
+  lines are listed by number and then counted per file, and the rest are counted per directory. Where an import that is
   not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
   `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
   links and the text say with `not proven`, and the alias note names it when such a file's lines are listed. The other
@@ -1283,14 +1287,20 @@ SEP      = two or more spaces
   Where either end names several definitions the exit code is 3, whether routes, open ends or no path follow.
   When no chain reaches the goal it gives the open ends on the way, those written with the goal's name first and then
   the nearest to the goal by file, and says `no path`
-  only when there is none: a call that could not be linked, those that leave the repository apart; a link that does
+  only when there is none: a call that could not be linked, those that leave the repository apart (a call into another
+  package of the repository does not leave it, although the resolver calls it `external`: its path, followed through the
+  import that names it, begins with such a package, a path dependency or `crate`; and a name among the tokens of a
+  macro that is written as a call of something the repository defines is such a call); a link that does
   not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
   export, which a chain still runs through; and a definition whose file changed or is gone (`text, changed since
   indexed  PATH`, no line; `text, not checked` where the file cannot be read and nothing says it changed). `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
-  is under `no user` only when no line but its definitions names it and it is no member: a constructor, a `drop` or a
-  method can run without its name on a line. `drift` lists the unresolved references of a document,
+  is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
+  indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
+  does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
+  file that could hold a use is not read, or the tracked files are unknown, no function is under `no user` and the
+  others' line says `not every file was read`. `drift` lists the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
   binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
@@ -1306,9 +1316,9 @@ SEP      = two or more spaces
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
-- **Without a view** the query says what is meant: `A -> B` is a path; a query that names definitions gets their
-  lines, the bodies of the first three (30 lines each, 4,000 characters together, never of a data file), the
-  definitions whose names start with it, the lines of documents that mention it, and the definitions that use it
+- **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is
+  a path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000
+  characters together, never of a data file), the definitions whose names start with it, the lines of documents that mention it, and the definitions that use it
   through a link, proven ones first, each with its level. It claims nothing complete: `users` and `impact` list every
   line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
   does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
@@ -1344,7 +1354,8 @@ SEP      = two or more spaces
   by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
-  (the `omitted` line stays); an answer without a view has `further documents`, whose lines it counts as O. `complete by name, direct users` means
+  (the `omitted` line stays); an answer without a view has `further documents`, whose lines it counts as O, and
+  `source lines` where it leaves out the source of a definition. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and

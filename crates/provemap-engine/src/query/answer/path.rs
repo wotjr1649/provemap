@@ -2,7 +2,7 @@
 //! chain reaches B, the calls on the way that could not be linked. "No path" only when none was left open.
 
 use super::listing::Row;
-use super::places::{level_of, why};
+use super::places::{level_of, offset, why};
 use super::source::{Files, Warnings};
 use super::subject::Subject;
 use super::text::{left_open, taken_apart};
@@ -70,6 +70,7 @@ pub(super) fn find(
     let mut nodes: HashMap<Key, Node> = HashMap::new();
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
+    let inside = inside(files)?;
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
     let mut owners = Owners::default();
@@ -79,7 +80,7 @@ pub(super) fn find(
     while !frontier.is_empty() && shortest.is_none_or(|s| hops < s + LONGER) {
         let mut next = vec![];
         for key in frontier {
-            let (links, ends) = out_of(files, &mut owners, &key, hops, &sought, warnings)?;
+            let (links, ends) = out_of(files, &mut owners, &key, hops, &sought, &inside, warnings)?;
             open.extend(ends);
             for link in &links {
                 if goals.contains(&link.to) {
@@ -146,6 +147,7 @@ fn out_of(
     key: &Key,
     hops: usize,
     sought: &HashSet<&str>,
+    inside: &HashSet<String>,
     warnings: &mut Warnings,
 ) -> Result<(Vec<Link>, Vec<Open>)> {
     let c = files.c;
@@ -194,19 +196,31 @@ fn out_of(
             continue;
         }
         let targets = edge_targets(c, &edge)?;
-        let name: String = c
+        let (name, qualifier): (String, Option<String>) = c
             .prepare_cached(
-                "SELECT name FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
+                "SELECT name, qualifier FROM sites WHERE path = ?1 AND start = ?2 AND end = ?3 AND kind = ?4",
             )?
             .query_row(
                 params![edge.path, edge.start, edge.end, edge.site_kind],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
         let names_goal = sought.contains(name.as_str());
         if targets.is_empty() {
             let call = matches!(edge.kind.as_str(), "calls" | "proc_call" | "function_call");
-            // what leaves the repository does not lead to B
-            if call && !matches!(edge.reason.as_deref(), Some("external" | "outside_root")) {
+            let open_end = match edge.reason.as_deref() {
+                // what leaves the repository does not lead to B
+                Some("outside_root") => false,
+                Some("external") => {
+                    let path = qualifier.unwrap_or_default();
+                    call && stays(c, &edge.path, &path, &name, inside)?
+                }
+                // among the tokens of a macro a name is stored as a reference, whatever it does there
+                Some("macro_unexpanded") if !call => {
+                    called(files, &edge.path, edge.end)? && defined(c, &name)?
+                }
+                _ => call,
+            };
+            if open_end {
                 open.push(Open {
                     path: edge.path,
                     start: Some(edge.start),
@@ -267,6 +281,115 @@ fn out_of(
         }
     }
     Ok((links, open))
+}
+
+/// The first segments of a path that does not leave the repository: the names of its packages, what a dependency with a
+/// `path` is called, which may be another name than its package has, and `crate`, `self` and `super`.
+fn inside(files: &mut Files) -> Result<HashSet<String>> {
+    type Declared = (String, String, String, i64, Option<String>);
+    let declared: Vec<Declared> = files
+        .c
+        .prepare_cached(
+            "SELECT kind, path, name, name_start, signature FROM symbols
+             WHERE kind IN ('package', 'dependency', 'config')",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut names: HashSet<String> = ["crate", "self", "super"].map(str::to_owned).into();
+    for (kind, path, name, start, signature) in declared {
+        names.extend(match kind.as_str() {
+            "package" => Some(name),
+            "dependency" => (files.load(&path)?)
+                .is_ok_and(|doc| has_path(doc.text(), offset(start)))
+                .then_some(name),
+            _ => signature
+                .filter(|_| path.rsplit('/').next() == Some("package.json"))
+                .and_then(|s| {
+                    let config: serde_json::Value = serde_json::from_str(&s).ok()?;
+                    config["name"].as_str().map(str::to_owned)
+                }),
+        });
+    }
+    Ok(names)
+}
+
+/// Whether the dependency a `Cargo.toml` declares at `at` has a `path`: on its line, or in the table it heads.
+fn has_path(text: &str, at: usize) -> bool {
+    let Some((before, rest)) = text.split_at_checked(at) else {
+        return false;
+    };
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let declared = if line.trim_start().starts_with('[') {
+        rest.split("\n[").next()
+    } else {
+        rest.lines().next()
+    };
+    let mut after = declared.unwrap_or_default().split("path").skip(1);
+    after.any(|s| s.trim_start().starts_with('='))
+}
+
+/// Whether a call the resolver gave up as `external` stays in the repository: another package of the workspace is
+/// outside to a link, and its code is not. It does where the first segment of its path, followed through the import
+/// that names it, is one of `inside`; a bare name that no import names may come from a `use a::*`.
+fn stays(
+    c: &Connection,
+    path: &str,
+    qualifier: &str,
+    name: &str,
+    inside: &HashSet<String>,
+) -> Result<bool> {
+    let mut head = qualifier.trim_start_matches([':', '~']).split(['.', ':']);
+    let head = head.next().unwrap_or_default();
+    let within = |source: &str| {
+        let source = source.trim_start_matches(':');
+        inside.iter().any(|first| {
+            (source.strip_prefix(first.as_str()))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        })
+    };
+    let signatures = |of: &str, named: &str| -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT signature FROM symbols WHERE path = ?1 AND {of} AND signature IS NOT NULL"
+        );
+        let mut statement = c.prepare_cached(&sql)?;
+        let found = statement.query_map(params![path, named], |r| r.get(0))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    };
+    let named = if head.is_empty() { name } else { head };
+    let imports = signatures("name = ?2 AND kind IN ('use', 'import')", named)?;
+    if !imports.is_empty() {
+        // of TypeScript the name and the specifier
+        return Ok(imports
+            .iter()
+            .any(|s| within(s.rsplit('\t').next().unwrap_or_default())));
+    }
+    if !head.is_empty() {
+        return Ok(within(head));
+    }
+    let globs = signatures("name = ?2 AND kind = 'use_glob'", "*")?;
+    Ok(globs.iter().any(|s| within(s)) && defined(c, name)?)
+}
+
+/// Whether the repository defines what a call of `name` in Rust would run or make.
+fn defined(c: &Connection, name: &str) -> Result<bool> {
+    Ok(c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM symbols WHERE name = ?1 AND kind IN ('fn', 'struct', 'variant'))",
+    )?
+    .query_row([name], |r| r.get(0))?)
+}
+
+/// Whether what ends at `end` is written as a call.
+fn called(files: &mut Files, path: &str, end: i64) -> Result<bool> {
+    Ok(files.load(path)?.is_ok_and(|doc| {
+        let rest = doc
+            .text()
+            .get(offset(end)..)
+            .unwrap_or_default()
+            .trim_start();
+        !doc.changed && (rest.starts_with('(') || rest.starts_with("::<"))
+    }))
 }
 
 /// A route: each hop's target and the sites that link to it from the definition before.
