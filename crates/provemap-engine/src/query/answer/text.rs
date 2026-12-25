@@ -103,6 +103,7 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
         .collect();
     let mut rules = Rules::new(root);
     let new = new_files(root, &known, &mut rules, &mut found.warnings);
+    found.warnings.index_unknown |= rules.tracked_unknown().is_some();
     let mut wanted: Vec<(String, Option<Info>, bool)> =
         new.into_iter().map(|p| (p, None, false)).collect();
     let owners = crate::markdown::mixed();

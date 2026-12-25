@@ -79,6 +79,8 @@ pub(super) struct Warnings {
     pub queued: BTreeSet<String>,
     /// The files the caller said it changed that no index takes, with why.
     pub skipped: Vec<(String, String)>,
+    /// The last sweep, or this answer's own look through the root, could not read the git index.
+    pub index_unknown: bool,
 }
 
 impl Warnings {
@@ -96,7 +98,10 @@ impl Warnings {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.unread.is_empty() && self.queued.is_empty()
+        self.changed.is_empty()
+            && self.unread.is_empty()
+            && self.queued.is_empty()
+            && !self.index_unknown
     }
 }
 

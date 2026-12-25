@@ -509,7 +509,12 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
     let mut lines = answer.about(files, &a)?;
     lines.extend(answer.about(files, &b)?);
     let found = super::path::find(files, &a, &b, &mut answer.warnings)?;
-    let outcome = Outcome::Answered;
+    // either end that one name matches several definitions for says so, whatever the graph then finds
+    let outcome = if a.defs.len() > 1 || b.defs.len() > 1 {
+        Outcome::Several
+    } else {
+        Outcome::Answered
+    };
     Ok(match found {
         super::path::Found::Routes { shown, count, more } => {
             let text = routes(answer, &lines, shown, count, more);

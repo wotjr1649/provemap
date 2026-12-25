@@ -60,13 +60,9 @@ pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
         .into_iter()
         .partition(|def| def.key.kind == crate::rust::kind::IMPL);
     for block in impls {
-        let of = |def: &Def| {
-            def.key.kind != crate::rust::kind::IMPL
-                && def.key.qualified_name == block.key.qualified_name
-        };
-        match defs.iter_mut().find(|def| of(def)) {
-            Some(def) => def.impls.push(block.key),
-            // The type is not of this repository: the block is what there is of it.
+        match type_of(c, &block, &defs)? {
+            Some(at) => defs[at].impls.push(block.key),
+            // Nothing says which of these it is a block of, or it is of none: it is a definition of its own.
             None => defs.push(block),
         }
     }
@@ -79,6 +75,97 @@ pub(super) fn find(c: &Connection, query: &str) -> Result<Subject> {
     let best = defs.iter().map(group).min();
     (subject.defs, subject.also) = defs.into_iter().partition(|def| Some(group(def)) == best);
     Ok(subject)
+}
+
+/// The type among `defs` that an `impl` block is a block of: the one the reference in its header means; where the
+/// graph proves none, the one its crate has, or its module. Of several that would do, none is taken.
+fn type_of(c: &Connection, block: &Def, defs: &[Def]) -> Result<Option<usize>> {
+    use crate::rust::kind;
+    const TYPES: [&str; 5] = [
+        kind::STRUCT,
+        kind::ENUM,
+        kind::UNION,
+        kind::TRAIT,
+        kind::TYPE,
+    ];
+    let mut found: Vec<usize> = (0..defs.len())
+        .filter(|&i| {
+            let key = &defs[i].key;
+            key.path.ends_with(".rs") && TYPES.contains(&key.kind.as_str())
+        })
+        .collect();
+    let at = vec![
+        Sql::Text(block.key.path.clone()),
+        Sql::Integer(block.name_start),
+    ];
+    let header = format!(
+        "SELECT {EDGE_COLS} FROM edges e WHERE e.site_path = ?1 AND e.site_start = ?2 AND e.kind = 'type_ref'"
+    );
+    let edge = edge_rows(c, &header, at)?.pop();
+    let targets = match &edge {
+        Some(edge) => edge_targets(c, edge)?,
+        None => vec![],
+    };
+    if let Some(edge) = &edge {
+        // a type the header names by a path, or one outside this repository, is not looked for by its name
+        let qualifier: Option<String> = c.query_row(
+            "SELECT qualifier FROM sites WHERE path = ?1 AND start = ?2 AND kind = ?3",
+            params![edge.path, edge.start, edge.site_kind],
+            |r| r.get(0),
+        )?;
+        let elsewhere = edge.reason.as_deref() == Some("external")
+            || !crate::rust::Qual::decode(qualifier.as_deref())
+                .path
+                .is_empty();
+        if targets.is_empty() && elsewhere {
+            return Ok(None);
+        }
+    }
+    if targets.is_empty() {
+        found.retain(|&i| defs[i].name == block.name);
+    } else {
+        found.retain(|&i| targets.contains(&defs[i].key));
+        if edge.is_some_and(|e| e.status == "resolved") {
+            return Ok(found.first().copied());
+        }
+    }
+    // unproven: a type of the block's crate, and of several there the one of its module, in its file before another
+    let home = package(c, &block.key.path)?;
+    let mut near = vec![];
+    for i in found {
+        if package(c, &defs[i].key.path)? == home {
+            near.push(i);
+        }
+    }
+    let module = |i: &usize| defs[*i].key.qualified_name == block.key.qualified_name;
+    if near.iter().any(module) {
+        near.retain(module);
+    }
+    let file = |i: &usize| defs[*i].key.path == block.key.path;
+    if near.iter().any(file) {
+        near.retain(file);
+    }
+    Ok(match near[..] {
+        [one] => Some(one),
+        _ => None,
+    })
+}
+
+/// The folder of the package a file belongs to: the nearest one above it with a package manifest, else the root.
+fn package<'p>(c: &Connection, path: &'p str) -> Result<&'p str> {
+    let mut folder = path;
+    while let Some((above, _)) = folder.rsplit_once('/') {
+        folder = above;
+        let held: bool = c
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM symbols WHERE path = ?1 AND kind = 'package')",
+            )?
+            .query_row([format!("{folder}/Cargo.toml")], |r| r.get(0))?;
+        if held {
+            return Ok(folder);
+        }
+    }
+    Ok("")
 }
 
 /// A proven import, use or export that stands for a definition asked about: its uses are the definition's.

@@ -8,9 +8,10 @@ use super::*;
 
 /// Where a row stands: proven, possible, not linked, not linked and of no file of this repository. Rows are left out
 /// from the last.
-type Order = (u8, usize, usize, String, String, String);
-/// What one row is about: the definition, the name, the level and the target.
-type At = (usize, String, String, String);
+type Order = (u8, usize, String, usize, String, String, String);
+/// What one row is about: the definition, the file its lines are of (that of an `impl` block can be another than its
+/// type's), the name, the level and the target.
+type At = (usize, String, String, String, String);
 /// Its place among the rows, its lines and the source of the first.
 type Seen = (u8, BTreeSet<usize>, String);
 
@@ -58,7 +59,13 @@ pub(super) fn rows(
                     }
                 }
             };
-            let at = (of, render::name_token(&name), level, target);
+            let at = (
+                of,
+                key.path.clone(),
+                render::name_token(&name),
+                level,
+                target,
+            );
             let row = found
                 .entry(at)
                 .or_insert_with(|| (order, BTreeSet::new(), render::source(&doc, line)));
@@ -67,33 +74,36 @@ pub(super) fn rows(
     }
     let mut rows: Vec<(Order, Row)> = found
         .into_iter()
-        .map(|((of, name, level, target), (order, lines, source))| {
-            let lines: Vec<usize> = lines.into_iter().collect();
-            // one line's source says one thing; of several lines none stands for the rest
-            let source = if lines.len() == 1 {
-                source
-            } else {
-                String::new()
-            };
-            let file = render::path_token(&subject.defs[of].key.path);
-            let key = (
-                order,
-                of,
-                lines[0],
-                name.clone(),
-                level.clone(),
-                target.clone(),
-            );
-            let row = Row {
-                file,
-                name,
-                lines,
-                level,
-                target,
-                source,
-            };
-            (key, row)
-        })
+        .map(
+            |((of, path, name, level, target), (order, lines, source))| {
+                let lines: Vec<usize> = lines.into_iter().collect();
+                // one line's source says one thing; of several lines none stands for the rest
+                let source = if lines.len() == 1 {
+                    source
+                } else {
+                    String::new()
+                };
+                let file = render::path_token(&path);
+                let key = (
+                    order,
+                    of,
+                    path,
+                    lines[0],
+                    name.clone(),
+                    level.clone(),
+                    target.clone(),
+                );
+                let row = Row {
+                    file,
+                    name,
+                    lines,
+                    level,
+                    target,
+                    source,
+                };
+                (key, row)
+            },
+        )
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(rows.into_iter().map(|row| row.1).collect())

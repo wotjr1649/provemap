@@ -105,9 +105,10 @@ pub fn answer(
         .collect();
     let mut files = source::Files::new(c, root, cache);
     let waiting = !behind.is_empty() || done.rehash_owed.is_some();
-    let warnings = source::Warnings {
+    let mut warnings = source::Warnings {
         queued: behind.iter().map(|path| (*path).to_owned()).collect(),
         skipped: seen.skipped.clone(),
+        index_unknown: store::tracked_unknown(c)?.is_some(),
         ..source::Warnings::default()
     };
     let of = |view| views::Asked {
@@ -157,7 +158,7 @@ pub fn answer(
                 query,
                 named.as_ref(),
                 header,
-                warnings.clone(),
+                &mut warnings,
                 budget,
             )?
         {
@@ -169,7 +170,6 @@ pub fn answer(
         {
             return Ok(reply);
         }
-        let mut warnings = warnings;
         let line = views::nothing(&mut files, query, named.as_ref(), &mut warnings)?;
         let mut text = header(warnings.stale) + &line;
         for line in render::warning_lines(&warnings, |_| false, false) {

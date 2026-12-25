@@ -79,6 +79,9 @@ pub(super) fn warning_lines(
         let shown = paths.iter().take(most).cloned().collect();
         lines.push(format!("not read ({why}): {}", list(shown, paths.len())));
     }
+    if warnings.index_unknown {
+        lines.push("not read (git index): tracked, ignored files may be missing".into());
+    }
     if !warnings.skipped.is_empty() {
         let skipped = warnings.skipped.iter().take(most);
         let shown = skipped

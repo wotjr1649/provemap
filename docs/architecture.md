@@ -1195,6 +1195,7 @@ no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more
 ends     = "no linked user, a member or named on other lines: " N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
+         | "not read (git index): tracked, ignored files may be missing"
          | "fresh paths skipped: " path " (" why ")" {", " path " (" why ")"} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
@@ -1270,10 +1271,16 @@ SEP      = two or more spaces
   name alone (every set of a Tier 1 adapter, and a member of an unknown receiver in TypeScript) does not rule out what
   it does not hold, so the line is open. A name a file takes apart of something (`const { a } = ...`) is a member of
   it, at module level too.
+- **An `impl` block** belongs to the type that the reference in its header proves. Where none is proven (and the
+  header neither names the type by a path nor one outside the repository), it belongs to the type of its name that its
+  crate has, of several the one of its module. Where that does not decide, and where the type is of another crate, which
+  the graph does not prove, the block is a definition of its own (`Foo  impl  PATH:N`), one of the several the name has.
 - **Views of one thing:** `uses` lists the sites inside the definition, those of the functions written inside it
-  included, one row for each name and target: proven links, then `possible` ones, then unlinked names, external ones
+  included, under the file they are written in (that of an `impl` block can be another than its type's), one row for each
+  file, name and target: proven links, then `possible` ones, then unlinked names, external ones
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
   five at most (`route I of N` counts them all, up to 1,000); a chain runs through `possible` links, which its rows say.
+  Where either end names several definitions the exit code is 3, whether routes, open ends or no path follow.
   When no chain reaches the goal it gives the open ends on the way, those written with the goal's name first and then
   the nearest to the goal by file, and says `no path`
   only when there is none: a call that could not be linked, those that leave the repository apart; a link that does
@@ -1320,7 +1327,9 @@ SEP      = two or more spaces
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
   `changed since indexed` also names a file the index has not taken in yet: one it could not open, when it indexed or
   for a call that names it in `fresh_paths`, or one that waits for another parse. A file
-  or folder that cannot be looked at is `not read (unavailable)`. A file skipped as binary or missing when indexed is
+  or folder that cannot be looked at is `not read (unavailable)`. While the git index cannot be read an answer says
+  `not read (git index)` and none says `complete`: every answer when the last sweep met it, and one that looks through
+  the root (`users`, `impact`, an answer from the text) when it meets it itself. A file skipped as binary or missing when indexed is
   read again. Where there is no graph yet, `explore` fails and says that the index is not built.
 - **Limits**, known and not handled:
   - A data file in an encoding that cannot be read, and a link (reparse point) in the root, are neither searched nor named.

@@ -330,9 +330,10 @@ pub(super) fn text(
     query: &str,
     named: Option<&Named>,
     header: impl Fn(bool) -> String,
-    mut warnings: Warnings,
+    seen: &mut Warnings,
     budget: usize,
 ) -> Result<Option<Reply>> {
+    let mut warnings = seen.clone();
     // a path is looked for as the graph writes paths
     let path = match named {
         Some(Named::Indexed(path) | Named::Disk(path)) => Some(path.clone()),
@@ -404,6 +405,8 @@ pub(super) fn text(
         }
     }
     if rows.is_empty() && lines.is_empty() && data.0 == 0 {
+        // what this look met still holds for the answer that comes instead
+        seen.index_unknown |= found.warnings.index_unknown;
         return Ok(None);
     }
     if !rows.is_empty() {

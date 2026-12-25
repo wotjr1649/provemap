@@ -3036,6 +3036,199 @@ fn explore_overview_lists_no_line_of_a_changed_document_under_current() {
 }
 
 #[test]
+fn explore_keeps_each_impl_block_with_its_own_type() {
+    let f = Fixture::new();
+    let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    let (a, c) = (manifest("a"), manifest("c"));
+    let b = manifest("b") + "edition = \"2021\"\n[dependencies]\na = { path = \"../a\" }\n";
+    let block = |of: &str, from: &str| {
+        format!(
+            "impl Foo {{\n    pub fn {of}(&self) {{\n        {from}();\n    }}\n}}\nfn {from}() {{}}\n"
+        )
+    };
+    f.files(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n"),
+        ("a/Cargo.toml", &a),
+        (
+            "a/src/lib.rs",
+            // (a macro call leaves the graph unable to say that `outside` is external)
+            &format!(
+                "pub struct Foo;\n{}macro_rules! gen {{ () => {{}} }}\ngen!();\nimpl Default for outside::Foo {{\n    fn default() -> Self {{\n        from_a()\n    }}\n}}\n",
+                block("run", "from_a")
+            ),
+        ),
+        ("b/Cargo.toml", &b),
+        (
+            "b/src/lib.rs",
+            &format!(
+                "pub struct Foo;\npub mod more;\nmod cross {{\n    use a::Foo;\n    pub trait Tr {{\n        fn t();\n    }}\n    impl Tr for Foo {{\n        fn t() {{}}\n    }}\n}}\n{}",
+                block("run", "from_b")
+            ),
+        ),
+        // a block in another file than its type, and one that nothing but its crate places
+        (
+            "b/src/more.rs",
+            &format!("use crate::Foo;\n{}", block("extra", "from_more")),
+        ),
+        (
+            "b/src/loose.rs",
+            &format!("mod inner {{\n{}}}\n", block("loose", "from_loose")),
+        ),
+        ("c/Cargo.toml", &c),
+        (
+            "c/src/lib.rs",
+            "use outside::Foo;\nimpl Default for Foo {\n    fn default() -> Self {\n        from_c()\n    }\n}\nfn from_c() {}\n#[cfg(windows)]\npub struct Twice;\n#[cfg(unix)]\npub struct Twice;\nimpl Twice {}\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, uses) = f.explore("Foo", "uses");
+    // each row stands under the file that holds its line
+    let mut file = "";
+    let mut under = std::collections::BTreeMap::new();
+    for line in uses.lines() {
+        match line.strip_prefix("  ") {
+            Some(row) => {
+                under.insert(row.split("  ").next().unwrap(), file);
+            }
+            None => file = line,
+        }
+    }
+    for (name, path) in [
+        ("from_a", "a/src/lib.rs"),
+        ("from_b", "b/src/lib.rs"),
+        ("from_more", "b/src/more.rs"),
+        ("from_loose", "b/src/loose.rs"),
+        ("from_c", "c/src/lib.rs"),
+    ] {
+        assert_eq!(under.get(name), Some(&path), "{name}: {uses}");
+    }
+    // a block whose type is no definition here is one of its own: of an external type (another crate's is one, and
+    // the block's crate has a type of the name), or of one the header names by a path
+    assert!(uses.contains("\nFoo  impl  b/src/lib.rs:8\n"), "{uses}");
+    assert!(uses.contains("\nFoo  impl  c/src/lib.rs:2\n"), "{uses}");
+    assert!(uses.contains("\nFoo  impl  a/src/lib.rs:10\n"), "{uses}");
+    assert_eq!(uses.matches("\nFoo  impl  ").count(), 3, "{uses}");
+    assert_eq!(uses.matches("\nFoo  struct  ").count(), 2, "{uses}");
+    // of two types of one name in one file, neither is taken for the block's
+    let (code, twice) = f.explore("Twice", "uses");
+    assert!(
+        twice.contains("\nTwice  impl  c/src/lib.rs:12\n"),
+        "{twice}"
+    );
+    assert_eq!(code, 3, "{twice}");
+}
+
+#[test]
+fn explore_exits_3_for_a_path_of_a_name_with_several_definitions() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/a.ts",
+            "export function goal() {}\nexport function start() {\n  goal();\n}\nexport function lonely() {}\nexport function single() {}\n",
+        ),
+        ("src/b.ts", "export function start() {}\nexport function lonely() {}\n"),
+        ("src/c.ts", "export function opens(x: any) {\n  x.goal();\n}\n"),
+        ("src/d.ts", "export function opens() {}\n"),
+    ]);
+    f.run("index");
+    for (query, says) in [
+        ("start -> goal", "route 1 of 1"),
+        ("opens -> goal", "open end"),
+        ("lonely -> goal", "no path from"),
+        ("single -> lonely", "no path from"),
+    ] {
+        let (code, said) = f.explore(query, "path");
+        assert!(said.contains(says), "{said}");
+        assert_eq!(code, 3, "{said}");
+    }
+    let (code, said) = f.explore("single -> goal", "path");
+    assert_eq!(code, 0, "{said}");
+}
+
+#[test]
+fn explore_is_not_complete_while_the_git_index_cannot_be_read() {
+    const LINE: &str = "\nnot read (git index): tracked, ignored files may be missing\n";
+    for case in [
+        "no repository",
+        "readable",
+        "unreadable at the sweep",
+        "unreadable since",
+    ] {
+        let f = Fixture::new();
+        f.files(&[
+            (".gitignore", "built/\n"),
+            ("built/x.ts", "export const x = 1;\n"),
+            (
+                "src/t.ts",
+                "export function target() {}\nexport function lone() {}\nexport function makeWidgetFrame() {}\n",
+            ),
+            ("src/u.ts", "import { target } from \"./t\";\ntarget();\n"),
+        ]);
+        let root = f.0.join("한글");
+        if case != "no repository" {
+            for args in [&["init", "-q"][..], &["add", "src/t.ts"]] {
+                let git = Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    git.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&git.stderr)
+                );
+            }
+        }
+        let damage = || fs::write(root.join(".git/index"), b"not an index").unwrap();
+        if case == "unreadable at the sweep" {
+            damage();
+        }
+        f.run("index");
+        if case == "unreadable since" {
+            damage();
+        }
+        let unknown = case.starts_with("unreadable");
+        for (query, view) in [
+            ("target", "users"),
+            ("target", "impact"),
+            ("lone", "users"),
+            ("nosuchname_xy", "users"),
+            ("target", ""),
+            ("lone", ""),
+            ("nosuchname_xy", ""),
+            // a name the text does not hold, answered by its words after the look through the root
+            ("widgetMake", ""),
+        ] {
+            let (_, said) = f.explore(query, view);
+            if query == "widgetMake" {
+                assert!(said.contains("makeWidgetFrame  function"), "{said}");
+            }
+            assert_eq!(said.contains(LINE), unknown, "{case}: {said}");
+            if unknown {
+                assert!(!said.contains("\ncomplete by name"), "{case}: {said}");
+                assert!(!said.contains("\nno users"), "{case}: {said}");
+            }
+        }
+        if !unknown {
+            assert!(
+                f.explore("target", "users")
+                    .1
+                    .contains("\ncomplete by name")
+            );
+            assert!(f.explore("lone", "users").1.contains("\nno users"));
+        }
+        // after a sweep that met it, every answer says so
+        if case == "unreadable at the sweep" {
+            for (query, view) in [("target", ""), ("src/t.ts", "outline"), ("target", "uses")] {
+                let (_, said) = f.explore(query, view);
+                assert!(said.contains(LINE), "{said}");
+            }
+        }
+    }
+}
+
+#[test]
 fn explore_says_which_folder_it_could_not_list() {
     use std::os::windows::fs::OpenOptionsExt;
     // what lets a folder be opened at all
