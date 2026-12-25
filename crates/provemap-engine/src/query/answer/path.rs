@@ -324,7 +324,7 @@ fn out_of(
         // A link that may miss what it does not name is followed and is an open end too. An import, or a constant taken
         // apart of one, is walked no further, so what it stands for is open as well.
         let mut unsure = if edge.status != "resolved" {
-            left_open(&language, edge.reason.as_deref(), &targets)
+            left_open(language, edge.reason.as_deref(), &targets)
         } else {
             None
         };
