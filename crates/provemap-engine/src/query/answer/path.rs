@@ -680,7 +680,10 @@ fn constructed(
             unknown |= attributes.contains("\"super:*\"")
                 || !linked
                     && files.load(&class.path)?.is_ok_and(|doc| {
-                        !doc.changed && files.lex(&doc).based.contains(&offset(name))
+                        // only these are parsed for it
+                        matches!(doc.info.language.as_str(), "javascript" | "python")
+                            && !doc.changed
+                            && files.lex(&doc).based.contains(&offset(name))
                     });
         }
     }
