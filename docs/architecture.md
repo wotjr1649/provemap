@@ -1196,12 +1196,13 @@ ends     = ("no linked user, a member or named on other lines: " | "no linked us
            N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
-                                            (for `not read (unparsed)` a path is `path ":" lines {"," lines} [", " N " more"]`)
+                                            (for `not read (unparsed)` a path is
+                                             `path ":" lines {"," lines} [", " N " more"]`, a `package.json` that is not JSON its path alone)
          | "not read (git index): tracked, ignored files may be missing"
          | "fresh paths skipped: " path " (" why ")" {", " path " (" why ")"} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
 cut      = "cut: dropped " stage {", " stage} "; lines of one file: rg -n -w NAME FILE"
-omitted  = "omitted " U " uses, " O " other lines"
+omitted  = "omitted " ["at least "] U " uses, " O " other lines"
 another  = "another item: " N " lines of " name                        (name is module.member; one line per module)
 block    = 4SP N SEP source                                         (the body of the definition above it)
            ["the rest of " name ": " path ":" N "-" N]
@@ -1268,7 +1269,7 @@ SEP      = two or more spaces
   which any file can use, is searched everywhere, as the name of a definition is.
 - **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
   string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
-  a changed file, and alone it makes no answer `stale`.
+  a changed file, and alone it makes no answer `stale`. One that is small enough now is one the index has not taken in.
 - **A lone CR** ends a line, but the parser ends no comment at it: in a file with such line ends, code after a line
   comment is listed as a comment line. Not fixed: the indexer parses the file the same way.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
@@ -1293,7 +1294,9 @@ SEP      = two or more spaces
   only when there is none: a call that could not be linked, those that leave the repository apart (a call into another
   package of the repository does not leave it, although the resolver calls it `external`: its path, followed through the
   import that names it, begins with such a package, a path dependency, a name a `package.json` gives a package it takes
-  by folder (`file:`, `link:`, `workspace:`, `portal:`) or `crate`; a function of another package that
+  by folder (a path that starts with `.`, or `file:`, `link:`, `workspace:` or `portal:`, among its dependencies,
+  `overrides`, `resolutions` or `pnpm.overrides`; a `package.json` that cannot be read so is named `not read`) or
+  `crate`; a function of another package that
   is only named counts too; so does a name among the tokens
   of a macro written as a call of something the repository defines, and `name!` of a macro of the repository); a call
   that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
@@ -1308,12 +1311,13 @@ SEP      = two or more spaces
   through them. Where a chain starts at a class whose base is not linked, the open end is the line of the class. `no
   path` is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration,
   property access), and code that a derive, a decorator or an attribute adds, are not followed. Nor are: what loading a
-  module runs; a call of what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`,
-  `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
+  module runs, the initializers of an enum among it; a call of what an expression gives where `(` does not follow its
+  `)` or `]` directly, or with only `?`, `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
   body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
   is not open; a part that does not parse and stands directly in a class, module or namespace body; and a path
-  dependency renamed with quoted keys. A chain from a module or an `impl` block walks what it holds itself, not what its
-  functions run. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when
+  dependency renamed with quoted keys. A `package.json` that takes a folder by an absolute or `~/` path without a
+  protocol, or overrides under a key that is more than the name, is not read so. A chain from a module or an `impl`
+  block walks what it holds itself, not what its functions run. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when
   the class is defined. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
@@ -1340,7 +1344,8 @@ SEP      = two or more spaces
   one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
   slash, in another case. A view asked about what it does not take says what the query names and what takes it.
-- **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file.
+- **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file. Where
+  any definition of the name is one, there is no `names used` line and what is omitted is counted `at least`.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
@@ -1368,11 +1373,13 @@ SEP      = two or more spaces
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
   `changed since indexed` also names a file the index has not taken in yet: one it could not open, when it indexed or
-  for a call that names it in `fresh_paths`, or one that waits for another parse. A file
+  for a call that names it in `fresh_paths`, or one that waits for another parse. An answer that says it, or `new since
+  indexed`, is `stale`. A file
   or folder that cannot be looked at is `not read (unavailable)`. While the git index cannot be read an answer says
   `not read (git index)` and none says `complete`: every answer when the last sweep met it, and one that looks through
   the root (`users`, `impact`, an answer from the text) when it meets it itself. A file skipped as binary or missing when indexed is
-  read again. Where there is no graph yet, `explore` fails and says that the index is not built.
+  read again, and one that was too large is when it is no longer. Where there is no graph yet, `explore` fails and
+  says that the index is not built.
 - **Limits**, known and not handled:
   - A link (reparse point) in the root is not searched, and what is behind a link to a folder is not named either.
   - Git Bash rewrites `name=/path` in the `literal search` line before `rg` gets it.
@@ -1414,4 +1421,5 @@ SEP      = two or more spaces
   reader takes only the lines that end inside the budget with their newline. Where `path` would pass it with a line for
   every definition of its ends, it lists fewer of each, one at least, and counts the others (`N more`), so that the
   routes, or what says there is none, stay. What is still too long, as very long names and paths make it, is cut from
-  its end (`everything below`).
+  its end (`everything below`), and a `no path`, `nothing matches`, `no line names` or `no definition of` that is left
+  then has `NOT complete, places left out` under it.

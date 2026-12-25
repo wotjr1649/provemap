@@ -808,10 +808,16 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
         .lines()
         .filter(|line| omitted.as_ref().is_none_or(|o| o.0 != *line))
     {
+        // a verdict that what is cut may qualify does not stand bare
+        let verdict = ["nothing matches ", "no line names ", "no definition of "];
+        let bare = line.starts_with("no path from ")
+            || line.ends_with("; try rg") && verdict.iter().any(|v| line.starts_with(v));
         let line = if line.starts_with("complete by name") || line == "no users" {
-            "NOT complete, places left out"
+            "NOT complete, places left out".to_owned()
+        } else if bare {
+            format!("{line}\nNOT complete, places left out")
         } else {
-            line
+            line.to_owned()
         };
         used += line.chars().count() + 1;
         if used > budget {
@@ -820,4 +826,26 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
         let _ = writeln!(out, "{line}");
     }
     out + note + &omitted.map_or_else(String::new, |o| o.1)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A verdict that the cut lines may qualify does not stand bare.
+    #[test]
+    fn the_last_resort_leaves_no_verdict_bare() {
+        for verdict in [
+            "nothing matches x; try rg",
+            "no line names a.txt; try rg",
+            "no definition of x; try rg",
+            "no path from a to b",
+        ] {
+            let text = format!(
+                "head\n{verdict}\nnot read (too_large): {}\n",
+                "a".repeat(500)
+            );
+            let cut = super::truncate(&text, 200);
+            let kept = format!("head\n{verdict}\nNOT complete, places left out\ncut: ");
+            assert!(cut.starts_with(&kept), "{cut}");
+        }
+    }
 }

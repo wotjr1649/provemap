@@ -71,7 +71,7 @@ pub(super) fn find(
     let mut nodes: HashMap<Key, Node> = HashMap::new();
     let mut open = vec![];
     let sought: HashSet<&str> = to.defs.iter().map(|d| d.name.as_str()).collect();
-    let inside = inside(files)?;
+    let inside = inside(files, warnings)?;
     let mut owners = Owners::default();
     let mut starts = starts;
     for start in starts.clone() {
@@ -345,7 +345,7 @@ fn out_of(
 
 /// The first segments of a path that does not leave the repository: the names of its packages, what a dependency with a
 /// `path` is called, which may be another name than its package has, and `crate`, `self` and `super`.
-fn inside(files: &mut Files) -> Result<HashSet<String>> {
+fn inside(files: &mut Files, warnings: &mut Warnings) -> Result<HashSet<String>> {
     type Declared = (String, String, String, i64, Option<String>);
     let declared: Vec<Declared> = files
         .c
@@ -359,11 +359,18 @@ fn inside(files: &mut Files) -> Result<HashSet<String>> {
         .collect::<rusqlite::Result<_>>()?;
     let mut names: HashSet<String> = ["crate", "self", "super"].map(str::to_owned).into();
     for (kind, path, name, start, signature) in declared {
-        if kind == "config"
-            && path.rsplit('/').next() == Some("package.json")
-            && let Ok(doc) = files.load(&path)?
-        {
-            names.extend(local_dependencies(doc.text()));
+        // what an unread one takes by folder is not known, so it is named
+        if kind == "config" && path.rsplit('/').next() == Some("package.json") {
+            match files.load(&path)? {
+                Ok(doc) => match local_dependencies(doc.text()) {
+                    Some(found) => names.extend(found),
+                    None => warnings.unread(&path, "unparsed"),
+                },
+                Err(why) => {
+                    warnings.stale |= files.changed_since(&path, why)?;
+                    warnings.unread(&path, why);
+                }
+            }
         }
         names.extend(match kind.as_str() {
             "package" => Some(name),
@@ -383,29 +390,33 @@ fn inside(files: &mut Files) -> Result<HashSet<String>> {
 
 /// The names a `package.json` gives the packages it takes by their folder, which may be other names than theirs. The
 /// index stores no dependencies, so the file is read.
-fn local_dependencies(text: &str) -> Vec<String> {
+fn local_dependencies(text: &str) -> Option<Vec<String>> {
     let text = text.trim_start_matches('\u{feff}');
-    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
-        return vec![];
-    };
+    let manifest = serde_json::from_str::<serde_json::Value>(text).ok()?;
     let local = |from: &serde_json::Value| {
         let from = from.as_str().unwrap_or_default();
-        ["file:", "link:", "workspace:", "portal:"]
+        // npm reads what starts with `.` as a folder
+        [".", "file:", "link:", "workspace:", "portal:"]
             .iter()
-            .any(|protocol| from.starts_with(protocol))
+            .any(|start| from.starts_with(start))
     };
-    [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-    ]
-    .iter()
-    .filter_map(|field| manifest[field].as_object())
-    .flatten()
-    .filter(|(_, from)| local(from))
-    .map(|(name, _)| name.clone())
-    .collect()
+    let fields = [
+        "/dependencies",
+        "/devDependencies",
+        "/peerDependencies",
+        "/optionalDependencies",
+        "/overrides",
+        "/resolutions",
+        "/pnpm/overrides",
+    ];
+    Some(
+        (fields.iter())
+            .filter_map(|field| manifest.pointer(field)?.as_object())
+            .flatten()
+            .filter(|(_, from)| local(from))
+            .map(|(name, _)| name.clone())
+            .collect(),
+    )
 }
 
 /// Whether the dependency `name` a `Cargo.toml` declares at `at` has a `path`: on its line, in the table it heads, or

@@ -25,6 +25,8 @@ pub(super) struct Listing<'a> {
     pub cut_tail: &'a str,
     /// Whether the lines of a row are uses, whose names are kept before their numbers are.
     pub uses: bool,
+    /// The rows leave out sites written elsewhere: what is omitted is counted as a lower bound.
+    pub partial: bool,
 }
 
 impl Listing<'_> {
@@ -107,7 +109,8 @@ impl Listing<'_> {
         if uses + others > 0 {
             let _ = writeln!(
                 out,
-                "omitted {}, {}",
+                "omitted {}{}, {}",
+                if self.partial { "at least " } else { "" },
                 plural(uses, "use"),
                 plural(others, "other line")
             );

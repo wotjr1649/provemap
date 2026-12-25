@@ -26,6 +26,8 @@ struct Answer<'a> {
     /// What the whole query names as a path.
     named: Option<Named>,
     warnings: Warnings,
+    /// The rows leave out sites that are written elsewhere, so what they count is a lower bound.
+    partial: bool,
 }
 
 impl Answer<'_> {
@@ -99,6 +101,7 @@ impl Answer<'_> {
             tail: &tail(false),
             cut_tail: &tail(true),
             uses,
+            partial: self.partial,
         }
         .fit(self.asked.budget)
     }
@@ -124,6 +127,7 @@ pub(super) fn answer(
         asked,
         named,
         warnings,
+        partial: false,
     };
     match asked.view {
         View::Outline | View::Drift => of_file(files, &mut answer),
@@ -150,13 +154,12 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
         }
     }
     let names: BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    // nothing is counted of a declaration whose sites are in another file
-    let mut declarations = true;
+    // nothing is counted whole where the sites of a declaration are in another file
     for def in &subject.defs {
-        declarations &= bodiless(files, &def.key)?;
+        answer.partial |= bodiless(files, &def.key)?;
     }
     let mut summary = String::new();
-    if !declarations && (unread.is_empty() || !names.is_empty()) {
+    if !answer.partial && (unread.is_empty() || !names.is_empty()) {
         summary = format!("{} used\n", render::plural(names.len(), "name"));
     }
     summary += &not_answered(unread);
@@ -362,14 +365,19 @@ pub(super) fn relative(root: &Root, written: &str) -> Option<String> {
 }
 
 /// The line that says a file of the root is there and why the graph does not hold it.
-pub(super) fn not_indexed(files: &Files, path: &str) -> Result<String> {
+pub(super) fn not_indexed(files: &Files, path: &str, warnings: &mut Warnings) -> Result<String> {
     let skipped = store::meta(files.c, "skipped")?;
     let skipped: Vec<(String, String)> = serde_json::from_str(skipped.as_deref().unwrap_or("[]"))
         .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    // a file skipped as binary or missing is read again, so that reason is not repeated from the index
+    // a file skipped as binary or missing is read again, and one that was too large may be small now: such a reason is
+    // not repeated from the index
     let held = skipped.into_iter().find(|s| s.0 == path).map(|s| s.1);
     let held_before = held.is_some();
-    let why = match held.filter(|why| !matches!(why.as_str(), "binary" | "missing")) {
+    let why = match held.filter(|why| match why.as_str() {
+        "binary" | "missing" => false,
+        "too_large" => !super::text::within_cap(files.root, path),
+        _ => true,
+    }) {
         Some(why) => why,
         None => match Rules::new(files.root).admit(path) {
             Admission::Admitted if super::text::holds_no_text(files.root, path) => {
@@ -383,6 +391,7 @@ pub(super) fn not_indexed(files: &Files, path: &str) -> Result<String> {
             Admission::Unavailable => "unavailable".to_owned(),
         },
     };
+    warnings.stale |= matches!(why.as_str(), "changed since indexed" | "new since indexed");
     Ok(format!(
         "not indexed ({why}): {}\n",
         render::path_token(path)
@@ -398,7 +407,7 @@ pub(super) fn nothing(
     warnings: &mut Warnings,
 ) -> Result<String> {
     match named {
-        Some(Named::Disk(path)) => return not_indexed(files, path),
+        Some(Named::Disk(path)) => return not_indexed(files, path, warnings),
         Some(Named::Indexed(path)) => {
             // a link in a file that changed is not searched, so nothing is said of the links then
             let unsearched = super::links::unsearched(files, path, warnings)?;

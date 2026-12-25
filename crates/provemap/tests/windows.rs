@@ -4257,3 +4257,188 @@ fn explore_gives_one_row_for_a_name_that_several_definitions_use() {
     let rows: Vec<&str> = uses.lines().filter(|l| l.starts_with("  ")).collect();
     assert_eq!(rows, ["  helper  2,3  exact  ->src/lib.rs:1"], "{uses}");
 }
+
+/// npm reads a dependency that is written as a path as a folder, with or without `file:`, also where it overrides one.
+#[test]
+fn explore_reads_a_dependency_written_as_a_path_as_a_folder_of_the_repository() {
+    let f = Fixture::new();
+    let names = [
+        "up", "dot", "dots", "back", "over", "resolved", "nested", "registry",
+    ];
+    let code: String = (names.iter())
+        .map(|n| {
+            format!(
+                "import {{ goal as {n}_goal }} from \"{n}\";\nexport function fn_{n}() {{ {n}_goal(); }}\n"
+            )
+        })
+        .collect();
+    f.files(&[
+        (
+            "pkgs/one/package.json",
+            r#"{"name": "one",
+                "dependencies": {"up": "../two", "dot": "./../two", "dots": "..", "back": "..\\two",
+                    "over": "^1.0.0", "resolved": "^1.0.0", "nested": "^1.0.0", "registry": "^1.0.0"},
+                "overrides": {"over": "file:../two"},
+                "resolutions": {"resolved": "portal:../two"},
+                "pnpm": {"overrides": {"nested": "link:../two"}}}"#,
+        ),
+        ("pkgs/one/index.ts", &code),
+        ("pkgs/two/package.json", "{\"name\": \"two\"}\n"),
+        ("pkgs/two/index.ts", "export function goal() {}\n"),
+    ]);
+    f.run("index");
+    for name in names {
+        let (_, path) = f.explore(&format!("fn_{name} -> goal"), "path");
+        let expected = if name == "registry" {
+            "\nno path from "
+        } else {
+            "\n1 open end, nearest first:\n"
+        };
+        assert!(path.contains(expected), "{name}: {path}");
+    }
+}
+
+/// A count of what a name uses would leave out the sites of its `mod foo;`, whatever other definitions it has.
+#[test]
+fn explore_counts_nothing_of_a_name_one_of_whose_modules_is_declared_without_a_body() {
+    let f = Fixture::new();
+    let many: String = (0..300)
+        .map(|n| format!("pub fn helper_number_{n}() {{}}\n"))
+        .collect();
+    let calls: String = (0..300)
+        .map(|n| format!("        crate::helper_number_{n}();\n"))
+        .collect();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"both\"\nedition = \"2024\"\n",
+        ),
+        (
+            "src/lib.rs",
+            &format!("mod small;\nmod large;\npub mod a;\npub fn helper() {{}}\n{many}"),
+        ),
+        ("src/small.rs", "pub fn t() { crate::helper(); }\n"),
+        ("src/large.rs", "pub fn t() { crate::helper(); }\n"),
+        (
+            "src/a.rs",
+            &format!(
+                "pub mod small {{\n    pub fn u() {{ crate::helper(); }}\n}}\npub mod large {{\n    pub fn u() {{\n{calls}    }}\n}}\n"
+            ),
+        ),
+    ]);
+    f.run("index");
+    let (_, small) = f.explore("small", "uses");
+    assert!(small.contains("\n  helper  2  exact  "), "{small}");
+    assert!(!small.contains("names used"), "{small}");
+    let (_, large) = f.explore("large", "uses");
+    assert!(!large.contains("names used"), "{large}");
+    assert!(large.contains("\nomitted at least "), "{large}");
+    // of a name whose modules all have their bodies, the count is what it was
+    let (_, inline) = f.explore("src/a.rs:large", "uses");
+    assert!(inline.contains("\n300 names used\n"), "{inline}");
+    assert!(!inline.contains("at least"), "{inline}");
+}
+
+/// An answer that says a file changed, or is new, since indexing is not `current`.
+#[test]
+fn explore_is_stale_where_it_says_that_a_file_is_not_as_indexed() {
+    let f = Fixture::new();
+    let filler = "// filler filler filler filler filler\n".repeat(120_000);
+    f.files(&[
+        ("bin.ts", "\u{0}\u{1}\n"),
+        ("still.bin.ts", "\u{0}\u{1}\n"),
+        ("big.ts", &format!("export function big() {{}}\n{filler}")),
+        (
+            "still.big.ts",
+            &format!("export function still() {{}}\n{filler}"),
+        ),
+    ]);
+    f.run("index");
+    f.files(&[
+        ("bin.ts", "export function text() {}\n"),
+        ("big.ts", "export function small() {}\n"),
+        ("new.ts", "export function fresh() {}\n"),
+    ]);
+    for (path, why, state) in [
+        ("bin.ts", "changed since indexed", "stale"),
+        ("big.ts", "changed since indexed", "stale"),
+        ("new.ts", "new since indexed", "stale"),
+        ("still.bin.ts", "binary", "current"),
+        ("still.big.ts", "too_large", "current"),
+    ] {
+        for view in ["", "outline", "users", "uses", "drift"] {
+            let (_, answer) = f.explore(path, view);
+            let head = answer.lines().next().unwrap_or_default();
+            assert!(head.ends_with(&format!(", {state}")), "{view}: {answer}");
+            let line = format!("\nnot indexed ({why}): {path}\n");
+            assert!(answer.contains(&line), "{view}: {answer}");
+        }
+    }
+}
+
+/// The lines of such a file say what it is now, too.
+#[test]
+fn explore_says_changed_of_the_lines_of_a_file_that_is_past_the_cap_no_longer() {
+    let f = Fixture::new();
+    let filler = "// filler filler filler filler filler\n".repeat(120_000);
+    let import = "import { goal } from \"./a\";\n";
+    f.files(&[
+        ("a.ts", "export function goal() {}\n"),
+        ("big.ts", &format!("{import}{filler}")),
+    ]);
+    f.run("index");
+    let (_, past) = f.explore("goal", "users");
+    assert!(
+        past.contains("\n  import, not indexed (too_large)  big.ts:1  "),
+        "{past}"
+    );
+    f.files(&[(
+        "big.ts",
+        &format!("{import}export function call() {{ goal(); }}\n"),
+    )]);
+    let (_, small) = f.explore("goal", "users");
+    let head = small.lines().next().unwrap_or_default();
+    assert!(head.ends_with(", stale"), "{small}");
+    assert!(!small.contains("too_large"), "{small}");
+    assert!(
+        small.contains("changed since indexed  big.ts:2  "),
+        "{small}"
+    );
+}
+
+/// A `package.json` whose dependencies cannot be read now is named, for what they take by folder is not known.
+#[test]
+fn explore_names_a_package_json_it_cannot_read_the_dependencies_of() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "pkgs/one/package.json",
+            "{\"name\": \"one\", \"dependencies\": {\"uno\": \"file:../two\"}}\n",
+        ),
+        (
+            "pkgs/one/index.ts",
+            "import { goal } from \"uno\";\nexport function start() { goal(); }\n",
+        ),
+        ("pkgs/two/package.json", "{\"name\": \"two\"}\n"),
+        ("pkgs/two/index.ts", "export function goal() {}\n"),
+    ]);
+    f.run("index");
+    let (_, read) = f.explore("start -> goal", "path");
+    assert!(!read.contains("package.json"), "{read}");
+    f.files(&[(
+        "pkgs/one/package.json",
+        "{\"name\": \"one\", \"dependencies\": {\"uno\": \"file:../two\",}}\n",
+    )]);
+    let (_, broken) = f.explore("start -> goal", "path");
+    assert!(
+        broken.contains("\nnot read (unparsed): pkgs/one/package.json\n"),
+        "{broken}"
+    );
+    // one that already was not JSON when it was indexed is named too
+    f.run("index");
+    let (_, indexed) = f.explore("start -> goal", "path");
+    assert!(
+        indexed.contains("\nnot read (unparsed): pkgs/one/package.json\n"),
+        "{indexed}"
+    );
+}

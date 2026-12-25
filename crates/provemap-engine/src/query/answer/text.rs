@@ -42,6 +42,12 @@ pub(super) fn holds_no_text(root: &Root, path: &str) -> bool {
         .is_ok_and(|file| crate::index::is_binary(&file.bytes))
 }
 
+/// Whether the file can be read within the size cap, as it is now.
+pub(super) fn within_cap(root: &Root, path: &str) -> bool {
+    let max = crate::settings::get().graph.inputs.max_file_bytes;
+    root.read_up_to(path, max).is_ok()
+}
+
 /// The files admitted to the graph that it does not hold: new ones. Directories only are listed; the ignore rules
 /// are asked about a directory and about a file the graph does not know. What cannot be looked at or listed is warned
 /// of.
@@ -117,8 +123,8 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
     for (path, reason) in &skipped {
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
-            // Code and documents past the indexing cap are still text.
-            "too_large" if quoted => wanted.push((path.clone(), None, true)),
+            // Code and documents past the indexing cap are still text; one that is small now has changed.
+            "too_large" if quoted => wanted.push((path.clone(), None, !within_cap(root, path))),
             // skipped then for holding no text, or for not being there: read again, but not while the indexer's own
             // test still says binary
             "binary" | "missing" if quoted || is_source(path) => {

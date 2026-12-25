@@ -139,6 +139,7 @@ pub(super) fn answer(
         tail: &tail(false),
         cut_tail: &tail(true),
         uses: true,
+        partial: false,
     }
     .fit(budget);
     Ok(Some(Reply {

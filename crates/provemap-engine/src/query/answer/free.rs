@@ -450,7 +450,12 @@ pub(super) fn text(
         (_, None) => {}
     }
     if let Some(Named::Disk(path)) = named {
-        lines.insert(0, views::not_indexed(files, path)?.trim_end().to_owned());
+        lines.insert(
+            0,
+            views::not_indexed(files, path, &mut found.warnings)?
+                .trim_end()
+                .to_owned(),
+        );
     }
     let mut head = header(found.warnings.stale);
     for line in &lines {
