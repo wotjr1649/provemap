@@ -28,7 +28,7 @@ pub(super) fn inside(ranges: &[(usize, usize)], offset: usize) -> bool {
     holding(ranges, offset).is_some()
 }
 
-fn grammar(language: &str) -> Option<tree_sitter::Language> {
+pub(super) fn grammar(language: &str) -> Option<tree_sitter::Language> {
     Some(match language {
         "rust" => tree_sitter_rust::LANGUAGE.into(),
         "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -92,10 +92,11 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
             // `extends` of JavaScript, and the list of bases of Python
             "class_heritage" | "argument_list"
                 if node.child(0).is_some_and(|c| c.kind() == "extends")
-                    || node.named_child_count() > 0
+                    || node.parent().is_some_and(|p| p.kind() == "class_definition")
+                        // a keyword, as `metaclass=` is, names no base
                         && node
-                            .parent()
-                            .is_some_and(|p| p.kind() == "class_definition") =>
+                            .named_children(&mut node.walk())
+                            .any(|c| c.kind() != "keyword_argument") =>
             {
                 let name = node.parent().and_then(|p| p.child_by_field_name("name"));
                 lex.based.extend(name.map(|name| name.start_byte()));

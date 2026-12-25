@@ -4,7 +4,7 @@
 use super::places::{Places, Use, edges_to, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
-use super::text::{classify, is_source, load, occurrences};
+use super::text::{classify, is_source, load, occurrences, warn_of_data};
 use super::views::{self, Named};
 use super::*;
 use crate::role;
@@ -430,6 +430,7 @@ pub(super) fn text(
         }
     }
     if found.uses.is_empty() && lines.is_empty() && found.data.0 == 0 {
+        warn_of_data(files, &found.unread_data, &mut found.warnings)?;
         // what this look could not read still holds for the answer that comes instead
         *seen = found.warnings;
         return Ok(None);

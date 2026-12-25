@@ -1196,6 +1196,7 @@ ends     = ("no linked user, a member or named on other lines: " | "no linked us
            N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
 warning  = ("changed since indexed: " | "not read (" why "): ") path {", " path} [", " N " more"]
+                                            (for `not read (unparsed)` a path is `path ":" lines {"," lines} [", " N " more"]`)
          | "not read (git index): tracked, ignored files may be missing"
          | "fresh paths skipped: " path " (" why ")" {", " path " (" why ")"} [", " N " more"]
 data     = "data files: " N " lines in " M " files, not quoted"
@@ -1295,22 +1296,24 @@ SEP      = two or more spaces
   that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
   that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`), a
   declaration without a body (`no body`), a value that is called (`callback`) or a class that extends what no link
-  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none); a
-  link that does not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at
-  an import or export, which a chain still runs through; a part of a walked definition the parser could make no sense
-  of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
-  `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
-  constructor (`__new__` too in Python), the initializers of its fields and those of what it extends, and a chain runs
-  through them. Where a chain starts at a class whose base is not linked, the open end is the line of the class. `no
-  path` is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration,
-  property access), and code that a derive, a decorator or an attribute adds, are not followed. Nor are: what loading a
-  module runs; a call of what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`,
-  `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
-  body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
-  is not open; and a path dependency renamed with quoted keys. `outline` lists the definitions of a file without locals,
+  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none, a keyword
+  such as `metaclass=` being no base); a link that does not rule out what it does not name, by the rule that leaves a
+  line of `users` open, or that ends at an import or export, which a chain still runs through; a part of a walked
+  definition the parser could make no sense of (`unparsed`); and a definition whose file changed or is gone (`text,
+  changed since indexed  PATH`, no line; `text, not checked` where the file cannot be read and nothing says it changed).
+  Making one of a class runs its constructor (`__new__` too in Python), the initializers of its fields and those of what
+  it extends, and a chain runs through them. Where a chain starts at a class whose base is not linked, the open end is
+  the line of the class. `no path` is about what the source writes: what a language calls on its own (drop, operators,
+  formatting, iteration, property access), and code that a derive, a decorator, an attribute or a metaclass adds or
+  runs, are not followed. Nor are: what loading a module runs; a call of what an expression gives where `(` does not
+  follow its `)` or `]` directly, or with only `?`, `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that
+  stands directly in a class, module or namespace body; a function passed by a name the index did not link, one of
+  another package aside, where the call it is passed to is not open; and a path dependency renamed with quoted keys.
+  `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
-  a part that does not parse can be missing, and no line says so. In the walk of `impact` a function with no linked user
+  a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
+  most; a part where only a token is missing is not among them). In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
@@ -1335,22 +1338,25 @@ SEP      = two or more spaces
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
-- **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is
-  a path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000
-  characters together, never of a data file), the definitions whose names start with it, the lines of documents that mention it, and the definitions that use it
-  through a link, proven ones first, each with its level. It claims nothing complete: `users` and `impact` list every
-  line. The path of a file gets its outline, also where a definition bears its name, as the module of a TypeScript file
-  does. `path#anchor`, and under `users` and `impact` the path of a file no definition is named by, list the lines of
-  documents that link there, as rows under their files with the level of the link; where none does, the path is
-  answered from the lines that hold it, as is the path of a file that is not indexed, which is named with why. Lines
-  are searched for the path as the graph writes it: `src\a.ts` or another case on a line is not found. An
-  answer without a view that names definitions and lists no user says that `view=users` lists the lines that are not
-  linked, and `not answered for PATH` where the links of a changed file were not read. A name
-  no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered from the lines that
-  contain it, after the definitions that start with it, and `users` and `impact` answer it the same way. `nothing
-  matches` is said only where neither the graph, the text nor the disk has what is asked. Any
-  other query is matched word by word against the names of definitions, headings and, at half weight, file names; a
-  heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds. Such an answer may take 12,000 characters, one with a view 4,000.
+- **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is a
+  path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000 characters
+  together, never of a data file), the definitions whose names start with it, the lines of documents that mention it,
+  and the definitions that use it through a link, proven ones first, each with its level. It claims nothing complete:
+  `users` and `impact` list every line. The path of a file gets its outline, also where a definition bears its name, as
+  the module of a TypeScript file does. `path#anchor`, and under `users` and `impact` the path of a file no definition
+  is named by, list the lines of documents that link there, to the file, a heading of it or a line of it, as rows under
+  their files with the level of the link; where none does, the path is answered from the lines that hold it, as is the
+  path of a file that is not indexed, which is named with why. Lines are searched for the path as the graph writes it:
+  `src\a.ts` or another case on a line is not found. An answer without a view that names definitions and lists no user
+  says that `view=users` lists the lines that are not linked, and `not answered for PATH` where the links of a changed
+  file were not read. A name no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered
+  from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it the same
+  way. `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
+  could not be read (past the size cap, or in an encoding that cannot be read) is named where an answer would say that
+  nothing has what is asked, one no language is known for aside; other answers do not name it, a line of it being no
+  use. Any other query is matched word by word against the names of definitions, headings and, at half weight, file
+  names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
+  Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
   or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
@@ -1361,7 +1367,7 @@ SEP      = two or more spaces
   the root (`users`, `impact`, an answer from the text) when it meets it itself. A file skipped as binary or missing when indexed is
   read again. Where there is no graph yet, `explore` fails and says that the index is not built.
 - **Limits**, known and not handled:
-  - A data file in an encoding that cannot be read, and a link (reparse point) in the root, are neither searched nor named.
+  - A link (reparse point) in the root is neither searched nor named.
   - Git Bash rewrites `name=/path` in the `literal search` line before `rg` gets it.
   - A Rust format width or precision named by a constant (`{v:>WIDTH$}`) is read as part of the string.
   - A rename that changes only the case lists the file twice until it is indexed.

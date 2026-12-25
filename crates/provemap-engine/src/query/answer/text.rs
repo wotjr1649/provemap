@@ -6,7 +6,7 @@ use super::lex::{holding, inside};
 use super::places::{Open, Places, rank, why};
 use super::source::{Doc, Files, Info, Warnings};
 use super::*;
-use crate::detect::{Kind, detect, kind_of};
+use crate::detect::{Kind, UNKNOWN, detect, kind_of};
 use crate::discover::{Admission, Rules, refusal_of};
 use crate::index::{Decoded, Extractor, decode};
 use crate::role;
@@ -129,6 +129,10 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
                 }
                 found.warnings.unread(path, reason);
             }
+            // a data file; of one no language indexes (`.wasm`) nothing is said
+            _ if detect(path, "") != UNKNOWN => {
+                found.unread_data.push((path.clone(), reason.clone()));
+            }
             _ => {}
         }
     }
@@ -154,11 +158,27 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
                     if why == "too_large" {
                         found.large.push(path);
                     }
+                } else if detect(&path, "") != UNKNOWN {
+                    found.unread_data.push((path, why.to_owned()));
                 }
             }
         }
     }
     Ok(docs)
+}
+
+/// Warns of the data files a look could not read, for an answer that would otherwise say that nothing has what is
+/// asked. No other answer names them: a line of a data file is no use of anything.
+pub(super) fn warn_of_data(
+    files: &Files,
+    data: &[(String, String)],
+    warnings: &mut Warnings,
+) -> Result<()> {
+    for (path, why) in data {
+        warnings.stale |= files.changed_since(path, why)?;
+        warnings.unread(path, why);
+    }
+    Ok(())
 }
 
 /// The offsets of the names asked about in one file.

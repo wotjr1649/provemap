@@ -3887,3 +3887,144 @@ fn explore_names_a_file_it_could_not_read_where_no_line_holds_the_query() {
         );
     }
 }
+
+/// A link that cites a line of a file leads to that file: it is listed with the other links to it, and no answer says
+/// that no link leads there.
+#[test]
+fn explore_counts_a_link_to_a_line_of_a_file_as_a_link_to_the_file() {
+    let f = Fixture::new();
+    let six: String = (1..=6).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
+    f.files(&[
+        ("src/a.rs", &six),
+        ("src/b.rs", &six),
+        ("src/notes.md", "See [five](a.rs:5).\n"),
+        (
+            "docs/both.md",
+            "[see](../src/b.rs:5)\n\nwhole: [w](../src/b.rs)\n",
+        ),
+        ("docs/title.md", "# Title\n"),
+        ("docs/cites.md", "[x](title.md:1)\n"),
+    ]);
+    f.run("index");
+    for view in ["users", "impact"] {
+        for (path, rows) in [
+            ("src/a.rs", &["  -  1  exact  See [five](a.rs:5)."][..]),
+            (
+                "src/b.rs",
+                &[
+                    "  -  1  exact  [see](../src/b.rs:5)",
+                    "  -  3  exact  whole: [w](../src/b.rs)",
+                ],
+            ),
+            ("docs/title.md", &["  -  1  exact  [x](title.md:1)"]),
+        ] {
+            let (code, answer) = f.explore(path, view);
+            assert_eq!(code, 0, "{answer}");
+            assert!(
+                answer.contains(&format!("\nlinks to {path}:\n")),
+                "{answer}"
+            );
+            for row in rows {
+                assert!(answer.lines().any(|l| l == *row), "{row:?}\n{answer}");
+            }
+        }
+    }
+    // a link in a file that changed is not searched, so nothing is said of the links
+    f.files(&[("src/notes.md", "changed\nSee [five](a.rs:5).\n")]);
+    let (_, answer) = f.explore("src/a.rs", "users");
+    assert!(!answer.contains("no indexed link"), "{answer}");
+    assert!(answer.contains("src/notes.md"), "{answer}");
+}
+
+/// A data file that cannot be read is named where the answer would otherwise say that nothing has what is asked. A file
+/// no language indexes is not named, and an answer that has something to say stays as it was.
+#[test]
+fn explore_names_a_data_file_it_could_not_read_where_nothing_else_has_the_name() {
+    let f = Fixture::new();
+    let big = format!(
+        "[\n{}{{\"name\": \"zzq_marker_big\"}}\n]\n",
+        "{\"name\": \"filler\"},\n".repeat(300_000)
+    );
+    f.files(&[
+        ("src/a.ts", "export function other() { return 1; }\n"),
+        ("data/big.json", &big),
+        ("data/grown.yaml", "a: 1\n"),
+        ("web/app.wasm", &big),
+    ]);
+    // UTF-16 with half a surrogate pair, which no encoding reads
+    fs::write(f.0.join("한글/data/bad.json"), b"\xff\xfe\x00\xd8\x41\x00").unwrap();
+    f.run("index");
+    f.files(&[("data/grown.yaml", &big)]);
+    for (query, view) in [
+        ("zzq_marker_big", "users"),
+        ("zzq_marker_big", "impact"),
+        ("zzq_marker_big", "uses"),
+        ("nothing at all here", ""),
+        // the words of this one are those of a definition, which the answer then gives
+        ("Other_Marker", ""),
+        ("src/a.ts", "users"),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        for line in [
+            "not read (too_large): data/big.json, data/grown.yaml",
+            "not read (unsupported_encoding): data/bad.json",
+        ] {
+            assert!(answer.lines().any(|l| l == line), "{query}\n{answer}");
+        }
+        assert!(
+            !answer.contains("app.wasm") && !answer.contains("filler"),
+            "{query}\n{answer}"
+        );
+    }
+    let (_, users) = f.explore("other", "users");
+    assert!(
+        users.contains("\nno users\n") && !users.contains("not read"),
+        "{users}"
+    );
+}
+
+/// A definition in a part that does not parse can be missing from an outline, so the answer says which lines those are.
+#[test]
+fn explore_says_where_a_file_it_outlines_does_not_parse() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/m.ts",
+            "export function first() {}\nfunction broken( {\nexport function last() {}\n",
+        ),
+        ("src/all.py", "def (:\n"),
+        ("src/ok.ts", "export function fine() {}\n"),
+        ("docs/h.md", "# T\n```\nfn x(\n"),
+    ]);
+    f.run("index");
+    for (path, count) in [
+        ("src/m.ts", "1 definition"),
+        ("src/all.py", "0 definitions"),
+    ] {
+        let (_, outline) = f.explore(path, "outline");
+        assert!(outline.lines().any(|l| l == count), "{outline}");
+        let said = format!("not read (unparsed): {path}:");
+        assert!(outline.lines().any(|l| l.starts_with(&said)), "{outline}");
+    }
+    for path in ["src/ok.ts", "docs/h.md"] {
+        let (_, outline) = f.explore(path, "outline");
+        assert!(!outline.contains("unparsed"), "{outline}");
+    }
+}
+
+/// `metaclass=` names no base, so a class with nothing else in its list has nothing unlinked to run.
+#[test]
+fn explore_takes_a_metaclass_for_no_base() {
+    let f = Fixture::new();
+    f.files(&[(
+        "c.py",
+        "def goal():\n    pass\nclass Meta(type):\n    pass\nclass Sole(metaclass=Meta):\n    pass\n\
+         class Two(Meta, metaclass=Meta):\n    pass\n",
+    )]);
+    f.run("index");
+    let (_, path) = f.explore("Sole -> goal", "path");
+    assert!(path.contains("\nno path from Sole "), "{path}");
+    let (_, path) = f.explore("Two -> goal", "path");
+    let row = "  text, not proven  c.py:7  class Two(Meta, metaclass=Meta):";
+    assert!(path.lines().any(|l| l == row), "{path}");
+}

@@ -67,6 +67,8 @@ pub(super) struct Places {
     pub blind: bool,
     /// Matches in data files, which are counted and never quoted: lines and files.
     pub data: (usize, usize),
+    /// Data files that could not be read, each with why: named where an answer would say that nothing has a name.
+    pub unread_data: Vec<(String, String)>,
     /// Lines where a member follows the name of a module from outside the repository: another item.
     pub elsewhere: usize,
     /// Those lines by what the member follows, as `module.member`.

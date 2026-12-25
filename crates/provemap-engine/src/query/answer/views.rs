@@ -386,13 +386,14 @@ pub(super) fn nothing(
     }
     let name = query.trim();
     let name = name.strip_suffix("()").unwrap_or(name);
-    let mut held = false;
+    let (mut held, mut data) = (false, vec![]);
     if !name.is_empty() {
         let mut found = Places {
             warnings: std::mem::take(warnings),
             ..Places::default()
         };
         let docs = text::load(files, &mut found)?;
+        data = std::mem::take(&mut found.unread_data);
         *warnings = found.warnings;
         for doc in docs {
             if text::occurrences(doc.text(), name).next().is_some() {
@@ -407,6 +408,10 @@ pub(super) fn nothing(
                 }
             }
         }
+    }
+    // nothing that was read has it: a data file that was not read may
+    if !held {
+        text::warn_of_data(files, &data, warnings)?;
     }
     // a bare word that the text holds is asked about as a name, although a folder bears it
     if let Some(Named::Folder(folder)) = named

@@ -1,6 +1,7 @@
 //! `view=outline`: the definitions of one file, in its order, each with the line that declares it.
 
 use super::listing::Row;
+use super::render::UNREAD_SHOWN;
 use super::source::{Files, Warnings};
 use super::text::is_source;
 use super::*;
@@ -69,6 +70,34 @@ pub(super) fn rows(files: &mut Files, path: &str, warnings: &mut Warnings) -> Re
         });
     }
     rows.sort_by_key(|row| row.lines[0]);
+    // a definition in a part that does not parse can be missing from the list, so the answer says where those are
+    if let Some(doc) = &doc
+        && super::lex::grammar(&doc.info.language).is_some()
+    {
+        let mut parts: Vec<String> = files
+            .lex(doc)
+            .errors
+            .iter()
+            .map(|&(from, to)| {
+                let first = doc.line(from);
+                match doc.line(to.saturating_sub(1).max(from)) {
+                    last if last > first => format!("{first}-{last}"),
+                    _ => first.to_string(),
+                }
+            })
+            .collect();
+        parts.dedup();
+        if !parts.is_empty() {
+            let more = parts.len().saturating_sub(UNREAD_SHOWN);
+            parts.truncate(UNREAD_SHOWN);
+            if more > 0 {
+                parts.push(format!(" {more} more"));
+            }
+            let line = format!("{}:{}", render::path_token(path), parts.join(","));
+            let unparsed = warnings.unread.entry("unparsed".to_owned());
+            unparsed.or_default().insert(line);
+        }
+    }
     if rows.is_empty()
         && let Some(doc) = &doc
         && doc.info.role == role::DATA

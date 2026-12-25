@@ -14,7 +14,7 @@ const NO_USER_SHOWN: usize = 8;
 const ENDS_SHOWN: usize = 12;
 /// Files one warning line names before it counts the rest, and in an answer that has to be cut; the second is also how
 /// many it names at least, whether or not it lists them.
-const UNREAD_SHOWN: usize = 8;
+pub(super) const UNREAD_SHOWN: usize = 8;
 const FEW_SHOWN: usize = 3;
 
 /// A name or a path as one token: bare, or a JSON string.

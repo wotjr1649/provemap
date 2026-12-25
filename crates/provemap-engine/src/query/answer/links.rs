@@ -41,6 +41,17 @@ fn target(files: &Files, query: &str, named: Option<&Named>) -> Result<Vec<Key>>
             ordinal: 0,
         });
     }
+    // a link that cites a line of the file leads to it too
+    let mut statement = c.prepare_cached(
+        "SELECT DISTINCT ordinal FROM edge_targets WHERE path = ?1 AND kind = '@line' ORDER BY ordinal",
+    )?;
+    for line in statement.query_map([&path], |r| r.get(0))? {
+        keys.push(Key {
+            kind: "@line".into(),
+            ordinal: line?,
+            ..Key::file(&path)
+        });
+    }
     Ok(keys)
 }
 
