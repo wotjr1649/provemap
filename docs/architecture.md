@@ -1235,7 +1235,7 @@ SEP      = two or more spaces
 - **Level** says how a place is known: `exact`, `scoped` (proven links, with or without a reason after them), `import`
   (a proven import or re-export, which binds and is not a use), `possible`, `text`, `text only`, and for a place no link accounts for a reason: `unknown receiver`,
   `import not proven`, `target not found`, `external`, `several targets`, `a macro may define it`, `dynamic`,
-  `callback` (a call of a parameter or a variable, in an open end of `path`),
+  `callback` (a call of a parameter or a variable, in an open end of `path`), `macro`, `dispatch`, `no body`,
   `not proven`, `inside a macro`, `unparsed`, `bound by import()`, `no reference recorded`, `changed since indexed`,
   `not checked` (there, and not looked into: nothing says that it changed).
   A row of `outline` has the definition's kind and one of `drift` the reason in the place of the level: `file not found`,
@@ -1289,19 +1289,27 @@ SEP      = two or more spaces
   the nearest to the goal by file, and says `no path`
   only when there is none: a call that could not be linked, those that leave the repository apart (a call into another
   package of the repository does not leave it, although the resolver calls it `external`: its path, followed through the
-  import that names it, begins with such a package, a path dependency or `crate`; and a name among the tokens of a
-  macro that is written as a call of something the repository defines is such a call); a link that does
-  not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at an import or
-  export, which a chain still runs through; and a definition whose file changed or is gone (`text, changed since
-  indexed  PATH`, no line; `text, not checked` where the file cannot be read and nothing says it changed). `outline` lists the
+  import that names it, begins with such a package, a path dependency or `crate`; a function of another package that
+  is only named counts too; so does a name among the tokens
+  of a macro written as a call of something the repository defines, and `name!` of a macro of the repository); a call
+  that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
+  that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`), a
+  declaration without a body (`no body`), a value that is called (`callback`) or a class whose base is not linked; a
+  link that does not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at
+  an import or export, which a chain still runs through; a part of a walked definition the parser could make no sense
+  of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
+  `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
+  constructor, the initializers of its fields and those of what it extends, and a chain runs through them. `no path`
+  is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration), and code
+  that a derive or an attribute adds, are not followed. `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
   file that could hold a use is not read, or the tracked files are unknown, no function is under `no user` and the
-  others' line says `not every file was read`. A program past the size cap is looked through as text for the names
-  first, up to 128 MiB, and counts as read for this. `drift` lists the unresolved references of a document,
+  others' line says `not every file was read`. Programs past the size cap are looked through as text for the names
+  first, 128 MiB of them for one answer together, and count as read for this; what does not fit does not. `drift` lists the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
   binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
