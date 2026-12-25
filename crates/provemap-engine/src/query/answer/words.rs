@@ -2,7 +2,7 @@
 //! weight, the file names (spec 0003, "Words").
 
 use super::free::{BODIES, Bodies, NO_USER, users};
-use super::places::rank;
+use super::places::{offset, rank, role_at};
 use super::source::{Files, Warnings};
 use super::subject;
 use super::views;
@@ -75,19 +75,22 @@ struct Item {
 fn items(c: &Connection) -> Result<Vec<Item>> {
     // What a file gives each definition and heading in it, read once for each file: a join reads the row of a large
     // file, with all its line ends before its role, once for every definition in it.
-    let mut files: HashMap<String, (u8, Rc<BTreeSet<String>>)> = HashMap::new();
-    let mut statement = c.prepare_cached("SELECT path, role FROM files WHERE role <> 'data'")?;
+    type Of = (String, Vec<(usize, usize)>, Rc<BTreeSet<String>>);
+    let mut files: HashMap<String, Of> = HashMap::new();
+    let mut statement =
+        c.prepare_cached("SELECT path, role, test_spans FROM files WHERE role <> 'data'")?;
     let mut rows = statement.query([])?;
     while let Some(r) = rows.next()? {
         let (path, role): (String, String) = (r.get(0)?, r.get(1)?);
         let file = path.rsplit('/').next().unwrap_or(&path);
         let named = Rc::new(words(file.rsplit_once('.').map_or(file, |f| f.0)));
-        files.insert(path, (rank(&role), named));
+        let tests = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+        files.insert(path, (role, tests, named));
     }
     let mut items = vec![];
     // in the order of the key, which decides between equals
     let mut statement = c.prepare_cached(&format!(
-        "SELECT s.path, s.kind, s.qualified_name, s.ordinal, s.name FROM symbols AS s
+        "SELECT s.path, s.kind, s.qualified_name, s.ordinal, s.name, s.name_start FROM symbols AS s
          WHERE NOT {}
              AND s.kind NOT IN ('parameter', 'type_parameter', 'property', 'field', 'variant', 'enum_member',
                  'module', 'mod', 'crate', 'package', 'dependency', 'config', 'reference', 'impl')
@@ -102,7 +105,7 @@ fn items(c: &Connection) -> Result<Vec<Item>> {
             qualified_name: r.get(2)?,
             ordinal: r.get(3)?,
         };
-        let Some((rank, file)) = files.get(&key.path) else {
+        let Some((role, tests, file)) = files.get(&key.path) else {
             continue;
         };
         if is_binding(&key.kind) {
@@ -111,7 +114,8 @@ fn items(c: &Connection) -> Result<Vec<Item>> {
         let name: String = r.get(4)?;
         items.push(Item {
             path: key.path.clone(),
-            rank: *rank,
+            // of the place it stands at, not of its file
+            rank: rank(role_at(role, tests, offset(r.get(5)?))),
             name: words(&name),
             file: file.clone(),
             what: What::Symbol(key),
@@ -123,12 +127,12 @@ fn items(c: &Connection) -> Result<Vec<Item>> {
     let mut rows = statement.query([])?;
     while let Some(r) = rows.next()? {
         let (path, text): (String, String) = (r.get(0)?, r.get(2)?);
-        let Some((rank, file)) = files.get(&path) else {
+        let Some((role, _, file)) = files.get(&path) else {
             continue;
         };
         items.push(Item {
             path: path.clone(),
-            rank: *rank,
+            rank: rank(role),
             name: words(&text),
             file: file.clone(),
             what: What::Heading(path, r.get(1)?, text),

@@ -32,7 +32,9 @@ pub(super) struct Open {
 
 /// A definition that uses a user.
 pub(super) struct Indirect {
+    /// The order of its file, and where a cut puts it: by the role of the place it stands at.
     pub rank: u8,
+    pub cut: u8,
     pub path: String,
     pub line: usize,
     pub owner: String,
@@ -95,6 +97,16 @@ pub(super) fn rank(role: &str) -> u8 {
         role::TEST => 2,
         role::FIXTURE | role::GENERATED => 3,
         _ => 4,
+    }
+}
+
+/// The role of what stands at `at` of a file of `role`: what a test range of the file holds (`files.test_spans`) is a
+/// test's, as `ROLE_ORDER` has it.
+pub(super) fn role_at<'r>(role: &'r str, tests: &[(usize, usize)], at: usize) -> &'r str {
+    if rank(role) < rank(role::TEST) && tests.iter().any(|&(from, to)| from <= at && at < to) {
+        role::TEST
+    } else {
+        role
     }
 }
 
@@ -309,8 +321,10 @@ pub(super) fn indirect(
             let Some(def) = subject::def_of(c, &key)? else {
                 continue;
             };
+            let at = offset(def.name_start);
             found.indirect.push(Indirect {
                 rank: rank(&doc.info.role),
+                cut: rank(role_at(&doc.info.role, &doc.info.tests, at)),
                 path: key.path.clone(),
                 line: files.stored_line(&key.path, def.name_start)?,
                 owner: subject::display(&key),

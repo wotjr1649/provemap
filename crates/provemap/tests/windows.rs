@@ -4159,6 +4159,118 @@ fn explore_runs_only_what_making_one_of_a_class_runs() {
     }
 }
 
+/// A definition has the role of the place it stands at: one in an inline test module is a test's, so the product's
+/// definition of the name is the one asked about, and it comes first where definitions are ordered.
+#[test]
+fn explore_takes_a_definition_in_an_inline_test_module_for_a_test() {
+    let f = Fixture::new();
+    let lib = "pub struct Worker;\nimpl Worker {\n    pub fn run(&self) {}\n}\npub fn prod(w: Worker) { Worker::run(&w); }\n\
+               #[cfg(test)]\nmod tests {\n    fn run() {}\n    fn zed_helper() {}\n    #[test]\n    fn t() { run(); zed_helper(); }\n}\n\
+               pub fn zed_maker() {}\n";
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", lib),
+    ]);
+    f.run("index");
+    let (_, users) = f.explore("run", "users");
+    assert!(
+        users.contains("\nWorker::run  fn  src/lib.rs:3\n"),
+        "{users}"
+    );
+    assert!(
+        users.contains("\nalso named run: src/lib.rs:8\n"),
+        "{users}"
+    );
+    for query in ["zed", "zed helper maker"] {
+        let (_, text) = f.explore(query, "");
+        let at = |line: &str| text.find(line).unwrap_or_else(|| panic!("{line}: {text}"));
+        assert!(
+            at("\nzed_maker  fn  src/lib.rs:13\n") < at("\nzed_helper  fn  src/lib.rs:9\n"),
+            "{text}"
+        );
+    }
+}
+
+/// Where `impact` has to leave indirect users out, those an inline test module holds go before the product's.
+#[test]
+fn explore_leaves_out_indirect_users_of_an_inline_test_module_first() {
+    let f = Fixture::new();
+    let mut lib = String::from(
+        "pub mod z;\npub fn goal() {}\npub fn mid() { goal(); }\n#[cfg(test)]\nmod tests {\n",
+    );
+    for i in 0..150 {
+        lib.push_str(&format!(
+            "    fn a_test_that_reaches_the_goal_{i}() {{ super::mid(); }}\n"
+        ));
+    }
+    lib.push_str("}\n");
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"w\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", &lib),
+        (
+            "src/z.rs",
+            "pub fn the_product_reaches_it() { crate::mid(); }\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, impact) = f.explore("goal", "impact");
+    assert!(
+        impact.contains("more indirect users not listed"),
+        "{impact}"
+    );
+    assert!(
+        impact.contains("\n  the_product_reaches_it  1  exact  via mid\n"),
+        "{impact}"
+    );
+}
+
+/// Nothing is read of a class whose file changed, the class asked from and what it extends alike: what the graph has
+/// it extend or hold may be gone, so it is an open end.
+#[test]
+fn explore_runs_nothing_of_a_class_in_a_file_that_changed() {
+    let files = [
+        (
+            "src/grand.ts",
+            "export function deep() {}\nexport class Grand { constructor() { deep(); } }\n",
+        ),
+        (
+            "src/base.ts",
+            "import { Grand } from \"./grand\";\nexport class Base extends Grand {}\n",
+        ),
+        (
+            "src/child.ts",
+            "import { Base } from \"./base\";\nexport class Child extends Base {}\nexport function mk() { return new Child(); }\n",
+        ),
+    ];
+    for (changed, now) in [
+        ("src/base.ts", "export class Base {}\n"),
+        (
+            "src/child.ts",
+            "export class Child {}\nexport function mk() { return new Child(); }\n",
+        ),
+    ] {
+        let f = Fixture::new();
+        f.files(&files);
+        f.run("index");
+        f.files(&[(changed, now)]);
+        for query in ["Child -> deep", "mk -> deep", "Child -> Grand.constructor"] {
+            let (_, path) = f.explore(query, "path");
+            assert!(
+                path.contains("\nno linked path from "),
+                "{changed} {query}: {path}"
+            );
+            let open = format!("\n  text, changed since indexed  {changed}\n");
+            assert!(path.contains(&open), "{changed} {query}: {path}");
+        }
+    }
+}
+
 /// A markdown file is a document wherever it lies: under a folder of fixtures or of generated files too.
 #[test]
 fn explore_takes_a_markdown_file_for_a_document_wherever_it_lies() {

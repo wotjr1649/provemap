@@ -16,7 +16,7 @@ pub(super) struct Info {
     pub role: String,
     pub language: String,
     /// The byte ranges of test code inside the file.
-    tests: Vec<(usize, usize)>,
+    pub tests: Vec<(usize, usize)>,
 }
 
 #[derive(Debug)]

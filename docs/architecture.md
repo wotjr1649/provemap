@@ -1304,9 +1304,9 @@ SEP      = two or more spaces
   and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
   in Python), the initializers of its fields and those of what it extends, as far as that is linked, and a chain runs
-  through them; a getter, a setter and a `static` member are none of these. Where the goal is one of these of the class
-  the chain starts at, or a class that one extends, the route has no hop: a `0 hops` route for each such goal, which
-  names it.
+  through them; a class in a file that changed is read for none of this, so that it is such an open end, and a getter,
+  a setter and a `static` member are none of these. Where the goal is one of these of the class the chain starts at, or
+  a class that one extends, the route has no hop: a `0 hops` route for each such goal, which names it.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is
@@ -1341,8 +1341,10 @@ SEP      = two or more spaces
 - **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file. Where
   any definition of the name is one, there is no `names used` line and what is omitted is counted `at least`.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
-  and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
-  with a link to something in such a file, or to a file that is gone.
+  and no stored link. A link that another file holds and that was resolved through it (by a re-export, an inherited
+  member) is taken as stored: the graph does not record what a link went through. `uses` and `outline` say
+  `not answered for PATH`, and so does `drift` of it, or of a document with a link to something in such a file, or to
+  a file that is gone.
 - **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is a
   path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000 characters
   together, never of a data file), the definitions whose names start with it, the lines of documents that mention it,

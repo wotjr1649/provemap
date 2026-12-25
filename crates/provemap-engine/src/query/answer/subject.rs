@@ -249,17 +249,22 @@ pub(super) fn bindings(
 
 pub(super) fn def_of(c: &Connection, key: &Key) -> Result<Option<Def>> {
     Ok(c.prepare_cached(
-        "SELECT s.name, s.name_start, f.role, s.item_start, s.item_end FROM symbols AS s JOIN files AS f ON f.path = s.path
+        "SELECT s.name, s.name_start, f.role, s.item_start, s.item_end, f.test_spans
+         FROM symbols AS s JOIN files AS f ON f.path = s.path
          WHERE s.path = ?1 AND s.kind = ?2 AND s.qualified_name = ?3 AND s.ordinal = ?4",
     )?
     .query_row(
         params![key.path, key.kind, key.qualified_name, key.ordinal],
         |r| {
+            let name_start = r.get(1)?;
+            let (role, spans): (String, String) = (r.get(2)?, r.get(5)?);
+            let tests: Vec<(usize, usize)> = serde_json::from_str(&spans).unwrap_or_default();
             Ok(Def {
                 key: key.clone(),
                 name: r.get(0)?,
-                name_start: r.get(1)?,
-                role: r.get(2)?,
+                name_start,
+                // of the place it stands at, not of its file
+                role: places::role_at(&role, &tests, places::offset(name_start)).to_owned(),
                 item: (r.get(3)?, r.get(4)?),
                 impls: vec![],
             })

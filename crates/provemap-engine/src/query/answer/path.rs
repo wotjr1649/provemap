@@ -515,6 +515,11 @@ fn constructed(files: &mut Files, owners: &mut Owners, class: &Key) -> Result<Ve
     let mut next = 0;
     while let Some(class) = classes.get(next).cloned() {
         next += 1;
+        // Of a file that is not as it was indexed nothing is read: what the graph has the class extend or hold may be
+        // gone. The walk comes to the class itself, and says that it is open.
+        if !files.load(&class.path)?.is_ok_and(|doc| !doc.changed) {
+            continue;
+        }
         type Member = (String, String, i64, i64, i64);
         // a `property` with an arity is a getter or a setter, which making one does not run
         let held: Vec<Member> = c

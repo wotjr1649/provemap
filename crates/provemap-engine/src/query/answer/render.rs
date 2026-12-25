@@ -501,7 +501,7 @@ impl<'a> Rendered<'a> {
     fn indirect(&mut self) {
         let all = &self.found.indirect;
         let mut kept: Vec<_> = all.iter().collect();
-        kept.sort_by_key(|u| (u.hop, u.rank, &u.path, u.line));
+        kept.sort_by_key(|u| (u.hop, u.cut, &u.path, u.line));
         kept.truncate(all.len() - self.cut.indirect);
         kept.sort_by_key(|u| (u.rank, &u.path, u.hop, u.line));
         if !kept.is_empty() {
