@@ -9,11 +9,11 @@ use super::*;
 /// Where a row stands: proven, possible, not linked, not linked and of no file of this repository. Rows are left out
 /// from the last.
 type Order = (u8, usize, String, usize, String, String, String);
-/// What one row is about: the definition, the file its lines are of (that of an `impl` block can be another than its
-/// type's), the name, the level and the target.
-type At = (usize, String, String, String, String);
-/// Its place among the rows, its lines and the source of the first.
-type Seen = (u8, BTreeSet<usize>, String);
+/// What one row is about: the file its lines are of (that of an `impl` block can be another than its type's), the name,
+/// the level and the target.
+type At = (String, String, String, String);
+/// Its place among the rows, the first definition it is of, its lines and the source of the first.
+type Seen = (u8, usize, BTreeSet<usize>, String);
 
 pub(super) fn rows(
     files: &mut Files,
@@ -59,23 +59,17 @@ pub(super) fn rows(
                     }
                 }
             };
-            let at = (
-                of,
-                key.path.clone(),
-                render::name_token(&name),
-                level,
-                target,
-            );
+            let at = (key.path.clone(), render::name_token(&name), level, target);
             let row = found
                 .entry(at)
-                .or_insert_with(|| (order, BTreeSet::new(), render::source(&doc, line)));
-            row.1.insert(line);
+                .or_insert_with(|| (order, of, BTreeSet::new(), render::source(&doc, line)));
+            row.2.insert(line);
         }
     }
     let mut rows: Vec<(Order, Row)> = found
         .into_iter()
         .map(
-            |((of, path, name, level, target), (order, lines, source))| {
+            |((path, name, level, target), (order, of, lines, source))| {
                 let lines: Vec<usize> = lines.into_iter().collect();
                 // one line's source says one thing; of several lines none stands for the rest
                 let source = if lines.len() == 1 {
@@ -136,20 +130,21 @@ pub(super) fn within(c: &Connection, key: &Key) -> Result<Vec<EdgeRow>> {
 /// `path:line` of a target; a file is its first line.
 pub(super) fn place(files: &mut Files, key: &Key, warnings: &mut Warnings) -> Result<String> {
     // a line a document cites: the key holds its number
-    if key.kind == "@line" {
-        let path = render::path_token(&key.path);
-        return Ok(match files.check(&key.path, warnings)? {
-            Some(_) => format!("{path}:{}", key.ordinal),
-            None => path,
-        });
-    }
+    let cited = (key.kind == "@line").then_some(key.ordinal);
     if key.kind == "@anchor"
         && let Some(&(start, _)) = anchor_spans(files.c, &key.path, &key.qualified_name)?.first()
     {
         return files.place(&key.path, start, warnings);
     }
-    Ok(match super::subject::def_of(files.c, key)? {
-        Some(def) => files.place(&key.path, def.name_start, warnings)?,
-        None => format!("{}:1", render::path_token(&key.path)),
+    if cited.is_none()
+        && let Some(def) = super::subject::def_of(files.c, key)?
+    {
+        return files.place(&key.path, def.name_start, warnings);
+    }
+    // of a file that changed or is gone no line is given
+    let path = render::path_token(&key.path);
+    Ok(match files.check(&key.path, warnings)? {
+        Some(_) => format!("{path}:{}", cited.unwrap_or(1)),
+        None => path,
     })
 }

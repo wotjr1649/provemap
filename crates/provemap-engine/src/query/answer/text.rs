@@ -35,6 +35,13 @@ pub(super) fn is_source(path: &str) -> bool {
     matches!(kind_of(language), Some(Kind::Programming | Kind::Markup)) || language == "sql"
 }
 
+/// Whether the indexer's own test says that the file is binary, as it is now.
+pub(super) fn holds_no_text(root: &Root, path: &str) -> bool {
+    let max = crate::settings::get().graph.inputs.max_file_bytes;
+    root.read_up_to(path, max)
+        .is_ok_and(|file| crate::index::is_binary(&file.bytes))
+}
+
 /// The files admitted to the graph that it does not hold: new ones. Directories only are listed; the ignore rules
 /// are asked about a directory and about a file the graph does not know. What cannot be looked at or listed is warned
 /// of.
@@ -115,9 +122,7 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             // skipped then for holding no text, or for not being there: read again, but not while the indexer's own
             // test still says binary
             "binary" | "missing" if quoted || is_source(path) => {
-                let max = crate::settings::get().graph.inputs.max_file_bytes;
-                let binary = |file: crate::confine::FileRead| crate::index::is_binary(&file.bytes);
-                if !root.read_up_to(path, max).is_ok_and(binary) {
+                if !holds_no_text(root, path) {
                     wanted.push((path.clone(), None, false));
                 }
             }

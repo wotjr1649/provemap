@@ -1284,13 +1284,16 @@ SEP      = two or more spaces
   included, under the file they are written in (that of an `impl` block can be another than its type's), one row for each
   file, name and target: proven links, then `possible` ones, then unlinked names, external ones
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
-  five at most (`route I of N` counts them all, up to 1,000); a chain runs through `possible` links, which its rows say.
+  five at most (`route I of N` counts them all, up to 1,000, and says `N or more` where it stops counting, at 1,000 or
+  after 200,000 steps); a chain runs through `possible` links, which its rows say. A function that calls itself is a way
+  to itself.
   Where either end names several definitions the exit code is 3, whether routes, open ends or no path follow.
   When no chain reaches the goal it gives the open ends on the way, those written with the goal's name first and then
   the nearest to the goal by file, and says `no path`
   only when there is none: a call that could not be linked, those that leave the repository apart (a call into another
   package of the repository does not leave it, although the resolver calls it `external`: its path, followed through the
-  import that names it, begins with such a package, a path dependency or `crate`; a function of another package that
+  import that names it, begins with such a package, a path dependency, a name a `package.json` gives a package it takes
+  by folder (`file:`, `link:`, `workspace:`, `portal:`) or `crate`; a function of another package that
   is only named counts too; so does a name among the tokens
   of a macro written as a call of something the repository defines, and `name!` of a macro of the repository); a call
   that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
@@ -1308,7 +1311,10 @@ SEP      = two or more spaces
   module runs; a call of what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`,
   `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
   body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
-  is not open; and a path dependency renamed with quoted keys. `outline` lists the definitions of a file without locals,
+  is not open; a part that does not parse and stands directly in a class, module or namespace body; and a path
+  dependency renamed with quoted keys. A chain from a module or an `impl` block walks what it holds itself, not what its
+  functions run. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when
+  the class is defined. `outline` lists the definitions of a file without locals,
   imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
   a part that does not parse can be missing, and a `not read (unparsed)` line gives the lines of such parts (eight at
@@ -1334,6 +1340,7 @@ SEP      = two or more spaces
   one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.
 - **A path** is read however it is written: in the root or with it, with either separator, `.`, `..` and a trailing
   slash, in another case. A view asked about what it does not take says what the query names and what takes it.
+- **`uses` of a module declared without a body** (`mod foo;`) gives no count: its sites are in its own file.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. `uses` and `outline` say `not answered for PATH`, and so does `drift` of it, or of a document
   with a link to something in such a file, or to a file that is gone.
@@ -1351,7 +1358,8 @@ SEP      = two or more spaces
   file were not read. A name no definition has (one token with a capital letter, a digit, `_`, `-` or `.`) is answered
   from the lines that contain it, after the definitions that start with it, and `users` and `impact` answer it the same
   way. `nothing matches` is said only where neither the graph, the text nor the disk has what is asked. A data file that
-  could not be read (past the size cap, or in an encoding that cannot be read) is named where an answer would say that
+  could not be read (past the size cap, unreadable, a link, a cloud placeholder, or in an encoding that cannot be read)
+  is named where an answer would say that
   nothing has what is asked, one no language is known for aside; other answers do not name it, a line of it being no
   use. Any other query is matched word by word against the names of definitions, headings and, at half weight, file
   names; a heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds.
@@ -1366,7 +1374,7 @@ SEP      = two or more spaces
   the root (`users`, `impact`, an answer from the text) when it meets it itself. A file skipped as binary or missing when indexed is
   read again. Where there is no graph yet, `explore` fails and says that the index is not built.
 - **Limits**, known and not handled:
-  - A link (reparse point) in the root is neither searched nor named.
+  - A link (reparse point) in the root is not searched, and what is behind a link to a folder is not named either.
   - Git Bash rewrites `name=/path` in the `literal search` line before `rg` gets it.
   - A Rust format width or precision named by a constant (`{v:>WIDTH$}`) is read as part of the string.
   - A rename that changes only the case lists the file twice until it is indexed.

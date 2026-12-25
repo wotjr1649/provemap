@@ -136,8 +136,9 @@ pub(super) fn find(
         }
         return ends(files, open, &goal.key.path, warnings);
     };
-    let mut routes = routes(&nodes, &starts, &goals, shortest + LONGER);
-    let more = routes.len() >= COUNTED;
+    let (mut routes, stopped) = routes(&nodes, &starts, &goals, shortest + LONGER);
+    // where the walk stopped, at enough routes or at its bound, there may be others
+    let more = stopped || routes.len() >= COUNTED;
     // proven routes first, then short ones, then by where they start
     routes.sort_by_cached_key(|r| {
         let unproven = r
@@ -326,7 +327,8 @@ fn out_of(
             });
         }
         for to in targets {
-            if &to != key && !is_local(c, &to)? {
+            // a definition that calls itself is a way to itself
+            if !is_local(c, &to)? {
                 links.push(Link {
                     path: edge.path.clone(),
                     start: edge.start,
@@ -357,6 +359,12 @@ fn inside(files: &mut Files) -> Result<HashSet<String>> {
         .collect::<rusqlite::Result<_>>()?;
     let mut names: HashSet<String> = ["crate", "self", "super"].map(str::to_owned).into();
     for (kind, path, name, start, signature) in declared {
+        if kind == "config"
+            && path.rsplit('/').next() == Some("package.json")
+            && let Ok(doc) = files.load(&path)?
+        {
+            names.extend(local_dependencies(doc.text()));
+        }
         names.extend(match kind.as_str() {
             "package" => Some(name),
             "dependency" => (files.load(&path)?)
@@ -371,6 +379,33 @@ fn inside(files: &mut Files) -> Result<HashSet<String>> {
         });
     }
     Ok(names)
+}
+
+/// The names a `package.json` gives the packages it takes by their folder, which may be other names than theirs. The
+/// index stores no dependencies, so the file is read.
+fn local_dependencies(text: &str) -> Vec<String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(text) else {
+        return vec![];
+    };
+    let local = |from: &serde_json::Value| {
+        let from = from.as_str().unwrap_or_default();
+        ["file:", "link:", "workspace:", "portal:"]
+            .iter()
+            .any(|protocol| from.starts_with(protocol))
+    };
+    [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ]
+    .iter()
+    .filter_map(|field| manifest[field].as_object())
+    .flatten()
+    .filter(|(_, from)| local(from))
+    .map(|(name, _)| name.clone())
+    .collect()
 }
 
 /// Whether the dependency `name` a `Cargo.toml` declares at `at` has a `path`: on its line, in the table it heads, or
@@ -468,7 +503,7 @@ fn written_after_new(files: &mut Files, path: &str, start: i64) -> Result<bool> 
 /// The symbol of `key`: its parent's kind, its attributes and where it starts, is named and ends.
 type Item = (Option<String>, String, i64, i64, i64);
 
-fn item(c: &Connection, key: &Key) -> Result<Option<Item>> {
+pub(super) fn item(c: &Connection, key: &Key) -> Result<Option<Item>> {
     Ok(c.prepare_cached(
         "SELECT parent_kind, attributes, item_start, name_start, item_end FROM symbols
          WHERE path = ?1 AND kind = ?2 AND qualified_name = ?3 AND ordinal = ?4",
@@ -637,8 +672,17 @@ fn constructed(
             // a `static` field is set when the class is defined, not when one is made
             let once = kind == "property"
                 && files.load(&class.path)?.is_ok_and(|doc| {
-                    (doc.text().get(offset(start)..offset(name)))
-                        .is_some_and(|before| before.contains("static"))
+                    let lex = files.lex(&doc);
+                    let (from, to) = (offset(start), offset(name));
+                    let before = doc.text().get(from..to).unwrap_or_default();
+                    // the modifier itself, not the word in what a decorator or a comment says
+                    before.match_indices("static").any(|(at, _)| {
+                        !before[..at].ends_with(|c: char| c.is_alphanumeric() || "_.@".contains(c))
+                            && before[at + "static".len()..]
+                                .starts_with(|c: char| c.is_whitespace() || c == '/')
+                            && !within_one(&lex.comments, from + at)
+                            && !within_one(&lex.strings, from + at)
+                    })
                 });
             if !once {
                 members.push(Key {
@@ -705,13 +749,13 @@ fn site(c: &Connection, edge: &EdgeRow) -> Result<(String, Option<String>)> {
 /// A route: each hop's target and the sites that link to it from the definition before.
 type Route<'a> = Vec<(&'a Key, Vec<&'a Link>)>;
 
-/// The simple routes from a start to a goal of at most `longest` hops.
+/// The simple routes from a start to a goal of at most `longest` hops, and whether the walk stopped at its step limit.
 fn routes<'a>(
     nodes: &'a HashMap<Key, Node>,
     starts: &'a [Key],
     goals: &HashSet<Key>,
     longest: usize,
-) -> Vec<Route<'a>> {
+) -> (Vec<Route<'a>>, bool) {
     // links still needed from each definition to a goal, so that no walk runs where none arrives
     let mut left: HashMap<&Key, usize> = HashMap::new();
     let mut order: Vec<(&Key, &Node)> = nodes.iter().collect();
@@ -747,7 +791,7 @@ fn routes<'a>(
         walk.from(start, longest);
         walk.on.remove(start);
     }
-    walk.found
+    (walk.found, walk.steps > STEPS)
 }
 
 struct Walk<'a, 'g> {
@@ -774,7 +818,8 @@ impl<'a> Walk<'a, '_> {
             if self.found.len() >= COUNTED || self.steps > STEPS {
                 return;
             }
-            if self.on.contains(to) {
+            // a route passes nothing twice, but it may end where it started
+            if self.on.contains(to) && !self.goals.contains(to) {
                 continue;
             }
             if self.goals.contains(to) {

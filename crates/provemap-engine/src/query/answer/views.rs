@@ -150,8 +150,13 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
         }
     }
     let names: BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    // nothing is counted of a declaration whose sites are in another file
+    let mut declarations = true;
+    for def in &subject.defs {
+        declarations &= bodiless(files, &def.key)?;
+    }
     let mut summary = String::new();
-    if unread.is_empty() || !names.is_empty() {
+    if !declarations && (unread.is_empty() || !names.is_empty()) {
         summary = format!("{} used\n", render::plural(names.len(), "name"));
     }
     summary += &not_answered(unread);
@@ -159,6 +164,20 @@ fn uses(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
         text: answer.listing(&lines, &rows, &summary, true),
         outcome: several(&subject.defs),
     })
+}
+
+/// Whether `key` is `mod foo;`, a module declared without its body.
+fn bodiless(files: &mut Files, key: &Key) -> Result<bool> {
+    if key.kind != "mod" {
+        return Ok(false);
+    }
+    let Some((_, _, start, _, end)) = super::path::item(files.c, key)? else {
+        return Ok(false);
+    };
+    let span = usize::try_from(start).unwrap_or_default()..usize::try_from(end).unwrap_or_default();
+    Ok(files
+        .load(&key.path)?
+        .is_ok_and(|doc| (doc.text().get(span)).is_some_and(|item| item.trim_end().ends_with(';'))))
 }
 
 /// `drift` of one document, or of the documents under a folder (`docs/`, or empty for everything): each one's
@@ -347,9 +366,14 @@ pub(super) fn not_indexed(files: &Files, path: &str) -> Result<String> {
     let skipped = store::meta(files.c, "skipped")?;
     let skipped: Vec<(String, String)> = serde_json::from_str(skipped.as_deref().unwrap_or("[]"))
         .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    let why = match skipped.into_iter().find(|s| s.0 == path) {
-        Some((_, why)) => why,
+    // a file skipped as binary or missing is read again, so that reason is not repeated from the index
+    let held = skipped.into_iter().find(|s| s.0 == path).map(|s| s.1);
+    let why = match held.filter(|why| !matches!(why.as_str(), "binary" | "missing")) {
+        Some(why) => why,
         None => match Rules::new(files.root).admit(path) {
+            Admission::Admitted if super::text::holds_no_text(files.root, path) => {
+                "binary".to_owned()
+            }
             Admission::Admitted => "new since indexed".to_owned(),
             Admission::Ignored => "ignored".to_owned(),
             Admission::Skipped(why) => why.as_str().to_owned(),

@@ -4120,3 +4120,140 @@ fn explore_keeps_its_budget_however_long_the_paths_are() {
     assert!(path.chars().count() <= 4000, "{path}");
     assert!(path.contains("\na  function  src/long.ts:1\n"), "{path}");
 }
+
+/// A call that is written is a way, however it is written: to the function itself, from a field whose decorator says
+/// "static", or into a package of the repository under another name.
+#[test]
+fn explore_says_no_path_only_where_none_is_written() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "src/rec.ts",
+            "export function rec(n: number) { if (n) { rec(n - 1); } }\nexport function solo() {}\n",
+        ),
+        ("src/goal.ts", "export function goal() {}\n"),
+        (
+            "src/deco.ts",
+            "import { goal } from \"./goal\";\nfunction tag(s: string): any {}\nclass K { @tag(\"static\") x = goal(); }\nexport function makes() { new K(); }\nclass S { static y = goal(); }\nexport function other() { new S(); }\n",
+        ),
+        (
+            "pkgs/one/package.json",
+            "{\"name\":\"one\",\"dependencies\":{\"uno\":\"file:../two\",\"far\":\"^1.0.0\"}}\n",
+        ),
+        (
+            "pkgs/one/index.ts",
+            "import { two } from \"uno\";\nimport { three } from \"far\";\nexport function one() { two(); }\nexport function away() { three(); }\n",
+        ),
+        ("pkgs/two/package.json", "{\"name\":\"two\"}\n"),
+        ("pkgs/two/index.ts", "export function two() {}\n"),
+    ]);
+    f.run("index");
+    let (_, rec) = f.explore("rec -> rec", "path");
+    assert!(rec.contains("\nroute 1 of 1, 1 hop:\n"), "{rec}");
+    let (_, solo) = f.explore("solo -> solo", "path");
+    assert!(solo.contains("\nno path from solo to solo\n"), "{solo}");
+    let (_, makes) = f.explore("makes -> goal", "path");
+    assert!(makes.contains("\nroute 1 of 1, "), "{makes}");
+    // a `static` field is set when the class is defined
+    let (_, other) = f.explore("other -> goal", "path");
+    assert!(other.contains("\nno path from other to goal\n"), "{other}");
+    let (_, one) = f.explore("one -> two", "path");
+    assert!(one.contains("\n1 open end, nearest first:\n"), "{one}");
+    // a package from a registry is outside
+    let (_, away) = f.explore("away -> two", "path");
+    assert!(away.contains("\nno path from away to two\n"), "{away}");
+}
+
+#[test]
+fn explore_counts_routes_as_at_least_where_it_stopped_looking() {
+    let f = Fixture::new();
+    // a hundred functions that call each other and reach the goal only through the hub they are reached from
+    let all: Vec<String> = (0..100).map(|i| format!("x{i}")).collect();
+    let mut web = String::from("export function goal() {}\nexport function hub() { goal(); ");
+    all.iter().for_each(|x| web.push_str(&format!("{x}(); ")));
+    web.push_str("}\n");
+    for x in &all {
+        web.push_str(&format!("function {x}() {{ hub(); "));
+        let others = all.iter().filter(|o| *o != x);
+        others.for_each(|o| web.push_str(&format!("{o}(); ")));
+        web.push_str("}\n");
+    }
+    f.files(&[("src/web.ts", web.as_str())]);
+    for i in 0..21 {
+        f.files(&[(
+            &format!("src/s{i:02}.ts"),
+            "import { hub } from \"./web\";\nexport function start() { hub(); }\n",
+        )]);
+    }
+    f.run("index");
+    let (_, path) = f.explore("start -> goal", "path");
+    let route = path.lines().find(|l| l.starts_with("route 1 of "));
+    assert!(route.is_some_and(|l| l.contains(" or more, ")), "{path}");
+}
+
+#[test]
+fn explore_states_no_line_or_reason_that_no_longer_holds() {
+    let f = Fixture::new();
+    f.files(&[
+        ("gone.ts", "export function gone() {}\n"),
+        ("docs/g.md", "[g](../gone.ts)\n"),
+        ("bin.ts", "\u{0}\u{1}\n"),
+    ]);
+    f.run("index");
+    let (_, binary) = f.explore("bin.ts", "outline");
+    assert!(
+        binary.contains("\nnot indexed (binary): bin.ts\n"),
+        "{binary}"
+    );
+    fs::remove_file(f.0.join("한글/gone.ts")).unwrap();
+    f.files(&[("bin.ts", "export function text() {}\n")]);
+    // a file that is gone has no first line
+    let (_, uses) = f.explore("docs/g.md", "uses");
+    assert!(uses.contains("  ->gone.ts  "), "{uses}");
+    assert!(!uses.contains("gone.ts:1"), "{uses}");
+    // and one that holds text now is not binary
+    let (_, text) = f.explore("bin.ts", "outline");
+    assert!(
+        text.contains("\nnot indexed (new since indexed): bin.ts\n"),
+        "{text}"
+    );
+}
+
+/// The sites of `mod foo;` are in its file: of the declaration itself no count of what is used is given.
+#[test]
+fn explore_counts_no_names_of_a_module_declared_without_a_body() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"decl\"\nedition = \"2024\"\n",
+        ),
+        ("src/lib.rs", "mod foo;\npub fn helper() {}\nmod empty {}\n"),
+        ("src/foo.rs", "pub fn inner() { crate::helper(); }\n"),
+    ]);
+    f.run("index");
+    let (_, declared) = f.explore("foo", "uses");
+    assert!(declared.contains("foo  mod  src/lib.rs:1\n"), "{declared}");
+    assert!(!declared.contains("names used"), "{declared}");
+    let (_, inline) = f.explore("empty", "uses");
+    assert!(inline.contains("\n0 names used\n"), "{inline}");
+}
+
+#[test]
+fn explore_gives_one_row_for_a_name_that_several_definitions_use() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"two\"\nedition = \"2024\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn helper() {}\npub mod a { pub fn f() { crate::helper(); } }\npub mod b { pub fn f() { crate::helper(); } }\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, uses) = f.explore("f", "uses");
+    let rows: Vec<&str> = uses.lines().filter(|l| l.starts_with("  ")).collect();
+    assert_eq!(rows, ["  helper  2,3  exact  ->src/lib.rs:1"], "{uses}");
+}
