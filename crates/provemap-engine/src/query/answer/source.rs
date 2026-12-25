@@ -74,8 +74,10 @@ pub(super) type Read = std::result::Result<Arc<Doc>, &'static str>;
 /// The lines that name what an answer could not take from the graph or the disk. Any of them forbids `complete`.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Warnings {
-    /// The files that no longer hold what the graph was built from.
+    /// The files the answer looked at that no longer hold what the graph was built from.
     pub changed: BTreeSet<String>,
+    /// Every file added, removed or changed since the index, whether or not the answer looked at it.
+    pub differs: BTreeSet<String>,
     /// The files not read, as path tokens, by why.
     pub unread: BTreeMap<String, BTreeSet<String>>,
     /// A file the answer shows, or would, no longer matches the graph.
@@ -95,6 +97,10 @@ impl Warnings {
     }
 
     pub fn unread(&mut self, path: &str, why: &str) {
+        // a file that is gone since the index is named as changed, in one place
+        if why == "missing" && self.differs.contains(path) {
+            return;
+        }
         self.unread
             .entry(why.to_owned())
             .or_default()
@@ -102,8 +108,14 @@ impl Warnings {
         self.stale |= why == "missing";
     }
 
+    /// Whether some file is not as the graph has it, or waits to be indexed.
+    pub fn behind(&self) -> bool {
+        !self.differs.is_empty() || !self.queued.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty()
+            && self.differs.is_empty()
             && self.unread.is_empty()
             && self.queued.is_empty()
             && !self.index_unknown
@@ -115,6 +127,8 @@ pub(super) struct Files<'a> {
     pub root: &'a Root,
     cache: &'a Cache,
     read: HashMap<String, Read>,
+    /// The files the walk of this answer admits.
+    pub admitted: Vec<String>,
     /// The files that are not what the graph was built from, new ones included, once an answer asked for them.
     pub behind: Option<Vec<Arc<Doc>>>,
 }
@@ -126,6 +140,7 @@ impl<'a> Files<'a> {
             root,
             cache,
             read: HashMap::new(),
+            admitted: vec![],
             behind: None,
         }
     }

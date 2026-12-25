@@ -483,6 +483,20 @@ impl Root {
         self.read_up_to(rel, crate::settings::get().graph.inputs.max_file_bytes)
     }
 
+    /// The first `most` bytes of a file, refused as [Root::read] refuses one; its size does not matter.
+    pub(crate) fn head(&self, rel: &str, most: usize) -> Result<Vec<u8>, ReadError> {
+        let parts = check_rel(rel)?;
+        self.check_dirs(&parts)?;
+        let (file, final_path) = platform::open(&self.join(&parts))?;
+        self.rel_of(&final_path)?;
+        if !file.metadata()?.is_file() {
+            return Err(Refusal::NotAFile.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(most as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// [Root::read] with another size cap (`too_large` past it).
     pub fn read_up_to(&self, rel: &str, max: u64) -> Result<FileRead, ReadError> {
         let parts = check_rel(rel)?;

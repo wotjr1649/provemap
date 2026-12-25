@@ -920,8 +920,19 @@ all.
 and variables declared in a function or block are stored for the resolvers: they are no search results or target
 matches, and an edge that leads only to locals is left out.
 
-**Freshness of an answer.** Every file an answer quotes or takes a link from is compared with the disk by size and
-times, and by content when they differ: a changed file gives no stored link and is named in a warning. A path of
+**Freshness of an answer.** A link depends on files an answer does not show, so before each answer every file the graph
+holds is compared with the one on disk. One walk lists the files the ignore rules admit, and each held file is looked up
+by its path, side by side: the listing of a directory can give an old size and write time for a file a writer holds open
+or for one with a second hard link. A file whose size and write time are as indexed is taken for unchanged; one that
+differs is read and hashed, so a file written again with what it held is no change. A file that is gone or holds
+something else, and one that an index would take and the graph does not hold (not a link, a placeholder, a binary file
+or a file past the size cap), makes the answer `stale`, is named in `changed since indexed` and forbids `complete`; in
+`serve` too, where this does not wait for the watcher. Nothing is written. Limits: what is not indexed is not compared
+(`node_modules`, ignored files, packages above the root); an edit that keeps size and write time is seen only in a file
+the answer itself reads; and a held file is not asked about again by the ignore rules, so one that only a new entry of
+`.git/info/exclude` or a change of git's own index hides leaves the answer `current` until the next index (a changed
+`.gitignore` is itself a changed file). A file an answer quotes or takes a link from is also compared by its content,
+and one that changed gives no stored link. A path of
 `fresh_paths` that the graph does not hold as it is when the wait ends is named the same way, and the answer is
 `stale`, although no queue names it. The text search
 reads every code and document file, from a cache of at most 128 MiB of decoded text in `serve`. Names, paths and source
@@ -1191,7 +1202,8 @@ counted  = ("test lines, " | "unlinked lines, ") level ":"  then rows  2SP path 
 listed   = "test lines, text:"  then rows  2SP path SEP N {"," N}      (places without a link, see "Shorter forms")
 indirect = "indirect users:"  then files and rows without source (last column "via " name)
            [N " more indirect users not listed"]
-no user  = "no user (" N "):"  then rows  2SP name SEP path ":" N  [2SP N " more"]
+no user  = ("no user (" | "no linked user, and the index is behind the files (") N "):"
+           then rows  2SP name SEP path ":" N  [2SP N " more"]
 ends     = ("no linked user, a member or named on other lines: " | "no linked user, and not every file was read: ")
            N [": " name {", " name} [", " N " more"]]
 mentions = ("comments, strings and documents:" | "documents:")  then rows  2SP kind SEP path ":" N {"," N} [SEP source]
@@ -1230,6 +1242,7 @@ empty    = "no linked path from " name " to " name | "no drift in " path
 routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
          | N " open ends, nearest first:"  then open rows
+behind   = "NOT complete, the index is behind the files"     (under a line that says there is nothing, see "State")
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
 ```
@@ -1342,7 +1355,8 @@ SEP      = two or more spaces
   any definition of the name is one, there is no `names used` line and what is omitted is counted `at least`.
 - **A file that changed** since it was indexed gives nothing it was read for as a fact: no line number (`PATH` alone)
   and no stored link. A link that another file holds and that was resolved through it (by a re-export, an inherited
-  member) is taken as stored: the graph does not record what a link went through. `uses` and `outline` say
+  member) is still listed, under a `stale` answer that names the file: the graph does not record what a link went
+  through, so it cannot say which links the change moves. `uses` and `outline` say
   `not answered for PATH`, and so does `drift` of it, or of a document with a link to something in such a file, or to
   a file that is gone.
 - **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is a
@@ -1367,7 +1381,14 @@ SEP      = two or more spaces
   Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
-  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
+  or a file on disk is not as the graph has it (§8), whether or not the answer shows it: a file of no interest to the
+  query makes it `stale` too, and without a server the CLI says so until the next index. A `stale` or `building` answer
+  does not say `complete`, and nothing in it says plainly that there is none: `no users` is not said, the functions of
+  `no user` are listed as `no linked user, and the index is behind the files`, and a line that says `nothing matches`,
+  `no line names`, `no definition of`, `no linked path`, `no drift`, `no indexed file under`, `no user listed`,
+  `0 names used`, `0 definitions` or `0 headings` is followed by `NOT complete, the index is behind the files`.
+  A file that is gone since the index is named in `changed since indexed` with the others, not as
+  `not read (missing)`.
   `changed since indexed` also names a file the index has not taken in yet: one it could not open, when it indexed or
   for a call that names it in `fresh_paths`, or one that waits for another parse. An answer that says it, or `new since
   indexed`, is `stale`. A file
@@ -1396,7 +1417,8 @@ SEP      = two or more spaces
 - **Shorter forms,** which leave no place out. Files not read for the same reason share one line, which names eight and
   counts the rest; the reader also takes `not read: path (why)`, one file to a line. The files that changed or wait to
   be indexed share one line in the same way. Where an answer has to drop place lines these lines name three, so that no
-  list of files takes the place of a use; the files the answer lists are named first. A line number under
+  list of files takes the place of a use; the files the answer lists are named first, then the other files it looked at,
+  then the rest that changed. A line number under
   `test lines, text:` is a listed place without a link, exactly as in an open row of level `text`, without its reason.
 - **Test lines get shorter** one step at a time, only as far as the answer needs: `exact` and `scoped` become counts, the
   `text` lines are listed by number, and then `possible`, `text` and `text only` become counts, so an unproven line

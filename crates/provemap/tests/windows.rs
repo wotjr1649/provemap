@@ -2261,7 +2261,11 @@ fn explore_states_nothing_it_read_from_a_file_that_changed() {
     let (_, uses) = f.explore("start", "uses");
     assert!(!uses.contains("0 names used"), "{uses}");
     assert!(!uses.contains("src/a.ts:2"), "{uses}");
-    assert!(uses.contains("changed since indexed: src/a.ts\n"), "{uses}");
+    // the file the answer looked at first, then every other one that changed
+    assert!(
+        uses.contains("changed since indexed: src/a.ts, docs/later.md, src/g.ts\n"),
+        "{uses}"
+    );
     let (_, outline) = f.explore("src/a.ts", "outline");
     assert!(!outline.contains("start  2  "), "{outline}");
     assert!(!outline.contains("definitions\n"), "{outline}");
@@ -3142,7 +3146,8 @@ fn explore_lists_no_link_into_a_changed_file_under_current() {
             Some("export function renamed() {}\n"),
             "changed since indexed: src/v.ts",
         ),
-        (None, "not read (missing): src/v.ts"),
+        // a file that is gone since the index is named the same way
+        (None, "changed since indexed: src/v.ts"),
     ] {
         match change {
             Some(text) => f.files(&[("src/v.ts", text)]),
@@ -3887,9 +3892,11 @@ fn explore_names_a_data_file_it_could_not_read_where_nothing_else_has_the_name()
             "{query}\n{answer}"
         );
     }
+    // no line of the grown file is asked about; it changed since the index all the same
     let (_, users) = f.explore("other", "users");
+    behind(&users, "data/grown.yaml");
     assert!(
-        users.contains("\nno users\n") && !users.contains("not read"),
+        users.contains("\nNOT complete, places left out\n") && !users.contains("not read"),
         "{users}"
     );
 }
@@ -4454,17 +4461,19 @@ fn explore_is_stale_where_it_says_that_a_file_is_not_as_indexed() {
         ),
     ]);
     f.run("index");
+    current_everywhere(&f, &[("still.bin.ts", ""), ("still.big.ts", "")]);
     f.files(&[
         ("bin.ts", "export function text() {}\n"),
         ("big.ts", "export function small() {}\n"),
         ("new.ts", "export function fresh() {}\n"),
     ]);
+    // what did not change is still skipped for its own reason, beside files that did
     for (path, why, state) in [
         ("bin.ts", "changed since indexed", "stale"),
         ("big.ts", "changed since indexed", "stale"),
         ("new.ts", "new since indexed", "stale"),
-        ("still.bin.ts", "binary", "current"),
-        ("still.big.ts", "too_large", "current"),
+        ("still.bin.ts", "binary", "stale"),
+        ("still.big.ts", "too_large", "stale"),
     ] {
         for view in ["", "outline", "users", "uses", "drift"] {
             let (_, answer) = f.explore(path, view);
@@ -4504,4 +4513,392 @@ fn explore_says_changed_of_the_lines_of_a_file_that_is_past_the_cap_no_longer() 
         small.contains("changed since indexed  big.ts:2  "),
         "{small}"
     );
+}
+
+/// The answer is stale, names `changed` and claims no completeness.
+fn behind(answer: &str, changed: &str) {
+    let head = answer.lines().next().unwrap_or_default();
+    assert!(head.ends_with(", stale"), "{changed}: {answer}");
+    let named = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("changed since indexed: "))
+        .is_some_and(|names| names.split(", ").any(|name| name == changed));
+    assert!(named, "{changed}: {answer}");
+    assert!(!answer.contains("\ncomplete by name"), "{answer}");
+    assert!(!answer.contains("\nno users"), "{answer}");
+}
+
+/// A sentence that says there is nothing is followed by what qualifies it.
+fn qualified(answer: &str, verdict: &str) {
+    let mut lines = answer.lines();
+    assert!(
+        lines.any(|line| line.starts_with(verdict)),
+        "{verdict}: {answer}"
+    );
+    assert_eq!(
+        lines.next(),
+        Some("NOT complete, the index is behind the files"),
+        "{verdict}: {answer}"
+    );
+}
+
+/// Every view of an answer, as (query, view).
+fn current_everywhere(f: &Fixture, asked: &[(&str, &str)]) {
+    for (query, view) in asked {
+        let (_, answer) = f.explore(query, view);
+        let head = answer.lines().next().unwrap_or_default();
+        assert!(head.ends_with(", current"), "{query} {view}: {answer}");
+        assert!(
+            !answer.contains("changed since indexed"),
+            "{query} {view}: {answer}"
+        );
+        assert!(!answer.contains("the index is behind"), "{answer}");
+    }
+}
+
+/// A link that was resolved through another file holds only while that file does, whether or not the answer shows it.
+#[test]
+fn explore_is_stale_when_a_re_export_an_answer_went_through_changed() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/a.ts", "export function goal() {}\n"),
+        ("src/b.ts", "export function goal() {}\n"),
+        ("src/re.ts", "export { goal } from \"./a\";\n"),
+        (
+            "src/main.ts",
+            "import { goal } from \"./re\";\nexport function start() {\n  goal();\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, linked) = f.explore("start -> src/a.ts:goal", "path");
+    assert!(linked.contains("route 1 of 1"), "{linked}");
+    f.files(&[("src/re.ts", "export { goal } from \"./b\";\n")]);
+    for (query, view) in [
+        ("start -> src/a.ts:goal", "path"),
+        ("start", "uses"),
+        ("src/a.ts:goal", "users"),
+        ("src/a.ts:goal", "impact"),
+        ("start", ""),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        behind(&answer, "src/re.ts");
+    }
+    let (_, none) = f.explore("start -> src/b.ts:goal", "path");
+    behind(&none, "src/re.ts");
+    qualified(&none, "no linked path from ");
+}
+
+/// A member a class takes from its base is linked through the base, which the answer need not show; what the base
+/// takes it from now may have a user although the graph has none.
+#[test]
+fn explore_says_nothing_is_used_by_none_beside_a_base_class_that_changed() {
+    let f = Fixture::new();
+    let base = |of: &str| {
+        format!("import {{ {of} }} from \"./g\";\nexport class Base extends {of} {{}}\n")
+    };
+    f.files(&[
+        (
+            "src/g.ts",
+            "export class Grand {\n  goal() {}\n}\nexport class Grand2 {\n  goal() {}\n}\n",
+        ),
+        ("src/base.ts", &base("Grand")),
+        (
+            "src/child.ts",
+            "import { Base } from \"./base\";\nexport class Child extends Base {\n  run() {\n    this.goal();\n  }\n}\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, linked) = f.explore("Grand.goal", "users");
+    assert!(linked.contains("\ncomplete by name"), "{linked}");
+    let (_, unused) = f.explore("Grand2.goal", "users");
+    assert!(unused.contains("\nno users"), "{unused}");
+    // the base loses its `extends`: the link taken as stored no longer holds
+    f.files(&[("src/base.ts", "export class Base {}\n")]);
+    for view in ["users", "impact", ""] {
+        let (_, answer) = f.explore("Grand.goal", view);
+        behind(&answer, "src/base.ts");
+    }
+    // the base takes another one: a user appears where the graph has none
+    f.files(&[("src/base.ts", &base("Grand2"))]);
+    for view in ["users", "impact"] {
+        let (_, answer) = f.explore("Grand2.goal", view);
+        behind(&answer, "src/base.ts");
+    }
+    let (_, none) = f.explore("Child.run -> Grand2.goal", "path");
+    behind(&none, "src/base.ts");
+    qualified(&none, "no linked path from ");
+    let (_, overview) = f.explore("Grand2.goal", "");
+    behind(&overview, "src/base.ts");
+    qualified(&overview, "no user listed");
+}
+
+/// A file that was added may take a module lookup over, and a file that was removed may have held what a link went
+/// through.
+#[test]
+fn explore_is_stale_when_a_file_was_added_or_removed() {
+    let f = Fixture::new();
+    f.files(&[
+        ("src/util/index.ts", "export function goal() {}\n"),
+        (
+            "src/main.ts",
+            "import { goal } from \"./util\";\nexport function start() {\n  goal();\n}\n",
+        ),
+        ("src/other.ts", "export function apart() {}\n"),
+        ("docs/notes.md", "# Notes\n"),
+    ]);
+    f.run("index");
+    // the new file holds no name asked about
+    f.files(&[("src/util.ts", "export const unrelated = 1;\n")]);
+    for (query, view) in [
+        ("goal", "users"),
+        ("goal", "impact"),
+        ("start -> goal", "path"),
+        ("start", "uses"),
+        ("goal", ""),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        behind(&answer, "src/util.ts");
+    }
+    fs::remove_file(f.0.join("한글/src/util.ts")).unwrap();
+    current_everywhere(&f, &[("goal", "users")]);
+    fs::remove_file(f.0.join("한글/src/other.ts")).unwrap();
+    for (query, view) in [
+        ("goal", "users"),
+        ("start -> goal", "path"),
+        ("src/other.ts", "users"),
+        ("src/other.ts", "outline"),
+        ("apart", "users"),
+        ("apart", ""),
+        (".", "drift"),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        behind(&answer, "src/other.ts");
+        // one form for a file that is gone
+        assert!(!answer.contains("not read (missing)"), "{query}: {answer}");
+    }
+}
+
+/// Any file that changed, although nothing asked about is in it, makes every view stale, and no sentence says there is
+/// nothing as a plain fact.
+#[test]
+fn explore_qualifies_what_it_says_is_not_there_beside_a_file_that_changed() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.files(&[
+        ("apart/note.txt", "kept apart\n"),
+        (
+            "src/lib.rs",
+            "pub mod a;\npub mod b;\npub mod mid;\npub struct Twice;\npub fn target_of_two() {}\n",
+        ),
+        (
+            "src/mid.rs",
+            "pub fn lonely_target() {}\npub fn mid() {\n    lonely_target();\n}\n",
+        ),
+        ("docs/notes.md", "# Notes\n"),
+        ("gone/.gitignore", "*\n"),
+        ("gone/built.rs", "\n"),
+    ]);
+    f.run("index");
+    let (_, listed) = f.explore("lonely_target", "impact");
+    assert!(listed.contains("\nno user ("), "{listed}");
+    f.files(&[("apart/note.txt", "kept apart, and changed\n")]);
+    for (query, view, verdict) in [
+        ("nowhere_at_all", "users", "nothing matches "),
+        ("nowhere_at_all", "", "nothing matches "),
+        ("absent", "users", "no definition of "),
+        ("docs/notes.md", "users", "no line names "),
+        ("docs/notes.md", "drift", "no drift in "),
+        ("gone", "drift", "no indexed file under "),
+        ("target -> outer", "path", "no linked path from "),
+        ("outer", "", "no user listed"),
+        ("target_of_two", "uses", "0 names used"),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        behind(&answer, "apart/note.txt");
+        qualified(&answer, verdict);
+    }
+    let (_, users) = f.explore("target_of_two", "users");
+    behind(&users, "apart/note.txt");
+    assert!(
+        users.contains("\nNOT complete, places left out\n"),
+        "{users}"
+    );
+    let (_, impact) = f.explore("lonely_target", "impact");
+    behind(&impact, "apart/note.txt");
+    assert!(!impact.contains("\nno user ("), "{impact}");
+    assert!(
+        impact.contains("\nno linked user, and the index is behind the files (1):\n  mid  "),
+        "{impact}"
+    );
+    let (_, outline) = f.explore("src/a.rs", "outline");
+    behind(&outline, "apart/note.txt");
+}
+
+/// A file written again with what it held is not a change.
+#[test]
+fn explore_takes_a_touched_file_for_unchanged() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.run("index");
+    for path in ["src/a.rs", "src/b.rs", "Cargo.toml"] {
+        let file = fs::File::options()
+            .write(true)
+            .open(f.0.join("한글").join(path))
+            .unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+    }
+    current_everywhere(
+        &f,
+        &[("target", "users"), ("target", ""), ("src/a.rs", "outline")],
+    );
+    let (_, users) = f.explore("target", "users");
+    assert!(users.contains("\ncomplete by name"), "{users}");
+}
+
+/// A file another program holds open unshared cannot be hashed: one that is as indexed in size and time is unchanged,
+/// and one that differs in them cannot be shown to be.
+#[test]
+fn explore_takes_a_locked_file_that_differs_for_changed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    f.files(&[("src/apart.rs", "pub fn apart() {}\n")]);
+    f.run("index");
+    let lock = || {
+        fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(f.0.join("한글/src/apart.rs"))
+            .unwrap()
+    };
+    let held = lock();
+    current_everywhere(&f, &[("target", "users")]);
+    drop(held);
+    f.files(&[("src/apart.rs", "pub fn apart_from_it() {}\n")]);
+    let held = lock();
+    let (_, users) = f.explore("target", "users");
+    behind(&users, "src/apart.rs");
+    drop(held);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// After an index of an unchanged tree nothing reads as changed: what the index skips, what it holds without text,
+/// what is ignored and what is tracked although a rule ignores it.
+#[test]
+fn explore_reads_no_change_into_what_an_index_leaves_out() {
+    let f = Fixture::new();
+    let root = f.0.join("한글");
+    f.files(&CHAIN);
+    f.files(&[
+        (".gitignore", "out/\n*.log\n"),
+        ("out/built.rs", "pub fn built() {}\n"),
+        ("out/kept.rs", "pub fn kept() {}\n"),
+        ("run.log", "ran\n"),
+        ("docs/notes.md", "See [a](../src/a.rs).\n"),
+        ("data/sample.json", "{\"a\": 1}\n"),
+        ("elsewhere/inner.ts", "export function inner() {}\n"),
+    ]);
+    fs::write(root.join("big.ts"), "// filler\n".repeat(600_000)).unwrap();
+    fs::write(root.join("blob.ts"), b"\0\x01binary").unwrap();
+    fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+    fs::write(root.join("latin.ts"), b"// caf\xe9\nexport const x = 1;\n").unwrap();
+    fs::hard_link(root.join("data/sample.json"), root.join("data/again.json")).unwrap();
+    let junction = Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(root.join("link"))
+        .arg(root.join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(junction.status.success());
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-f", "out/kept.rs", ".gitignore"]);
+    f.run("index");
+    current_everywhere(
+        &f,
+        &[
+            ("target", "users"),
+            ("target", "impact"),
+            ("target", ""),
+            ("outer", "uses"),
+            ("outer -> target", "path"),
+            ("src/a.rs", "outline"),
+            (".", "drift"),
+            ("nowhere_at_all", "users"),
+            ("kept", "users"),
+        ],
+    );
+    // a new file the index would not take is none either
+    fs::write(root.join("late.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+    fs::write(root.join("late.ts"), "// filler\n".repeat(600_000)).unwrap();
+    f.files(&[("late.log", "ran\n"), ("out/late.rs", "\n")]);
+    current_everywhere(&f, &[("target", "users"), ("target", "")]);
+    fs::remove_dir(root.join("link")).unwrap();
+}
+
+/// A linked worktree, whose `.git` is a file, reads as unchanged after its index.
+#[test]
+fn explore_reads_no_change_into_a_linked_worktree() {
+    let f = Fixture::new();
+    let root = f.0.join("한글");
+    let main = f.0.join("main");
+    fs::create_dir(&main).unwrap();
+    fs::write(main.join(".gitignore"), "out/\n").unwrap();
+    fs::write(main.join("a.rs"), "pub fn target() {}\n").unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-q", "-m", "one"]);
+    fs::remove_dir_all(&root).unwrap();
+    git(&main, &["worktree", "add", "-q", root.to_str().unwrap()]);
+    f.run("index");
+    current_everywhere(
+        &f,
+        &[("target", "users"), ("target", ""), ("a.rs", "outline")],
+    );
+}
+
+/// After a branch change hundreds of files differ: the answer names the ones it shows first, counts the rest and keeps
+/// its budget.
+#[test]
+fn explore_names_a_few_of_hundreds_of_changed_files() {
+    let f = Fixture::new();
+    f.files(&CHAIN);
+    let apart: Vec<(String, String)> = (0..300)
+        .map(|i| (format!("apart/f{i:03}.rs"), format!("pub fn f{i}() {{}}\n")))
+        .collect();
+    let apart: Vec<(&str, &str)> = apart.iter().map(|(p, t)| (&**p, &**t)).collect();
+    f.files(&apart);
+    f.run("index");
+    for (path, _) in &apart {
+        f.files(&[(path, "pub fn moved() {}\n")]);
+    }
+    f.files(&[("src/b.rs", &format!("// moved down\n{}", CHAIN[3].1))]);
+    for view in ["users", "impact", ""] {
+        let (_, answer) = f.explore("target", view);
+        behind(&answer, "src/b.rs");
+        let line = answer
+            .lines()
+            .find(|line| line.starts_with("changed since indexed: "))
+            .unwrap();
+        assert!(line.ends_with(" more"), "{answer}");
+        assert!(
+            answer.chars().count() <= if view.is_empty() { 12_000 } else { 4_000 },
+            "{answer}"
+        );
+    }
 }

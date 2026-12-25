@@ -58,10 +58,16 @@ pub(super) fn warning_lines(
         more => format!("{}, {more} more", shown.join(", ")),
     };
     let mut lines = vec![];
-    let changed: BTreeSet<&String> = warnings.changed.iter().chain(&warnings.queued).collect();
+    let looked_at = |path: &str| warnings.changed.contains(path) || warnings.queued.contains(path);
+    let changed: BTreeSet<&String> = (warnings.changed.iter())
+        .chain(&warnings.queued)
+        .chain(&warnings.differs)
+        .collect();
     if !changed.is_empty() {
-        let (mut named, rest): (Vec<&String>, Vec<&String>) =
+        // the files the answer shows come first, then those it looked at, then the rest
+        let (mut named, mut rest): (Vec<&String>, Vec<&String>) =
             changed.iter().partition(|path| listed(path));
+        rest.sort_by_key(|path| !looked_at(path));
         if changed.len() <= most {
             named.extend(rest);
         } else {
@@ -69,7 +75,6 @@ pub(super) fn warning_lines(
             let short = FEW_SHOWN.saturating_sub(named.len());
             named.extend(rest.into_iter().take(short));
         }
-        named.sort();
         let named = named.iter().map(|path| path_token(path)).collect();
         lines.push(format!(
             "changed since indexed: {}",
@@ -94,6 +99,36 @@ pub(super) fn warning_lines(
         ));
     }
     lines
+}
+
+/// The line that follows one saying there is nothing, where the graph is behind the files.
+pub(super) const QUALIFIER: &str = "NOT complete, the index is behind the files";
+
+/// What says that there is nothing does not stand as a plain fact where the graph is behind the files: the line after
+/// it says so. A quoted line of a file is indented, so none is taken for such a sentence.
+pub(super) fn qualify(text: &str) -> String {
+    const STARTS: [&str; 6] = [
+        "nothing matches ",
+        "no line names ",
+        "no definition of ",
+        "no linked path from ",
+        "no drift in ",
+        "no indexed file under ",
+    ];
+    const WHOLE: [&str; 4] = [
+        super::free::NO_USER,
+        "0 names used",
+        "0 definitions",
+        "0 headings",
+    ];
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let _ = writeln!(out, "{line}");
+        if WHOLE.contains(&line) || STARTS.iter().any(|start| line.starts_with(start)) {
+            let _ = writeln!(out, "{QUALIFIER}");
+        }
+    }
+    out
 }
 
 /// The command that finds the lines holding `query`: `rg` with the longest piece of it that every shell takes as it is
@@ -537,7 +572,13 @@ impl<'a> Rendered<'a> {
         let found = self.found;
         let users = &found.no_user;
         if !users.is_empty() {
-            self.line(format!("no user ({}):", users.len()));
+            // where the graph is behind the files, none is said to have no user
+            let what = if found.unsure {
+                "no linked user, and the index is behind the files"
+            } else {
+                "no user"
+            };
+            self.line(format!("{what} ({}):", users.len()));
             for row in users.iter().take(NO_USER_SHOWN) {
                 self.line(format!("  {row}"));
             }

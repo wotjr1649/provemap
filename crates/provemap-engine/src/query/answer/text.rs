@@ -7,7 +7,6 @@ use super::places::{Open, Places, rank, why};
 use super::source::{Doc, Files, Info, Warnings};
 use super::*;
 use crate::detect::{Kind, UNKNOWN, detect, kind_of};
-use crate::discover::{Admission, Rules, refusal_of};
 use crate::index::{Decoded, Extractor, decode};
 use crate::role;
 use rayon::prelude::*;
@@ -48,60 +47,6 @@ pub(super) fn within_cap(root: &Root, path: &str) -> bool {
     root.read_up_to(path, max).is_ok()
 }
 
-/// The files admitted to the graph that it does not hold: new ones. Directories only are listed; the ignore rules
-/// are asked about a directory and about a file the graph does not know. What cannot be looked at or listed is warned
-/// of.
-fn new_files(
-    root: &Root,
-    known: &HashSet<&str>,
-    rules: &mut Rules<'_>,
-    warnings: &mut Warnings,
-) -> Vec<String> {
-    let mut found = vec![];
-    // With each directory, whether a rule ignores it. An entry is decided from that, as discovery decides it: asking
-    // about its path would decide every directory above it again, which was most of the time of an answer.
-    let mut directories = vec![(String::new(), false)];
-    while let Some((directory, ignored)) = directories.pop() {
-        let Ok(entries) = std::fs::read_dir(root.path().join(&directory)) else {
-            warnings.unread(&format!("{directory}/"), "unavailable");
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            let path = if directory.is_empty() {
-                name.clone()
-            } else {
-                format!("{directory}/{name}")
-            };
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let is_dir = kind.is_dir();
-            if !is_dir && known.contains(path.as_str()) {
-                continue;
-            }
-            let (admission, _, ignored) = rules.entry(&path, &name, is_dir, ignored);
-            if admission != Admission::Admitted {
-                if admission == Admission::Unavailable {
-                    let path = if is_dir { format!("{path}/") } else { path };
-                    warnings.unread(&path, "unavailable");
-                }
-                continue;
-            }
-            if !is_dir {
-                found.push(path);
-            // a linked or placeholder directory is not entered; its listing already says which it is
-            } else if entry.metadata().ok().and_then(|m| refusal_of(&m)).is_none() {
-                directories.push((path, ignored));
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
 /// Loads every file a name could be used in, and warns of those that cannot be.
 pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>>> {
     let stored = files.stored()?;
@@ -114,11 +59,11 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
         .map(String::as_str)
         .chain(skipped.iter().map(|s| s.0.as_str()))
         .collect();
-    let mut rules = Rules::new(root);
-    let new = new_files(root, &known, &mut rules, &mut found.warnings);
-    found.warnings.index_unknown |= rules.tracked_unknown().is_some();
-    let mut wanted: Vec<(String, Option<Info>, bool)> =
-        new.into_iter().map(|p| (p, None, false)).collect();
+    // the files the walk of this answer admits that the index neither holds nor says why not
+    let mut wanted: Vec<(String, Option<Info>, bool)> = (files.admitted.iter())
+        .filter(|path| !known.contains(path.as_str()))
+        .map(|path| (path.clone(), None, false))
+        .collect();
     let owners = crate::markdown::mixed();
     for (path, reason) in &skipped {
         let quoted = role::quotable(owners.language(path));
@@ -873,45 +818,6 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn new_files_are_those_the_ignore_rules_admit_at_any_depth() {
-        let dir = std::env::temp_dir().join(format!("provemap new files {}", std::process::id()));
-        for (path, text) in [
-            (".gitignore", "out/\n*.log\n!keep.log\n"),
-            ("known.rs", ""),
-            ("keep.log", ""),
-            ("drop.log", ""),
-            ("out/built.rs", ""),
-            ("sub/.gitignore", "private.rs\n"),
-            ("sub/deep/new.rs", ""),
-            ("sub/deep/private.rs", ""),
-            ("node_modules/package.js", ""),
-            ("nested/.git/HEAD", ""),
-            ("nested/other.rs", ""),
-        ] {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let root = Root::new(&dir).unwrap();
-        let found = new_files(
-            &root,
-            &HashSet::from(["known.rs"]),
-            &mut Rules::new(&root),
-            &mut Warnings::default(),
-        );
-        assert_eq!(
-            found,
-            [
-                ".gitignore",
-                "keep.log",
-                "sub/.gitignore",
-                "sub/deep/new.rs"
-            ]
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn many_names_are_found_in_one_pass_as_each_alone_is_found() {

@@ -2,6 +2,7 @@
 //! read transaction and the files the answer shows from disk. Nothing is stored.
 
 mod cache;
+mod disk;
 mod drift;
 mod free;
 mod lex;
@@ -82,6 +83,10 @@ pub fn answer(
     let view: Option<View> = view.into();
     let budget = if view.is_some() { BUDGET } else { WIDE };
     let mut reply = composed(c, root, cache, query, view, budget, seen)?;
+    let head = reply.text.lines().next().unwrap_or_default();
+    if !head.ends_with(", current") {
+        reply.text = render::qualify(&reply.text);
+    }
     // The one way out. Each answer cuts what it can spare; what is still too long, by long names or paths, is cut
     // here from its end.
     if reply.text.chars().count() > budget {
@@ -129,13 +134,21 @@ fn composed(
         index_unknown: store::tracked_unknown(c)?.is_some(),
         ..source::Warnings::default()
     };
+    // a link depends on files no answer shows, so every indexed file is compared with the one on disk
+    files.admitted = disk::compare(c, root, &mut warnings)?;
+    // the budget of an answer that may say there is nothing: with room for the line that then qualifies it
+    let room = if building || waiting || warnings.stale {
+        budget - render::QUALIFIER.len() - 1
+    } else {
+        budget
+    };
     let of = |view| views::Asked {
         query,
         view,
         version,
         building,
         stale: waiting,
-        budget,
+        budget: room,
     };
     // what the query names as a path, found once
     let named = views::named(&files, query)?;
@@ -184,7 +197,7 @@ fn composed(
         }
         if view.is_none()
             && !file
-            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), budget)?
+            && let Some(reply) = words::answer(&mut files, query, header, warnings.clone(), room)?
         {
             return Ok(reply);
         }
@@ -200,7 +213,7 @@ fn composed(
         });
     }
     let Some(view) = view else {
-        return free::overview(&mut files, &subject, header, warnings, budget);
+        return free::overview(&mut files, &subject, header, warnings, room);
     };
     let mut found = places::Places {
         several: subject.defs.len() > 1,

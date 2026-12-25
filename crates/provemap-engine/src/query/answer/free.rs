@@ -443,7 +443,12 @@ pub(super) fn text(
             *head = format!("lines that name {}:", render::path_token(path))
         }
         (None, Some(head)) => {
-            let indexed = if unindexed { "indexed " } else { "" };
+            // beside a file that changed, only of the index is it known
+            let indexed = if unindexed || found.warnings.behind() {
+                "indexed "
+            } else {
+                ""
+            };
             *head = format!("no {indexed}definition of {shown}; {head}");
         }
         (_, None) => {}
