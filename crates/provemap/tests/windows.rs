@@ -3749,3 +3749,141 @@ fn explore_says_what_to_do_where_there_is_no_index_yet() {
         "{said}"
     );
 }
+
+/// A place a document cites as `path:line` is that line, not the first of the file, and every line a `#L` fragment
+/// names is looked for in the file, however its lines end.
+#[test]
+fn explore_gives_the_line_a_document_cites_and_checks_each_line_it_names() {
+    let f = Fixture::new();
+    let six: String = (1..=6).map(|i| format!("pub fn f{i}() {{}}\n")).collect();
+    let out = ["#L1-L999", "#L1-999", "#L1C2-L999C3", "#L999-L1", "#L7"];
+    let held = ["#L1-L6", "#L1-6", "#L1C2-L3C1", "#L3-L1", "#L1C2", "#L6"];
+    let linked: String = (out.iter().chain(&held))
+        .map(|at| format!("[x](../src/a.rs{at})\n"))
+        .collect();
+    f.files(&[
+        ("src/a.rs", &six),
+        // a lone CR ends a line too
+        ("src/cr.rs", "pub fn a() {}\r\r\rpub fn b() {}\r"),
+        (
+            "docs/r.md",
+            &format!("{linked}[y](../src/cr.rs#L4)\n[z](../src/cr.rs#L5)\n"),
+        ),
+        ("docs/s.md", "[see](../src/a.rs:5)\nand `src/a.rs:4`\n"),
+    ]);
+    f.run("index");
+    let (_, uses) = f.explore("docs/s.md", "uses");
+    for row in ["  1  exact  ->src/a.rs:5  ", "  2  exact  ->src/a.rs:4  "] {
+        assert!(uses.contains(row), "{row:?}\n{uses}");
+    }
+    let (_, drift) = f.explore("docs/r.md", "drift");
+    for at in out {
+        let row = format!("  ../src/a.rs{at}  ");
+        assert!(
+            drift
+                .lines()
+                .any(|l| l.starts_with(&row) && l.contains("  line out of range  ")),
+            "{at}\n{drift}"
+        );
+    }
+    for at in held {
+        assert!(
+            !drift.contains(&format!("(../src/a.rs{at})")),
+            "{at}\n{drift}"
+        );
+    }
+    assert!(!drift.contains("(../src/cr.rs#L4)"), "{drift}");
+    assert!(drift.contains("  ../src/cr.rs#L5  "), "{drift}");
+}
+
+/// Making one of a class runs what it extends: where that is not linked, the walk has an open end there, also when it
+/// starts at the class itself. A class that extends nothing has none.
+#[test]
+fn explore_keeps_open_what_a_class_extends_and_no_link_leads_to() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "a.ts",
+            "export function goal() {}\nclass G { constructor() { goal(); } }\nfunction mk(x: any): any { return x; }\n\
+             const Base = mk(G);\nclass Held extends Base {}\nclass Made extends mk(G) {}\nclass Below extends Made {}\n\
+             export function held() { new Held(); }\nexport function made() { new Made(); }\n\
+             interface I {}\nclass Plain<T extends object = {}> implements I {}\n",
+        ),
+        (
+            "b.js",
+            "export function aim() {}\nclass G { constructor() { aim(); } }\nexport class Kid extends G {}\n\
+             export class Alone {}\nfunction Old() { aim(); }\nexport class Young extends Old {}\n",
+        ),
+        (
+            "c.py",
+            "def mark():\n    pass\nclass G:\n    def __init__(self):\n        mark()\nclass Kid(G):\n    pass\n\
+             class Alone():\n    pass\nclass Fresh:\n    def __new__(cls):\n        mark()\n",
+        ),
+    ]);
+    f.run("index");
+    for (query, row) in [
+        (
+            "Held -> goal",
+            "  text, not proven  a.ts:5  class Held extends Base {}",
+        ),
+        (
+            "held -> goal",
+            "  text, not proven  a.ts:8  export function held() { new Held(); }",
+        ),
+        (
+            "Made -> goal",
+            "  text, not proven  a.ts:6  class Made extends mk(G) {}",
+        ),
+        (
+            "made -> goal",
+            "  text, not proven  a.ts:9  export function made() { new Made(); }",
+        ),
+        (
+            "Below -> goal",
+            "  text, not proven  a.ts:7  class Below extends Made {}",
+        ),
+        (
+            "Kid -> aim",
+            "  text, not proven  b.js:3  export class Kid extends G {}",
+        ),
+        (
+            "Young -> aim",
+            "  text, not proven  b.js:6  export class Young extends Old {}",
+        ),
+        (
+            "c.py:Kid -> mark",
+            "  text, not proven  c.py:6  class Kid(G):",
+        ),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.lines().any(|l| l == row), "{query}\n{path}");
+    }
+    for query in ["Plain -> goal", "b.js:Alone -> aim", "c.py:Alone -> mark"] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains("\nno path from "), "{query}\n{path}");
+    }
+    let (_, path) = f.explore("Fresh -> mark", "path");
+    assert!(path.contains("\nroute 1 of 1, 1 hop:\n"), "{path}");
+}
+
+/// A file that was not read is named also where nothing that was read holds what is asked.
+#[test]
+fn explore_names_a_file_it_could_not_read_where_no_line_holds_the_query() {
+    let f = Fixture::new();
+    f.files(&[("src/a.rs", "pub fn parse_config() {}\n")]);
+    fs::create_dir_all(f.0.join("한글/docs")).unwrap();
+    // UTF-16 with half a surrogate pair, which no encoding reads
+    fs::write(f.0.join("한글/docs/bad.md"), b"\xff\xfe\x00\xd8\x41\x00").unwrap();
+    f.run("index");
+    for (query, view) in [
+        ("src/a.rs", "users"),
+        ("Parse_Cfg", ""),
+        ("Nothing_here", ""),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        assert!(
+            answer.contains("\nnot read (unsupported_encoding): docs/bad.md\n"),
+            "{query}\n{answer}"
+        );
+    }
+}

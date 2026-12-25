@@ -430,8 +430,8 @@ pub(super) fn text(
         }
     }
     if found.uses.is_empty() && lines.is_empty() && found.data.0 == 0 {
-        // what this look met still holds for the answer that comes instead
-        seen.index_unknown |= found.warnings.index_unknown;
+        // what this look could not read still holds for the answer that comes instead
+        *seen = found.warnings;
         return Ok(None);
     }
     if !found.uses.is_empty() {

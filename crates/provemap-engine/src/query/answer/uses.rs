@@ -135,6 +135,14 @@ pub(super) fn within(c: &Connection, key: &Key) -> Result<Vec<EdgeRow>> {
 
 /// `path:line` of a target; a file is its first line.
 pub(super) fn place(files: &mut Files, key: &Key, warnings: &mut Warnings) -> Result<String> {
+    // a line a document cites: the key holds its number
+    if key.kind == "@line" {
+        let path = render::path_token(&key.path);
+        return Ok(match files.check(&key.path, warnings)? {
+            Some(_) => format!("{path}:{}", key.ordinal),
+            None => path,
+        });
+    }
     if key.kind == "@anchor"
         && let Some(&(start, _)) = anchor_spans(files.c, &key.path, &key.qualified_name)?.first()
     {

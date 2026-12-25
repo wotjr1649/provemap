@@ -135,15 +135,18 @@ fn now(
             // found beside the document, where the graph has no link: the name or line in it is not looked for
             Some(_) if absent => Now::Unchecked,
             Some(doc) => {
-                // `#L12` and `#L12-L20` name lines, as the web pages of a repository do
-                let line = fragment
-                    .and_then(|f| f.strip_prefix('L'))
-                    .and_then(|f| f.split('-').next())
-                    .and_then(|f| f.parse::<usize>().ok());
-                match line {
-                    Some(line) if doc.info.role != crate::role::DOCUMENT => {
-                        let text = doc.text();
-                        if (1..=text.lines().count()).contains(&line) {
+                // `#L12` and `#L12-L20` name lines, as the web pages of a repository do; `C5` is a column
+                let cited: Option<Vec<usize>> =
+                    fragment.and_then(|f| f.strip_prefix('L')).and_then(|f| {
+                        f.split('-')
+                            .map(|end| end.trim_start_matches('L').split('C').next()?.parse().ok())
+                            .collect()
+                    });
+                match cited {
+                    Some(cited) if doc.info.role != crate::role::DOCUMENT => {
+                        // the line the text ends in; a lone CR ends one too
+                        let last = doc.text().len().checked_sub(1).map_or(0, |at| doc.line(at));
+                        if cited.iter().all(|line| (1..=last).contains(line)) {
                             Now::Held
                         } else {
                             Now::Broken(what("line_out_of_range"))

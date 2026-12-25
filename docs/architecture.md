@@ -1294,20 +1294,23 @@ SEP      = two or more spaces
   of a macro written as a call of something the repository defines, and `name!` of a macro of the repository); a call
   that is written and has no site, of what an expression gives (`f()()`, `t[0]()`); a link to what does not hold all
   that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`), a
-  declaration without a body (`no body`), a value that is called (`callback`) or a class whose base is not linked; a
+  declaration without a body (`no body`), a value that is called (`callback`) or a class that extends what no link
+  leads to (a constant, a function, an expression; any base in JavaScript and Python, whose index stores none); a
   link that does not rule out what it does not name, by the rule that leaves a line of `users` open, or that ends at
   an import or export, which a chain still runs through; a part of a walked definition the parser could make no sense
   of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
   `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
-  constructor, the initializers of its fields and those of what it extends, and a chain runs through them. `no path`
-  is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration, property
-  access), and code that a derive or an attribute adds, are not followed. Nor are: what loading a module runs; a call of
-  what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`, `!` or `?.` between
-  (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace body; a function
-  passed by a name the index did not link, one of another package aside, where the call it is passed to is not open; and
-  a path dependency renamed with quoted keys. `outline` lists the
-  definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
-  language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
+  constructor (`__new__` too in Python), the initializers of its fields and those of what it extends, and a chain runs
+  through them. Where a chain starts at a class whose base is not linked, the open end is the line of the class. `no
+  path` is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration,
+  property access), and code that a derive, a decorator or an attribute adds, are not followed. Nor are: what loading a
+  module runs; a call of what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`,
+  `!` or `?.` between (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace
+  body; a function passed by a name the index did not link, one of another package aside, where the call it is passed to
+  is not open; and a path dependency renamed with quoted keys. `outline` lists the definitions of a file without locals,
+  imports, fields and variants, and the headings of a document; of a file no
+  language indexes it says `not read (language not indexed)`. `outline` lists what the index parsed: a definition inside
+  a part that does not parse can be missing, and no line says so. In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
@@ -1320,7 +1323,10 @@ SEP      = two or more spaces
   document's folder, is no drift; one that a changed or new file
   may satisfy is `not answered`, and so is, of an unchanged document too, a code span `path#name` whose file is beside
   the document alone; one written in another case than the disk has says `case differs`. A file or folder that the
-  graph holds and the disk no longer has is `file not found`. `#L3-L99` is checked by its first line alone. Images,
+  graph holds and the disk no longer has is `file not found`. Each line a `#L` fragment
+  names is looked for (`#L1-L9`, `#L1-9`, `#L1C2-L9C3`), whichever end comes first; columns are not. `path:A-B` and
+  `path:line:column` are not read as line references: the index takes them for paths that leave the repository, so
+  `drift` says nothing of them and `uses` lists them as `external`. Images,
   HTML links, links that end with `/` or carry `?query`, and root-relative ones (`/docs/x.md`) are no references of
   `drift`, so `no drift` says nothing of them. `uses` of a document, or of `PATH:N`, lists the links written there,
   one to something the graph does not hold as `not linked` and a `path#name` or `path:N` beside it as `not checked`.

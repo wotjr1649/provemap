@@ -13,6 +13,8 @@ pub(super) struct Lex {
     pub errors: Vec<(usize, usize)>,
     /// Object patterns of JavaScript and TypeScript: a name bound there is a member of what is taken apart.
     pub patterns: Vec<(usize, usize)>,
+    /// Where the names of the classes with a base start, in JavaScript and Python, whose adapters store none.
+    pub based: Vec<usize>,
 }
 
 /// The range that holds `offset`, of ranges that are in order and apart: a binary search, since a file can hold a
@@ -87,6 +89,17 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
             }
             "token_tree" => lex.macros.push(range),
             "object_pattern" => lex.patterns.push(range),
+            // `extends` of JavaScript, and the list of bases of Python
+            "class_heritage" | "argument_list"
+                if node.child(0).is_some_and(|c| c.kind() == "extends")
+                    || node.named_child_count() > 0
+                        && node
+                            .parent()
+                            .is_some_and(|p| p.kind() == "class_definition") =>
+            {
+                let name = node.parent().and_then(|p| p.child_by_field_name("name"));
+                lex.based.extend(name.map(|name| name.start_byte()));
+            }
             "ERROR" => lex.errors.push(range),
             _ => {}
         }

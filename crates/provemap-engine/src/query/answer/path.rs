@@ -86,7 +86,17 @@ pub(super) fn find(
             });
         }
         if start.kind == "class" {
-            starts.extend(constructed(files, &mut owners, &start, &inside)?.0);
+            let (more, unknown) = constructed(files, &mut owners, &start, &inside)?;
+            starts.extend(more);
+            if unknown && let Some((_, _, _, name, _)) = item(files.c, &start)? {
+                open.push(Open {
+                    path: start.path.clone(),
+                    start: Some(name),
+                    reason: "not proven",
+                    hops: 0,
+                    names_goal: false,
+                });
+            }
         }
     }
     let mut frontier = starts.clone();
@@ -598,7 +608,7 @@ fn owned(c: &Connection, owners: &mut Owners, key: &Key) -> Result<Vec<EdgeRow>>
 }
 
 /// What runs when one of `class` is made, besides what it holds itself: its constructor and the initializers of its
-/// fields, and the same of what it extends. `true` where what it extends is not linked and may be of the repository.
+/// fields, and the same of what it extends. `true` where what it extends is not all linked and may be of the repository.
 fn constructed(
     files: &mut Files,
     owners: &mut Owners,
@@ -616,7 +626,7 @@ fn constructed(
             .prepare_cached(
                 "SELECT kind, qualified_name, ordinal, item_start, name_start FROM symbols
                  WHERE path = ?1 AND parent_kind = 'class' AND parent_qualified_name = ?2
-                     AND (kind = 'property' OR name IN ('constructor', '__init__'))
+                     AND (kind = 'property' OR name IN ('constructor', '__init__', '__new__'))
                  ORDER BY item_start",
             )?
             .query_map(params![class.path, class.qualified_name], |r| {
@@ -639,10 +649,12 @@ fn constructed(
                 });
             }
         }
+        let mut linked = false;
         for edge in owned(c, owners, &class)? {
             if edge.kind != "extends" {
                 continue;
             }
+            linked = true;
             let targets = edge_targets(c, &edge)?;
             if targets.is_empty() {
                 unknown |= match edge.reason.as_deref() {
@@ -656,10 +668,20 @@ fn constructed(
                 };
             }
             for to in targets {
+                // a constant or a function that is extended stands for a class no link leads to
+                unknown |= to.kind != "class";
                 if to.kind == "class" && !classes.contains(&to) {
                     classes.push(to);
                 }
             }
+        }
+        // a base no edge stands for: an expression in TypeScript (`super:*`), any base in JavaScript and Python
+        if let Some((_, attributes, _, name, _)) = item(c, &class)? {
+            unknown |= attributes.contains("\"super:*\"")
+                || !linked
+                    && files.load(&class.path)?.is_ok_and(|doc| {
+                        !doc.changed && files.lex(&doc).based.contains(&offset(name))
+                    });
         }
     }
     members.extend(classes.split_off(1));
