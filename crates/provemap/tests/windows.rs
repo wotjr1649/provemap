@@ -3439,12 +3439,11 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
             "use a_lib::Foo;\nuse a_lib as renamed;\npub fn run() { a_lib::helper(); }\n\
              pub fn through() { renamed::helper(); }\npub fn other_name() { other::helper(); }\n\
              pub fn imported() { Foo::new(); }\npub fn block() { use a_lib::second; second(); }\n\
-             pub fn leaves() { log::warn(); drop(1); std::process::exit(0); }\n\
+             pub fn leaves() { log::info(); drop(1); std::process::exit(0); }\n\
              pub fn printed() { println!(\"{:?}\", a_lib::helper()); }\n\
              pub fn show<X>(x: X) { println!(\"{}{}\", x.name(), x.name::<u8>()); }\n\
              pub fn wraps() { println!(\"{:?}{}\", Some(1), 2.to_string()); }\n\
-             pub mod g {\n    use a_lib::*;\n    pub fn globbed() { drop(1); second(); }\n}\n\
-             pub fn logs() { log::info(); }\n",
+             pub mod g {\n    use a_lib::*;\n    pub fn globbed() { drop(1); second(); }\n}\n",
         ),
         (
             "package.json",
@@ -3479,8 +3478,6 @@ fn explore_path_keeps_open_a_call_into_the_workspace_or_inside_a_macro() {
             "a macro may define it  b/src/lib.rs:10  ",
         ),
         ("globbed -> second", "external  b/src/lib.rs:14  "),
-        // a call through any declared dependency of a name the repository defines
-        ("logs -> helper", "external  b/src/lib.rs:16  "),
         ("bare -> shout", "external  web/b/index.ts:4  "),
         ("spaced -> shout", "external  web/b/index.ts:5  "),
     ] {
