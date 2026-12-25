@@ -3428,6 +3428,27 @@ fn explore_impact_says_no_user_of_nothing_with_a_file_not_read() {
     f.run("index");
     let (_, impact) = f.explore("target", "impact");
     assert!(impact.contains("\nno user (1):\n  mid  "), "{impact}");
+    // a program past the size cap is not linked, and is looked through as text
+    for (call, said) in [
+        ("other();", "\nno user (1):\n  mid  "),
+        (
+            "mid();",
+            "\nno linked user, a member or named on other lines: 1: mid\n",
+        ),
+    ] {
+        let big = format!(
+            "{}void f(void) {{ {call} }}\n",
+            "// filler\n".repeat(500_000)
+        );
+        f.files(&[("gen/big.c", &big)]);
+        let (_, impact) = f.explore("target", "impact");
+        assert!(impact.contains(said), "{call}: {impact}");
+        assert!(
+            impact.contains("\nnot read (too_large): gen/big.c\n"),
+            "{impact}"
+        );
+    }
+    fs::remove_file(f.0.join("한글").join("gen/big.c")).unwrap();
     f.files(&[("src/late.ts", "import { mid } from \"./mid\";\nmid();\n")]);
     let locked = fs::OpenOptions::new()
         .read(true)
@@ -3454,17 +3475,26 @@ fn explore_cuts_a_text_answer_as_the_places_of_users() {
     let code = "fn f() {\n    g(APP_HOME);\n    // APP_HOME\n    h(\"APP_HOME\");\n}\n";
     f.files(&[("docs/guide.md", &documented), ("src/lib.rs", code)]);
     f.run("index");
-    // the lines that only name it give their source first, and by their numbers all of them fit
+    // source lines go from the end, as many as the budget needs, and no line goes while all the numbers fit
     let (_, answer) = f.explore("APP_HOME", "users");
     for expected in [
         "src/lib.rs\n  f  2  text  g(APP_HOME);\n",
-        "\ndocs/guide.md\n  -  1,2,3,",
+        "  text  - `APP_HOME` 0\n",
         ",399,400  text\n",
         "\ncut: dropped source lines;",
     ] {
         assert!(answer.contains(expected), "{expected:?}\n{answer}");
     }
     assert!(!answer.contains("\nomitted "), "{answer}");
+    // past that, the lines that only name it go from the end, again only as many as needed
+    let longer: String = (0..2000).map(|i| format!("- `APP_HOME` {i}\n")).collect();
+    f.files(&[("docs/guide.md", &longer)]);
+    let (_, answer) = f.explore("APP_HOME", "users");
+    for expected in ["\ndocs/guide.md\n  -  1,2,3,", "\nomitted 0 uses, "] {
+        assert!(answer.contains(expected), "{expected:?}\n{answer}");
+    }
+    assert!(answer.len() > 3000 && !answer.contains(",2000"), "{answer}");
+    f.files(&[("docs/guide.md", &documented)]);
     f.files(&[("tests/t.rs", &format!("fn t() {{\n{tested}}}\n"))]);
     let (_, answer) = f.explore("APP_HOME", "users");
     for expected in [

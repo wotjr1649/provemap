@@ -8,7 +8,7 @@ use super::source::{Doc, Files, Info, Warnings};
 use super::*;
 use crate::detect::{Kind, detect, kind_of};
 use crate::discover::{Admission, Rules, refusal_of};
-use crate::index::Extractor;
+use crate::index::{Decoded, Extractor, decode};
 use crate::role;
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -123,7 +123,12 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             }
             // What holds no text holds no use.
             "binary" | "missing" => {}
-            _ if quoted || is_source(path) => found.warnings.unread(path, reason),
+            _ if quoted || is_source(path) => {
+                if reason == "too_large" {
+                    found.large.push(path.clone());
+                }
+                found.warnings.unread(path, reason);
+            }
             _ => {}
         }
     }
@@ -146,6 +151,9 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
                 if stored.get(&path).is_none_or(|i| i.role != role::DATA) || is_source(&path) {
                     found.warnings.stale |= files.changed_since(&path, why)?;
                     found.warnings.unread(&path, why);
+                    if why == "too_large" {
+                        found.large.push(path);
+                    }
                 }
             }
         }
@@ -732,6 +740,9 @@ fn named<'t, 'n: 't>(
     words.chain(others)
 }
 
+/// The most of a program past the size cap that a name is looked for in.
+const SEARCHED: u64 = 128 << 20;
+
 /// Splits the functions on the way of an impact walk that have no linked user: `no user` when the only lines that
 /// name them define something, else an open end of the walk.
 pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Result<()> {
@@ -763,7 +774,27 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
     }
     // `no user` only where each place that names it is the name of a definition the graph has there, which of a file
     // that changed is none, and where nothing that may hold another place is left unread
-    let blind = found.warnings.blind();
+    let mut blind = found.warnings.index_unknown
+        || (found.warnings.unread.keys()).any(|why| {
+            !matches!(
+                why.as_str(),
+                "missing" | "language not indexed" | "too_large"
+            )
+        });
+    // a program past the size cap is not linked, and is looked through as text for the names
+    let mut past_cap = HashSet::new();
+    if !ends.is_empty() {
+        for path in &found.large {
+            let file = files.root.read_up_to(path, SEARCHED);
+            match file.map(|file| decode(&file.bytes)) {
+                Ok(Decoded::Text { text, .. }) => {
+                    past_cap.extend(named(&text, &names).map(|(_, name)| name));
+                }
+                _ => blind = true,
+            }
+        }
+    }
+    found.blind = blind;
     let mut defined = files
         .c
         .prepare_cached("SELECT path, name_start FROM symbols WHERE name = ?1")?;
@@ -774,6 +805,7 @@ pub(super) fn ends(files: &mut Files, lone: Vec<Key>, found: &mut Places) -> Res
             .collect::<rusqlite::Result<_>>()?;
         lone.push(
             !blind
+                && !past_cap.contains(def.name.as_str())
                 && (named_at.get(def.name.as_str()).into_iter().flatten()).all(|&(doc, at)| {
                     !doc.changed && definitions.contains(&(doc.path.clone(), at))
                 }),

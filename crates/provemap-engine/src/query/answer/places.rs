@@ -61,6 +61,10 @@ pub(super) struct Places {
     pub no_user: Vec<String>,
     /// Functions on the way with no linked user that other lines name.
     pub open_ends: BTreeSet<String>,
+    /// Programs past the size cap, which no link and no text answer is read from.
+    pub large: Vec<String>,
+    /// Something that may hold a use of one of those functions was not looked into.
+    pub blind: bool,
     /// Matches in data files, which are counted and never quoted: lines and files.
     pub data: (usize, usize),
     /// Lines where a member follows the name of a module from outside the repository: another item.

@@ -222,7 +222,7 @@ fn merge<K: PartialEq>(rows: &mut Vec<(K, Vec<usize>)>, key: K, line: usize) {
 /// Counts per level, then per file or directory.
 type Counted = BTreeMap<&'static str, BTreeMap<String, usize>>;
 
-/// A line of a use with its number among all the lines, and among those that are or may be uses.
+/// A line of a use with its number among all the lines, and among those that only name it.
 type Numbered<'a> = (usize, usize, &'a LineAt);
 
 struct Rendered<'a> {
@@ -277,19 +277,16 @@ impl<'a> Rendered<'a> {
     fn uses(&mut self, several: bool) {
         let found = self.found;
         let mut files: BTreeMap<(u8, &str), Vec<Numbered>> = BTreeMap::new();
-        // `j` counts the lines that are or may be uses
+        // `j` counts the lines that only name it, which a text answer has among its rows
         let mut j = 0;
         for (i, (at, used)) in found.uses.iter().enumerate() {
             files.entry((at.0, &at.1)).or_default().push((i, j, at));
-            j += usize::from(!used.other);
+            j += usize::from(used.other);
         }
         for (rank, path) in found.imports.keys() {
             files.entry((*rank, path)).or_default();
         }
-        let total = found.uses.len();
-        // The lines that only name it, which a text answer has among the others, give their source first and all at
-        // once, as such lines have none under `users`; the rest give theirs from the end.
-        let sourced = j + found.open.len() + usize::from(j < total);
+        let (total, others) = (found.uses.len(), j);
         for ((rank, path), lines) in files {
             let mut rows = vec![];
             let mut merged: Vec<((String, String), Vec<usize>)> = vec![];
@@ -303,21 +300,22 @@ impl<'a> Rendered<'a> {
                 } else {
                     used.level.to_owned()
                 };
-                if used.other && self.cut.mentions > 0 {
+                // under `users` such lines are all left out at once; here they go from the end, as needed
+                if used.other && j + self.cut.mentions >= others {
                     self.omitted.1 += 1;
                     continue;
                 }
-                if used.test && self.counts(used.level) {
+                if used.test && !used.other && self.counts(used.level) {
                     self.count_test(used.level, path);
                     continue;
                 }
-                if used.test && used.level == "text" && self.done(&Turn::ByNumber) {
+                if used.test && !used.other && used.level == "text" && self.done(&Turn::ByNumber) {
                     self.listed.insert(path);
                     self.by_number.entry((rank, path)).or_default().push(at.2);
                     continue;
                 }
                 if i >= total - self.cut.direct {
-                    self.omit(used.level, 1);
+                    self.omit(if used.other { "document" } else { used.level }, 1);
                     // a text line has no link: it is counted per directory, as other unlinked lines are
                     if used.level.starts_with("text") {
                         let directory = at.1.rsplit_once('/').map_or(".", |d| d.0);
@@ -335,12 +333,7 @@ impl<'a> Rendered<'a> {
                 } else {
                     named.join(",")
                 };
-                let bare = if used.other {
-                    self.cut.source > 0
-                } else {
-                    j + self.cut.source >= sourced
-                };
-                if bare {
+                if i >= total + found.open.len() - self.cut.source {
                     merge(&mut merged, (owner, level), at.2);
                 } else {
                     let owner = name_token(&owner);
@@ -554,7 +547,7 @@ impl<'a> Rendered<'a> {
         }
         let ends = &found.open_ends;
         if !ends.is_empty() {
-            let what = if found.warnings.blind() {
+            let what = if found.blind {
                 "no linked user, and not every file was read"
             } else {
                 "no linked user, a member or named on other lines"
@@ -733,15 +726,16 @@ pub(super) fn fit(head: &str, found: &Places, view: Option<View>, budget: usize)
     // what the stage `other lines` has to drop
     let mentioned = !found.mentions.is_empty()
         || !found.imports.is_empty()
-        || found.uses.values().any(|u| u.other)
         || found.open.values().any(|o| o.test && o.level == "import");
+    // and, of a text answer, the rows that only name it
+    let others = found.uses.values().filter(|u| u.other).count();
     let steps: [Step; 10] = [
         (|c| &mut c.source, found.uses.len() + found.open.len()),
         (|c| &mut c.names, found.uses.len()),
         (|c| &mut c.indirect, found.indirect.len()),
         // The lists of the walk go with the indirect users they are about.
         (|c| &mut c.walk, walk),
-        (|c| &mut c.mentions, usize::from(mentioned)),
+        (|c| &mut c.mentions, others.max(usize::from(mentioned))),
         (|c| &mut c.tests, IN_TURN.len()),
         (|c| &mut c.possible, possible),
         (|c| &mut c.test_files, test_files.len()),

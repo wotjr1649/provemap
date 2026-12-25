@@ -103,14 +103,6 @@ impl Warnings {
             && self.queued.is_empty()
             && !self.index_unknown
     }
-
-    /// Whether a use may be in what was not read: a file that could not be read, or a tracked one the git index would
-    /// have named. A file that is gone holds none, and one in a language nothing indexes is read as text.
-    pub fn blind(&self) -> bool {
-        self.index_unknown
-            || (self.unread.keys())
-                .any(|why| !matches!(why.as_str(), "missing" | "language not indexed"))
-    }
 }
 
 pub(super) struct Files<'a> {

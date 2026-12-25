@@ -1258,7 +1258,7 @@ SEP      = two or more spaces
   rows below it agree. A proven import is one row per file with its line numbers. The lines of a name without a
   definition are not open places: they are rows under their files, level `text`, as in a view. Such an answer claims
   nothing and is cut as one of `users` is: a line that holds the name only in a comment, string, document or import
-  is counted under O, those lines give their source first and all together and go at the stage `other lines`, test
+  is counted under O; at the stage `other lines` such lines go from the end, only as many as the answer needs, test
   lines are listed by number and then counted per file, and the rest are counted per directory. Where an import that is
   not proven gives the name another one (`import a as b`, `from m import a as b`, `use a as b`, `{a: b}` taken from
   `import()` or `require()`), that file is searched for the other name too: its lines are open rows, level as the
@@ -1300,7 +1300,8 @@ SEP      = two or more spaces
   indexes, and it is no member: a constructor, a `drop` or a method can run without its name on a line. A document
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
   file that could hold a use is not read, or the tracked files are unknown, no function is under `no user` and the
-  others' line says `not every file was read`. `drift` lists the unresolved references of a document,
+  others' line says `not every file was read`. A program past the size cap is looked through as text for the names
+  first, up to 128 MiB, and counts as read for this. `drift` lists the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
   binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
