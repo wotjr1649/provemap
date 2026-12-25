@@ -201,6 +201,21 @@ impl<'a> Files<'a> {
         })
     }
 
+    /// Whether a file the graph holds, which is not read now for `why`, has changed by that: it is past the size cap,
+    /// or no encoding reads it and one did when it was indexed. One that cannot be opened proves nothing.
+    pub fn changed_since(&self, path: &str, why: &str) -> Result<bool> {
+        if !matches!(why, "too_large" | "unsupported_encoding") {
+            return Ok(false);
+        }
+        let indexed: Option<String> = self
+            .c
+            .prepare_cached("SELECT parse_status FROM files WHERE path = ?1")?
+            .query_row([path], |r| r.get(0))
+            .optional()?;
+        // the graph also holds files that no encoding reads
+        Ok(indexed.is_some_and(|status| status != why))
+    }
+
     /// The file when its stored facts still hold; a warning names it when they do not.
     pub fn check(&mut self, path: &str, warnings: &mut Warnings) -> Result<Option<Arc<Doc>>> {
         Ok(match self.load(path)? {
@@ -211,6 +226,7 @@ impl<'a> Files<'a> {
             }
             // A link from a file that is gone says nothing now.
             Err(why) => {
+                warnings.stale |= self.changed_since(path, why)?;
                 warnings.unread(path, why);
                 None
             }

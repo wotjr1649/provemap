@@ -2817,6 +2817,70 @@ fn explore_names_a_file_that_was_text_and_is_binary_now() {
 }
 
 #[test]
+fn explore_says_stale_where_a_file_it_holds_is_no_text_any_more() {
+    for why in ["unsupported_encoding", "too_large"] {
+        let f = Fixture::new();
+        f.files(&[
+            ("src/t.ts", "export function target() {}\n"),
+            (
+                "src/v.ts",
+                "import { target } from \"./t\";\nexport function caller() {\n  target();\n}\n",
+            ),
+            ("docs/d.md", "[c](../src/v.ts#caller)\n"),
+        ]);
+        f.run("index");
+        let bytes = match why {
+            "too_large" => vec![b' '; 5 << 20],
+            _ => SEGMENT.to_vec(),
+        };
+        fs::write(f.0.join("한글/src/v.ts"), bytes).unwrap();
+        for (query, view) in [
+            ("target", "users"),
+            ("target", ""),
+            ("caller", "uses"),
+            ("src/v.ts", "outline"),
+            ("caller -> target", "path"),
+            ("docs", "drift"),
+            ("nosuchname_xy", ""),
+        ] {
+            let (_, said) = f.explore(query, view);
+            assert!(said.contains("graph 1, stale\n"), "{said}");
+            assert!(
+                said.contains(&format!("not read ({why}): src/v.ts")),
+                "{said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn explore_takes_what_it_cannot_read_and_never_could_for_unchanged() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    f.files(&[
+        ("src/t.ts", "export function target() {}\n"),
+        ("src/latin.ts", ""),
+        ("src/locked.ts", "// target\n"),
+    ]);
+    // no encoding reads it, when it is indexed as later
+    fs::write(f.0.join("한글/src/latin.ts"), b"// caf\xe9 target\n").unwrap();
+    f.run("index");
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(f.0.join("한글/src/locked.ts"))
+        .unwrap();
+    for (query, view) in [("target", "users"), ("src/latin.ts", "outline")] {
+        let (_, said) = f.explore(query, view);
+        assert!(said.contains("graph 1, current\n"), "{said}");
+        assert!(said.contains("src/latin.ts"), "{said}");
+    }
+    let (_, users) = f.explore("target", "users");
+    assert!(users.contains("src/locked.ts"), "{users}");
+    drop(locked);
+}
+
+#[test]
 fn explore_says_which_folder_it_could_not_list() {
     use std::os::windows::fs::OpenOptionsExt;
     // what lets a folder be opened at all

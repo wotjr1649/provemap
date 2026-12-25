@@ -143,6 +143,7 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
             Err("missing") => {}
             Err(why) => {
                 if stored.get(&path).is_none_or(|i| i.role != role::DATA) || is_source(&path) {
+                    found.warnings.stale |= files.changed_since(&path, why)?;
                     found.warnings.unread(&path, why);
                 }
             }
