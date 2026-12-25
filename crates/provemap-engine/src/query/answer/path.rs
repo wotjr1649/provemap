@@ -91,6 +91,7 @@ pub(super) fn find(
     }
     let mut frontier = starts.clone();
     let mut seen: HashSet<Key> = starts.iter().cloned().collect();
+    let mut walked = vec![];
     let mut shortest = None;
     let mut hops = 0;
     // Layer by layer: up to the longest route that is wanted, and to the end when B is not reached.
@@ -107,6 +108,7 @@ pub(super) fn find(
                     next.push(link.to.clone());
                 }
             }
+            walked.push((key.clone(), hops));
             nodes.insert(key, Node { links });
         }
         hops += 1;
@@ -116,6 +118,12 @@ pub(super) fn find(
         let Some(goal) = to.defs.first() else {
             return Ok(Found::None);
         };
+        // only an answer without a route gives open ends, and what no site says is found by parsing each file walked
+        for (key, hops) in walked {
+            if !HOLDERS.contains(&key.kind.as_str()) {
+                open.extend(unwritten(files, &key, hops)?);
+            }
+        }
         return ends(files, open, &goal.key.path, warnings);
     };
     let mut routes = routes(&nodes, &starts, &goals, shortest + LONGER);
@@ -193,7 +201,6 @@ fn out_of(
     let edges = if HOLDERS.contains(&key.kind.as_str()) {
         owned(c, owners, key)?
     } else {
-        open.extend(unwritten(files, key, hops)?);
         super::uses::within(c, key)?
     };
     for edge in edges {
