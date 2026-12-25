@@ -1288,6 +1288,9 @@ SEP      = two or more spaces
 - **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
   string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
   a changed file, and alone it makes no answer `stale`. One that is small enough now is one the index has not taken in.
+- **A new file an index would not take** is judged as the index judges it (§8), at one place: one that holds no text is
+  not searched, and a query that names such a file by its path says why the graph has none of it (`binary`,
+  `too_large`), not `new since indexed`.
 - **A lone CR** ends a line, but the parser ends no comment at it: in a file with such line ends, code after a line
   comment is listed as a comment line. Not fixed: the indexer parses the file the same way.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is
@@ -1331,9 +1334,9 @@ SEP      = two or more spaces
   Of the lines a TypeScript or JavaScript class holds itself (in JavaScript those of its constructor and fields are
   among them), a chain that comes to the class, by naming it or by making one, runs all but what is known not to run so:
   a `static` block, the value of a `static` field, a decorator, the computed key of a member and the heritage clause,
-  which run when the class is defined, and the body of a method and a function that a field only holds, which run when
-  called. A chain that comes to a field runs none of its decorators. A chain that starts at the class has every line it
-  holds.
+  which run when the class is defined, and all of a method that is not the constructor and of a function that a field
+  only holds, parameters and their defaults included, which run when called. A chain that comes to a field runs none of
+  its decorators. A chain that starts at the class has every line it holds.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is

@@ -380,12 +380,13 @@ pub(super) fn not_indexed(files: &Files, path: &str, warnings: &mut Warnings) ->
     }) {
         Some(why) => why,
         None => match Rules::new(files.root).admit(path) {
-            Admission::Admitted if super::text::holds_no_text(files.root, path) => {
-                "binary".to_owned()
-            }
-            // it was there, and held no text or could not be found
-            Admission::Admitted if held_before => "changed since indexed".to_owned(),
-            Admission::Admitted => "new since indexed".to_owned(),
+            // one an index would not take is not said to wait for one
+            Admission::Admitted => match super::disk::refused(files.root, path) {
+                Some(why) => why.to_owned(),
+                // it was there, and held no text or could not be found
+                None if held_before => "changed since indexed".to_owned(),
+                None => "new since indexed".to_owned(),
+            },
             Admission::Ignored => "ignored".to_owned(),
             Admission::Skipped(why) => why.as_str().to_owned(),
             Admission::Unavailable => "unavailable".to_owned(),

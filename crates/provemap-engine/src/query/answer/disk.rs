@@ -33,15 +33,24 @@ pub(super) fn compare(c: &Connection, root: &Root, warnings: &mut Warnings) -> R
         })
         .map(|(path, ..)| path.as_str())
         .collect();
-    let added: Vec<&str> = admitted
+    let added: Vec<(&str, Option<&str>)> = admitted
         .par_iter()
         .map(String::as_str)
-        .filter(|path| !known.contains(path) && taken(root, path))
+        .filter(|path| !known.contains(path))
+        .map(|path| (path, refused(root, path)))
         .collect();
-    differs.extend(added);
+    differs.extend(added.iter().filter(|new| new.1.is_none()).map(|new| new.0));
     warnings.stale |= !differs.is_empty();
     warnings.differs = differs.into_iter().map(str::to_owned).collect();
-    Ok(admitted)
+    // a new file that holds no text holds no use: no answer reads it. One past the cap is read as text (§14)
+    let binary: HashSet<String> = (added.iter())
+        .filter(|new| new.1 == Some("binary"))
+        .map(|new| new.0.to_owned())
+        .collect();
+    Ok(admitted
+        .into_iter()
+        .filter(|path| !binary.contains(path))
+        .collect())
 }
 
 /// Whether a file the graph holds with this size, write time and content is another one now.
@@ -60,19 +69,27 @@ fn changed(root: &Root, path: &str, (size, mtime): (i64, i64), held: &str) -> bo
     !root.read(path).is_ok_and(|file| hash(&file.bytes) == held)
 }
 
-/// Whether an index would take a file the graph does not hold: not a link, a placeholder, a binary file or one past
-/// the size cap.
-fn taken(root: &Root, path: &str) -> bool {
+/// Why an index would not take a file the graph does not hold, as the index records it; `None` when it would. The one
+/// place that decides it of a new file.
+pub(super) fn refused(root: &Root, path: &str) -> Option<&'static str> {
     let settings = crate::settings::get();
-    let fits = std::fs::symlink_metadata(root.path().join(path)).is_ok_and(|meta| {
-        refusal_of(&meta).is_none()
-            && meta.is_file()
-            && meta.len() <= settings.graph.inputs.max_file_bytes
-    });
-    fits && match root.head(path, settings.graph.inputs.binary_probe_bytes) {
-        Ok(head) => !is_binary(&head),
-        Err(ReadError::Refused(_)) => false,
-        Err(ReadError::Io(_)) => true,
+    let Ok(meta) = std::fs::symlink_metadata(root.path().join(path)) else {
+        return Some("missing");
+    };
+    if let Some(refusal) = refusal_of(&meta) {
+        return Some(refusal.as_str());
+    }
+    if !meta.is_file() {
+        return Some("not_a_file");
+    }
+    if meta.len() > settings.graph.inputs.max_file_bytes {
+        return Some("too_large");
+    }
+    match root.head(path, settings.graph.inputs.binary_probe_bytes) {
+        Ok(head) => is_binary(&head).then_some("binary"),
+        Err(ReadError::Refused(refusal)) => Some(refusal.as_str()),
+        // one that cannot be opened now is one the index has yet to take in
+        Err(ReadError::Io(_)) => None,
     }
 }
 

@@ -4220,28 +4220,43 @@ fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
     let f = Fixture::new();
     let made = ["built", "given", "field", "value", "keyed", "iife"];
     let not = [
-        "held", "iterated", "defined", "stored", "nested", "computed",
+        "held",
+        "iterated",
+        "defined",
+        "stored",
+        "nested",
+        "computed",
+        "handed",
+        "set",
+        "kept",
+        "yielded",
+        "awaited",
+        "generated",
     ];
-    let lib: String = (made.iter().chain(&not))
+    let lib: String = (made.iter().chain(&not).chain(&["quoted", "within"]))
         .map(|name| format!("export function {name}() {{}}\n"))
         .collect();
     f.files(&[
         ("src/lib.js", lib.as_str()),
         (
             "src/box.js",
-            "import { built, given, field, value, keyed, iife, held, iterated, defined, stored, nested, computed } \
-             from \"./lib\";\n\
+            "import { built, given, field, value, keyed, iife, quoted, within, held, iterated, defined, stored, \
+             nested, computed, handed, set, kept, yielded, awaited, generated } from \"./lib\";\n\
              export class Box {\n  constructor(a = given()) { built(); }\n  x = field();\n  [computed()] = value();\n  \
              o = { [keyed()]: 1 };\n  i = (() => iife())();\n  h = () => held();\n  \
              [Symbol.iterator]() { iterated(); }\n  static { defined(); class In { constructor() { nested(); } } new In(); }\n  \
-             static \"s\" = stored();\n}\n\
-             export function make() { return new Box(); }\n",
+             static \"s\" = stored();\n  [\"m\"](a = handed()) {}\n  set [\"p\"](v = set()) {}\n  \
+             static \"t\"(a = kept()) {}\n  *[\"g\"](a = yielded()) {}\n  async \"a\"(a = awaited()) {}\n  \
+             w = function* (a = generated()) {};\n}\n\
+             export class Q { \"constructor\"(a = quoted()) { within(); } }\n\
+             export function make() { new Q(); return new Box(); }\n",
         ),
         // no `extends` of or into a JavaScript class is linked; of a TypeScript one the base's own lines are walked too
         (
             "src/sub.ts",
             "export function handed() {}\nexport class Kept { [key()] = handed(); }\n\
-             export class Sub extends Kept {}\nexport function makeSub() { return new Sub(); }\n",
+             export class Sub extends Kept {}\nexport function makeSub() { return new Sub(); }\n\
+             export function param() {}\nclass Held { [\"m\"](x = param()) {} }\nexport function mkHeld() { new Held(); }\n",
         ),
     ]);
     f.run("index");
@@ -4255,6 +4270,13 @@ fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
             let (_, path) = f.explore(&format!("{query} -> {name}"), "path");
             assert!(path.contains("\nroute 1 of "), "{query} {name}: {path}");
         }
+    }
+    let (_, path) = f.explore("mkHeld -> param", "path");
+    assert!(path.contains("\nno linked path from "), "{path}");
+    // a constructor keeps all of itself, under a quoted name too
+    for name in ["quoted", "within"] {
+        let (_, path) = f.explore(&format!("make -> {name}"), "path");
+        assert!(path.contains("\nroute 1 of "), "{name}: {path}");
     }
     for name in not {
         let (_, path) = f.explore(&format!("make -> {name}"), "path");
@@ -5178,8 +5200,20 @@ fn explore_reads_no_change_into_what_an_index_leaves_out() {
     // a new file the index would not take is none either
     fs::write(root.join("late.png"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
     fs::write(root.join("late.ts"), "// filler\n".repeat(600_000)).unwrap();
+    fs::write(root.join("new.ts"), b"\0target\n").unwrap();
     f.files(&[("late.log", "ran\n"), ("out/late.rs", "\n")]);
     current_everywhere(&f, &[("target", "users"), ("target", "")]);
+    // what holds no text holds no use; a file named by its path says why the graph has none of it, as after an index
+    let (_, users) = f.explore("target", "users");
+    assert!(!users.contains("new.ts"), "{users}");
+    for (path, why) in [("new.ts", "binary"), ("late.ts", "too_large")] {
+        let (_, answer) = f.explore(path, "outline");
+        assert!(
+            answer.contains(&format!("\nnot indexed ({why}): {path}\n")),
+            "{answer}"
+        );
+        current_everywhere(&f, &[(path, "outline")]);
+    }
     fs::remove_dir(root.join("link")).unwrap();
 }
 

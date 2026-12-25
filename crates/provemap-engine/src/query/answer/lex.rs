@@ -121,15 +121,22 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                 let fixed = node
                     .children(&mut node.walk())
                     .any(|c| c.kind() == "static");
-                // a method's body, and a function that a field only holds, run when they are called
+                // nothing of a method but the constructor, and nothing of a function that a field only holds, runs by
+                // making one: parameters and their defaults run when it is called
                 let part = if kind == "method_definition" {
                     let name = node.child_by_field_name("name");
-                    let made =
-                        !fixed && name.is_some_and(|n| &text[n.byte_range()] == "constructor");
-                    node.child_by_field_name("body").filter(|_| !made)
+                    let made = !fixed
+                        && name.is_some_and(|n| {
+                            text[n.byte_range()].trim_matches(['"', '\'']) == "constructor"
+                        });
+                    Some(node).filter(|_| !made)
                 } else {
                     node.child_by_field_name("value").filter(|v| {
-                        fixed || matches!(v.kind(), "arrow_function" | "function_expression")
+                        fixed
+                            || matches!(
+                                v.kind(),
+                                "arrow_function" | "function_expression" | "generator_function"
+                            )
                     })
                 };
                 lex.apart
