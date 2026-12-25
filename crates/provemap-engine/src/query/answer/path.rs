@@ -210,25 +210,38 @@ fn out_of(
     };
     let language = &doc.info.language;
     let script = matches!(language.as_str(), "typescript" | "javascript");
-    // what a class or a field of TypeScript or JavaScript holds runs when it is defined: a chain that comes to a class
-    // runs the values of its fields alone, one that comes to a field no decorator; one that starts there has every line
-    let come = script && hops > 0;
-    let fields = (come && key.kind == "class").then(|| files.lex(&doc));
-    let name = match come && key.kind == "property" {
-        true => item(c, key)?.map_or(0, |found| found.3),
-        false => 0,
-    };
-    let unbased = script && !edges.iter().any(|e| e.kind == "extends");
+    // what defining a class or a field of TypeScript or JavaScript ran, a chain that comes to it does not run; one that
+    // starts there has every line
+    let (mut apart, mut base) = (vec![], vec![]);
+    let unbased = !edges.iter().any(|e| e.kind == "extends");
+    if script
+        && matches!(key.kind.as_str(), "class" | "property")
+        && let Some((.., start, _, end)) = item(c, key)?
+    {
+        // its own parts only: what stands around it does not spare what it holds
+        let own = |r: &&(usize, usize)| offset(start) <= r.0 && r.1 <= offset(end);
+        let lex = files.lex(&doc);
+        if hops > 0 {
+            let unrun = match key.kind.as_str() {
+                "class" => &lex.apart,
+                _ => &lex.decorators,
+            };
+            apart = unrun.iter().filter(own).collect();
+        }
+        if *heritage && unbased {
+            base = lex.bases.iter().filter(own).collect();
+        }
+    }
+    let within = |parts: &[&(usize, usize)], at| parts.iter().any(|r| r.0 <= at && at < r.1);
     for edge in edges {
         // making one of a class makes what it extends, by the line that says so
         let extends = edge.kind == "extends";
         if extends != *heritage {
             // a base that a call or a value gives is linked to nothing: what making one runs of it is not known
-            if *heritage
-                && unbased
-                && matches!(edge.kind.as_str(), "calls" | "references")
-                && follows(files, &edge.path, edge.start, "extends")?
+            if matches!(edge.kind.as_str(), "calls" | "references")
+                && within(&base, offset(edge.start))
             {
+                base.clear();
                 open.push(Open {
                     path: edge.path,
                     start: Some(edge.start),
@@ -239,14 +252,11 @@ fn out_of(
             }
             continue;
         }
-        if !extends
-            && (edge.start < name
-                || fields.is_some_and(|lex| !within_one(&lex.fields, offset(edge.start))))
-        {
+        if !extends && within(&apart, offset(edge.start)) {
             continue;
         }
         // Java writes what it makes as a type: `new A()`
-        let written = edge.kind == "type_ref" && follows(files, &edge.path, edge.start, "new")?;
+        let written = edge.kind == "type_ref" && written_after_new(files, &edge.path, edge.start)?;
         if !extends
             && !written
             && !matches!(
@@ -499,14 +509,12 @@ fn written_after(files: &mut Files, path: &str, end: i64, marks: &[&str]) -> Res
     }))
 }
 
-/// Whether `word` stands before what starts at `start`, with nothing but the rest of a name between, and for `extends`
-/// parentheses.
-fn follows(files: &mut Files, path: &str, start: i64, word: &str) -> Result<bool> {
+/// Whether `new` stands before what starts at `start`, with nothing but the rest of a name between.
+fn written_after_new(files: &mut Files, path: &str, start: i64) -> Result<bool> {
     Ok(files.load(path)?.is_ok_and(|doc| {
         let before = doc.text().get(..offset(start)).unwrap_or_default();
         let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '.' || c == '_');
-        let open = |c: char| c.is_whitespace() || c == '(' && word == "extends";
-        !doc.changed && before.trim_end_matches(open).ends_with(word)
+        !doc.changed && before.trim_end().ends_with("new")
     }))
 }
 

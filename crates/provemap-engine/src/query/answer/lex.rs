@@ -13,8 +13,13 @@ pub(super) struct Lex {
     pub errors: Vec<(usize, usize)>,
     /// Object patterns of JavaScript and TypeScript: a name bound there is a member of what is taken apart.
     pub patterns: Vec<(usize, usize)>,
-    /// Values of the fields of a class of JavaScript and TypeScript that are not `static`: making one sets them.
-    pub fields: Vec<(usize, usize)>,
+    /// Of the classes of JavaScript and TypeScript: what runs when one is defined, or is held until it is called, and so
+    /// not by making one. Ranges can lie inside one another.
+    pub apart: Vec<(usize, usize)>,
+    /// Decorators, which run when what they stand at is defined and never when it is used.
+    pub decorators: Vec<(usize, usize)>,
+    /// The `extends` clauses of classes.
+    pub bases: Vec<(usize, usize)>,
 }
 
 /// The range that holds `offset`, of ranges that are in order and apart: a binary search, since a file can hold a
@@ -39,6 +44,10 @@ pub(super) fn grammar(language: &str) -> Option<tree_sitter::Language> {
         "java" => tree_sitter_java::LANGUAGE.into(),
         _ => return None,
     })
+}
+
+fn in_class(member: tree_sitter::Node) -> bool {
+    member.parent().is_some_and(|p| p.kind() == "class_body")
 }
 
 /// The classes of `text`. A file that does not parse in time is unparsed as a whole.
@@ -89,14 +98,42 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
             }
             "token_tree" => lex.macros.push(range),
             "object_pattern" => lex.patterns.push(range),
-            "public_field_definition" | "field_definition"
-                if node
-                    .children(&mut node.walk())
-                    .all(|c| c.kind() != "static") =>
+            "decorator" => {
+                lex.decorators.push(range);
+                lex.apart.push(range);
+            }
+            "class_static_block" => lex.apart.push(range),
+            "extends_clause" => lex.bases.push(range),
+            "class_heritage" => {
+                lex.apart.push(range);
+                // of JavaScript the whole of it; TypeScript has a clause of its own for what is extended
+                let typed = |c: tree_sitter::Node| c.kind().ends_with("_clause");
+                if !node.named_children(&mut node.walk()).any(typed) {
+                    lex.bases.push(range);
+                }
+            }
+            "computed_property_name" if node.parent().is_some_and(in_class) => {
+                lex.apart.push(range);
+            }
+            "public_field_definition" | "field_definition" | "method_definition"
+                if in_class(node) =>
             {
-                let value = node.child_by_field_name("value");
-                lex.fields
-                    .extend(value.map(|v| (v.start_byte(), v.end_byte())));
+                let fixed = node
+                    .children(&mut node.walk())
+                    .any(|c| c.kind() == "static");
+                // a method's body, and a function that a field only holds, run when they are called
+                let part = if kind == "method_definition" {
+                    let name = node.child_by_field_name("name");
+                    let made =
+                        !fixed && name.is_some_and(|n| &text[n.byte_range()] == "constructor");
+                    node.child_by_field_name("body").filter(|_| !made)
+                } else {
+                    node.child_by_field_name("value").filter(|v| {
+                        fixed || matches!(v.kind(), "arrow_function" | "function_expression")
+                    })
+                };
+                lex.apart
+                    .extend(part.map(|p| (p.start_byte(), p.end_byte())));
             }
             "ERROR" => lex.errors.push(range),
             _ => {}
@@ -118,7 +155,6 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
         &mut lex.macros,
         &mut lex.errors,
         &mut lex.patterns,
-        &mut lex.fields,
     ] {
         ranges.dedup_by(|next, kept| {
             let within = next.0 < kept.1;

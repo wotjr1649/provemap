@@ -4180,9 +4180,9 @@ fn explore_path_runs_nothing_of_a_definition_by_making_one() {
              export class Plain { constructor() { plain(); } }\n\
              export class A {\n  static \"s\" = held();\n  static { block(); }\n  x = named();\n  [key()] = computed();\n  \
              \"a-b\" = quoted();\n  0 = numbered();\n  constructor(private p = parameter()) {}\n  \
-             @dec(onfield()) y = value();\n  @dec(onmethod()) m() {}\n}\n\
+             @dec(() => onfield()) y = value();\n  @dec(onmethod()) m() {}\n}\n\
              export function mk() { return new A(); }\n\
-             export class M extends mix(Plain) {}\nexport function mkM() { return new M(); }\n",
+             export class M extends /* note */ mix(Plain) {}\nexport function mkM() { return new M(); }\n",
         ),
     ]);
     f.run("index");
@@ -4211,6 +4211,58 @@ fn explore_path_runs_nothing_of_a_definition_by_making_one() {
     // the base a call gives is not linked, and the walk says so where it ends there
     let (_, path) = f.explore("mkM -> mixed", "path");
     assert!(path.contains("\n  text, callback  src/a.ts:17  "), "{path}");
+}
+
+/// JavaScript gives a constructor no symbol, nor a field or a method with a computed or string name: their lines are
+/// the class's own. A chain that comes to the class runs all of them but what is known not to run by making one.
+#[test]
+fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
+    let f = Fixture::new();
+    let made = ["built", "given", "field", "value", "keyed", "iife"];
+    let not = [
+        "held", "iterated", "defined", "stored", "nested", "computed",
+    ];
+    let lib: String = (made.iter().chain(&not))
+        .map(|name| format!("export function {name}() {{}}\n"))
+        .collect();
+    f.files(&[
+        ("src/lib.js", lib.as_str()),
+        (
+            "src/box.js",
+            "import { built, given, field, value, keyed, iife, held, iterated, defined, stored, nested, computed } \
+             from \"./lib\";\n\
+             export class Box {\n  constructor(a = given()) { built(); }\n  x = field();\n  [computed()] = value();\n  \
+             o = { [keyed()]: 1 };\n  i = (() => iife())();\n  h = () => held();\n  \
+             [Symbol.iterator]() { iterated(); }\n  static { defined(); class In { constructor() { nested(); } } new In(); }\n  \
+             static \"s\" = stored();\n}\n\
+             export function make() { return new Box(); }\n",
+        ),
+        // no `extends` of or into a JavaScript class is linked; of a TypeScript one the base's own lines are walked too
+        (
+            "src/sub.ts",
+            "export function handed() {}\nexport class Kept { [key()] = handed(); }\n\
+             export class Sub extends Kept {}\nexport function makeSub() { return new Sub(); }\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, inherited) = f.explore("makeSub -> handed", "path");
+    assert!(
+        inherited.contains("\nroute 1 of 1, 3 hops:\n"),
+        "{inherited}"
+    );
+    for query in ["make", "Box"] {
+        for name in made {
+            let (_, path) = f.explore(&format!("{query} -> {name}"), "path");
+            assert!(path.contains("\nroute 1 of "), "{query} {name}: {path}");
+        }
+    }
+    for name in not {
+        let (_, path) = f.explore(&format!("make -> {name}"), "path");
+        assert!(path.contains("\nno linked path from "), "{name}: {path}");
+    }
+    // a class that a `static` block declares and makes keeps its own lines: what stands around it spares none of them
+    let (_, path) = f.explore("Box -> nested", "path");
+    assert!(path.contains("\nroute 1 of "), "{path}");
 }
 
 /// Naming a class and making one of it are one way into what is asked about, and only making leads on to what it extends.
