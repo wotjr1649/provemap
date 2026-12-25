@@ -1317,7 +1317,9 @@ SEP      = two or more spaces
   heading is listed with the kind `heading`, and what only a file name finds comes after what a name finds. Such an answer may take 12,000 characters, one with a view 4,000.
 - **State:** `building` until the first full pass and discovery are done, and while a pass runs: `.git/HEAD` is then
   in the queue as its stand-in, which is no changed file and is never named. `stale` when files are queued or failed,
-  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`. A file
+  or a file the answer shows differs from the graph. A `stale` or `building` answer does not say `complete`.
+  `changed since indexed` also names a file the index has not taken in yet: one it could not open, when it indexed or
+  for a call that names it in `fresh_paths`, or one that waits for another parse. A file
   or folder that cannot be looked at is `not read (unavailable)`. A file skipped as binary or missing when indexed is
   read again. Where there is no graph yet, `explore` fails and says that the index is not built.
 - **Limits**, known and not handled:
