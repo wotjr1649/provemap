@@ -924,7 +924,11 @@ matches, and an edge that leads only to locals is left out.
 holds is compared with the one on disk. One walk lists the files the ignore rules admit, and each held file is looked up
 by its path, side by side: the listing of a directory can give an old size and write time for a file a writer holds open
 or for one with a second hard link. A file whose size and write time are as indexed is taken for unchanged; one that
-differs is read and hashed, so a file written again with what it held is no change. A file that is gone or holds
+differs is read and hashed, so a file written again with what it held is no change. The indexer gives the row of such a
+file the new size and write time once it has read it (§3): with a server when the watcher reports it, without one at the
+next `provemap index`. Until then every answer reads and hashes it again: on the CodeGraph tree with all 2,018 files
+written again and not yet indexed, that added 0.25 to 0.29 s to a CLI answer, and after the indexer had seen them the
+times were those of a fresh index (measured at `be7a7cf`, Windows 11 Pro 10.0.26300, warm file cache). A file that is gone or holds
 something else, and one that an index would take and the graph does not hold (not a link, a placeholder, a binary file
 or a file past the size cap), makes the answer `stale`, is named in `changed since indexed` and forbids `complete`; in
 `serve` too, where this does not wait for the watcher. Nothing is written. Limits: what is not indexed is not compared
