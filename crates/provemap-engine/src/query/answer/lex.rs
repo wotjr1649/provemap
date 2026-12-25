@@ -129,7 +129,7 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                         && name.is_some_and(|n| {
                             text[n.byte_range()].trim_matches(['"', '\'']) == "constructor"
                         });
-                    Some(node).filter(|_| !made)
+                    (!made).then_some(node)
                 } else {
                     node.child_by_field_name("value").filter(|v| {
                         fixed
