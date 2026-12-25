@@ -4214,7 +4214,7 @@ fn explore_states_no_line_or_reason_that_no_longer_holds() {
     // and one that holds text now is not binary
     let (_, text) = f.explore("bin.ts", "outline");
     assert!(
-        text.contains("\nnot indexed (new since indexed): bin.ts\n"),
+        text.contains("\nnot indexed (changed since indexed): bin.ts\n"),
         "{text}"
     );
 }
