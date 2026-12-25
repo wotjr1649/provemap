@@ -1300,8 +1300,12 @@ SEP      = two or more spaces
   of (`unparsed`); and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line;
   `text, not checked` where the file cannot be read and nothing says it changed). Making one of a class runs its
   constructor, the initializers of its fields and those of what it extends, and a chain runs through them. `no path`
-  is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration), and code
-  that a derive or an attribute adds, are not followed. `outline` lists the
+  is about what the source writes: what a language calls on its own (drop, operators, formatting, iteration, property
+  access), and code that a derive or an attribute adds, are not followed. Nor are: what loading a module runs; a call of
+  what an expression gives where `(` does not follow its `)` or `]` directly, or with only `?`, `!` or `?.` between
+  (`make()<T>()`, a `(` on the next line), or that stands directly in a class, module or namespace body; a function
+  passed by a name the index did not link, one of another package aside, where the call it is passed to is not open; and
+  a path dependency renamed with quoted keys. `outline` lists the
   definitions of a file without locals, imports, fields and variants, and the headings of a document; of a file no
   language indexes it says `not read (language not indexed)`. In the walk of `impact` a function with no linked user
   is under `no user` only when nothing but the name of a definition names it, in code or in a file of a language nothing
