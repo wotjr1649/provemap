@@ -863,6 +863,8 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
              pub fn by_field(s: F) { (s.f)() }\n\
              pub fn by_returned(x: fn()) { make(x)() }\n\
              pub fn by_index(t: [fn(); 1]) { t[0]() }\n\
+             fn keep(f: Option<fn()>) -> Option<fn()> { f }\n\
+             pub fn by_tried(x: Option<fn()>) -> Option<()> { keep(x)?(); None }\n\
              pub fn quiet(v: [u8; 1]) { /* )( */ println!(\"{} )( ](\", v[0]); Vec::<u8>::new(); }\n",
         ),
         ("a/src/broken.rs", "pub fn mangled() { let x = 1; @@ }\n"),
@@ -890,6 +892,8 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
              let held: () => void;\nexport function set() { held = goal; }\nexport function byVariable() { held(); }\n\
              const made = make();\nexport function byMade() { made(); }\n\
              export function byCurried(x: any) { make(x)(); }\n\
+             export function byOptional() { make(1)?.(); }\nexport function byAsserted() { make(1)!(); }\n\
+             export function byElement(t: any[]) { t[0]?.(); }\nexport function byEntry(t: any[]) { t[0]!(); }\n\
              export class Built { constructor() { goal(); } }\nexport function byNew() { new Built(); }\n\
              export class Base { constructor() { goal(); } }\nexport class Child extends Base {}\n\
              export function bySuper() { new Child(); }\n\
@@ -908,7 +912,8 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         (
             "java/A.java",
             "class A {\n  static void done() {}\n  static class B { B() { done(); } }\n  static class C extends B {}\n\
-             \x20 static void byNew() { new B(); }\n  static void bySuper() { new C(); }\n}\n",
+             \x20 static void byNew() { new B(); }\n  static void bySuper() { new C(); }\n\
+             \x20 static int cast(long x) { return (int)(x); }\n}\n",
         ),
     ]);
     f.run("index");
@@ -934,6 +939,11 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         ("byVariable -> web/a.ts:goal", "callback"),
         ("byMade -> web/a.ts:goal", "callback"),
         ("byCurried -> web/a.ts:goal", "callback"),
+        ("by_tried -> a/src/lib.rs:goal", "callback"),
+        ("byOptional -> web/a.ts:goal", "callback"),
+        ("byAsserted -> web/a.ts:goal", "callback"),
+        ("byElement -> web/a.ts:goal", "callback"),
+        ("byEntry -> web/a.ts:goal", "callback"),
     ] {
         let (_, path) = f.explore(query, "path");
         let open = format!("\n  text, {reason}");
@@ -961,6 +971,7 @@ fn explore_path_keeps_open_what_runs_outside_the_text_it_walks() {
         "generic -> last",
         "byStatic -> web/a.ts:goal",
         "byArrow -> web/a.ts:goal",
+        "cast -> done",
     ] {
         let (_, path) = f.explore(query, "path");
         assert!(path.contains("\nno path from "), "{query}: {path}");

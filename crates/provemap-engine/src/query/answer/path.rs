@@ -540,7 +540,13 @@ fn unwritten(files: &mut Files, key: &Key, hops: usize) -> Result<Vec<Open>> {
     // `func f[T any](` closes its own parameters, and calls nothing
     let declared = generics_end(doc.text().get(offset(name)..end).unwrap_or_default())
         .map(|at| offset(name) + at);
-    for given in [")(", "]("] {
+    // Java calls nothing but what it names, and casts as `(int)(x)`
+    let marks: &[&str] = if doc.info.language == "java" {
+        &[]
+    } else {
+        &[")(", "](", ")?(", "]?(", ")!(", "]!(", ")?.(", "]?.("]
+    };
+    for &given in marks {
         found.extend(
             text.match_indices(given)
                 .map(|(at, _)| start + at)
