@@ -148,7 +148,9 @@ pub(super) fn find(
         }
         // a class that is asked from is asked what making one of it runs, and has every line it holds
         if start.kind == "class" {
-            starts.extend((constructed(files, &start)?.into_iter()).map(|(k, _)| (k, Part::Whole)));
+            starts.extend(
+                (constructed(files, &start, true)?.into_iter()).map(|(k, _)| (k, Part::Whole)),
+            );
             starts.push((start, Part::Heritage));
         }
     }
@@ -427,7 +429,7 @@ fn out_of(
         let mut reached: Vec<At> = vec![];
         for to in targets {
             if call && to.kind == "class" {
-                reached.extend(constructed(files, &to)?);
+                reached.extend(constructed(files, &to, false)?);
             }
             reached.push((to, Part::Whole));
         }
@@ -644,7 +646,7 @@ fn owned(c: &Connection, owners: &mut Owners, key: &Key) -> Result<Vec<EdgeRow>>
 
 /// What runs when one of `class` is made, besides what it holds itself: its constructor and the initializers of its
 /// fields, those whose value holds functions as `Made`. What it extends is a step of the walk, not part of this.
-fn constructed(files: &mut Files, class: &Key) -> Result<Vec<At>> {
+fn constructed(files: &mut Files, class: &Key, asked: bool) -> Result<Vec<At>> {
     // Of a file that is not as it was indexed nothing is read: what the graph has the class hold may be gone. The walk
     // comes to the class itself, and says that it is open.
     if !files.load(&class.path)?.is_ok_and(|doc| !doc.changed) {
@@ -682,8 +684,9 @@ fn constructed(files: &mut Files, class: &Key) -> Result<Vec<At>> {
         {
             let lex = files.lex(&doc);
             // a function that is wrapped, or stands under a written type, is held all the same, and is no `plain_fn`;
-            // JavaScript gives a method of an object in a field the class for its parent
-            if lex.holders.contains(&offset(name)) {
+            // JavaScript gives a method of an object in a field the class for its parent. A chain asked from the class
+            // has these lines all the same: only making one runs nothing of them.
+            if !asked && lex.holders.contains(&offset(name)) {
                 continue;
             }
             let within = |r: &(usize, usize)| offset(start) <= r.0 && r.1 <= offset(end);

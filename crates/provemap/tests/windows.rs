@@ -4557,10 +4557,8 @@ fn explore_path_looks_through_what_stands_around_a_function_a_field_holds() {
          export function mkD() { return new D(); }\n";
     f.files(&[("a.ts", &typed), ("b.js", &plain)]);
     f.run("index");
-    // a chain that starts at the class has every line the class itself holds, those of `["k"]` among them
     for (from, name) in (held.iter())
-        .flat_map(|name| [("mk", *name), ("C", *name)])
-        .filter(|asked| *asked != ("C", "keyed"))
+        .map(|name| ("mk", *name))
         .chain([("mkD", "wrapped")])
     {
         let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
@@ -4569,14 +4567,16 @@ fn explore_path_looks_through_what_stands_around_a_function_a_field_holds() {
             "{from} {name}: {path}"
         );
     }
-    for (from, name) in [
+    // a chain that starts at the class has every line the class holds, those of its function fields among them
+    for (from, name) in (held.iter()).map(|name| ("C", *name)).chain([
+        ("D", "wrapped"),
         ("mk", "called"),
         ("mk", "iife"),
         ("mkD", "given"),
         ("mkD", "started"),
         ("use", "cast"),
         ("use", "typed"),
-    ] {
+    ]) {
         let (_, path) = f.explore(&format!("{from} -> {name}"), "path");
         assert!(path.contains("\nroute 1 of "), "{from} {name}: {path}");
     }
