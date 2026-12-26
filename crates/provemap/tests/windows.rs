@@ -4663,8 +4663,16 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
             true,
         ),
         // a computed name on either side may be the one
-        ("Computed", "p = ({ get [key]() { return goal(); } }).named;", true),
-        ("Keyed", "p = ({ get keyed() { return goal(); } })[key];", true),
+        (
+            "Computed",
+            "p = ({ get [key]() { return goal(); } }).named;",
+            true,
+        ),
+        (
+            "Keyed",
+            "p = ({ get keyed() { return goal(); } })[key];",
+            true,
+        ),
         (
             "Compound",
             "p = (({ get sum() { return goal(); }, set sum(n) {} }).sum += 1);",
@@ -4676,14 +4684,26 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
             false,
         ),
         // by a string: a property reference of the name would be a link of its own to the accessor
-        ("ReadSet", "p = ({ set only(n) { goal(); } })['only'];", false),
-        ("SpreadSet", "p = { ...{ set spreadSet(n) { goal(); } } };", false),
+        (
+            "ReadSet",
+            "p = ({ set only(n) { goal(); } })['only'];",
+            false,
+        ),
+        (
+            "SpreadSet",
+            "p = { ...{ set spreadSet(n) { goal(); } } };",
+            false,
+        ),
         (
             "Written",
             "p = (({ get sent() { return goal(); }, set sent(n) {} })['sent'] = 1);",
             false,
         ),
-        ("Listed", "p = [...{ get listed() { return goal(); } }];", false),
+        (
+            "Listed",
+            "p = [...{ get listed() { return goal(); } }];",
+            false,
+        ),
     ];
     let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
     let markup = [

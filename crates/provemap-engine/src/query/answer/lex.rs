@@ -164,7 +164,10 @@ fn hold(value: tree_sitter::Node, text: &str, lex: &mut Lex) {
 /// Whether `member` is a getter of an object literal that runs where the literal is written: the literal is spread
 /// into another, or a property of the getter's name is read from it there. A computed name may be any.
 fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
-    if !member.children(&mut member.walk()).any(|c| c.kind() == "get") {
+    if !member
+        .children(&mut member.walk())
+        .any(|c| c.kind() == "get")
+    {
         return false;
     }
     let name = |n: Option<tree_sitter::Node>| {
