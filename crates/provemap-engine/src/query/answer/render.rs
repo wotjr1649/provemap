@@ -107,7 +107,8 @@ pub(super) const QUALIFIER: &str = "NOT complete, the index is behind the files"
 /// What says that there is nothing does not stand as a plain fact where the graph is behind the files: the line after
 /// it says so. A quoted line of a file is indented, so none is taken for such a sentence.
 pub(super) fn qualify(text: &str) -> String {
-    const STARTS: [&str; 6] = [
+    const STARTS: [&str; 7] = [
+        "reached through them: 0 definitions ",
         "nothing matches ",
         "no line names ",
         "no definition of ",
@@ -115,8 +116,9 @@ pub(super) fn qualify(text: &str) -> String {
         "no drift in ",
         "no indexed file under ",
     ];
-    const WHOLE: [&str; 4] = [
+    const WHOLE: [&str; 5] = [
         super::free::NO_USER,
+        "no link among them",
         "0 names used",
         "0 definitions",
         "0 headings",

@@ -1,7 +1,7 @@
 //! A query that names nothing is matched word by word against the names of definitions, the headings and, at half
 //! weight, the file names (spec 0003, "Words").
 
-use super::free::{BODIES, Bodies, NO_USER, users};
+use super::free::{BODIES, Bodies, LINKS, NO_USER, among, reach, users};
 use super::places::{offset, rank, role_at};
 use super::source::{Files, Warnings};
 use super::subject;
@@ -227,6 +227,7 @@ pub(super) fn answer(
     // each definition as its line, the first ones with their bodies
     let mut listed = vec![];
     let mut used = vec![];
+    let mut named = vec![];
     let mut bodies = Bodies::default();
     for (i, (_, item)) in matched.iter().take(SHOWN).enumerate() {
         match &item.what {
@@ -242,6 +243,7 @@ pub(super) fn answer(
                     vec![]
                 };
                 listed.push((line, body));
+                named.push(def);
             }
             What::Heading(path, start, text) => {
                 let line = format!(
@@ -253,12 +255,22 @@ pub(super) fn answer(
             }
         }
     }
+    let targets: Vec<(&Key, usize)> = named.iter().map(|d| &d.key).zip(0..).collect();
+    let links = if named.len() > 1 {
+        among(files, &named, &targets, &mut warnings)?
+    } else {
+        vec![]
+    };
     let mut users = vec![];
     let mut unread = BTreeSet::new();
     let asked_users = !used.is_empty();
     for (name, key) in used {
         let (section, unlisted) = users_of(files, key, &name, &mut warnings)?;
-        users.extend(section);
+        if let Some(mut section) = section {
+            let (head, _) = reach(files, &[(key.clone(), 0)], &mut warnings)?;
+            section.push(head);
+            users.push(section);
+        }
         unread.extend(unlisted);
     }
     let none = asked_users && users.is_empty();
@@ -304,6 +316,9 @@ pub(super) fn answer(
         }
         fits
     };
+    let linked = (links.iter().take(LINKS))
+        .take_while(|row| taken(std::slice::from_ref(row)))
+        .count();
     let users: Vec<&Vec<String>> = users.iter().filter(|u| taken(u)).collect();
     for (line, body) in &listed {
         let _ = writeln!(text, "{line}");
@@ -312,6 +327,18 @@ pub(super) fn answer(
                 let _ = writeln!(text, "{l}");
             });
         }
+    }
+    if linked > 0 {
+        let _ = writeln!(text, "links among them:");
+        for row in &links[..linked] {
+            let _ = writeln!(text, "{row}");
+        }
+        if linked < links.len() {
+            let rest = render::plural(links.len() - linked, "link");
+            let _ = writeln!(text, "{}", rest.replacen(' ', " more ", 1));
+        }
+    } else if named.len() > 1 && links.is_empty() {
+        let _ = writeln!(text, "no link among them");
     }
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");

@@ -998,6 +998,73 @@ fn explore_users_reads_no_more_of_the_files_past_the_cap_than_its_bound() {
     }
 }
 
+/// Without a view, the definitions listed say which of them uses which, and what reaches them through their users.
+#[test]
+fn explore_without_a_view_links_its_definitions_and_counts_what_reaches_them() {
+    let f = Fixture::new();
+    f.files(&[
+        ("a.ts", "export function save() {}\n"),
+        (
+            "b.ts",
+            "import { save as write } from \"./a\";\nexport function save() { write(); }\n",
+        ),
+        (
+            "c.ts",
+            "import { save } from \"./b\";\nexport function job() { save(); }\n",
+        ),
+        (
+            "d.ts",
+            "import { job } from \"./c\";\nexport function boot() { job(); }\n",
+        ),
+        (
+            "tests/a.test.ts",
+            "import { job } from \"../c\";\nfunction checks() { job(); }\n",
+        ),
+        (
+            "e.ts",
+            "export function lone() {}\nexport function calls_lone() { lone(); }\n",
+        ),
+        ("f.ts", "export function twin() {}\n"),
+        ("g.ts", "export function twin() {}\n"),
+    ]);
+    f.run("index");
+    let (code, save) = f.explore("save", "");
+    assert_eq!(code, 3, "{save}");
+    // of two definitions of one name the row says which it leads to
+    let blocks = "\nlinks among them:\n  save -> save  b.ts:2  exact  ->a.ts:1\n\
+                  reached through them: 2 definitions, 1 of them in tests\n  \
+                  tests/a.test.ts  1 definition\n  d.ts  1 definition\nusers: ";
+    assert!(save.contains(blocks), "{save}");
+    // one definition has no links among it; a user that nothing uses reaches nothing further
+    let (_, lone) = f.explore("lone", "");
+    assert!(
+        !lone.contains("links among") && !lone.contains("no link among"),
+        "{lone}"
+    );
+    assert!(
+        lone.contains("\nreached through them: 0 definitions by proven links\n"),
+        "{lone}"
+    );
+    // two definitions that do not use one another, and no user
+    let (_, twin) = f.explore("twin", "");
+    assert!(twin.contains("\nno link among them\n"), "{twin}");
+    assert!(!twin.contains("reached through"), "{twin}");
+    // of a words answer: the links, and under each list of users what reaches it
+    let (_, words) = f.explore("which job does the save", "");
+    assert!(words.contains("\nlinks among them:\n"), "{words}");
+    assert!(words.contains("  job -> save  c.ts:2  exact"), "{words}");
+    assert!(
+        words.contains("\nreached through them: 2 definitions, 1 of them in tests\n"),
+        "{words}"
+    );
+    // where the index is behind the files, what says there is nothing does not stand bare
+    f.files(&[("added.ts", "export function added() {}\n")]);
+    let (_, behind) = f.explore("lone", "");
+    let qualified = "\nreached through them: 0 definitions by proven links\n\
+                     NOT complete, the index is behind the files\n";
+    assert!(behind.contains(qualified), "{behind}");
+}
+
 impl Fixture {
     /// Writes files of the repository, with the directories they are in.
     fn files(&self, files: &[(&str, &str)]) {
