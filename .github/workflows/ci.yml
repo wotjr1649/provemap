@@ -317,11 +317,60 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+  # The fixed questions of change 0003 (eval/questions) against the release binary of this commit: no recorded or added
+  # question may score below eval/questions/floor.toml (docs/development.md, "CI"). Each tree is fetched at the commit its
+  # question file pins, without history. Nothing of a tree is checked out by this job, built or run.
+  questions:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The cache that the `differential` leg of `eval` saves; this job only reads it.
+      - name: Restore cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-eval-release-windows-2025-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            cargo-eval-release-windows-2025-
+      # rustup installs the toolchain that rust-toolchain.toml pins.
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Toolchain versions
+        run: rustc --version; cargo --version
+      - name: Build provemap and provemap-eval
+        run: cargo build --release -p provemap -p provemap-eval --locked
+      - name: Fetch the question trees
+        run: |
+          foreach ($tree in 'codegraph', 'graphify', 'provemap', 'spannercg') {
+            $head = Get-Content -LiteralPath "eval/questions/$tree.toml" -Raw
+            $url = [regex]::Match($head, '(?m)^repository = "([^"]+)"').Groups[1].Value
+            $sha = [regex]::Match($head, '(?m)^commit = "([0-9a-f]{40})"').Groups[1].Value
+            if (-not $url -or -not $sha) { throw "eval/questions/$tree.toml names no repository and commit" }
+            $dir = Join-Path $env:RUNNER_TEMP "trees/$tree"
+            git init --quiet --bare $dir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git -C $dir fetch --quiet --depth 1 $url $sha
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # a clone takes what a ref names
+            git -C $dir update-ref refs/heads/pinned $sha
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: No question scores below the record
+        run: |
+          $trees = Join-Path $env:RUNNER_TEMP 'trees'
+          ./target/release/provemap-eval questions --bin target/release/provemap.exe --not-worse-than eval/questions/floor.toml --repo "codegraph=$trees/codegraph" --repo "graphify=$trees/graphify" --repo "provemap=$trees/provemap" --repo "spannercg=$trees/spannercg"
+
   # The required check. Keep the job id `ci` with no `name:` and no matrix, so the check is named exactly `ci`. It passes
   # only when every job above succeeded (failure, cancelled and skipped all fail). The time budget is only reported.
   # `actions: read` is for the budget step, which reads this run's job times.
   ci:
-    needs: [fmt-policy, clippy, test-heavy, test-rest, eval]
+    needs: [fmt-policy, clippy, test-heavy, test-rest, eval, questions]
     if: ${{ always() }}
     runs-on: windows-2025
     permissions:
@@ -332,7 +381,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          $expected = 'clippy', 'eval', 'fmt-policy', 'test-heavy', 'test-rest'
+          $expected = 'clippy', 'eval', 'fmt-policy', 'questions', 'test-heavy', 'test-rest'
           $needs = $env:NEEDS | ConvertFrom-Json -AsHashtable
           if (Compare-Object $expected @($needs.Keys | Sort-Object)) { throw "ci aggregates $(@($needs.Keys) -join ', '), not $($expected -join ', ')" }
           $bad = @($expected | Where-Object { $needs[$_].result -ne 'success' })

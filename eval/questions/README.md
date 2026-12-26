@@ -1,13 +1,13 @@
 # Question suite (change 0003, G1)
 
-One file per tree: `<tree>.toml`. `baseline.toml` and `cost.toml` are records, not question files. A fact was read from
-the source at the pinned commit, never taken from a provemap answer; a second person checks it.
+One file per tree: `<tree>.toml`. `baseline.toml`, `cost.toml` and `floor.toml` are records, not question files. A fact
+was read from the source at the pinned commit, never taken from a provemap answer; a second person checks it.
 
 ## Run
 
 ```text
 provemap-eval questions --bin <provemap> --repo provemap=. --repo codegraph=<clone> --repo graphify=<clone> \
-    --repo spannercg=<clone> [--step 1|2] [--record <file>] [--questions <file>]
+    --repo spannercg=<clone> [--step 1|2 | --not-worse-than <record>] [--record <file>] [--questions <file>]
 ```
 
 Each `--repo` is a local git repository that holds the pinned commit. The tree is cloned into a temporary directory,
@@ -20,6 +20,17 @@ least 12 added, at least 10 unseen, a `--repo` for every tree) and otherwise fai
 unless every `recorded` question of steps 1 to N is correct, no answer is wrong, and 60% (N = 1) or 85% (N = 2) of the
 `added` and of the `unseen` questions are correct. The run prints the provenance and the question digests with
 `step N met` or `step N not met`. Each question is asked once; an `ambiguous` answer is not followed up.
+
+## The floor
+
+`floor.toml` is what `--record` wrote for the product and scorer of one commit (named in its header). The job `questions`
+of `ci` runs `--not-worse-than eval/questions/floor.toml`: the recorded and added questions are compared by id, and the
+run fails where one scores lower than the record (correct, partial, none, wrong, from best to worst) or is in only one of
+the two. The unseen questions are not compared, and the question digests are not checked.
+
+A rise passes and says to renew. To renew, build `provemap` and `provemap-eval` in release from a clean commit and run
+the command above with `--record eval/questions/floor.toml`; `product_sources_changed` and `eval_sources_changed` in
+the header must be `false`. A mark is lowered in it only with the owner's approval.
 
 ## Cost figures
 
