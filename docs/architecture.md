@@ -883,7 +883,9 @@ answer `building`. A sweep also records its time and skipped inputs for `status`
 - **Output:** plain text, one content block, in the form of §14. A tool error is a refusal or a fault: `invalid request`
   or `graph unavailable`. A name that matches nothing, or several definitions, is an answer.
 - **CLI:** `provemap explore <query> [--view <view>] [--changed <paths>...]` prints the same text and exits with 0, with 3
-  when the name matches several definitions and with 4 when nothing matches. `provemap status` prints JSON and is no
+  when the name matches several definitions of one group (where the others are of a lower one, a test's or a fixture's,
+  or a member beside a free item, they are only noted, `also named`, and the code is 0) and with 4 when nothing matches.
+  `provemap status` prints JSON and is no
   tool: `db_epoch`, `graph_version`, `index_state`, `discovery_pending`, `rehash_owed`, `failed_inputs`, git `HEAD`, the
   languages with kind, tier (0 detected only, 1 extracted and never proven, 2 proven) and file count (from
   `store::language_status`, §5, counted by owner partition: JSON and `.gitignore` files count under `typescript`,
@@ -1246,6 +1248,13 @@ empty    = "no linked path from " name " to " name | "no drift in " path
 routes   = "route " I " of " N ", " H " hops:" [" " name "  " path [":" N]]  then files and rows
                                                      (the goal is written where H is 0, and no rows follow it)
          | N " open ends, nearest first:"  then open rows
+others   = ("route " N | "routes " N "-" N) [" of the " N " counted"]            (after the last route printed)
+           (" also pass:" | " also passes:" then rows  2SP name SEP path ":" N SEP N " routes", [N " more definitions"]
+            | " pass" ["es"] " only definitions of the routes above")
+links    = "links among them:" then rows  2SP name " -> " name SEP path ":" N {"," N} SEP level [SEP "->" path ":" N],
+           [N " more links"]  |  "no link among them"                                          (without a view)
+reach    = "reached through them: " N " definitions, " N " of them in tests" then rows  2SP path SEP N " definitions",
+           [N " more files"]  |  "reached through them: 0 definitions by proven links"         (without a view)
 behind   = "NOT complete, the index is behind the files"     (a status, or under a line that says there is nothing; see "State")
 refusal  = "nothing matches " query "; try rg" | "several definitions; ask with one of them"
 SEP      = two or more spaces
@@ -1309,16 +1318,22 @@ SEP      = two or more spaces
   last. `path` gives the shortest chains of calls and references and those up to two hops longer, proven ones first,
   five at most (`route I of N` counts them all, up to 1,000, and says `N or more` where it stops counting, at 1,000 or
   after 200,000 steps); a chain runs through `possible` links, which its rows say. A function that calls itself is a way
-  to itself.
+  to itself. Where routes are not printed, past five or for room, a block after the last one says which definitions
+  they pass that no printed route does: those on most of them first, five at most, then how many more. Where the count
+  stopped, it says `of the N counted`.
   Where either end names several definitions the exit code is 3, whether routes or `no linked path` follow.
   When no chain reaches the goal it says `no linked path from A to B`, never that there is none: it knows links, not
-  everything that runs. Under it come the open ends on the way, where there are any, those written with the goal's name
-  first and then the nearest to the goal by file: a call that could not be linked, those that leave the repository apart
+  everything that runs. Under it come the open ends on the way, where there are any, counted, and the first five rows:
+  those written with the goal's name first and then the nearest to the goal by file. Calls of one line that would
+  print the same row print it once, and each is counted. A `dispatch`, `no body` or `macro` row also says where its
+  link leads (`->path:line`, `->?N` for several). An open end is a call that could not be linked,
+  those that leave the repository apart
   (a call into another package of the repository does not leave it, although the resolver calls it `external`: its
   path, followed through the import that names it, begins with such a package, a Cargo dependency with a `path` or
   `crate`; a function of another package that is only named counts too, and so do a name among the tokens of a macro
   written as a call of something the repository defines and `name!` of a macro of the repository); a link to what does
-  not hold all that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`),
+  not hold all that runs, which is a `macro_rules!` macro (`macro`), a member of a trait or an interface (`dispatch`;
+  not a field of one that is only read or written),
   a TypeScript signature that the graph holds as having its implementation elsewhere (`no body`: an overload signature,
   `declare function`) or a value that is called (`callback`); a link that does not rule out what it does not name, by
   the rule that leaves a line of `users` open, or that ends at an import or export, which a chain still runs through;
@@ -1397,7 +1412,13 @@ SEP      = two or more spaces
 - **Without a view** (white space at the ends of a query is no part of it) the query says what is meant: `A -> B` is a
   path; a query that names definitions gets their lines, the bodies of the first three (30 lines each, 4,000 characters
   together, never of a data file), the definitions whose names start with it, the lines of documents that mention it,
-  and the definitions that use it through a link, proven ones first, each with its level. It claims nothing complete:
+  and the definitions that use it through a link, proven ones first, each with its level. Where several definitions are
+  listed, `links among them:` says which uses which (a row for a caller, a callee and a level, proven ones first, ten
+  at most, then how many more; `->path:line` where two listed definitions bear the callee's name), or
+  `no link among them`. Where a definition has users, `reached through them:` counts the definitions that reach the
+  listed ones through them by proven links, as `view=impact` walks, with a row for each file, those of tests first,
+  five at most; an answer by words gives that count under each `users of` section. Of the budget the links and the
+  reach come after the first body and before the documents. It claims nothing complete:
   `users` and `impact` list every line. The path of a file gets its outline, also where a definition bears its name, as
   the module of a TypeScript file does. `path#anchor`, and under `users` and `impact` the path of a file no definition
   is named by, list the lines of documents that link there, to the file, a heading of it or a line of it, as rows under
@@ -1424,6 +1445,7 @@ SEP      = two or more spaces
   not be read, which the header does not say; else that the index is behind. The functions of
   `no user` are listed as `no linked user, and the index is behind the files`, and a line that says `nothing matches`,
   `no line names`, `no definition of`, `no linked path`, `no drift`, `no indexed file under`, `no user listed`,
+  `no link among them`, `reached through them: 0 definitions`,
   `0 names used`, `0 definitions` or `0 headings` is followed by `NOT complete, the index is behind the files`.
   A file that is gone since the index is named in `changed since indexed` with the others, not as
   `not read (missing)`.
@@ -1448,7 +1470,8 @@ SEP      = two or more spaces
   by line and then left out from the last) and `further routes` (in `path`), `indirect users`, `functions without users`,
   `other lines` (those that `omitted` counts as O), `test lines (counted per file)`, `possible uses`, `test files`,
   `unlinked lines (counted per directory)`, `direct uses` and, where the headings alone pass the budget, `everything below`
-  (the `omitted` line stays); an answer without a view has `further documents`, whose lines it counts as O, and
+  (the `omitted` line stays); an answer without a view has `further links`,
+  `further documents`, whose lines it counts as O, and
   `source lines` where it leaves out the source of a definition. `complete by name, direct users` means
   the direct users are complete and the indirect users are listed but not proven complete; it is not said when any of
   them is left out.
