@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::corpora::{self, Corpus};
 use crate::serve::{Scratch, Session, checkout};
+use provemap_engine::confine::fold_case;
 use score::{PLAIN_CHARS, Score, VIEW_CHARS, Verdict};
 pub use suite::Call;
 use suite::{Question, Suite};
@@ -48,7 +49,8 @@ pub struct Options {
     /// `--not-worse-than` it is written only when that passes.
     #[arg(long)]
     record: Option<PathBuf>,
-    /// Write ids, verdicts and notes of the unseen questions to this file, for the one who drew them.
+    /// Write ids, verdicts and notes of the unseen questions to this file, for the one who drew them. It may be neither
+    /// the file of `--not-worse-than` nor that of `--record`.
     #[arg(long, requires = "questions")]
     detail: Option<PathBuf>,
 }
@@ -108,9 +110,18 @@ fn unseen(suite: &Suite) -> bool {
     suite.question.iter().any(|q| q.group == UNSEEN)
 }
 
+/// Writes the `--detail` file as a new one: writing into a file that has a second hard link, as the floor may, would
+/// change both.
+fn write_anew(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::write(path, text)
+}
+
 /// An error that can quote an unseen question: it goes to the file of the one who drew them, and nowhere else.
 fn hidden(detail: Option<&Path>, what: &str, error: &anyhow::Error) -> anyhow::Error {
-    match detail.map(|path| std::fs::write(path, format!("{error:#}\n"))) {
+    match detail.map(|path| write_anew(path, &format!("{error:#}\n"))) {
         Some(Ok(())) => anyhow!("{what}; the --detail file says why"),
         _ => anyhow!("{what}; --detail <file> says why"),
     }
@@ -444,8 +455,35 @@ fn keep(floor: Option<floor::Floor>, rows: &[Row], record: Option<(&Path, String
     Ok(())
 }
 
+/// Whether two paths name one file, so that writing one replaces the other: links, `..`, 8.3 aliases and `\\?\` forms
+/// are resolved and case is ignored as Windows ignores it. A file not there yet is its folder and its name. A second
+/// hard link is not seen: `write_anew` keeps the other one's bytes.
+fn one_file(a: &Path, b: &Path) -> bool {
+    let named = |path: &Path| {
+        let full = std::fs::canonicalize(path).or_else(|_| {
+            let path = std::path::absolute(path)?;
+            let folder = std::fs::canonicalize(path.parent().unwrap_or(&path))?;
+            std::io::Result::Ok(folder.join(path.file_name().unwrap_or_default()))
+        });
+        full.ok().map(|p| fold_case(&p.to_string_lossy()))
+    };
+    matches!((named(a), named(b)), (Some(a), Some(b)) if a == b)
+}
+
 /// Runs the suite. An error when the threshold asked for is not met, or the suite cannot be judged.
 pub fn run(o: &Options) -> Result<()> {
+    // before anything is written: the diagnostic of a file that does not load is written first of all
+    if let Some(detail) = &o.detail {
+        for (other, option) in [
+            (&o.not_worse_than, "--not-worse-than"),
+            (&o.record, "--record"),
+        ] {
+            ensure!(
+                !other.as_deref().is_some_and(|p| one_file(detail, p)),
+                "--detail names the file of {option}; nothing is written"
+            );
+        }
+    }
     // The files of the suite first: an error of theirs may be shown, one of a file given besides may not.
     suite::load(&o.suite, &[])?;
     let suites = suite::load(&o.suite, &o.questions).map_err(|e| {
@@ -488,7 +526,7 @@ pub fn run(o: &Options) -> Result<()> {
     }
     print!("{}", table(&rows, &suites));
     if let Some(path) = &o.detail {
-        std::fs::write(path, detail(&suites, &rows))?;
+        write_anew(path, &detail(&suites, &rows))?;
     }
     let judged = o.step.map(|step| (step, unmet(&rows, step)));
     let mut record = None;

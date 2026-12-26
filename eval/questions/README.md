@@ -34,7 +34,8 @@ A rise passes and says to renew. To renew:
 
 1. Build `provemap` and `provemap-eval` in release from a clean commit.
 2. Run the command above with `--not-worse-than eval/questions/floor.toml --record <candidate>`, the candidate outside
-   `eval/questions` (any other `.toml` file there is read as a question file). A run that fails writes nothing.
+   `eval/questions` (any other `.toml` file there is read as a question file). A comparison that fails writes no
+   record, though the `--detail` file, where one is asked for, is still written.
 3. Check that `product_sources_changed` and `eval_sources_changed` in its header are `false`, read its difference from
    `floor.toml`, and replace `floor.toml` with it.
 
@@ -160,4 +161,5 @@ passed with `--questions`; the implementer does not see it. The owner may add qu
 
 A run prints and records of the group `unseen` only the digest of each file and the number of answers per verdict.
 `--detail <file>` writes ids, verdicts and notes for the one who drew them, and says why a file does not load or a
-question could not be asked.
+question could not be asked. A failed comparison or step leaves it written. A run that names for it the file of
+`--not-worse-than` or of `--record` is refused before anything is written.
