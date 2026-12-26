@@ -4582,6 +4582,67 @@ fn explore_path_looks_through_what_stands_around_a_function_a_field_holds() {
     }
 }
 
+/// Wherever a function stands in the value of a field, building the value does not run it, unless it stands below a
+/// call. An accessor of an object literal runs where the literal is spread or read from on the spot.
+#[test]
+fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
+    let f = Fixture::new();
+    // the class, its field, and whether making one of the class reaches `goal` from it
+    let script = [
+        ("Assign", "p = (assigned = () => goal());", false),
+        ("Spread", "p = { ...{ no: () => goal() }, yes: 1 };", false),
+        ("Leading", "p = (() => goal(), 1);", false),
+        ("Unary", "p = !(() => goal());", false),
+        ("Test", "p = (() => goal()) ? 1 : 2;", false),
+        ("Elements", "p = [...[() => goal()], 2];", false),
+        ("Held", "p = { get no() { return goal(); } };", false),
+        ("HeldSet", "p = [{ set no(v) { goal(); } }];", false),
+        ("Called", "p = [goal(), () => 1];", true),
+        ("Optional", "p = given?.(() => goal());", true),
+        ("Tagged", "p = tag`${() => goal()}`;", true),
+    ];
+    // of TypeScript only: JavaScript gives a method of such a literal the class for its parent and the field no lines
+    let accessors = [
+        ("Spreads", "p = { ...{ get spread() { return goal(); } } };", true),
+        ("Read", "p = { get read() { return goal(); } }.read;", true),
+        ("Indexed", "p = ({ get indexed() { return goal(); } })['indexed'];", true),
+    ];
+    let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
+    let markup = [
+        ("Handler", "node = <button onClick={() => goal()} />;", false),
+        ("Child", "node = <div>{() => goal()}</div>;", false),
+        ("Attribute", "node = <button value={goal()} />;", true),
+    ];
+    let text = |classes: &[(&str, &str, bool)]| -> String {
+        let mut text = "export function goal() {}\nlet assigned;\nfunction tag(s, f) {}\n".to_owned();
+        for (class, field, _) in classes {
+            text += &format!(
+                "export class {class} {{ {field} }}\nexport function mk{class}() {{ new {class}(); }}\n"
+            );
+        }
+        text
+    };
+    let (code, plain, page) = (text(&typed), text(&script), text(&markup));
+    f.files(&[("a.ts", &code), ("b.js", &plain), ("c.tsx", &page), ("d.jsx", &page)]);
+    f.run("index");
+    let asked = [("a.ts", &typed[..]), ("b.js", &script[..]), ("c.tsx", &markup[..]), ("d.jsx", &markup[..])];
+    for (file, classes) in asked {
+        for &(class, _, runs) in classes {
+            let query = format!("{file}:mk{class} -> {file}:goal");
+            let (_, path) = f.explore(&query, "path");
+            let said = if runs {
+                "\nroute 1 of "
+            } else {
+                "\nno linked path from "
+            };
+            assert!(path.contains(said), "{query}: {path}");
+        }
+    }
+    // what no making runs is a line of the class all the same
+    let (_, path) = f.explore("a.ts:Assign -> a.ts:goal", "path");
+    assert!(path.contains("\nroute 1 of "), "{path}");
+}
+
 /// An indirect user is no surer than the weakest link between it and what is asked about.
 #[test]
 fn explore_impact_gives_an_indirect_user_the_weakest_level_of_its_chain() {

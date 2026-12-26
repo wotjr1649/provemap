@@ -108,20 +108,16 @@ fn is_function(node: tree_sitter::Node) -> bool {
     )
 }
 
-/// The functions `value` holds without running them: through wrappers, the values it chooses between, the last of a
-/// sequence, and what an object, an array or a class expression is built of, in any nesting. All else of it runs, the
-/// arguments of a call among it.
+/// The functions building `value` does not run: every one written in it, whatever form it stands in, but for those
+/// below a call, `new` or a template tag, which may run what it calls or is given. An accessor of an object literal
+/// runs where the literal is spread or read from on the spot.
 fn hold(value: tree_sitter::Node, lex: &mut Lex) {
     let mut todo = vec![value];
     while let Some(node) = todo.pop() {
-        let node = bare(node);
         if is_function(node) {
             lex.held.push((node.start_byte(), node.end_byte()));
             continue;
         }
-        let mut cursor = node.walk();
-        let parts = node.named_children(&mut cursor).filter(|c| !c.is_extra());
-        let field = |name| node.child_by_field_name(name);
         // from its parameters on: a computed name before them runs when the value is built
         let method = |lex: &mut Lex, member: tree_sitter::Node| {
             let from = member.child_by_field_name("parameters").unwrap_or(member);
@@ -131,28 +127,16 @@ fn hold(value: tree_sitter::Node, lex: &mut Lex) {
             }
         };
         match node.kind() {
-            "ternary_expression" => {
-                todo.extend(field("consequence").into_iter().chain(field("alternative")));
-            }
-            "binary_expression"
-                if field("operator").is_some_and(|o| matches!(o.kind(), "??" | "||" | "&&")) =>
-            {
-                todo.extend(field("left").into_iter().chain(field("right")));
-            }
-            "sequence_expression" => todo.extend(parts.last()),
-            "array" => todo.extend(parts),
-            "object" => {
-                for part in parts {
-                    match part.kind() {
-                        "pair" => todo.extend(part.child_by_field_name("value")),
-                        "method_definition" => method(lex, part),
-                        _ => {}
-                    }
-                }
+            "call_expression" | "new_expression" => continue,
+            "method_definition" if !run_on_the_spot(node) => {
+                method(lex, node);
+                continue;
             }
             // a class that is only built: its methods and instance fields wait for one of it, its static parts run
             "class" => {
-                let Some(body) = field("body") else { continue };
+                let Some(body) = node.child_by_field_name("body") else {
+                    continue;
+                };
                 for member in body.named_children(&mut body.walk()) {
                     if member.kind() == "method_definition" {
                         method(lex, member);
@@ -167,10 +151,37 @@ fn hold(value: tree_sitter::Node, lex: &mut Lex) {
                         }
                     }
                 }
+                continue;
             }
             _ => {}
         }
+        todo.extend(node.named_children(&mut node.walk()));
     }
+}
+
+/// Whether `member` is an accessor of an object literal that is spread or read from where it is written.
+fn run_on_the_spot(member: tree_sitter::Node) -> bool {
+    let accessor = member
+        .children(&mut member.walk())
+        .any(|c| matches!(c.kind(), "get" | "set"));
+    let Some(mut node) = member.parent().filter(|_| accessor) else {
+        return false;
+    };
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion" => node = parent,
+            "spread_element" => return true,
+            "member_expression" | "subscript_expression" => {
+                return parent.child_by_field_name("object") == Some(node);
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// The classes of `text`. A file that does not parse in time is unparsed as a whole.
