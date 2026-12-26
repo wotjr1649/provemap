@@ -4341,13 +4341,28 @@ fn explore_path_reads_a_constructor_name_written_with_escapes() {
             true,
         ),
         ("Hex", r"'\x63onstructor'() { hex(); }", "hex", true),
-        ("Braced", r#""\u{63}onstructor"() { braced(); }"#, "braced", true),
+        (
+            "Braced",
+            r#""\u{63}onstructor"() { braced(); }"#,
+            "braced",
+            true,
+        ),
         ("Cut", "\"con\\\nstructor\"() { cut(); }", "cut", true),
         ("Own", r#""c\onstructor"() { own(); }"#, "own", true),
         ("Key", r#"["constructor"]() { key(); }"#, "key", false),
-        ("Fixed", r#"static "\u0063onstructor"() { fixed(); }"#, "fixed", false),
+        (
+            "Fixed",
+            r#"static "\u0063onstructor"() { fixed(); }"#,
+            "fixed",
+            false,
+        ),
         ("Hidden", "#constructor() { hidden(); }", "hidden", false),
-        ("Other", r#""\u0064onstructor"() { other(); }"#, "other", false),
+        (
+            "Other",
+            r#""\u0064onstructor"() { other(); }"#,
+            "other",
+            false,
+        ),
     ];
     let mut text = String::new();
     for (class, member, called, _) in classes {

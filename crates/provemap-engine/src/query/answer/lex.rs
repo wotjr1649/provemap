@@ -173,8 +173,8 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                 // making one: parameters and their defaults run when it is called
                 let part = if kind == "method_definition" {
                     let name = node.child_by_field_name("name");
-                    let made =
-                        !fixed && name.is_some_and(|n| spelled(&text[n.byte_range()]) == "constructor");
+                    let made = !fixed
+                        && name.is_some_and(|n| spelled(&text[n.byte_range()]) == "constructor");
                     (!made).then_some(node)
                 } else {
                     let value = node.child_by_field_name("value");
