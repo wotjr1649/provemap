@@ -1871,6 +1871,60 @@ fn an_outline_heading_is_graded_by_its_whole_text() {
     assert_eq!(differ, Vec::<String>::new());
 }
 
+/// A word answer lists a heading as a definition line. Only the exact kind `heading` is one: with a reason or a subject
+/// number added it names nothing, neither the whole text nor its last segment.
+#[test]
+fn a_listed_heading_is_graded_by_its_whole_text_and_only_by_an_exact_kind() {
+    use Verdict::{Correct as C, Wrong as W};
+    const FULL: &str = "RainGauge.Calibration";
+    const END: &str = "Calibration";
+    let listed = |name: &str, kind: &str| {
+        (
+            "",
+            format!(
+                "explore where is rain gauge  graph 1, current\n1 definition matches rain gauge; the first 1:\n{name}  {kind}  d.md:3\n"
+            ),
+        )
+    };
+    let outlined = |name: &str, kind: &str| {
+        (
+            "outline",
+            format!(
+                "explore d.md view=outline  graph 1, current\nd.md\n  {name}  3  {kind}  source\n"
+            ),
+        )
+    };
+    let mut cases = vec![
+        (listed(FULL, "heading"), FULL, C),
+        (
+            listed("\"Note: rain gauge\"", "heading"),
+            "Note: rain gauge",
+            C,
+        ),
+        (listed("Old.Calibration", "heading"), END, W),
+        (listed("RainGauge::calibrate", "fn"), "calibrate", C),
+        (outlined(FULL, "heading"), FULL, C),
+    ];
+    for kind in ["heading:bogus", "heading:1", "heading, bogus"] {
+        for symbol in [FULL, END] {
+            cases.push((listed(FULL, kind), symbol, W));
+            cases.push((outlined(FULL, kind), symbol, W));
+        }
+    }
+    let differ: Vec<String> = cases
+        .iter()
+        .filter_map(|((view, answer), symbol, want)| {
+            let fact = format!(
+                "fact = [ {{ at = [\"d.md:3\"], symbol = {} }} ]",
+                json!(symbol)
+            );
+            let got = score(&small(view, "", &fact), &text(answer)).verdict;
+            (got != *want).then(|| format!("{answer:?} as {symbol}: {got:?}, not {want:?}"))
+        })
+        .collect();
+    assert_eq!(differ, Vec::<String>::new());
+}
+
 /// A question of the given view, with `total` uses or none, over the given facts.
 /// The blocks of an answer without a view, those of the routes past five, and a row for several of the definitions.
 #[test]
