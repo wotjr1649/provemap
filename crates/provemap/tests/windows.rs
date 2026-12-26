@@ -6188,3 +6188,34 @@ fn explore_by_words_is_not_cut_from_its_end_by_its_heads() {
         }
     }
 }
+
+/// An open end whose link may lead to several definitions says how many.
+#[test]
+fn explore_path_counts_the_definitions_an_open_end_may_lead_to() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "a.ts",
+            "export function goal() {}\ndeclare function h(a: number): void;\ndeclare function h(a: string): void;\n\
+             export function byOverload() { h(1); }\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"open\"\nedition = \"2021\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn goal() {}\npub trait A { fn go(&self); }\npub trait B { fn go(&self); }\n\
+             pub fn by_bounds<T: A + B>(x: &T) { x.go() }\n",
+        ),
+    ]);
+    f.run("index");
+
+    for (query, row) in [
+        ("byOverload -> a.ts:goal", "text, no body  a.ts:4  ->?2  export function byOverload()"),
+        ("by_bounds -> src/lib.rs:goal", "text, dispatch  src/lib.rs:4  ->?2  pub fn by_bounds"),
+    ] {
+        let (_, path) = f.explore(query, "path");
+        assert!(path.contains(&format!("\n1 open end, nearest first:\n  {row}")), "{path}");
+    }
+}
