@@ -28,6 +28,15 @@ pub fn wait_within(child: &mut Child, limit: Duration) -> Result<ExitStatus> {
     }
 }
 
+/// What `command` writes, which is killed when it runs past `limit`. It writes to the file `to`, so that nothing it
+/// says can block it before it ends.
+fn output_within(command: &mut Command, limit: Duration, to: &Path) -> Result<Vec<u8>> {
+    let out = std::fs::File::create(to).with_context(|| format!("creating {}", to.display()))?;
+    let mut child = command.stdout(out).stderr(Stdio::null()).spawn()?;
+    wait_within(&mut child, limit)?;
+    Ok(std::fs::read(to)?)
+}
+
 /// The next line of a reply, waited for no longer than `limit`.
 fn next_line(lines: &Receiver<std::io::Result<String>>, limit: Duration) -> Result<String> {
     match lines.recv_timeout(limit) {
@@ -183,13 +192,17 @@ impl Session {
     /// Waits until the first build is finished and nothing is pending.
     pub fn ready(&mut self) -> Result<()> {
         let start = Instant::now();
+        std::fs::create_dir_all(&self.state)?;
         loop {
             // Until the server has made the database the command fails and prints nothing.
-            let out = provemap(&self.bin, &self.state)
-                .args(["status", "--root"])
-                .arg(&self.root)
-                .output()?;
-            let s: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            let out = output_within(
+                provemap(&self.bin, &self.state)
+                    .args(["status", "--root"])
+                    .arg(&self.root),
+                READY.saturating_sub(start.elapsed()),
+                &self.state.join("status.json"),
+            )?;
+            let s: Value = serde_json::from_slice(&out).unwrap_or_default();
             if s["index_state"] == "ready"
                 && s["discovery_pending"] == false
                 && s["pending"]["count"] == 0
@@ -219,7 +232,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use super::{next_line, wait_within};
+    use super::{next_line, output_within, wait_within};
 
     #[test]
     fn a_run_past_its_deadline_is_killed() {
@@ -235,6 +248,20 @@ mod tests {
         assert!(out.is_err_and(|e| e.to_string().starts_with("still running")));
         assert!(child.try_wait().unwrap().is_some());
         drop(held);
+    }
+
+    #[test]
+    fn a_command_read_for_its_output_has_a_deadline_too() {
+        let dir = super::Scratch::new("test-output-within").unwrap();
+        let to = dir.0.join("out");
+        let mut hangs = Command::new("git");
+        hangs.args(["hash-object", "--stdin"]).stdin(Stdio::piped());
+        let out = output_within(&mut hangs, Duration::from_millis(200), &to);
+        assert!(out.is_err_and(|e| e.to_string().starts_with("still running")));
+        let mut answers = Command::new("git");
+        answers.arg("--version");
+        let out = output_within(&mut answers, Duration::from_secs(60), &to).unwrap();
+        assert!(out.starts_with(b"git version"), "{out:?}");
     }
 
     #[test]
