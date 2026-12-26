@@ -1,7 +1,7 @@
 //! The answers without a view (spec 0003, "Without `view`" and "A name without a definition"): a definition with its
 //! body, documents and users, and a name no definition has, from the text.
 
-use super::places::{Places, Use, edges_to, indirect, level_of, offset, owner, rank};
+use super::places::{Places, Use, edges_to, indirect, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
 use super::text::{classify, is_source, load, occurrences, warn_of_data};
