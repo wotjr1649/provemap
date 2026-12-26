@@ -5110,7 +5110,9 @@ fn explore_is_stale_where_it_says_that_a_file_is_not_as_indexed() {
 #[test]
 fn explore_says_changed_of_the_lines_of_a_file_that_is_past_the_cap_no_longer() {
     let f = Fixture::new();
-    let filler = "// filler filler filler filler filler\n".repeat(120_000);
+    // a small cap, so that the file past it is parsed far inside the parse limit on a loaded machine too
+    f.settings(r#"{"graph":{"inputs":{"max_file_bytes":1024}}}"#);
+    let filler = "// filler filler filler filler filler\n".repeat(100);
     let import = "import { goal } from \"./a\";\n";
     f.files(&[
         ("a.ts", "export function goal() {}\n"),
