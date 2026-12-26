@@ -1779,6 +1779,47 @@ fn explore_reads_a_file_past_the_size_cap_as_text() {
     assert!(answer.contains("comment  src/big.ts:2"), "{answer}");
 }
 
+/// A file past the size cap that was added after the index is read as one the index recorded as too large: the answer
+/// is the same before the next index as after it.
+#[test]
+fn explore_searches_a_new_file_past_the_size_cap() {
+    let f = Fixture::new();
+    f.files(&[(
+        "src/m.ts",
+        "export function target(): number {\n  return 1;\n}\n",
+    )]);
+    f.run("index");
+    let padding = format!("// {}\n", "x".repeat(1000)).repeat(4300);
+    let big = format!("target();\n// target is named here\n{padding}");
+    let notes = format!("`target` is named here\n\n{padding}");
+    let data = format!("target: 1\n{}", padding.replace("//", "#"));
+    f.files(&[
+        ("src/big.ts", &big),
+        ("docs/big.md", &notes),
+        ("data/big.yaml", &data),
+    ]);
+    // all but the line that says which graph answered
+    let asked = |f: &Fixture| {
+        [("target", "users"), ("target", "impact"), ("target", "")].map(|(query, view)| {
+            let (code, answer) = f.explore(query, view);
+            let body = answer.split_once('\n').unwrap().1.to_owned();
+            (code, body)
+        })
+    };
+    let before = asked(&f);
+    let users = &before[0].1;
+    for line in [
+        "  text, not indexed (too_large)  src/big.ts:1  target();\n",
+        "comment  src/big.ts:2",
+        "docs/big.md:1",
+    ] {
+        assert!(users.contains(line), "{line}: {users}");
+    }
+    assert!(!users.contains("not read (too_large)"), "{users}");
+    f.run("index");
+    assert_eq!(before, asked(&f));
+}
+
 /// Files changed since the index do not crowd out what the graph still knows: one line names a few and counts the rest.
 #[test]
 fn explore_lists_a_linked_use_beside_many_changed_files() {

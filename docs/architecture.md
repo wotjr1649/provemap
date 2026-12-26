@@ -1289,8 +1289,8 @@ SEP      = two or more spaces
   string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
   a changed file, and alone it makes no answer `stale`. One that is small enough now is one the index has not taken in.
 - **A new file an index would not take** is judged as the index judges it (§8), at one place: one that holds no text is
-  not searched, and a query that names such a file by its path says why the graph has none of it (`binary`,
-  `too_large`), not `new since indexed`.
+  not searched, one past the size cap is searched and counted as one the index recorded `too_large`, and a query that
+  names such a file by its path says why the graph has none of it (`binary`, `too_large`), not `new since indexed`.
 - **A lone CR** ends a line, but the parser ends no comment at it: in a file with such line ends, code after a line
   comment is listed as a comment line. Not fixed: the indexer parses the file the same way.
 - **Accounted for:** a site the graph gives to another definition leaves its line out only where a rule proves it is

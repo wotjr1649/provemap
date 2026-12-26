@@ -59,13 +59,18 @@ pub(super) fn load(files: &mut Files, found: &mut Places) -> Result<Vec<Arc<Doc>
         .map(String::as_str)
         .chain(skipped.iter().map(|s| s.0.as_str()))
         .collect();
-    // the files the walk of this answer admits that the index neither holds nor says why not
-    let mut wanted: Vec<(String, Option<Info>, bool)> = (files.admitted.iter())
-        .filter(|path| !known.contains(path.as_str()))
-        .map(|path| (path.clone(), None, false))
-        .collect();
+    // the files the walk of this answer admits that the index neither holds nor says why not; one past the size cap is
+    // read as the next index will have it recorded
+    let mut wanted: Vec<(String, Option<Info>, bool)> = vec![];
+    let mut past_cap = vec![];
+    for path in (files.admitted.iter()).filter(|path| !known.contains(path.as_str())) {
+        match super::disk::refused(root, path) {
+            Some(why @ "too_large") => past_cap.push((path.clone(), why.to_owned())),
+            _ => wanted.push((path.clone(), None, false)),
+        }
+    }
     let owners = crate::markdown::mixed();
-    for (path, reason) in &skipped {
+    for (path, reason) in skipped.iter().chain(&past_cap) {
         let quoted = role::quotable(owners.language(path));
         match reason.as_str() {
             // Code and documents past the indexing cap are still text; one that is small now has changed.
