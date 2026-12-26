@@ -1332,7 +1332,9 @@ SEP      = two or more spaces
   literal is spread into another or a property of the getter's name is read from it there (a computed name may be any).
   Not followed: a setter; a getter that only a destructuring takes (`({ port } = { get port() {..} })`); and a method
   that a conversion or a spread calls on its own (`toString`, `valueOf`, `[Symbol.iterator]`). In JavaScript what such a
-  literal's method or accessor holds is not reached by making one. Of a class expression that no `new` makes there,
+  literal's method or accessor holds is not reached by making one. A property read or written by its name is a link of
+  its own, at the level that link has, and a chain goes on into the accessor it reaches, whether the access calls that
+  one or not. Of a class expression that no `new` makes there,
   the constructor, the methods and the instance fields wait for one of it. All else of the value runs. A class in a file
   that changed is read for none of this, so that it is such an open end. What the class extends is a hop of its own, by
   the line of the heritage clause at the level of that link, followed only where one of the class is made or the chain
