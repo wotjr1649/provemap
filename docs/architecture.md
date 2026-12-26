@@ -1288,6 +1288,7 @@ SEP      = two or more spaces
 - **Past the size cap:** the graph holds nothing of such a file of code or documents, so it is read as text: comment,
   string and document lines are mentions, the others open places with the reason `not indexed (too_large)`. It is not
   a changed file, and alone it makes no answer `stale`. One that is small enough now is one the index has not taken in.
+  One answer reads 128 MiB of such files, in path order; what does not fit is named as `not read (too_large)`.
 - **A new file an index would not take** is judged as the index judges it (§8), at one place: one that holds no text is
   not searched, one past the size cap is searched and counted as one the index recorded `too_large`, and a query that
   names such a file by its path says why the graph has none of it (`binary`, `too_large`), not `new since indexed`.
@@ -1324,11 +1325,14 @@ SEP      = two or more spaces
   and a definition whose file changed or is gone (`text, changed since indexed  PATH`, no line; `text, not checked`
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
   in Python) and the initializers of its fields, which are reached as the class is; a getter, a setter, a `static` member
-  and a function that is the value of a field are none of these, also where it stands in parentheses, under a type
-  assertion, `satisfies` or `!`, or the field has a written type; nor is a function that the value of a field holds as a
-  part of it: a member of an object or an element of an array, one value of `?:`, `??`, `||` or `&&`, the last of a
-  sequence, and the constructor, the methods and the instance fields of a class expression. All else of the value runs,
-  and what a call is given or calls on the spot is taken to run. A class in a file that changed is read for none of
+  and a function that is the value of a field are none of these, and neither is any function, arrow or generator written
+  in the value of an instance field, whatever form it stands in there (under a wrapper or a written type, in an object,
+  an array, JSX, an assignment, a sequence or a template). What stands below a call, `new`, an optional call or a tagged
+  template is taken to run, since the callee may call what it is given. An accessor of an object literal runs where the
+  literal is spread or read from on the spot; a method that a conversion or a spread calls on its own (`toString`,
+  `valueOf`, `[Symbol.iterator]`) is not followed; and in JavaScript what such a literal's method or accessor holds is
+  not reached by making one. Of a class expression that no `new` makes there, the constructor, the methods and the
+  instance fields wait for one of it. All else of the value runs. A class in a file that changed is read for none of
   this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
   the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
   only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
@@ -1357,7 +1361,8 @@ SEP      = two or more spaces
   does not count; a file that changed since it was indexed holds no definition the graph can vouch for; and while a
   file that could hold a use is not read, or the tracked files are unknown, no function is under `no user` and the
   others' line says `not every file was read`. Programs past the size cap are looked through as text for the names
-  first, 128 MiB of them for one answer together, and count as read for this; what does not fit does not. `drift` lists the unresolved references of a document,
+  first, within the same 128 MiB for one answer, and count as read for this; what does not fit does not. `drift` lists
+  the unresolved references of a document,
   or of every document under a folder (`docs`, `docs/`, `.` for all), grouped by document. A reference the graph could
   not follow is listed only where the files as they are bear it out: one to a file the graph does not hold (ignored,
   binary), to a folder, with `%20`, with a `#L12` line anchor in range, or a path in a code span that answers from the
