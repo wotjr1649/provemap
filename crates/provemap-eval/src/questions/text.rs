@@ -23,6 +23,12 @@ enum Rows {
     TestText,
     NoUser,
     Mentions,
+    /// Under `links among them:`: a caller, a callee and the lines that link them.
+    Links,
+    /// Under the line that counts what reaches them: files and how many definitions of each, which are no places.
+    Reached,
+    /// Under `routes N-M also pass:`: definitions of the routes that are not printed.
+    Passed,
 }
 
 struct Reader {
@@ -33,6 +39,8 @@ struct Reader {
     subjects: Vec<String>,
     /// Whether a subject line still names what is asked about, and not an entry of a list.
     heading: bool,
+    /// Every definition a line at the left edge lists: its name as written, and its place.
+    listed: Vec<(String, String, u64)>,
     /// Aliases a note names: the alias, the definition as the note writes it, and the file that binds the alias.
     aliases: Vec<(String, String, String)>,
     path: String,
@@ -155,22 +163,31 @@ impl Reader {
 
     /// The names a row under no name of its own stands for: the definition its level numbers, or each one, and the
     /// aliases the file binds for them.
-    fn asked(&self, path: &str, which: Option<usize>) -> Vec<String> {
-        let one = which.and_then(|i| self.subjects.get(i.checked_sub(1)?));
-        let mut names: Vec<String> = match one {
-            Some(one) => vec![short(one)],
-            None => self.subjects.iter().map(|s| short(s)).collect(),
+    fn asked(&self, path: &str, which: &[u64]) -> Vec<String> {
+        let subject = |i: &u64| {
+            self.subjects
+                .get(usize::try_from(*i).ok()?.checked_sub(1)?)
+        };
+        let mut of: Vec<&String> = which.iter().filter_map(subject).collect();
+        // a number that names no definition: the row stands for each one
+        if of.len() < which.len() {
+            of.clear();
+        }
+        let mut names: Vec<String> = if of.is_empty() {
+            self.subjects.iter().map(|s| short(s)).collect()
+        } else {
+            of.iter().map(|s| short(s)).collect()
         };
         if names.is_empty() {
             names.push(self.query.clone());
         }
         // A numbered row takes an alias only when the note names that subject as its line writes it. Two written the
         // same share it: the note cannot say which.
-        let of_one = |of: &String| one.is_none_or(|one| of == one);
+        let of_one = |name: &String| of.is_empty() || of.contains(&name);
         names.extend(
             self.aliases
                 .iter()
-                .filter(|(_, of, bound)| bound == path && of_one(of))
+                .filter(|(_, name, bound)| bound == path && of_one(name))
                 .map(|(alias, ..)| alias.clone()),
         );
         names.sort();
@@ -198,9 +215,10 @@ impl Reader {
         let (lines, rest) = field(gap(rest)?);
         let (level, rest) = field(rest);
         let (level, reason) = level.split_once(", ").unwrap_or((level, ""));
+        // `exact:1,2`: the line uses each of the definitions numbered
         let (level, which) = match level.split_once(':') {
-            Some((level, i)) => (level, i.parse().ok()),
-            None => (level, None),
+            Some((level, list)) => (level, numbers(list).unwrap_or_default()),
+            None => (level, vec![]),
         };
         // A proven level keeps its link with a note after it; an import that is not proven is none.
         let proven = links(level) && !reason.ends_with("not proven");
@@ -233,7 +251,7 @@ impl Reader {
             ("uses" | "path" | "outline", _) => vec![short(&name)],
             // A drift row names the reference as written.
             ("drift", _) => vec![name],
-            _ => self.asked(&path, which),
+            _ => self.asked(&path, &which),
         };
         for line in lines {
             for name in &names {
@@ -258,7 +276,7 @@ impl Reader {
         self.placed = true;
         self.a.open = true;
         for line in lines {
-            for name in self.asked(&path, None) {
+            for name in self.asked(&path, &[]) {
                 self.claim(&path, line, &name, false, level == "import", row);
             }
         }
@@ -273,7 +291,7 @@ impl Reader {
         self.placed = true;
         self.a.open = true;
         for line in lines {
-            for name in self.asked(&path, None) {
+            for name in self.asked(&path, &[]) {
                 self.claim(&path, line, &name, false, false, row);
             }
         }
@@ -286,11 +304,45 @@ impl Reader {
         let (path, lines, _) = place(rest)?;
         self.placed = true;
         for line in lines {
-            for name in self.asked(&path, None) {
+            for name in self.asked(&path, &[]) {
                 self.claim(&path, line, &name, false, false, kind);
                 self.a.claims.last_mut()?.mention = true;
             }
         }
+        Some(())
+    }
+
+    /// `  caller -> callee  path:lines  level[  ->path:line]`: links of the callee at those lines. They lead where the
+    /// row says, else to the one definition listed by that name.
+    fn link_row(&mut self, row: &str) -> Option<()> {
+        let (_, rest) = token(row)?;
+        let (callee, rest) = token(rest.strip_prefix(" -> ")?)?;
+        let (path, lines, rest) = place(gap(rest)?)?;
+        let (level, rest) = field(gap(rest)?);
+        let to = match rest.strip_prefix("->") {
+            Some(to) => place(to).map(|(path, lines, _)| (path, lines[0])),
+            None => {
+                let mut named = self.listed.iter().filter(|d| d.0 == callee);
+                match (named.next(), named.next()) {
+                    (Some(one), None) => Some((one.1.clone(), one.2)),
+                    _ => None,
+                }
+            }
+        };
+        self.placed = true;
+        for line in lines {
+            self.claim(&path, line, &short(&callee), links(level), false, row);
+            self.a.claims.last_mut()?.to = to.clone();
+        }
+        Some(())
+    }
+
+    /// `  name  path:line  N route(s)`: a definition of the routes that are not printed.
+    fn passed_row(&mut self, row: &str) -> Option<()> {
+        let (name, rest) = token(row)?;
+        let (path, lines, rest) = place(gap(rest)?)?;
+        count(gap(rest)?, "route")?;
+        self.claim(&path, lines[0], &short(&name), false, false, row);
         Some(())
     }
 
@@ -309,6 +361,12 @@ impl Reader {
                 Some(())
             }
             Rows::TestText => self.test_text_row(row),
+            Rows::Links => self.link_row(row),
+            Rows::Passed => self.passed_row(row),
+            Rows::Reached => {
+                let (_, rest) = token(row)?;
+                count(gap(rest)?, "definition").map(|_| ())
+            }
             Rows::NoUser => {
                 let (name, rest) = token(row)?;
                 let (path, lines, _) = place(gap(rest)?)?;
@@ -326,6 +384,7 @@ impl Reader {
         let (kind, rest) = field(gap(rest)?);
         let (path, lines, _) = place(rest)?;
         let noise = noisy(kind, &path);
+        self.listed.push((name.clone(), path.clone(), lines[0]));
         if self.heading {
             self.subjects.push(name.clone());
         }
@@ -399,6 +458,14 @@ impl Reader {
             self.a.cut = true;
         } else if line == "indirect users:" {
             self.rows = Rows::Indirect;
+        } else if line == "links among them:" {
+            self.rows = Rows::Links;
+        } else if line.ends_with(" more link") || line.ends_with(" more links") {
+            self.a.cut = true;
+        } else if line.starts_with("reached through them: ") {
+            self.rows = Rows::Reached;
+        } else if line.ends_with(" also pass:") || line.ends_with(" also passes:") {
+            self.rows = Rows::Passed;
         } else if line.contains(" more indirect user") {
             self.a.cut = true;
         } else if line.starts_with("no user (") {
@@ -464,6 +531,7 @@ pub fn read_text(text: &str, budget: usize) -> Answer {
         query: String::new(),
         subjects: Vec::new(),
         heading: true,
+        listed: Vec::new(),
         aliases: Vec::new(),
         path: String::new(),
         rows: Rows::Places,
