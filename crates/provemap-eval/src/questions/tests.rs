@@ -1258,70 +1258,33 @@ fn an_error_that_could_quote_an_unseen_question_is_not_shown() {
     assert!(written.unwrap().contains("s3cret"));
 }
 
-/// Review 43, R43.5: the diagnostic of a file that does not load is written first of all, and must not replace the
-/// record held to, nor stand where the record is to be written.
+/// Owner, 2026-12-26 (review 43, R43.5 to R43.7): the comparison and the detail file are asked for apart, so that no
+/// detail file is written by a run that holds a record.
 #[test]
-fn a_detail_file_is_neither_the_floor_nor_the_record() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir =
-        std::env::temp_dir().join(format!("provemap-eval-test-detail-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
-    let (floor, new, why) = (
-        dir.join("floor.toml"),
-        dir.join("new.toml"),
-        dir.join("why.txt"),
-    );
-    std::fs::write(&floor, "held").unwrap();
-    let error = |detail: &Path, record: Option<&Path>| {
-        let options = Options {
-            suite: root.join("eval/questions"),
-            questions: vec![dir.join("missing.toml")],
-            repos: Vec::new(),
-            bin: "provemap".into(),
-            corpora: root.join("eval/corpora.toml"),
-            step: None,
-            not_worse_than: Some(floor.clone()),
-            record: record.map(Path::to_owned),
-            detail: Some(detail.to_owned()),
-        };
-        run(&options).unwrap_err().to_string()
+fn the_comparison_and_the_detail_file_are_not_asked_for_together() {
+    let taken = |more: &[&str]| {
+        let command = <Options as clap::Args>::augment_args(clap::Command::new("questions"));
+        let base = ["questions", "--bin", "b", "--questions", "q"];
+        let args = base.iter().chain(more);
+        command
+            .try_get_matches_from(args)
+            .map(drop)
+            .map_err(|e| e.kind())
     };
-    let mut held = vec![floor.clone(), dir.join("sub/../floor.toml")];
-    let mut to_write = vec![new.clone(), dir.join("sub/../new.toml")];
-    if cfg!(windows) {
-        held.push(dir.join("FLOOR.Toml"));
-        held.push(std::fs::canonicalize(&floor).unwrap());
-        to_write.push(dir.join("NEW.toml."));
+    assert_eq!(
+        taken(&["--not-worse-than", "f", "--detail", "d"]),
+        Err(clap::error::ErrorKind::ArgumentConflict)
+    );
+    for more in [
+        &["--detail", "d"][..],
+        &["--step", "1", "--detail", "d"],
+        &["--step", "1", "--record", "r", "--detail", "d"],
+        &["--record", "r", "--detail", "d"],
+        &["--not-worse-than", "f"],
+        &["--not-worse-than", "f", "--record", "r"],
+    ] {
+        assert_eq!(taken(more), Ok(()), "{more:?}");
     }
-    for detail in &held {
-        let said = error(detail, None);
-        assert_eq!(
-            said, "--detail names the file of --not-worse-than; nothing is written",
-            "{detail:?}"
-        );
-        assert_eq!(std::fs::read_to_string(&floor).unwrap(), "held");
-    }
-    for detail in &to_write {
-        let said = error(detail, Some(&new));
-        assert_eq!(
-            said, "--detail names the file of --record; nothing is written",
-            "{detail:?}"
-        );
-        assert!(!new.exists(), "{detail:?}");
-    }
-    // any other file still gets the diagnostic
-    let said = error(&why, Some(&new));
-    let written = std::fs::read_to_string(&why).unwrap();
-    assert!(said.ends_with("the --detail file says why"), "{said}");
-    assert!(written.contains("missing.toml"), "{written}");
-    assert_eq!(std::fs::read_to_string(&floor).unwrap(), "held");
-    // a second hard link is no spelling of the path: it gets the diagnostic, and the floor keeps its bytes
-    let linked = dir.join("linked.toml");
-    std::fs::hard_link(&floor, &linked).unwrap();
-    let said = error(&linked, None);
-    assert!(said.ends_with("the --detail file says why"), "{said}");
-    assert_eq!(std::fs::read_to_string(&floor).unwrap(), "held");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
