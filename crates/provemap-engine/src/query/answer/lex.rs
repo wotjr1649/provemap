@@ -161,8 +161,21 @@ fn hold(value: tree_sitter::Node, text: &str, lex: &mut Lex) {
     }
 }
 
+/// Whether `node` only stands around an expression.
+fn wraps(node: tree_sitter::Node) -> bool {
+    matches!(
+        node.kind(),
+        "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion"
+    )
+}
+
 /// Whether `member` is a getter of an object literal that runs where the literal is written: the literal is spread
-/// into another, or a property of the getter's name is read from it there. A computed name may be any.
+/// into another, or a property of the getter's name is read from it there. A name that is not written plainly may be
+/// any.
 fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
     if !member
         .children(&mut member.walk())
@@ -170,20 +183,19 @@ fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
     {
         return false;
     }
+    // only a plain identifier and a string without an escape are compared: anything else may spell any name
     let name = |n: Option<tree_sitter::Node>| {
-        n.filter(|n| matches!(n.kind(), "property_identifier" | "string" | "number"))
-            .map(|n| spelled(&text[n.byte_range()]).into_owned())
+        n.filter(|n| matches!(n.kind(), "property_identifier" | "string"))
+            .map(|n| &text[n.byte_range()])
+            .filter(|written| !written.contains('\\'))
+            .map(|written| written.trim_matches(['"', '\'']))
     };
     let Some(mut node) = member.parent() else {
         return false;
     };
     while let Some(parent) = node.parent() {
         match parent.kind() {
-            "parenthesized_expression"
-            | "as_expression"
-            | "satisfies_expression"
-            | "non_null_expression"
-            | "type_assertion" => node = parent,
+            _ if wraps(parent) => node = parent,
             // into an array it is iterated, which calls no getter
             "spread_element" => return parent.parent().is_some_and(|p| p.kind() == "object"),
             "member_expression" | "subscript_expression"
@@ -194,10 +206,14 @@ fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
                     (parent.child_by_field_name("property"))
                         .or_else(|| parent.child_by_field_name("index")),
                 );
-                // `x.a = 1` reads nothing
-                let written = parent.parent().is_some_and(|p| {
+                // `x.a = 1` reads nothing, nor does `(x.a) = 1`
+                let mut target = parent;
+                while let Some(around) = target.parent().filter(|&p| wraps(p)) {
+                    target = around;
+                }
+                let written = target.parent().is_some_and(|p| {
                     p.kind() == "assignment_expression"
-                        && p.child_by_field_name("left") == Some(parent)
+                        && p.child_by_field_name("left") == Some(target)
                 });
                 return !written && (own.is_none() || read.is_none() || own == read);
             }

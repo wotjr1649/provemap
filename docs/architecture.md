@@ -1329,7 +1329,8 @@ SEP      = two or more spaces
   in the value of an instance field, whatever form it stands in there (under a wrapper or a written type, in an object,
   an array, JSX, an assignment, a sequence or a template). What stands below a call, `new`, an optional call or a tagged
   template is taken to run, since the callee may call what it is given. A getter of an object literal runs where the
-  literal is spread into another or a property of the getter's name is read from it there (a computed name may be any).
+  literal is spread into another or a property of the getter's name is read from it there (a name that is neither a plain
+  identifier nor a string without an escape may be any).
   Not followed: a setter; a getter that only a destructuring takes (`({ port } = { get port() {..} })`); and a method
   that a conversion or a spread calls on its own (`toString`, `valueOf`, `[Symbol.iterator]`). In JavaScript what such a
   literal's method or accessor holds is not reached by making one. A property read or written by its name is a link of
