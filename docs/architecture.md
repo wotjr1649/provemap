@@ -1325,7 +1325,10 @@ SEP      = two or more spaces
   where the file cannot be read and nothing says it changed). Making one of a class runs its constructor (`__new__` too
   in Python) and the initializers of its fields, which are reached as the class is; a getter, a setter, a `static` member
   and a function that is the value of a field are none of these, also where it stands in parentheses, under a type
-  assertion, `satisfies` or `!`, or the field has a written type. A class in a file that changed is read for none of
+  assertion, `satisfies` or `!`, or the field has a written type; nor is a function that the value of a field holds as a
+  part of it: a member of an object or an element of an array, one value of `?:`, `??`, `||` or `&&`, the last of a
+  sequence, and the constructor, the methods and the instance fields of a class expression. All else of the value runs,
+  and what a call is given or calls on the spot is taken to run. A class in a file that changed is read for none of
   this, so that it is such an open end. What the class extends is a hop of its own, by the line of the heritage clause at
   the level of that link, followed only where one of the class is made or the chain starts at it, not where the class is
   only named; it leads to what making the base runs, never to its other methods. A base that is not linked is an open end
@@ -1337,7 +1340,8 @@ SEP      = two or more spaces
   a `static` block, the value of a `static` field, a decorator, the computed key of a member and the heritage clause,
   which run when the class is defined, and all of a method that is not the constructor and of a function that a field
   only holds, parameters and their defaults included, which run when called. A chain that comes to a field runs none of
-  its decorators. A chain that starts at the class has every line it holds.
+  its decorators, and one that comes to it by making its class none of the functions its value holds. A chain that
+  starts at the class or at the field has every line it holds.
   Much else that runs is not followed, among it what a language calls on its own, what an attribute or a decorator adds,
   a call that the graph holds no link and no site for, and the functions of a module or an `impl` block a chain starts
   at. In Python the body of a class counts as run by making one, although a plain `x = f()` there runs when the class is

@@ -20,9 +20,12 @@ pub(super) struct Lex {
     /// Of the classes of JavaScript and TypeScript: what runs when one is defined, or is held until it is called, and so
     /// not by making one. Ranges can lie inside one another.
     pub apart: Vec<(usize, usize)>,
-    /// Where the names start of the fields of an object that hold a function: making one of the class runs nothing of
-    /// such a field.
+    /// Where the names start of the members that making one of the class runs nothing of: a field whose whole value is a
+    /// function, and a method of what a field holds.
     pub holders: HashSet<usize>,
+    /// The functions an instance field holds, as its value, as a part of it or as a member of what it builds. Making one
+    /// of the class builds the value and runs none of these.
+    pub held: Vec<(usize, usize)>,
     /// Decorators, which run when what they stand at is defined and never when it is used.
     pub decorators: Vec<(usize, usize)>,
     /// The `extends` clauses of classes.
@@ -95,6 +98,78 @@ fn bare(mut node: tree_sitter::Node) -> tree_sitter::Node {
             return node;
         };
         node = inner;
+    }
+}
+
+fn is_function(node: tree_sitter::Node) -> bool {
+    matches!(
+        node.kind(),
+        "arrow_function" | "function_expression" | "generator_function"
+    )
+}
+
+/// The functions `value` holds without running them: through wrappers, the values it chooses between, the last of a
+/// sequence, and what an object, an array or a class expression is built of, in any nesting. All else of it runs, the
+/// arguments of a call among it.
+fn hold(value: tree_sitter::Node, lex: &mut Lex) {
+    let mut todo = vec![value];
+    while let Some(node) = todo.pop() {
+        let node = bare(node);
+        if is_function(node) {
+            lex.held.push((node.start_byte(), node.end_byte()));
+            continue;
+        }
+        let mut cursor = node.walk();
+        let parts = node.named_children(&mut cursor).filter(|c| !c.is_extra());
+        let field = |name| node.child_by_field_name(name);
+        // from its parameters on: a computed name before them runs when the value is built
+        let method = |lex: &mut Lex, member: tree_sitter::Node| {
+            let from = member.child_by_field_name("parameters").unwrap_or(member);
+            lex.held.push((from.start_byte(), member.end_byte()));
+            if let Some(name) = member.child_by_field_name("name") {
+                lex.holders.insert(name.start_byte());
+            }
+        };
+        match node.kind() {
+            "ternary_expression" => {
+                todo.extend(field("consequence").into_iter().chain(field("alternative")));
+            }
+            "binary_expression"
+                if field("operator").is_some_and(|o| matches!(o.kind(), "??" | "||" | "&&")) =>
+            {
+                todo.extend(field("left").into_iter().chain(field("right")));
+            }
+            "sequence_expression" => todo.extend(parts.last()),
+            "array" => todo.extend(parts),
+            "object" => {
+                for part in parts {
+                    match part.kind() {
+                        "pair" => todo.extend(part.child_by_field_name("value")),
+                        "method_definition" => method(lex, part),
+                        _ => {}
+                    }
+                }
+            }
+            // a class that is only built: its methods and instance fields wait for one of it, its static parts run
+            "class" => {
+                let Some(body) = field("body") else { continue };
+                for member in body.named_children(&mut body.walk()) {
+                    if member.kind() == "method_definition" {
+                        method(lex, member);
+                    } else if let Some(value) = member.child_by_field_name("value") {
+                        let fixed = member
+                            .children(&mut member.walk())
+                            .any(|c| c.kind() == "static");
+                        if fixed {
+                            todo.push(value);
+                        } else {
+                            lex.held.push((value.start_byte(), value.end_byte()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -171,29 +246,28 @@ pub(super) fn lex(language: &str, text: &str) -> Lex {
                     .any(|c| c.kind() == "static");
                 // nothing of a method but the constructor, and nothing of a function that a field only holds, runs by
                 // making one: parameters and their defaults run when it is called
-                let part = if kind == "method_definition" {
+                if kind == "method_definition" {
                     let name = node.child_by_field_name("name");
                     let made = !fixed
                         && name.is_some_and(|n| spelled(&text[n.byte_range()]) == "constructor");
-                    (!made).then_some(node)
-                } else {
-                    let value = node.child_by_field_name("value");
-                    let function = value.is_some_and(|v| {
-                        matches!(
-                            bare(v).kind(),
-                            "arrow_function" | "function_expression" | "generator_function"
-                        )
-                    });
-                    if function
-                        && !fixed
-                        && let Some(name) = node.child_by_field_name("name")
-                    {
-                        lex.holders.insert(name.start_byte());
+                    if !made {
+                        lex.apart.push(range);
                     }
-                    value.filter(|_| fixed || function)
-                };
-                lex.apart
-                    .extend(part.map(|p| (p.start_byte(), p.end_byte())));
+                } else if let Some(value) = node.child_by_field_name("value") {
+                    let function = is_function(bare(value));
+                    let held = lex.held.len();
+                    if !fixed {
+                        hold(value, &mut lex);
+                        if function && let Some(name) = node.child_by_field_name("name") {
+                            lex.holders.insert(name.start_byte());
+                        }
+                    }
+                    if fixed || function {
+                        lex.apart.push((value.start_byte(), value.end_byte()));
+                    } else {
+                        lex.apart.extend_from_slice(&lex.held[held..]);
+                    }
+                }
             }
             "ERROR" => lex.errors.push(range),
             _ => {}

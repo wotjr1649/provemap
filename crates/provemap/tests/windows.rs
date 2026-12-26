@@ -4328,6 +4328,109 @@ fn explore_path_runs_the_lines_a_javascript_class_holds_for_what_it_makes() {
     assert!(path.contains("\nroute 1 of "), "{path}");
 }
 
+/// Making a class runs no function that a field holds as a part of its value: a member of an object or an element of an
+/// array, one value of `?:`, `??`, `||` or `&&`, the last of a sequence, or what a class expression waits to run. All
+/// else of the value runs, and a chain that starts at the class or names the field has every line.
+#[test]
+fn explore_path_runs_no_function_that_a_field_holds_inside_its_value() {
+    let f = Fixture::new();
+    // the class, its field, what making one runs and what it only holds
+    let classes: [(&str, &str, &[&str], &[&str]); 7] = [
+        (
+            "Obj",
+            "p = { a: kept(), go: () => arrow(), m() { method(); }, get x() { return getter(); }, \
+             set x(v) { setter(); }, [key()]: () => keyed(), ...spread(), deep: { deep: [() => nested()] } };",
+            &["kept", "key", "spread"],
+            &["arrow", "method", "getter", "setter", "keyed", "nested"],
+        ),
+        (
+            "List",
+            "q = [() => element(), beside(), function () { second(); }];",
+            &["beside"],
+            &["element", "second"],
+        ),
+        (
+            "Choice",
+            "t = cond() ? () => then() : function* () { otherwise(); };",
+            &["cond"],
+            &["then", "otherwise"],
+        ),
+        (
+            "Logic",
+            "n = given ?? (() => nullish()); o = given || (() => or()); a = given && (() => and()); \
+             s = (first(), () => last());",
+            &["first"],
+            &["nullish", "or", "and", "last"],
+        ),
+        (
+            "Expr",
+            "e = class { constructor() { made(); } x = field(); m() { inner(); } };",
+            &[],
+            &["made", "field", "inner"],
+        ),
+        (
+            "Named",
+            "c = { constructor() { named(); } };",
+            &[],
+            &["named"],
+        ),
+        // a function that is an argument of a call, or is called on the spot, is left as it was
+        (
+            "Given",
+            "u = use(() => argument()); i = (() => spot())();",
+            &["use", "argument", "spot"],
+            &[],
+        ),
+    ];
+    let mut text = "const given = undefined;\n".to_owned();
+    for (class, field, runs, holds) in classes {
+        for name in runs.iter().chain(holds) {
+            let body = if *name == "use" { "f" } else { "" };
+            text += &format!("export function {name}({body}) {{}}\n");
+        }
+        text += &format!(
+            "export class {class} {{\n  {field}\n}}\nexport function mk{class}() {{ new {class}(); }}\n"
+        );
+    }
+    f.files(&[("a.ts", &text), ("b.js", &text)]);
+    f.files(&[(
+        "c.ts",
+        "import { Obj } from \"./a\";\nexport function call(o: Obj) {\n  o.p.go();\n}\n\
+         export function both() {\n  const made = new Obj();\n  made.p;\n}\n",
+    )]);
+    f.run("index");
+    let routed = |query: &str, expected: bool| {
+        let (_, path) = f.explore(query, "path");
+        let said = if expected {
+            "\nroute 1 of "
+        } else {
+            "\nno linked path from "
+        };
+        assert!(path.contains(said), "{query}: {path}");
+    };
+    for file in ["a.ts", "b.js"] {
+        for (class, _, runs, holds) in classes {
+            for name in runs {
+                routed(&format!("{file}:mk{class} -> {file}:{name}"), true);
+            }
+            for name in holds {
+                routed(&format!("{file}:mk{class} -> {file}:{name}"), false);
+            }
+        }
+        // what is asked from the class has every line it holds
+        routed(&format!("{file}:Obj -> {file}:kept"), true);
+    }
+    routed("a.ts:Obj -> a.ts:arrow", true);
+    routed("c.ts:call -> a.ts:arrow", true);
+    // where one definition makes the class and names the field, the route lists the lines that arrive
+    for (goal, made) in [("kept", true), ("arrow", false)] {
+        let (_, path) = f.explore(&format!("c.ts:both -> a.ts:{goal}"), "path");
+        assert!(path.contains("\nroute 1 of 1, "), "{goal}: {path}");
+        assert!(path.contains("made.p;"), "{goal}: {path}");
+        assert_eq!(path.contains("new Obj()"), made, "{goal}: {path}");
+    }
+}
+
 /// A name that spells `constructor` with escapes is the constructor in JavaScript and TypeScript; `["constructor"]`, a
 /// `static` one and `#constructor` are not.
 #[test]
