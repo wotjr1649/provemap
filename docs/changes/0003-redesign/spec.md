@@ -169,7 +169,8 @@ could change that answer.
   synonyms are not attempted.
 - **Paths that stop:** when no chain of links reaches B, the answer gives the number of open ends (calls from A onwards
   that could not be linked) and the first five, nearest to B by file, each with its call site, reason (callback, macro,
-  unknown receiver) and `possible` targets. It says "no linked path" and never
+  unknown receiver) and, where more may run than its link says (`dispatch`, `no body`, `macro`), the target of that
+  link. It says "no linked path" and never
   that there is none: it knows links, not everything that runs.
 - **Text cross-check:** `users` and `impact` also search the indexed code and document files, linked language or not,
   for lines that use the name like the link kind (a call, an import), without its definitions. The answer gives the
@@ -212,7 +213,8 @@ could change that answer.
 - **Own edits:** a call may name files just changed and wait briefly for them, as today.
 - **Recoverable problems are normal answers** with the nearest valid input. Tool errors are for refusals and faults.
   The CLI exits with 0 for an answer, 3 when one name matches several definitions and 4 when nothing matches, as
-  Graphify does.
+  Graphify does; where the other definitions of the name are of a lower group (a test's or a fixture's, or a member
+  beside a free item), they are only noted and it is 0.
 - Each answer states the graph version and whether the files it shows match the disk.
 
 Example (illustrative):

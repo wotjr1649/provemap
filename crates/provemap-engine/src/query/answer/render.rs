@@ -104,10 +104,10 @@ pub(super) fn warning_lines(
 /// The line that follows one saying there is nothing, where the graph is behind the files.
 pub(super) const QUALIFIER: &str = "NOT complete, the index is behind the files";
 
-/// What says that there is nothing does not stand as a plain fact where the graph is behind the files: the line after
-/// it says so. A quoted line of a file is indented, so none is taken for such a sentence.
-pub(super) fn qualify(text: &str) -> String {
-    const STARTS: [&str; 6] = [
+/// Whether `line` says that there is nothing. A quoted line of a file is indented, so none is taken for such a sentence.
+fn says_none(line: &str) -> bool {
+    const STARTS: [&str; 7] = [
+        "reached through them: 0 definitions ",
         "nothing matches ",
         "no line names ",
         "no definition of ",
@@ -115,16 +115,32 @@ pub(super) fn qualify(text: &str) -> String {
         "no drift in ",
         "no indexed file under ",
     ];
-    const WHOLE: [&str; 4] = [
+    const WHOLE: [&str; 5] = [
         super::free::NO_USER,
+        super::free::NO_LINK,
         "0 names used",
         "0 definitions",
         "0 headings",
     ];
+    WHOLE.contains(&line) || STARTS.iter().any(|start| line.starts_with(start))
+}
+
+/// What the line that [`qualify`] puts under `line` takes of a budget, where the graph is `behind` the files.
+pub(super) fn qualifier_room(behind: bool, line: &str) -> usize {
+    if behind && says_none(line) {
+        QUALIFIER.len() + 1
+    } else {
+        0
+    }
+}
+
+/// What says that there is nothing does not stand as a plain fact where the graph is behind the files: the line after
+/// it says so.
+pub(super) fn qualify(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
         let _ = writeln!(out, "{line}");
-        if WHOLE.contains(&line) || STARTS.iter().any(|start| line.starts_with(start)) {
+        if says_none(line) {
             let _ = writeln!(out, "{QUALIFIER}");
         }
     }

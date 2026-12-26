@@ -137,7 +137,7 @@ pub(super) fn why(reason: Option<&str>) -> &'static str {
 /// An edge to one of the keys asked about.
 pub(super) struct Edge {
     /// The index of that key.
-    to: usize,
+    pub to: usize,
     pub path: String,
     pub start: i64,
     pub end: i64,
