@@ -7,8 +7,8 @@ use super::score::{Answer, PLAIN_CHARS, VIEW_CHARS, Verdict, read, score};
 use super::suite::Call;
 use super::suite::{Fact, FileUses, Need, Question, Suite, load, parse};
 use super::{
-    Options, Row, budget, detail, head, incomplete, refuse_held_out, results, run, scored, table,
-    unmet,
+    Options, Row, budget, detail, floor, head, incomplete, keep, refuse_held_out, results, run,
+    scored, table, unmet,
 };
 
 fn question() -> Question {
@@ -426,6 +426,95 @@ fn a_step_is_judged_only_on_the_whole_suite() {
     assert_eq!(short, ["recorded: 30 of 31", "due at step 1: 21 of 22"]);
     let no_tree = incomplete(&whole(22, 10), &HashMap::new(), 1);
     assert_eq!(no_tree, ["--repo t=<path>"]);
+}
+
+/// Review 43, R43.1: a failed comparison must not leave a lower record behind.
+#[test]
+fn a_run_below_the_floor_writes_no_record() {
+    let path = std::env::temp_dir().join(format!(
+        "provemap-eval-test-floor-{}.toml",
+        std::process::id()
+    ));
+    let q = question();
+    let held = format!(
+        "[[result]]\nid = \"X1\"\ngroup = \"{}\"\nverdict = \"correct\"\n",
+        q.group
+    );
+    // the record held to is also the one to write
+    let run_of = |verdict| {
+        std::fs::write(&path, &held).unwrap();
+        let score = super::score::Score {
+            verdict,
+            found: 0,
+            wanted: 2,
+            note: String::new(),
+        };
+        let rows = [Row {
+            tree: "t",
+            q: &q,
+            score,
+        }];
+        let floor = floor::load(&path).unwrap();
+        keep(Some(floor), &rows, Some((&path, "new".to_owned())))
+    };
+    let below = run_of(Verdict::Partial);
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let level = run_of(Verdict::Correct);
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(below.is_err());
+    assert_eq!(kept, held);
+    assert!(level.is_ok());
+    assert_eq!(written, "new");
+}
+
+/// Review 43, R43.2: a question gone from the files and from the record alike is missed by comparing the two.
+#[test]
+fn the_floor_is_held_only_on_the_whole_fixed_suite() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("provemap-eval-test-whole-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |group: &str, from: usize, n: usize| {
+        let mut text = format!(
+            "tree = \"t\"\nrepository = \"r\"\ncommit = \"{}\"\nlicence = \"MIT\"\ngroup = \"{group}\"\n",
+            "0".repeat(40)
+        );
+        for i in from..from + n {
+            text += &format!(
+                "[[question]]\nid = \"N{i}\"\ntype = \"Q1\"\nstep = 1\ntext = \"t\"\nquery = \"q\"\nfact = [ {{ at = [\"a.rs:1\"], symbol = \"f\" }} ]\n"
+            );
+        }
+        std::fs::write(dir.join(format!("{group}.toml")), text).unwrap();
+    };
+    std::fs::write(
+        dir.join("floor.toml"),
+        "[[result]]\nid = \"N0\"\ngroup = \"recorded\"\nverdict = \"correct\"\n",
+    )
+    .unwrap();
+    let refusal = |added| {
+        file("recorded", 0, 31);
+        file("added", 100, added);
+        // no repository is given: a whole suite gets as far as asking for one
+        let options = Options {
+            suite: dir.clone(),
+            questions: Vec::new(),
+            repos: Vec::new(),
+            bin: "provemap".into(),
+            corpora: root.join("eval/corpora.toml"),
+            step: None,
+            not_worse_than: Some(dir.join("floor.toml")),
+            record: None,
+            detail: None,
+        };
+        run(&options).unwrap_err().to_string()
+    };
+    let (short, whole) = (refusal(11), refusal(12));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        short,
+        "the fixed questions are not whole: added: 11 of at least 12"
+    );
+    assert_eq!(whole, "--repo t=<path> is needed");
 }
 
 #[test]

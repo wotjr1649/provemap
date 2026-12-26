@@ -26,11 +26,19 @@ unless every `recorded` question of steps 1 to N is correct, no answer is wrong,
 `floor.toml` is what `--record` wrote for the product and scorer of one commit (named in its header). The job `questions`
 of `ci` runs `--not-worse-than eval/questions/floor.toml`: the recorded and added questions are compared by id, and the
 run fails where one scores lower than the record (correct, partial, none, wrong, from best to worst) or is in only one of
-the two. The unseen questions are not compared, and the question digests are not checked.
+the two. It also fails, before a tree is asked, unless the questions are the 31 recorded and at least 12 added of spec G1,
+since a question gone from the files and from the record alike would not be missed by comparing them. The unseen
+questions are not compared, and the question digests are not checked.
 
-A rise passes and says to renew. To renew, build `provemap` and `provemap-eval` in release from a clean commit and run
-the command above with `--record eval/questions/floor.toml`; `product_sources_changed` and `eval_sources_changed` in
-the header must be `false`. A mark is lowered in it only with the owner's approval.
+A rise passes and says to renew. To renew:
+
+1. Build `provemap` and `provemap-eval` in release from a clean commit.
+2. Run the command above with `--not-worse-than eval/questions/floor.toml --record <candidate>`, the candidate outside
+   `eval/questions` (any other `.toml` file there is read as a question file). A run that fails writes nothing.
+3. Check that `product_sources_changed` and `eval_sources_changed` in its header are `false`, read its difference from
+   `floor.toml`, and replace `floor.toml` with it.
+
+A mark is lowered in it only with the owner's approval. `--record` without `--not-worse-than` compares with nothing.
 
 ## Cost figures
 

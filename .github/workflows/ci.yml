@@ -319,7 +319,7 @@ jobs:
 
   # The fixed questions of change 0003 (eval/questions) against the release binary of this commit: no recorded or added
   # question may score below eval/questions/floor.toml (docs/development.md, "CI"). Each tree is fetched at the commit its
-  # question file pins, without history. Nothing of a tree is checked out by this job, built or run.
+  # question file pins, without history. Nothing of a tree is built or run.
   questions:
     runs-on: windows-2025
     steps:

@@ -220,7 +220,8 @@ the static review remain of that barrier. A tool that cannot meet one is not run
   `eval/questions` without history (URL and commit from each question file) into the runner's temporary directory and runs
   `provemap-eval questions --not-worse-than eval/questions/floor.toml`. Nothing of a tree is built or run. It fails when a
   recorded or added question scores below the record (correct, partial, none, wrong, from best to worst) or is in only one
-  of the record and the run; unseen questions are not in it. A rise passes and says to renew the record
+  of the record and the run, and when the questions are not the 31 recorded and at least 12 added of spec G1; unseen
+  questions are not in it. A rise passes and says to renew the record
   (`eval/questions/README.md`). The record is a gate: a pull request that changes it needs the owner's approval, and no
   mark is lowered in it without that.
 - The `eval` legs build `provemap-eval` in release and fetch what they need into the runner's temporary directory:

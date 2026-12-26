@@ -41,10 +41,11 @@ pub struct Options {
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     step: Option<u8>,
     /// Exit with a failure where a recorded or added question scores below this record, which `--record` wrote, or is
-    /// missing from it or from the run.
+    /// missing from it or from the run, or where the questions are not the suite of spec G1.
     #[arg(long, value_name = "RECORD", conflicts_with = "step")]
     not_worse_than: Option<PathBuf>,
-    /// Write the verdicts, with what they are bound to, to this file: the baseline, or the record of a step.
+    /// Write the verdicts, with what they are bound to, to this file: the baseline, or the record of a step. With
+    /// `--not-worse-than` it is written only when that passes.
     #[arg(long)]
     record: Option<PathBuf>,
     /// Write ids, verdicts and notes of the unseen questions to this file, for the one who drew them.
@@ -234,6 +235,22 @@ fn unmet(rows: &[Row], step: u8) -> Vec<String> {
     why
 }
 
+/// What the questions in the repository lack of the suite of spec G1: its 31 recorded and at least 12 added.
+fn not_whole(suites: &[Suite]) -> Vec<String> {
+    let of = |group: &str| {
+        let all = suites.iter().flat_map(|s| &s.question);
+        all.filter(|q| q.group == group).count()
+    };
+    let mut lacks = Vec::new();
+    if of("recorded") != 31 {
+        lacks.push(format!("recorded: {} of 31", of("recorded")));
+    }
+    if of("added") < 12 {
+        lacks.push(format!("added: {} of at least 12", of("added")));
+    }
+    lacks
+}
+
 /// What `--step` lacks to judge the suite (spec G1); empty when it can.
 fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> Vec<String> {
     let all: Vec<&Question> = suites.iter().flat_map(|s| &s.question).collect();
@@ -242,18 +259,13 @@ fn incomplete(suites: &[Suite], repos: &HashMap<String, PathBuf>, step: u8) -> V
         .iter()
         .filter(|q| q.group == "recorded" && (1..=step).contains(&q.step.unwrap_or(0)))
         .count();
-    let mut lacks = Vec::new();
-    if of("recorded") != 31 {
-        lacks.push(format!("recorded: {} of 31", of("recorded")));
-    }
+    let mut lacks = not_whole(suites);
     let wanted = if step == 1 { 22 } else { 30 };
     if due != wanted {
         lacks.push(format!("due at step {step}: {due} of {wanted}"));
     }
-    for (group, least) in [("added", 12), ("unseen", 10)] {
-        if of(group) < least {
-            lacks.push(format!("{group}: {} of at least {least}", of(group)));
-        }
+    if of(UNSEEN) < 10 {
+        lacks.push(format!("{UNSEEN}: {} of at least 10", of(UNSEEN)));
     }
     for s in suites {
         let missing = format!("--repo {}=<path>", s.tree);
@@ -414,6 +426,24 @@ fn detail(suites: &[Suite], rows: &[Row]) -> String {
     out
 }
 
+/// Holds the marks to the floor, where there is one, and then writes the record, where one is asked for. A run that
+/// falls below writes nothing: the file to write may be the floor itself.
+fn keep(floor: Option<floor::Floor>, rows: &[Row], record: Option<(&Path, String)>) -> Result<()> {
+    if let Some(floor) = floor {
+        let marks = rows
+            .iter()
+            .map(|r| (r.q.id.as_str(), r.q.group.as_str(), r.score.verdict));
+        let (report, passed) = floor.compare(marks);
+        print!("{report}");
+        ensure!(passed, "a question scores below the record, or is missing");
+        println!("no question scores below the record");
+    }
+    if let Some((path, text)) = record {
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
 /// Runs the suite. An error when the threshold asked for is not met, or the suite cannot be judged.
 pub fn run(o: &Options) -> Result<()> {
     // The files of the suite first: an error of theirs may be shown, one of a file given besides may not.
@@ -429,6 +459,15 @@ pub fn run(o: &Options) -> Result<()> {
         ensure!(
             lacks.is_empty(),
             "step {step} cannot be judged, the suite is not whole: {}",
+            lacks.join(", ")
+        );
+    }
+    // a record holds marks, not how many questions there are to be: one gone from both would not be missed
+    if o.not_worse_than.is_some() {
+        let lacks = not_whole(&suites);
+        ensure!(
+            lacks.is_empty(),
+            "the fixed questions are not whole: {}",
             lacks.join(", ")
         );
     }
@@ -452,6 +491,7 @@ pub fn run(o: &Options) -> Result<()> {
         std::fs::write(path, detail(&suites, &rows))?;
     }
     let judged = o.step.map(|step| (step, unmet(&rows, step)));
+    let mut record = None;
     if judged.is_some() || o.record.is_some() {
         let verdict = judged.as_ref().map(|(step, why)| (*step, why.is_empty()));
         let head = head(&suites, &provenance(&bin)?, verdict);
@@ -459,22 +499,16 @@ pub fn run(o: &Options) -> Result<()> {
         if verdict.is_some() {
             print!("{head}");
         }
-        if let Some(path) = &o.record {
-            std::fs::write(path, head + &results(&rows))?;
-        }
+        record = o
+            .record
+            .as_deref()
+            .map(|path| (path, head + &results(&rows)));
     }
+    keep(floor, &rows, record)?;
     let Some((step, why)) = judged else {
-        let Some(floor) = floor else {
+        if o.not_worse_than.is_none() {
             println!("BASELINE (not a pass)");
-            return Ok(());
-        };
-        let marks = rows
-            .iter()
-            .map(|r| (r.q.id.as_str(), r.q.group.as_str(), r.score.verdict));
-        let (report, passed) = floor.compare(marks);
-        print!("{report}");
-        ensure!(passed, "a question scores below the record, or is missing");
-        println!("no question scores below the record");
+        }
         return Ok(());
     };
     ensure!(why.is_empty(), "step {step} is not met: {}", why.join(", "));
