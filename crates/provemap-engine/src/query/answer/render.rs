@@ -854,9 +854,25 @@ pub(super) fn fit(head: &str, found: &Places, view: Option<View>, budget: usize)
     truncate(&render(head, found, view, cut), budget)
 }
 
-/// The last resort, for an answer whose headings alone pass the budget: whole lines, and no claim of completeness.
+/// What the answer could not read and what it does not answer for: the lines of [`warning_lines`] and `not answered
+/// for`. A cut from the end never takes them.
+fn warns(line: &str) -> bool {
+    [
+        "changed since indexed: ",
+        "not read (",
+        "fresh paths skipped: ",
+        "not answered for ",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
+}
+
+/// The last resort, for an answer whose headings alone pass the budget: whole lines, and no claim of completeness. The
+/// header, the warnings, a status and the `cut:` line have their room before any other line.
 pub(super) fn truncate(text: &str, budget: usize) -> String {
+    const LEFT_OUT: &str = "NOT complete, places left out";
     let note = "cut: dropped everything below; lines of one file: rg -n -w NAME FILE\n";
+    let length = |line: &str| line.chars().count() + 1;
     // what the stages left out is still counted
     let omitted = text
         .lines()
@@ -865,11 +881,38 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
                 && (line.ends_with(" other line") || line.ends_with(" other lines"))
         })
         .map(|line| (line, format!("{line}\n")));
-    let mut out = String::new();
-    let mut used = note.len() + omitted.as_ref().map_or(0, |o| o.1.len());
+    let status = |line: &str| {
+        line.starts_with("complete by name")
+            || line.starts_with("NOT complete, ")
+            || line == "no users"
+    };
+    let header = text.lines().next().unwrap_or_default();
+    let mut used = length(header)
+        + note.len()
+        + omitted.as_ref().map_or(0, |o| o.1.len())
+        + if text.lines().any(status) {
+            length(LEFT_OUT)
+        } else {
+            0
+        };
+    let mut warnings = String::new();
+    for line in text.lines().skip(1).filter(|line| warns(line)) {
+        if used + length(line) <= budget {
+            used += length(line);
+            let _ = writeln!(warnings, "{line}");
+        }
+    }
+    let mut out = format!("{header}\n");
+    // the line that says so is written once, in its place or after what is left
+    let (mut stated, mut said) = (text.lines().any(status), false);
     let mut lines = text
         .lines()
-        .filter(|line| omitted.as_ref().is_none_or(|o| o.0 != *line))
+        .skip(1)
+        .filter(|line| {
+            !warns(line)
+                && !line.starts_with("cut: ")
+                && omitted.as_ref().is_none_or(|o| o.0 != *line)
+        })
         .peekable();
     while let Some(line) = lines.next() {
         // a verdict that what is cut may qualify does not stand bare
@@ -877,23 +920,35 @@ pub(super) fn truncate(text: &str, budget: usize) -> String {
         let bare = line.starts_with("no linked path from ")
             || line.ends_with("; try rg") && verdict.iter().any(|v| line.starts_with(v));
         // the answer is cut now: that is what a status is to say
-        let stated =
+        let qualifies =
             line.starts_with("complete by name") || line == "no users" || line == QUALIFIER;
-        let line = if stated {
-            "NOT complete, places left out".to_owned()
+        let line = if qualifies {
+            LEFT_OUT.to_owned()
         } else if bare {
             lines.next_if_eq(&QUALIFIER);
-            format!("{line}\nNOT complete, places left out")
+            format!("{line}\n{LEFT_OUT}")
         } else {
             line.to_owned()
         };
-        used += line.chars().count() + 1;
-        if used > budget {
+        // the room of one status is taken already
+        let held = if status(&line) && !said {
+            length(LEFT_OUT)
+        } else {
+            0
+        };
+        let takes = length(&line).saturating_sub(held);
+        if used + takes > budget {
             break;
         }
+        used += takes;
+        said |= line.contains("NOT complete, ");
         let _ = writeln!(out, "{line}");
     }
-    out + note + &omitted.map_or_else(String::new, |o| o.1)
+    stated &= !said;
+    if stated {
+        let _ = writeln!(out, "{LEFT_OUT}");
+    }
+    out + &warnings + note + &omitted.map_or_else(String::new, |o| o.1)
 }
 
 #[cfg(test)]

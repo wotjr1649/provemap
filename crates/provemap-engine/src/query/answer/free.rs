@@ -124,7 +124,9 @@ pub(super) fn reach(
     // of each file whether it is not one of tests, and how many
     let mut by: BTreeMap<&str, (bool, usize)> = BTreeMap::new();
     for user in &found.indirect {
-        let file = by.entry(&user.path).or_insert((user.rank != tests, 0));
+        // a file with a test among them stands with the tests
+        let file = by.entry(&user.path).or_insert((true, 0));
+        file.0 &= user.cut != tests;
         file.1 += 1;
     }
     let mut by: Vec<_> = by.into_iter().collect();
@@ -414,6 +416,12 @@ pub(super) fn overview(
     }
     if documented < documents.len() {
         dropped.push("further documents");
+    }
+    // the section of the reach that lost a row, or its head
+    if let (Some((_, rows)), Some(kept)) = (&reached, reaching)
+        && kept.is_none_or(|(_, kept)| kept < rows.len())
+    {
+        dropped.push("reach (view=impact)");
     }
     if !dropped.is_empty() {
         let dropped = dropped.join(", ");

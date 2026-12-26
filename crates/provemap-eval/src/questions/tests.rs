@@ -1743,7 +1743,7 @@ fn the_text_reader_reads_links_reach_and_the_routes_past_five() {
     assert!(!linked.open && !linked.cut);
     // of two listed under one name the row says which; more rows than are printed are a cut
     let two = text(
-        "explore f  graph 1, current\nT.f  method  a.rs:1\nU.f  method  b.rs:3\nlinks among them:\n  \
+        "explore f  graph 1, current\nT.f  method  a.rs:1\nU.f  method  b.rs:3\ng  fn  a.rs:4\nlinks among them:\n  \
          g -> T.f  a.rs:5  exact  ->a.rs:1\n2 more links\n",
     );
     assert_eq!(to(&two), [("a.rs".into(), 1)]);
@@ -1783,6 +1783,44 @@ fn the_text_reader_reads_links_reach_and_the_routes_past_five() {
         places(&several)[3..],
         ["b.rs:5 f*".to_string(), "b.rs:5 h*".to_string()]
     );
+}
+
+/// The new blocks are those of the views that print them, and a link is claimed of definitions the answer lists.
+#[test]
+fn a_block_of_links_counts_only_where_it_is_printed_and_between_listed_definitions() {
+    let facts =
+        "fact = [{at = [\"use.ts:8\"], symbol = \"right\", need = \"link\", found = \"call\"}]\n";
+    let heads = "right  fn  right.ts:2\ncaller  fn  use.ts:7\n";
+    let block = |caller: &str| {
+        format!("links among them:\n  {caller} -> right  use.ts:8  exact  ->right.ts:2\n")
+    };
+    let verdict = |view: &str, answer: &str| {
+        let q = small(view, "", facts);
+        score(&q, &read("explore", answer, false, VIEW_CHARS)).verdict
+    };
+
+    let without = format!(
+        "explore right  graph 1, current\n{heads}{}",
+        block("caller")
+    );
+    assert_eq!(verdict("", &without), Verdict::Correct);
+    let unlisted = format!(
+        "explore right  graph 1, current\n{heads}{}",
+        block("unknown")
+    );
+    assert_ne!(verdict("", &unlisted), Verdict::Correct);
+    let in_a_view = format!(
+        "explore right view=users  graph 1, current\n{heads}{}complete by name, direct users\n",
+        block("caller")
+    );
+    assert_eq!(verdict("users", &in_a_view), Verdict::Wrong);
+    // the routes that are not printed are named by `path` alone
+    let passed = "routes 6-7 also pass:\n  m6  a.rs:7  2 routes\n";
+    let users = text(&format!(
+        "explore a view=users  graph 1, current\na  fn  a.rs:1\n{passed}"
+    ));
+    // there the row is one of no block, read as the reader always read it: a place of what is asked about
+    assert_eq!(places(&users), ["a.rs:1 a", "a.rs:7 a"]);
 }
 
 fn small(view: &str, total: &str, facts: &str) -> Question {

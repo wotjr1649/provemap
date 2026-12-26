@@ -724,8 +724,8 @@ fn beyond(c: &Connection, to: &Key, call: bool) -> Result<Option<&'static str>> 
     };
     Ok(
         if matches!(parent.as_deref(), Some("trait" | "interface")) {
-            // what implements it may run; a field that is only read or written runs nothing, `get x()` does
-            (call || !value || attributes.contains("\"arity:")).then_some("dispatch")
+            // what implements it may run; a field too, since a getter or a setter can stand where it is declared
+            Some("dispatch")
         } else if value {
             // a value holds what was put in it, unless it is written as a function itself
             (call && !attributes.contains("\"plain_fn\"")).then_some("callback")

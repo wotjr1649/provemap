@@ -5871,7 +5871,7 @@ fn explore_path_names_what_the_routes_past_five_also_pass() {
 }
 
 /// An open end that more may run from says where its link leads, and calls of one line that would print the same row
-/// print it once. A field of an interface that is only read or written runs nothing.
+/// print it once. Reading or writing a field of an interface is open too: a getter or a setter may stand there.
 #[test]
 fn explore_path_says_where_an_open_end_leads_when_more_may_run_there() {
     let f = Fixture::new();
@@ -5901,9 +5901,12 @@ fn explore_path_says_where_an_open_end_leads_when_more_may_run_there() {
                 export function byTwice(x: any) { x.a.stop(); x.b.stop(); }\n";
     assert!(path.ends_with(rows), "{path}");
     let (_, path) = f.explore("byInterface -> a.ts:goal", "path");
-    let rows = "\n1 open end, nearest first:\n  text, dispatch  a.ts:7  ->a.ts:4  \
-                export function byInterface(x: I) { x.n = 1; const v = x.n; x.go(); }\n";
-    assert!(path.ends_with(rows), "{path}");
+    let line = "export function byInterface(x: I) { x.n = 1; const v = x.n; x.go(); }";
+    let rows = format!(
+        "\n3 open ends, nearest first:\n  text, dispatch  a.ts:7  ->a.ts:3  {line}\n  \
+         text, dispatch  a.ts:7  ->a.ts:4  {line}\n"
+    );
+    assert!(path.ends_with(&rows), "{path}");
     let (_, path) = f.explore("byDeclared -> a.ts:goal", "path");
     assert!(
         path.contains("\n  text, no body  a.ts:9  ->a.ts:8  export function byDeclared()"),
@@ -6227,4 +6230,194 @@ fn explore_path_counts_the_definitions_an_open_end_may_lead_to() {
             "{path}"
         );
     }
+}
+
+/// A cut from the end of a full answer never reaches its header, what it could not read, its status or what it says of
+/// the cut, whatever the view.
+#[test]
+fn explore_keeps_its_warnings_whatever_is_cut_in_every_view() {
+    let f = Fixture::new();
+    let long = "a_directory_with_a_long_name_for_the_package_it_holds";
+    for i in 0..220 {
+        let text = "import { goal } from \"../../src/goal\";\nexport function main() { goal(); }\n";
+        f.files(&[(&format!("pkg{i:03}/{long}/main.ts"), text)]);
+    }
+    let big: String = (0..300)
+        .map(|i| format!("export function a_function_with_a_rather_long_name_{i:03}() {{}}\n"))
+        .collect();
+    let links: String = (0..300)
+        .map(|i| format!("- [gone](a_file_that_is_not_there_at_all_{i:03}.md)\n"))
+        .collect();
+    f.files(&[
+        ("src/goal.ts", "export function goal() {}\n"),
+        ("src/big.ts", &big),
+        ("notes.md", &links),
+    ]);
+    // ten routes of two hops whose lines alone are longer than an answer with a view
+    let leaf = "a".repeat(70);
+    let bridge = |i: usize| format!("bridge_{i}_{}", "q".repeat(150));
+    let mut start = String::new();
+    let mut calls = String::new();
+    for i in 0..10 {
+        let text = format!(
+            "import {{ goal }} from \"../../../src/goal\";\nexport function {}() {{ goal(); }}\n",
+            bridge(i)
+        );
+        f.files(&[(&format!("group_{i}_{leaf}/one/{leaf}/long.ts"), &text)]);
+        start += &format!(
+            "import {{ {} }} from \"./group_{i}_{leaf}/one/{leaf}/long\";\n",
+            bridge(i)
+        );
+        calls += &format!("{}(); ", bridge(i));
+    }
+    f.files(&[(
+        "start.ts",
+        &format!("{start}export function start() {{ {calls}}}\n"),
+    )]);
+    let late: Vec<String> = (0..6).map(|i| format!("late/late_{i}.ts")).collect();
+    for name in &late {
+        f.files(&[(name.as_str(), "export const late = 1;\n")]);
+    }
+    f.run("index");
+    for name in &late {
+        f.files(&[(name.as_str(), "export const late = 22;\n")]);
+    }
+
+    for (query, view, budget) in [
+        ("main", "", 12_000),
+        ("main", "users", 4_000),
+        ("main", "impact", 4_000),
+        ("main", "uses", 4_000),
+        ("main -> goal", "path", 4_000),
+        ("start -> goal", "path", 4_000),
+        ("src/big.ts", "outline", 4_000),
+        ("notes.md", "drift", 4_000),
+    ] {
+        let (_, answer) = f.explore(query, view);
+        let length = answer.chars().count();
+        assert!(length <= budget, "{view}: {length}");
+        let header = answer.lines().next().unwrap_or_default();
+        assert!(
+            header.starts_with("explore ") && header.ends_with(", stale"),
+            "{view}: {answer}"
+        );
+        assert!(
+            answer.contains("\nchanged since indexed: late/late_"),
+            "{view}: {answer}"
+        );
+        // the routes from `main` fit, with those past five counted where they stand
+        if query != "main -> goal" {
+            assert!(answer.contains("\ncut: dropped "), "{view}: {answer}");
+        }
+        if matches!(view, "users" | "impact") {
+            assert!(answer.contains("\nNOT complete"), "{view}: {answer}");
+        }
+    }
+}
+
+/// A field of an interface may be a getter in what implements it, which nothing in the graph rules out: reading it stays
+/// an open end.
+#[test]
+fn explore_path_keeps_open_a_read_of_an_interface_field() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "contract.ts",
+            "export interface Shape { readonly size: number; }\nexport function read(x: Shape) { return x.size; }\n",
+        ),
+        (
+            "app.ts",
+            "import { Shape, read } from \"./contract\";\nexport function goal() { return 42; }\n\
+             const shape: Shape = { get size() { return goal(); } };\nexport function start() { return read(shape); }\n",
+        ),
+    ]);
+    f.run("index");
+    let (_, path) = f.explore("read -> goal", "path");
+    assert!(
+        path.contains(
+            "\n1 open end, nearest first:\n  text, dispatch  contract.ts:2  ->contract.ts:1  "
+        ),
+        "{path}"
+    );
+}
+
+/// The files of the definitions that reach what is asked are listed tests first, by the role of the definitions in them:
+/// a test module inside a file of code makes it one of those.
+#[test]
+fn explore_lists_the_files_with_tests_first_among_those_that_reach() {
+    let f = Fixture::new();
+    f.files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"order\"\nedition = \"2021\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\nmod c;\nmod d;\nmod e;\nmod z_checks;\npub fn target() {}\npub fn direct() { target(); }\n",
+        ),
+        (
+            "src/z_checks.rs",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn covers_target() { crate::direct(); }\n}\n",
+        ),
+    ]);
+    for name in ["a", "b", "c", "d", "e"] {
+        let text = format!("pub fn {name}_client() {{ crate::direct(); }}\n");
+        f.files(&[(&format!("src/{name}.rs"), &text)]);
+    }
+    f.run("index");
+    let (_, answer) = f.explore("target", "");
+    assert!(
+        answer.contains(
+            "\nreached through them: 6 definitions, 1 of them in tests\n  src/z_checks.rs  1 definition\n"
+        ),
+        "{answer}"
+    );
+}
+
+/// A section, a body or a row of the reach that the budget leaves out is named by the `cut:` line, with the view that
+/// gives it.
+#[test]
+fn explore_names_the_sections_and_rows_its_budget_leaves_out() {
+    let f = Fixture::new();
+    let long = "a".repeat(760);
+    for i in 0..30 {
+        let users: String = (0..5)
+            .map(|j| format!("export function c{j}_{long}() {{ parse_widget_{i:02}(); }}\n"))
+            .collect();
+        let text = format!("export function parse_widget_{i:02}() {{}}\n{users}");
+        f.files(&[(&format!("module{i:02}.ts"), &text)]);
+    }
+    f.run("index");
+    let (_, answer) = f.explore("parse widget", "");
+    assert!(answer.matches("\nusers of ").count() < 3, "{answer}");
+    let cut = answer.lines().find(|l| l.starts_with("cut: dropped "));
+    assert!(
+        cut.is_some_and(|c| c.contains("users sections (view=users)") && !c.contains("everything")),
+        "{cut:?}"
+    );
+
+    let f = Fixture::new();
+    let deep = "a_long_directory_name_".repeat(5);
+    for i in 0..80 {
+        let text = "export function target() {}\n";
+        f.files(&[(&format!("t{i:02}/{deep}/lib.ts"), text)]);
+    }
+    let direct = format!(
+        "import {{ target }} from \"./t00/{deep}/lib\";\nexport function direct() {{ target(); }}\n"
+    );
+    f.files(&[("direct.ts", &direct)]);
+    for i in 0..5 {
+        let text =
+            "import { direct } from \"../../direct\";\nexport function client() { direct(); }\n";
+        f.files(&[(&format!("c{i}/{deep}/client.ts"), text)]);
+    }
+    f.run("index");
+    let (_, answer) = f.explore("target", "");
+    let shown = answer.matches("  1 definition\n").count();
+    let cut = answer.lines().find(|l| l.starts_with("cut: dropped "));
+    assert!(shown < 5, "{shown}: {answer}");
+    assert!(
+        cut.is_some_and(|c| c.contains("reach (view=impact)") && !c.contains("everything")),
+        "{shown} {cut:?}: {answer}"
+    );
 }
