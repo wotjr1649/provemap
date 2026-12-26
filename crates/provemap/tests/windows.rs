@@ -6212,10 +6212,19 @@ fn explore_path_counts_the_definitions_an_open_end_may_lead_to() {
     f.run("index");
 
     for (query, row) in [
-        ("byOverload -> a.ts:goal", "text, no body  a.ts:4  ->?2  export function byOverload()"),
-        ("by_bounds -> src/lib.rs:goal", "text, dispatch  src/lib.rs:4  ->?2  pub fn by_bounds"),
+        (
+            "byOverload -> a.ts:goal",
+            "text, no body  a.ts:4  ->?2  export function byOverload()",
+        ),
+        (
+            "by_bounds -> src/lib.rs:goal",
+            "text, dispatch  src/lib.rs:4  ->?2  pub fn by_bounds",
+        ),
     ] {
         let (_, path) = f.explore(query, "path");
-        assert!(path.contains(&format!("\n1 open end, nearest first:\n  {row}")), "{path}");
+        assert!(
+            path.contains(&format!("\n1 open end, nearest first:\n  {row}")),
+            "{path}"
+        );
     }
 }
