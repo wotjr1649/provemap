@@ -60,6 +60,12 @@ fn in_class(member: tree_sitter::Node) -> bool {
     member.parent().is_some_and(|p| p.kind() == "class_body")
 }
 
+/// `written` without the pair of quotes around it, where it has one: a quote at one end only is part of the name.
+fn unquoted(written: &str) -> &str {
+    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
+    quoted('"').or_else(|| quoted('\'')).unwrap_or(written)
+}
+
 /// What the name of a member spells, bare or in quotes, with its escapes read: the constructor is one however it is
 /// written. An escape that spells no letter is left as it is.
 fn spelled(written: &str) -> Cow<'_, str> {
@@ -67,9 +73,7 @@ fn spelled(written: &str) -> Cow<'_, str> {
         let escape = r"\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(\r\n|[\r\n\u{2028}\u{2029}])|([^bfnrtvux0-9]))";
         Regex::new(escape).unwrap()
     });
-    let quoted = |quote| written.strip_prefix(quote)?.strip_suffix(quote);
-    let name = quoted('"').or_else(|| quoted('\'')).unwrap_or(written);
-    ESCAPE.replace_all(name, |found: &Captures| {
+    ESCAPE.replace_all(unquoted(written), |found: &Captures| {
         match (found.get(1).or(found.get(2)).or(found.get(3)), found.get(5)) {
             (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16)
                 .ok()
@@ -161,8 +165,21 @@ fn hold(value: tree_sitter::Node, text: &str, lex: &mut Lex) {
     }
 }
 
+/// Whether `node` only stands around an expression.
+fn wraps(node: tree_sitter::Node) -> bool {
+    matches!(
+        node.kind(),
+        "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_assertion"
+    )
+}
+
 /// Whether `member` is a getter of an object literal that runs where the literal is written: the literal is spread
-/// into another, or a property of the getter's name is read from it there. A computed name may be any.
+/// into another, or a property of the getter's name is read from it there. A name that is not written plainly may be
+/// any.
 fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
     if !member
         .children(&mut member.walk())
@@ -170,20 +187,19 @@ fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
     {
         return false;
     }
+    // only a plain identifier and a string without an escape are compared: anything else may spell any name
     let name = |n: Option<tree_sitter::Node>| {
-        n.filter(|n| matches!(n.kind(), "property_identifier" | "string" | "number"))
-            .map(|n| spelled(&text[n.byte_range()]).into_owned())
+        n.filter(|n| matches!(n.kind(), "property_identifier" | "string"))
+            .map(|n| &text[n.byte_range()])
+            .filter(|written| !written.contains('\\'))
+            .map(unquoted)
     };
     let Some(mut node) = member.parent() else {
         return false;
     };
     while let Some(parent) = node.parent() {
         match parent.kind() {
-            "parenthesized_expression"
-            | "as_expression"
-            | "satisfies_expression"
-            | "non_null_expression"
-            | "type_assertion" => node = parent,
+            _ if wraps(parent) => node = parent,
             // into an array it is iterated, which calls no getter
             "spread_element" => return parent.parent().is_some_and(|p| p.kind() == "object"),
             "member_expression" | "subscript_expression"
@@ -194,10 +210,14 @@ fn run_on_the_spot(member: tree_sitter::Node, text: &str) -> bool {
                     (parent.child_by_field_name("property"))
                         .or_else(|| parent.child_by_field_name("index")),
                 );
-                // `x.a = 1` reads nothing
-                let written = parent.parent().is_some_and(|p| {
+                // `x.a = 1` reads nothing, nor does `(x.a) = 1`
+                let mut target = parent;
+                while let Some(around) = target.parent().filter(|&p| wraps(p)) {
+                    target = around;
+                }
+                let written = target.parent().is_some_and(|p| {
                     p.kind() == "assignment_expression"
-                        && p.child_by_field_name("left") == Some(parent)
+                        && p.child_by_field_name("left") == Some(target)
                 });
                 return !written && (own.is_none() || read.is_none() || own == read);
             }

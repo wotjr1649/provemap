@@ -4771,6 +4771,29 @@ fn explore_path_runs_a_function_in_a_field_value_only_below_a_call() {
             "p = [...{ get listed() { return goal(); } }];",
             false,
         ),
+        // a name that is not written plainly may be any: nothing is spelled alike for it
+        (
+            "Numbered",
+            "p = ({ get 1() { return goal(); } })[1.0];",
+            true,
+        ),
+        (
+            "Escaped",
+            "p = ({ get 'match\\tkey'() { return goal(); } })['match\\u0009key'];",
+            true,
+        ),
+        // the parentheses around the target of a write read nothing either
+        (
+            "Wrapped",
+            "p = ((({ get held() { return goal(); }, set held(v) {} })['held']) = 1);",
+            false,
+        ),
+        // a quote at one end of a name is part of it
+        (
+            "Quoted",
+            "p = ({ get \"apostrophe'\"() { return goal(); } }).apostrophe;",
+            false,
+        ),
     ];
     let typed: Vec<_> = script.iter().chain(&accessors).copied().collect();
     let markup = [
