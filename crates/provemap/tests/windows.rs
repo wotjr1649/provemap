@@ -5790,3 +5790,52 @@ fn explore_names_a_few_of_hundreds_of_changed_files() {
         );
     }
 }
+
+/// Past five routes, the answer names what the other counted routes pass that no printed one does.
+#[test]
+fn explore_path_names_what_the_routes_past_five_also_pass() {
+    let f = Fixture::new();
+    let each = |n: usize, line: &dyn Fn(usize) -> String| (1..=n).map(line).collect::<String>();
+    // m: a route through each of seven, and of twelve
+    let mut a = String::from("export function goal() {}\n");
+    a += &each(12, &|i| format!("export function m{i}() {{ goal(); }}\n"));
+    for (name, n) in [("seven", 7), ("twelve", 12)] {
+        let calls = each(n, &|i| format!("m{i}(); "));
+        a += &format!("export function {name}() {{ {calls}}}\n");
+    }
+    // n: six routes through three and then two, so that the sixth passes nothing new
+    let mut b = String::from("export function end() {}\n");
+    b += &each(2, &|i| format!("export function low{i}() {{ end(); }}\n"));
+    b += &each(3, &|i| format!("export function mid{i}() {{ low1(); low2(); }}\n"));
+    b += &format!("export function six() {{ {}}}\n", each(3, &|i| format!("mid{i}(); ")));
+    // k: 1,100 routes, more than are counted
+    let mut c = String::from("export function last() {}\n");
+    c += &each(10, &|i| format!("export function z{i}() {{ last(); }}\n"));
+    c += &each(10, &|i| format!("export function y{i}() {{ {}}}\n", each(10, &|j| format!("z{j}(); "))));
+    c += &each(11, &|i| format!("export function x{i}() {{ {}}}\n", each(10, &|j| format!("y{j}(); "))));
+    c += &format!("export function many() {{ {}}}\n", each(11, &|i| format!("x{i}(); ")));
+    f.files(&[("a.ts", &a), ("b.ts", &b), ("c.ts", &c)]);
+    f.run("index");
+
+    let (_, path) = f.explore("seven -> goal", "path");
+    let block = "\nroutes 6-7 also pass:\n  m6  a.ts:7  1 route\n  m7  a.ts:8  1 route\n";
+    assert!(path.contains("\nroute 5 of 7, ") && path.contains(block), "{path}");
+    let (_, path) = f.explore("twelve -> goal", "path");
+    let block = "\nroutes 6-12 also pass:\n  m6  a.ts:7  1 route\n  m7  a.ts:8  1 route\n  \
+                 m8  a.ts:9  1 route\n  m9  a.ts:10  1 route\n  m10  a.ts:11  1 route\n2 more definitions\n";
+    assert!(path.contains(block), "{path}");
+    let (_, path) = f.explore("six -> end", "path");
+    assert!(
+        path.contains("\nroute 6 passes only definitions of the routes above\n"),
+        "{path}"
+    );
+    let (_, path) = f.explore("many -> last", "path");
+    assert!(
+        path.contains("\nroute 5 of 1000 or more, ")
+            && path.contains("\nroutes 6-1000 of the 1000 counted also pass:\n  "),
+        "{path}"
+    );
+    // two routes and no more: nothing is added
+    let (_, path) = f.explore("mid1 -> end", "path");
+    assert!(path.contains("\nroute 2 of 2, ") && !path.contains("pass"), "{path}");
+}
