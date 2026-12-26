@@ -363,6 +363,8 @@ jobs:
           }
       - name: No question scores below the record
         run: |
+          # The product refuses a settings folder reached through an 8.3 alias, and the runner's TEMP holds one.
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
           $trees = Join-Path $env:RUNNER_TEMP 'trees'
           ./target/release/provemap-eval questions --bin target/release/provemap.exe --not-worse-than eval/questions/floor.toml --repo "codegraph=$trees/codegraph" --repo "graphify=$trees/graphify" --repo "provemap=$trees/provemap" --repo "spannercg=$trees/spannercg"
 
