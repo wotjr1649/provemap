@@ -284,7 +284,11 @@ fn others(
             "{which}{counted} {pass} only definitions of the routes above"
         )]);
     }
-    let also = if pass == "passes" { "also passes" } else { "also pass" };
+    let also = if pass == "passes" {
+        "also passes"
+    } else {
+        "also pass"
+    };
     let mut lines = vec![format!("{which}{counted} {also}:")];
     for &(key, routes) in by.iter().take(SHOWN) {
         let name = render::name_token(&super::subject::display(key));

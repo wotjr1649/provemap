@@ -164,10 +164,7 @@ impl Reader {
     /// The names a row under no name of its own stands for: the definition its level numbers, or each one, and the
     /// aliases the file binds for them.
     fn asked(&self, path: &str, which: &[u64]) -> Vec<String> {
-        let subject = |i: &u64| {
-            self.subjects
-                .get(usize::try_from(*i).ok()?.checked_sub(1)?)
-        };
+        let subject = |i: &u64| self.subjects.get(usize::try_from(*i).ok()?.checked_sub(1)?);
         let mut of: Vec<&String> = which.iter().filter_map(subject).collect();
         // a number that names no definition: the row stands for each one
         if of.len() < which.len() {

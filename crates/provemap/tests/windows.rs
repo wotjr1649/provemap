@@ -5806,20 +5806,41 @@ fn explore_path_names_what_the_routes_past_five_also_pass() {
     // n: six routes through three and then two, so that the sixth passes nothing new
     let mut b = String::from("export function end() {}\n");
     b += &each(2, &|i| format!("export function low{i}() {{ end(); }}\n"));
-    b += &each(3, &|i| format!("export function mid{i}() {{ low1(); low2(); }}\n"));
-    b += &format!("export function six() {{ {}}}\n", each(3, &|i| format!("mid{i}(); ")));
+    b += &each(3, &|i| {
+        format!("export function mid{i}() {{ low1(); low2(); }}\n")
+    });
+    b += &format!(
+        "export function six() {{ {}}}\n",
+        each(3, &|i| format!("mid{i}(); "))
+    );
     // k: 1,100 routes, more than are counted
     let mut c = String::from("export function last() {}\n");
     c += &each(10, &|i| format!("export function z{i}() {{ last(); }}\n"));
-    c += &each(10, &|i| format!("export function y{i}() {{ {}}}\n", each(10, &|j| format!("z{j}(); "))));
-    c += &each(11, &|i| format!("export function x{i}() {{ {}}}\n", each(10, &|j| format!("y{j}(); "))));
-    c += &format!("export function many() {{ {}}}\n", each(11, &|i| format!("x{i}(); ")));
+    c += &each(10, &|i| {
+        format!(
+            "export function y{i}() {{ {}}}\n",
+            each(10, &|j| format!("z{j}(); "))
+        )
+    });
+    c += &each(11, &|i| {
+        format!(
+            "export function x{i}() {{ {}}}\n",
+            each(10, &|j| format!("y{j}(); "))
+        )
+    });
+    c += &format!(
+        "export function many() {{ {}}}\n",
+        each(11, &|i| format!("x{i}(); "))
+    );
     f.files(&[("a.ts", &a), ("b.ts", &b), ("c.ts", &c)]);
     f.run("index");
 
     let (_, path) = f.explore("seven -> goal", "path");
     let block = "\nroutes 6-7 also pass:\n  m6  a.ts:7  1 route\n  m7  a.ts:8  1 route\n";
-    assert!(path.contains("\nroute 5 of 7, ") && path.contains(block), "{path}");
+    assert!(
+        path.contains("\nroute 5 of 7, ") && path.contains(block),
+        "{path}"
+    );
     let (_, path) = f.explore("twelve -> goal", "path");
     let block = "\nroutes 6-12 also pass:\n  m6  a.ts:7  1 route\n  m7  a.ts:8  1 route\n  \
                  m8  a.ts:9  1 route\n  m9  a.ts:10  1 route\n  m10  a.ts:11  1 route\n2 more definitions\n";
@@ -5837,7 +5858,10 @@ fn explore_path_names_what_the_routes_past_five_also_pass() {
     );
     // two routes and no more: nothing is added
     let (_, path) = f.explore("mid1 -> end", "path");
-    assert!(path.contains("\nroute 2 of 2, ") && !path.contains("pass"), "{path}");
+    assert!(
+        path.contains("\nroute 2 of 2, ") && !path.contains("pass"),
+        "{path}"
+    );
 }
 
 /// An open end that more may run from says where its link leads, and calls of one line that would print the same row
