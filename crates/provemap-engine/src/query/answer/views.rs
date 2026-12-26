@@ -581,9 +581,12 @@ fn path(files: &mut Files, answer: &mut Answer) -> Result<Reply> {
             .collect()
     };
     let render = |lines: &[String]| match &found {
-        super::path::Found::Routes { shown, count, more } => {
-            routes(answer, lines, shown, *count, *more)
-        }
+        super::path::Found::Routes {
+            shown,
+            count,
+            more,
+            rest,
+        } => routes(answer, lines, shown, (*count, *more), rest),
         super::path::Found::Unlinked { rows, count } => {
             let name =
                 |subject: &Subject| render::name_token(&subject::display(&subject.defs[0].key));
@@ -616,8 +619,8 @@ fn routes(
     answer: &Answer,
     lines: &[String],
     shown: &[(usize, String, Vec<Row>)],
-    count: usize,
-    more: bool,
+    (count, more): (usize, bool),
+    rest: &[Vec<String>],
 ) -> String {
     let of = if more {
         format!("{count} or more")
@@ -656,6 +659,9 @@ fn routes(
                 }
                 text.push('\n');
             }
+        }
+        for line in &rest[routes - 1] {
+            let _ = writeln!(text, "{line}");
         }
         for line in render::warning_lines(&answer.warnings, |_| true, routes < shown.len()) {
             let _ = writeln!(text, "{line}");

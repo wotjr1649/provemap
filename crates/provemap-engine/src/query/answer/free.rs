@@ -1,7 +1,7 @@
 //! The answers without a view (spec 0003, "Without `view`" and "A name without a definition"): a definition with its
 //! body, documents and users, and a name no definition has, from the text.
 
-use super::places::{Places, Use, edges_to, level_of, owner, rank};
+use super::places::{Places, Use, edges_to, indirect, level_of, owner, rank};
 use super::source::{Files, Warnings};
 use super::subject::{self, Def, Subject};
 use super::text::{classify, is_source, load, occurrences, warn_of_data};
@@ -17,6 +17,131 @@ pub(super) const BODIES: usize = 3;
 /// Lines of one body, and characters of all bodies, before the rest is named by its lines.
 const BODY_LINES: usize = 30;
 const BODY_CHARS: usize = 4000;
+
+/// Rows of links among the definitions listed, and of files that reach them, before the rest is counted.
+pub(super) const LINKS: usize = 10;
+const REACHING: usize = 5;
+
+/// Which of the definitions listed uses which: a row for a caller, a callee and a level, proven ones first, then in the
+/// order the callers are listed. A site is that of the innermost definition listed around it; a definition and what is
+/// inside it make no pair. `targets` are the keys a link may lead to, each with the index of its definition.
+pub(super) fn among(
+    files: &mut Files,
+    defs: &[Def],
+    targets: &[(&Key, usize)],
+    warnings: &mut Warnings,
+) -> Result<Vec<String>> {
+    let keys: Vec<&Key> = targets.iter().map(|t| t.0).collect();
+    let holds = |outer: &Def, start: i64, end: i64| outer.item.0 <= start && end <= outer.item.1;
+    // whether one of the two is the other, or a member of it
+    let own = |a: &Def, b: &Def| {
+        let member = |outer: &Key, inner: &Key| {
+            (inner.qualified_name.strip_prefix(&outer.qualified_name))
+                .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('.'))
+        };
+        a.key.path == b.key.path
+            && (holds(a, b.item.0, b.item.1)
+                || holds(b, a.item.0, a.item.1)
+                || member(&a.key, &b.key)
+                || member(&b.key, &a.key))
+    };
+    // not proven, the caller and the callee by their places in the list, and the level
+    let mut pairs: BTreeMap<(bool, usize, usize, &str), BTreeSet<usize>> = BTreeMap::new();
+    for edge in edges_to(files.c, &keys)? {
+        if edge.kind == "imports" || edge.kind.starts_with("doc_") {
+            continue;
+        }
+        let Some(caller) = (0..defs.len())
+            .filter(|&i| defs[i].key.path == edge.path && holds(&defs[i], edge.start, edge.end))
+            .min_by_key(|&i| defs[i].item.1 - defs[i].item.0)
+        else {
+            continue;
+        };
+        let callee = targets[edge.to].1;
+        // no stored link of a file that changed
+        if own(&defs[caller], &defs[callee]) || files.check(&edge.path, warnings)?.is_none() {
+            continue;
+        }
+        let proven = edge.status == "resolved";
+        let level = if proven {
+            level_of(&edge.decider)
+        } else {
+            "possible"
+        };
+        let line = files.stored_line(&edge.path, edge.start)?;
+        (pairs.entry((!proven, caller, callee, level)).or_default()).insert(line);
+    }
+    let names: Vec<String> = (defs.iter())
+        .map(|d| render::name_token(&subject::display(&d.key)))
+        .collect();
+    let mut rows = vec![];
+    for ((_, caller, callee, level), lines) in pairs {
+        let lines: Vec<usize> = lines.into_iter().collect();
+        let mut row = format!(
+            "  {} -> {}  {}:{}  {level}",
+            names[caller],
+            names[callee],
+            render::path_token(&defs[caller].key.path),
+            render::numbers(&lines)
+        );
+        // of two definitions listed under one name, which one the row leads to
+        if names.iter().filter(|name| **name == names[callee]).count() > 1 {
+            let at = super::uses::place(files, &defs[callee].key, warnings)?;
+            let _ = write!(row, "  ->{at}");
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// What reaches the definitions of `targets` through their users, by proven links: the line that counts the
+/// definitions, and a row for each of their files, those of tests first.
+pub(super) fn reach(
+    files: &mut Files,
+    targets: &[(Key, usize)],
+    warnings: &mut Warnings,
+) -> Result<(String, Vec<String>)> {
+    let mut found = Places {
+        warnings: std::mem::take(warnings),
+        ..Places::default()
+    };
+    let walked = indirect(files.c, files, targets, &mut found);
+    *warnings = std::mem::take(&mut found.warnings);
+    walked?;
+    let tests = rank(role::TEST);
+    let count = found.indirect.len();
+    if count == 0 {
+        return Ok((
+            "reached through them: 0 definitions by proven links".into(),
+            vec![],
+        ));
+    }
+    let head = format!(
+        "reached through them: {}, {} of them in tests",
+        render::plural(count, "definition"),
+        found.indirect.iter().filter(|u| u.cut == tests).count()
+    );
+    // of each file whether it is not one of tests, and how many
+    let mut by: BTreeMap<&str, (bool, usize)> = BTreeMap::new();
+    for user in &found.indirect {
+        // a file with a test among them stands with the tests
+        let file = by.entry(&user.path).or_insert((true, 0));
+        file.0 &= user.cut != tests;
+        file.1 += 1;
+    }
+    let mut by: Vec<_> = by.into_iter().collect();
+    by.sort_by_key(|&(path, (other, n))| (other, std::cmp::Reverse(n), path));
+    let mut rows: Vec<String> = (by.iter().take(REACHING))
+        .map(|&(path, (_, n))| {
+            let path = render::path_token(path);
+            format!("  {path}  {}", render::plural(n, "definition"))
+        })
+        .collect();
+    if by.len() > REACHING {
+        rows.push(format!("{} more files", by.len() - REACHING));
+    }
+    Ok((head, rows))
+}
 
 /// Whether the query reads as a name: one token that holds a capital letter, a digit, `_`, `-` or `.`, and is no path.
 pub(super) fn is_name(query: &str) -> bool {
@@ -51,6 +176,9 @@ fn starting_with(c: &Connection, name: &str) -> Result<Vec<Def>> {
     defs.sort_by_key(|d| rank(&d.role));
     Ok(defs)
 }
+
+/// What an answer without a view says where none of the definitions it lists uses another.
+pub(super) const NO_LINK: &str = "no link among them";
 
 /// What an answer without a view says where it names a definition and no user of it.
 pub(super) const NO_USER: &str =
@@ -163,6 +291,18 @@ pub(super) fn overview(
     let (users, unread) = users(files, &keys, &mut warnings)?;
     notes.extend(bound.iter().filter_map(|b| b.note.clone()));
     let also = prefixed(files, &name, "also starting with it:", &mut warnings)?;
+    let targets = subject.targets();
+    let links = if subject.defs.len() > 1 {
+        among(files, &subject.defs, &targets, &mut warnings)?
+    } else {
+        vec![]
+    };
+    let reached = if users.is_empty() {
+        None
+    } else {
+        let targets: Vec<(Key, usize)> = targets.iter().map(|&(k, i)| (k.clone(), i)).collect();
+        Some(reach(files, &targets, &mut warnings)?)
+    };
     let mut found = Places {
         warnings,
         ..Places::default()
@@ -173,15 +313,26 @@ pub(super) fn overview(
         let line = subject::line(files, def, &mut found.warnings)?;
         used.push(format!("{line}  {level}"));
     }
-    let mut warned = String::new();
+    let mut warned = views::not_answered(unread);
     for line in render::warning_lines(&found.warnings, |_| false, true) {
         let _ = writeln!(warned, "{line}");
     }
 
-    let length = |line: &String| line.chars().count() + 1;
     let head = header(found.warnings.stale);
+    // behind the files, a statement that there is none takes a line more
+    let behind = !head.trim_end().ends_with(", current");
+    let length =
+        |line: &String| line.chars().count() + 1 + render::qualifier_room(behind, line.as_str());
+    let no_link = subject.defs.len() > 1 && links.is_empty();
+    let stated = [
+        no_link.then_some(NO_LINK),
+        users.is_empty().then_some(NO_USER),
+    ];
     let must: usize = definitions.iter().map(|d| length(&d.0)).sum::<usize>()
-        + notes.iter().chain(&also).map(length).sum::<usize>();
+        + notes.iter().chain(&also).map(length).sum::<usize>()
+        + (stated.into_iter().flatten())
+            .map(|line| render::qualifier_room(behind, line))
+            .sum::<usize>();
     // room for the heads of the sections and the lines that say what was left out
     let mut left =
         budget.saturating_sub(head.chars().count() + warned.chars().count() + must + 300);
@@ -193,6 +344,11 @@ pub(super) fn overview(
     };
     let mut take_body = |body: &Vec<String>| body.iter().all(&mut take);
     let first = definitions.first().is_some_and(|d| take_body(&d.1));
+    let linked = links.iter().take(LINKS).take_while(|row| take(row)).count();
+    let reaching = reached.as_ref().map(|(head, rows)| {
+        let head = take(head).then_some(head);
+        head.map(|head| (head, rows.iter().take_while(|row| take(row)).count()))
+    });
     let documented = documents.iter().take_while(|row| take(&row.0)).count();
     let listed = used.iter().take_while(|line| take(line)).count();
     let others: Vec<bool> = definitions
@@ -218,6 +374,20 @@ pub(super) fn overview(
         }
     }
     notes.iter().chain(&also).for_each(|l| line(l));
+    if linked > 0 {
+        line("links among them:");
+        links[..linked].iter().for_each(|l| line(l));
+        if linked < links.len() {
+            let rest = render::plural(links.len() - linked, "link");
+            line(&rest.replacen(' ', " more ", 1));
+        }
+    } else if no_link {
+        line(NO_LINK);
+    }
+    if let (Some((_, rows)), Some(Some((head, kept)))) = (&reached, reaching) {
+        line(head);
+        rows[..kept].iter().for_each(|row| line(row));
+    }
     if documented > 0 {
         line("documents:");
         documents[..documented].iter().for_each(|row| line(&row.0));
@@ -235,14 +405,23 @@ pub(super) fn overview(
     } else {
         line(NO_USER);
     }
-    text += &views::not_answered(unread);
     text += &warned;
     let mut dropped = vec![];
     if unshown {
         dropped.push("source lines");
     }
+    // the rows past the bound are counted where they stand; those that did not fit are a part of the answer left out
+    if linked < links.len().min(LINKS) {
+        dropped.push("further links");
+    }
     if documented < documents.len() {
         dropped.push("further documents");
+    }
+    // the section of the reach that lost a row, or its head
+    if let (Some((_, rows)), Some(kept)) = (&reached, reaching)
+        && kept.is_none_or(|(_, kept)| kept < rows.len())
+    {
+        dropped.push("reach (view=impact)");
     }
     if !dropped.is_empty() {
         let dropped = dropped.join(", ");

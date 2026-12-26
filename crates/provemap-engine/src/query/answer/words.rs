@@ -1,7 +1,7 @@
 //! A query that names nothing is matched word by word against the names of definitions, the headings and, at half
 //! weight, the file names (spec 0003, "Words").
 
-use super::free::{BODIES, Bodies, NO_USER, users};
+use super::free::{BODIES, Bodies, LINKS, NO_LINK, NO_USER, among, reach, users};
 use super::places::{offset, rank, role_at};
 use super::source::{Files, Warnings};
 use super::subject;
@@ -161,6 +161,16 @@ fn inbound(c: &Connection) -> Result<HashMap<Key, i64>> {
     Ok(rows)
 }
 
+/// The stage of the `cut:` line for the sections of users that did not fit.
+const USERS_CUT: &str = "users sections (view=users)";
+
+fn cut_line(dropped: &[&str]) -> String {
+    format!(
+        "cut: dropped {}; lines of one file: rg -n -w NAME FILE",
+        dropped.join(", ")
+    )
+}
+
 /// The definitions the words of `query` find, best first, with the first bodies and who uses those; nothing when no
 /// name holds one of the words.
 pub(super) fn answer(
@@ -227,6 +237,7 @@ pub(super) fn answer(
     // each definition as its line, the first ones with their bodies
     let mut listed = vec![];
     let mut used = vec![];
+    let mut named = vec![];
     let mut bodies = Bodies::default();
     for (i, (_, item)) in matched.iter().take(SHOWN).enumerate() {
         match &item.what {
@@ -242,6 +253,7 @@ pub(super) fn answer(
                     vec![]
                 };
                 listed.push((line, body));
+                named.push(def);
             }
             What::Heading(path, start, text) => {
                 let line = format!(
@@ -253,12 +265,22 @@ pub(super) fn answer(
             }
         }
     }
+    let targets: Vec<(&Key, usize)> = named.iter().map(|d| &d.key).zip(0..).collect();
+    let links = if named.len() > 1 {
+        among(files, &named, &targets, &mut warnings)?
+    } else {
+        vec![]
+    };
     let mut users = vec![];
     let mut unread = BTreeSet::new();
     let asked_users = !used.is_empty();
     for (name, key) in used {
         let (section, unlisted) = users_of(files, key, &name, &mut warnings)?;
-        users.extend(section);
+        if let Some(mut section) = section {
+            let (head, _) = reach(files, &[(key.clone(), 0)], &mut warnings)?;
+            section.push(head);
+            users.push(section);
+        }
         unread.extend(unlisted);
     }
     let none = asked_users && users.is_empty();
@@ -293,30 +315,88 @@ pub(super) fn answer(
     }
     // what the lines of the definitions and the warnings leave of the budget: first the users, then the bodies
     let length = |s: &str| s.chars().count() + 1;
+    // behind the files, a statement that there is none takes a line more
+    let behind = !text
+        .lines()
+        .next()
+        .is_some_and(|l| l.ends_with(", current"));
+    let no_link = named.len() > 1 && links.is_empty();
+    // what the section of the links says beside its rows
+    let heads = if no_link {
+        length(NO_LINK) + render::qualifier_room(behind, NO_LINK)
+    } else if links.is_empty() {
+        0
+    } else {
+        length("links among them:") + length("999 more links")
+    };
     let mut left = budget.saturating_sub(
-        length(&text) + length(&warned) + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
+        length(&text)
+            + length(&warned)
+            // the line that says what did not fit
+            + length(&cut_line(&["source lines", "further links", USERS_CUT]))
+            + if none {
+                render::qualifier_room(behind, NO_USER)
+            } else {
+                0
+            }
+            + heads
+            + listed.iter().map(|l| length(&l.0)).sum::<usize>(),
     );
     let mut taken = |lines: &[String]| {
-        let takes: usize = lines.iter().map(|l| length(l)).sum();
+        let takes: usize = (lines.iter())
+            .map(|l| length(l) + render::qualifier_room(behind, l))
+            .sum();
         let fits = takes <= left;
         if fits {
             left -= takes;
         }
         fits
     };
+    let linked = (links.iter().take(LINKS))
+        .take_while(|row| taken(std::slice::from_ref(row)))
+        .count();
+    let sections = users.len();
     let users: Vec<&Vec<String>> = users.iter().filter(|u| taken(u)).collect();
+    let mut unshown = false;
     for (line, body) in &listed {
         let _ = writeln!(text, "{line}");
         if taken(body) {
             body.iter().for_each(|l| {
                 let _ = writeln!(text, "{l}");
             });
+        } else {
+            unshown = true;
         }
+    }
+    if linked > 0 {
+        let _ = writeln!(text, "links among them:");
+        for row in &links[..linked] {
+            let _ = writeln!(text, "{row}");
+        }
+        if linked < links.len() {
+            let rest = render::plural(links.len() - linked, "link");
+            let _ = writeln!(text, "{}", rest.replacen(' ', " more ", 1));
+        }
+    } else if no_link {
+        let _ = writeln!(text, "{NO_LINK}");
+    }
+    let mut dropped = vec![];
+    if unshown {
+        dropped.push("source lines");
+    }
+    if linked < links.len().min(LINKS) {
+        dropped.push("further links");
+    }
+    if users.len() < sections {
+        dropped.push(USERS_CUT);
     }
     for line in users.into_iter().flatten() {
         let _ = writeln!(text, "{line}");
     }
     text += &warned;
+    if !dropped.is_empty() {
+        let _ = writeln!(text, "{}", cut_line(&dropped));
+    }
     if text.chars().count() > budget {
         text = render::truncate(&text, budget);
     }

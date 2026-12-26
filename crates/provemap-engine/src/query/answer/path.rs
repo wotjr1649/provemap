@@ -52,6 +52,8 @@ struct Open {
     hops: usize,
     /// The call is written with the name of what is looked for.
     names_goal: bool,
+    /// What the link leads to, where more may run from it than it says: `dispatch`, `no body` and `macro`.
+    to: Vec<Key>,
 }
 
 #[derive(Default)]
@@ -114,6 +116,8 @@ pub(super) enum Found {
         shown: Vec<(usize, String, Vec<Row>)>,
         count: usize,
         more: bool,
+        /// What is said of the other routes where the first, the first two and so on of `shown` are printed.
+        rest: Vec<Vec<String>>,
     },
     /// No chain of links reaches B: the calls that could not be linked, nearest to B first, and how many there are.
     Unlinked { rows: Vec<String>, count: usize },
@@ -144,6 +148,7 @@ pub(super) fn find(
                 reason,
                 hops: 0,
                 names_goal: false,
+                to: vec![],
             });
         }
         // a class that is asked from is asked what making one of it runs, and has every line it holds
@@ -190,7 +195,7 @@ pub(super) fn find(
     // where the walk stopped, at enough routes or at its bound, there may be others
     let (mut routes, more) = routes(&nodes, &starts, &goals, shortest + LONGER);
     // proven routes first, then short ones, then by where they start
-    routes.sort_by_cached_key(|r| {
+    routes.sort_by_cached_key(|(_, r)| {
         let unproven = r
             .iter()
             .filter(|(_, links, _)| links.iter().all(|l| !l.proven))
@@ -202,20 +207,102 @@ pub(super) fn find(
         (unproven, r.len(), at)
     });
     let count = held.len() + routes.len();
+    // the definitions on each counted route, in the order the routes are printed
+    let passed: Vec<Vec<&Key>> = (held.iter().map(|goal| vec![goal]))
+        .chain(routes.iter().map(|(start, route)| {
+            std::iter::once(*start)
+                .chain(route.iter().map(|step| step.0))
+                .collect()
+        }))
+        .collect();
+    let rest = (1..=count.min(SHOWN))
+        .map(|printed| others(files, &passed, printed, more, warnings))
+        .collect::<Result<_>>()?;
     let mut shown = vec![];
     for goal in held.iter().take(SHOWN) {
         let name = render::name_token(&super::subject::display(goal));
         let at = super::uses::place(files, goal, warnings)?;
         shown.push((0, format!(" {name}  {at}"), vec![]));
     }
-    for route in routes.into_iter().take(SHOWN - shown.len()) {
+    for (_, route) in routes.into_iter().take(SHOWN - shown.len()) {
         let mut rows = vec![];
         for (target, links, _) in &route {
             rows.extend(hop(files, target, links, warnings)?);
         }
         shown.push((route.len(), String::new(), rows));
     }
-    Ok(Found::Routes { shown, count, more })
+    Ok(Found::Routes {
+        shown,
+        count,
+        more,
+        rest,
+    })
+}
+
+/// Of the routes after the first `printed`, the definitions that no printed one passes, those on most of them first.
+fn others(
+    files: &mut Files,
+    passed: &[Vec<&Key>],
+    printed: usize,
+    more: bool,
+    warnings: &mut Warnings,
+) -> Result<Vec<String>> {
+    let (first, rest) = passed.split_at(printed);
+    if rest.is_empty() {
+        return Ok(vec![]);
+    }
+    let above: HashSet<&Key> = first.iter().flatten().copied().collect();
+    let mut at: HashMap<&Key, usize> = HashMap::new();
+    let mut by: Vec<(&Key, usize)> = vec![];
+    for route in rest {
+        // a definition counts once for a route, also where the route ends at its start
+        let mut own = HashSet::new();
+        for &key in route.iter().filter(|key| !above.contains(*key)) {
+            if own.insert(key) {
+                let i = *at.entry(key).or_insert_with(|| {
+                    by.push((key, 0));
+                    by.len() - 1
+                });
+                by[i].1 += 1;
+            }
+        }
+    }
+    by.sort_by_key(|&(_, routes)| std::cmp::Reverse(routes));
+    let total = passed.len();
+    let (which, pass) = if total == printed + 1 {
+        (format!("route {total}"), "passes")
+    } else {
+        (format!("routes {}-{total}", printed + 1), "pass")
+    };
+    let counted = if more {
+        format!(" of the {total} counted")
+    } else {
+        String::new()
+    };
+    if by.is_empty() {
+        return Ok(vec![format!(
+            "{which}{counted} {pass} only definitions of the routes above"
+        )]);
+    }
+    let also = if pass == "passes" {
+        "also passes"
+    } else {
+        "also pass"
+    };
+    let mut lines = vec![format!("{which}{counted} {also}:")];
+    for &(key, routes) in by.iter().take(SHOWN) {
+        let name = render::name_token(&super::subject::display(key));
+        let place = super::uses::place(files, key, warnings)?;
+        lines.push(format!(
+            "  {name}  {place}  {}",
+            render::plural(routes, "route")
+        ));
+    }
+    if let Some(left) = by.len().checked_sub(SHOWN).filter(|&left| left > 0) {
+        let s = if left == 1 { "" } else { "s" };
+        lines.push(format!("{left} more definition{s}"));
+    }
+    Ok(lines)
 }
 
 /// Kinds whose sites are those of the definitions inside them: what a call of one runs is only what it owns.
@@ -261,6 +348,7 @@ fn out_of(
                 reason,
                 hops,
                 names_goal: false,
+                to: vec![],
             });
             return Ok((links, open));
         }
@@ -312,6 +400,7 @@ fn out_of(
                     reason: "callback",
                     hops,
                     names_goal: false,
+                    to: vec![],
                 });
             }
             continue;
@@ -383,6 +472,7 @@ fn out_of(
                     },
                     hops,
                     names_goal,
+                    to: vec![],
                 });
             }
             continue;
@@ -399,6 +489,7 @@ fn out_of(
                 reason: "callback",
                 hops,
                 names_goal,
+                to: vec![],
             });
             continue;
         }
@@ -425,6 +516,11 @@ fn out_of(
                 unsure.get_or_insert("callback");
             }
         }
+        let named = if unsure.is_some() && known.listing {
+            targets.clone()
+        } else {
+            vec![]
+        };
         // making one of a class runs more than the class holds itself
         let mut reached: Vec<At> = vec![];
         for to in targets {
@@ -436,12 +532,17 @@ fn out_of(
         if let Some(reason) = unsure
             && known.listing
         {
+            let to = match reason {
+                "dispatch" | "no body" | "macro" => named,
+                _ => vec![],
+            };
             open.push(Open {
                 path: edge.path.clone(),
                 start: Some(edge.start),
                 reason,
                 hops,
                 names_goal,
+                to,
             });
         }
         for (to, part) in reached {
@@ -623,7 +724,7 @@ fn beyond(c: &Connection, to: &Key, call: bool) -> Result<Option<&'static str>> 
     };
     Ok(
         if matches!(parent.as_deref(), Some("trait" | "interface")) {
-            // what implements it may run
+            // what implements it may run; a field too, since a getter or a setter can stand where it is declared
             Some("dispatch")
         } else if value {
             // a value holds what was put in it, unless it is written as a function itself
@@ -770,14 +871,14 @@ fn read_sites(c: &Connection, edges: &[EdgeRow]) -> Result<(Targets, Names)> {
 /// A route: each hop's target, the sites that link to it from the definition before, and which of the target runs.
 type Route<'a> = Vec<(&'a Key, Vec<&'a Link>, &'a Part)>;
 
-/// The simple routes from a start to a goal of at most `longest` hops, and whether the walk stopped before all of
-/// them.
+/// The simple routes from a start to a goal of at most `longest` hops, each with its start, and whether the walk
+/// stopped before all of them.
 fn routes<'a>(
     nodes: &'a HashMap<At, Node>,
     starts: &'a [At],
     goals: &HashSet<Key>,
     longest: usize,
-) -> (Vec<Route<'a>>, bool) {
+) -> (Vec<(&'a Key, Route<'a>)>, bool) {
     // links still needed from each definition to a goal, so that no walk runs where none arrives
     let mut left: HashMap<&At, usize> = HashMap::new();
     let mut order: Vec<(&At, &Node)> = nodes.iter().collect();
@@ -819,7 +920,7 @@ fn routes<'a>(
     let stopped = walk.found.len() >= COUNTED || walk.steps > STEPS;
     // A definition reached both as it is and as made is one step: a route found both ways is one route, with the lines
     // of each way that does arrive.
-    let mut merged: Vec<Route> = vec![];
+    let mut merged: Vec<(&Key, Route)> = vec![];
     let mut seen: HashMap<Vec<(&Key, bool)>, usize> = HashMap::new();
     for (start, route) in walk.found {
         let steps = std::iter::once(&start.0)
@@ -829,13 +930,13 @@ fn routes<'a>(
             .collect();
         match seen.entry(steps) {
             Entry::Occupied(at) => {
-                for (into, step) in merged[*at.get()].iter_mut().zip(route) {
+                for (into, step) in merged[*at.get()].1.iter_mut().zip(route) {
                     into.1.extend(step.1);
                 }
             }
             Entry::Vacant(free) => {
                 free.insert(merged.len());
-                merged.push(route);
+                merged.push((&start.0, route));
             }
         }
     }
@@ -950,16 +1051,32 @@ fn ends(
     let mut once = HashSet::new();
     open.retain(|end| once.insert((end.path.clone(), end.start)));
     let count = open.len();
-    let mut rows = vec![];
-    for end in open.into_iter().take(ENDS_SHOWN) {
+    let mut rows: Vec<String> = vec![];
+    // calls of one line that would print the same row print it once, and each of them counts
+    for end in open {
+        if rows.len() == ENDS_SHOWN {
+            break;
+        }
         let mut row = format!("  text, {}  {}", end.reason, render::path_token(&end.path));
         if let Some(start) = end.start
             && let Some(doc) = files.check(&end.path, warnings)?
         {
             let line = files.stored_line(&end.path, start)?;
-            let _ = write!(row, ":{line}  {}", render::source(&doc, line));
+            let _ = write!(row, ":{line}");
+            match end.to.as_slice() {
+                [] => {}
+                [to] => {
+                    let _ = write!(row, "  ->{}", super::uses::place(files, to, warnings)?);
+                }
+                several => {
+                    let _ = write!(row, "  ->?{}", several.len());
+                }
+            }
+            let _ = write!(row, "  {}", render::source(&doc, line));
         }
-        rows.push(row);
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
     }
     Ok(Found::Unlinked { rows, count })
 }

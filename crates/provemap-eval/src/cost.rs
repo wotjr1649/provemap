@@ -235,6 +235,15 @@ fn source_bytes(root: &Path) -> Result<(String, u64)> {
     Ok((format!("{{ {} }}", each.join(", ")), bytes.iter().sum()))
 }
 
+/// Whether an answer has the line of a definition of `name` in `file`: `name  kind  path:line`, the path in quotes where
+/// the answer quotes it.
+fn defines(text: &str, name: &str, file: &str) -> bool {
+    let named = format!("{name}  ");
+    let at = [format!("  {file}:"), format!("  {}:", json!(file))];
+    text.lines()
+        .any(|l| l.starts_with(&named) && at.iter().any(|at| l.contains(at.as_str())))
+}
+
 /// Appends a new function to a file and waits, through the watcher only, until a name search finds it. Seconds.
 fn edit(session: &mut Session, root: &Path, file: &str, n: usize) -> Result<f64> {
     let name = format!("provemap_cost_probe_{n}");
@@ -250,14 +259,9 @@ fn edit(session: &mut Session, root: &Path, file: &str, n: usize) -> Result<f64>
     let start = Instant::now();
     f.write_all(code.as_bytes())?;
     drop(f);
-    // The line of the new definition in the answer: `name  kind  path:line`.
-    let (named, at) = (format!("{name}  "), format!("  {file}:"));
     loop {
         let (text, _) = session.call("explore", &json!({"query": name}))?;
-        let shown = text
-            .lines()
-            .any(|l| l.starts_with(&named) && l.contains(&at));
-        if shown || start.elapsed() > EDIT_LIMIT {
+        if defines(&text, &name, file) || start.elapsed() > EDIT_LIMIT {
             return Ok(start.elapsed().as_secs_f64());
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -413,6 +417,18 @@ mod tests {
         assert!(super::indexed("src/db/binary.ts"));
         assert!(super::indexed("src/bin/codegraph.ts"));
         assert!(!super::indexed("src/Node_Modules/a.ts"));
+    }
+
+    #[test]
+    fn a_definition_is_found_where_the_answer_quotes_its_path() {
+        let quoted = "probe  function  \"my dir/a.ts\":3\n";
+        assert!(super::defines(quoted, "probe", "my dir/a.ts"));
+        assert!(super::defines(
+            "probe  fn  src/a.rs:3\n",
+            "probe",
+            "src/a.rs"
+        ));
+        assert!(!super::defines(quoted, "probe", "dir/a.ts"));
     }
 
     #[test]
